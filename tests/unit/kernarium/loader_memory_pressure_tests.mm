@@ -25,6 +25,10 @@
  *                                         being selected is registered with it
  *   loader_memory_pressure_tests --console restart boundaries and registration
  *                                         changes through the loader's setters
+ *   loader_memory_pressure_tests --load NO_ENTRY API_LESS
+ *                                         the step the loader names for a
+ *                                         selection that failed; the arguments
+ *                                         are the two stub runtimes
  */
 #include "KernariumMemoryPressure.hpp"
 #include "KernariumSettle.hpp"
@@ -41,6 +45,8 @@
 #include <algorithm>
 #include <mutex>
 #include <pthread.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <string>
 #include <thread>
 #include <utility>
@@ -115,30 +121,37 @@ void deliveryTests()
         check(heard == expected, "the reports did not arrive in order, once each");
         check(onMainQueue, "a report reached the handler off the main queue");
 
-        /* One queued block per report, and clearing or replacing the handler
-         * does not cancel them: while the main queue is busy (here, this
-         * block), a thousand reports queue and all reach the handler they were
-         * made for. */
+        /* While the main queue is busy (here, this block), what waits is
+         * bounded: of 999 reports and one more, the handler that is set when
+         * the queue runs hears the newest 32, the latest one last. */
         __block int oldHeard = 0;
-        __block int newHeard = 0;
+        __block std::vector<int> newHeard;
         kernarium_runtime_loader_set_memory_pressure_handler(^(int, int) { ++oldHeard; });
-        constexpr int queued = 1000;
-        publishFromRuntimeThread(queued, uml::runtime::PressureLevel::warn);
-        kernarium_runtime_loader_set_memory_pressure_handler(nil);
-        kernarium_runtime_loader_set_memory_pressure_handler(^(int, int) { ++newHeard; });
-        check(oldHeard == 0, "a queued report ran while the main queue was busy");
+        publishFromRuntimeThread(999, uml::runtime::PressureLevel::warn);
+        publishFromRuntimeThread(1, uml::runtime::PressureLevel::critical);
+        kernarium_runtime_loader_set_memory_pressure_handler(^(int level, int) { newHeard.push_back(level); });
         dispatch_async(dispatch_get_main_queue(), ^{
-            check(oldHeard == queued, "a queued report was lost or doubled by the replacement");
-            check(newHeard == 0, "a report queued for the old handler reached the new one");
+            std::vector<int> expected(31, KERNARIUM_RUNTIME_MEMORY_PRESSURE_WARNING);
+            expected.push_back(KERNARIUM_RUNTIME_MEMORY_PRESSURE_CRITICAL);
+            check(oldHeard == 0, "a replaced handler heard a report");
+            check(newHeard == expected, "the newest 32 reports did not arrive in order");
             publishFromRuntimeThread(5, uml::runtime::PressureLevel::critical);
             dispatch_async(dispatch_get_main_queue(), ^{
-                check(newHeard == 5, "a report after the replacement missed the new handler");
-                check(oldHeard == queued, "a report after the replacement reached the old handler");
+                check(newHeard.size() == 37U, "a report after a burst was lost or doubled");
                 kernarium_runtime_loader_set_memory_pressure_handler(nil);
                 receiver.publish({uml::runtime::PressureLevel::critical, uml::runtime::PressureReaction::responding});
-                std::puts("loader memory pressure: delivery ok");
-                std::fflush(stdout);
-                std::_Exit(0);
+                /* A report the runtime was already making when the handler was
+                 * cleared is not kept for the next one. */
+                forwardMemoryPressure(nullptr, KERNARIUM_RUNTIME_MEMORY_PRESSURE_CRITICAL,
+                    KERNARIUM_RUNTIME_MEMORY_RESPONSE_NONE);
+                kernarium_runtime_loader_set_memory_pressure_handler(
+                    ^(int level, int) { newHeard.push_back(level); });
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    check(newHeard.size() == 37U, "a report made with no handler reached the next one");
+                    std::puts("loader memory pressure: delivery ok");
+                    std::fflush(stdout);
+                    std::_Exit(0);
+                });
             });
         });
     });
@@ -1683,6 +1696,89 @@ extern "C" void loaderTestAfterStaticDestruction(void)
     std::_Exit(0);
 }
 
+/* One selection in a process of its own, which the application's Frameworks
+ * directory beside the executable decides: the loader names `expected`. */
+void loadStageTest(uint32_t expected)
+{
+    check(kernarium_runtime_loader_load_failure() == KERNARIUM_RUNTIME_LOAD_OK,
+          "a failure was named before any selection");
+    check(kernarium_runtime_loader_select(KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) == -1,
+          "a runtime that cannot load was selected");
+    check(kernarium_runtime_loader_load_failure() == expected, "the wrong step was named");
+    check(kernarium_runtime_loader_select(KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) == -1,
+          "a second selection succeeded");
+    check(kernarium_runtime_loader_load_failure() == expected,
+          "a second selection renamed the step");
+}
+
+/* Every step of a selection that can fail: a selection is once per process, so
+ * the test copies itself into a directory with each layout and runs there. */
+void loadFailureTests(NSString* noEntry, NSString* noTable)
+{
+    check(kernarium_runtime_loader_select(99) == -1, "an unknown flavor was selected");
+    check(kernarium_runtime_loader_load_failure() == KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR,
+          "an unknown flavor was not named");
+
+    NSFileManager* const files = NSFileManager.defaultManager;
+    /* The test's own scratch directory, which CTest names. */
+    const char* const scratch = std::getenv("TMPDIR");
+    NSString* const root = [(scratch == nullptr ? NSTemporaryDirectory() : @(scratch))
+        stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString* const framework = @"Frameworks/KRuntime_X86_64_0_4K.framework";
+    const struct {
+        uint32_t expected;
+        NSString* directory;
+        NSString* library;
+    } layouts[] = {
+        {KERNARIUM_RUNTIME_LOAD_FRAMEWORKS_UNREADABLE, nil, nil},
+        {KERNARIUM_RUNTIME_LOAD_FRAMEWORK_COUNT, @"Frameworks", nil},
+        {KERNARIUM_RUNTIME_LOAD_NO_EXECUTABLE, framework, nil},
+        {KERNARIUM_RUNTIME_LOAD_NOT_OPENED, framework, @""},
+        {KERNARIUM_RUNTIME_LOAD_NO_ENTRY_POINT, framework, noEntry},
+        {KERNARIUM_RUNTIME_LOAD_API_REJECTED, framework, noTable},
+    };
+    for (const auto& layout : layouts) {
+        NSString* const directory = [root
+            stringByAppendingPathComponent:[NSString stringWithFormat:@"%u", layout.expected]];
+        NSString* const program = [directory stringByAppendingPathComponent:@"loader"];
+        NSString* const inner = layout.directory == nil ?
+            directory : [directory stringByAppendingPathComponent:layout.directory];
+        check([files createDirectoryAtPath:inner withIntermediateDirectories:YES
+                                attributes:nil error:nil],
+              "cannot make a layout");
+        check([files copyItemAtPath:NSBundle.mainBundle.executablePath toPath:program error:nil],
+              "cannot copy the test");
+        if (layout.library != nil) {
+            NSString* const runtime = [inner stringByAppendingPathComponent:@"Runtime"];
+            check([@{@"CFBundleExecutable" : @"Runtime"}
+                      writeToFile:[inner stringByAppendingPathComponent:@"Info.plist"]
+                       atomically:NO],
+                  "cannot describe a runtime");
+            check(layout.library.length == 0 ?
+                      [@"no program" writeToFile:runtime atomically:NO
+                                        encoding:NSUTF8StringEncoding error:nil] :
+                      [files copyItemAtPath:layout.library toPath:runtime error:nil],
+                  "cannot place a runtime");
+        }
+        const std::string path = program.fileSystemRepresentation;
+        const std::string stage = std::to_string(layout.expected);
+        char* const arguments[] = {
+            const_cast<char*>(path.c_str()), const_cast<char*>("--load-stage"),
+            const_cast<char*>(stage.c_str()), nullptr};
+        char* const environment[] = {nullptr};
+        pid_t child = 0;
+        check(posix_spawn(&child, path.c_str(), nullptr, nullptr, arguments, environment) == 0,
+              "cannot start the copy");
+        int status = 0;
+        check(waitpid(child, &status, 0) == child, "lost the copy");
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            std::fprintf(stderr, "step %s ended with status %#x\n", stage.c_str(), status);
+            fail("a step was named wrong");
+        }
+    }
+    check([files removeItemAtPath:root error:nil], "cannot remove the layouts");
+}
+
 int main(int argc, char** argv)
 {
     @autoreleasepool {
@@ -1706,6 +1802,14 @@ int main(int argc, char** argv)
         if (argc > 1 && std::strcmp(argv[1], "--console") == 0) {
             consoleTests();
             dispatch_main();
+        }
+        if (argc > 3 && std::strcmp(argv[1], "--load") == 0) {
+            loadFailureTests(@(argv[2]), @(argv[3]));
+            return 0;
+        }
+        if (argc > 2 && std::strcmp(argv[1], "--load-stage") == 0) {
+            loadStageTest(static_cast<uint32_t>(std::strtoul(argv[2], nullptr, 10)));
+            return 0;
         }
         static kernarium_runtime_api api {};
         api.set_memory_pressure_callback = fakeSet;

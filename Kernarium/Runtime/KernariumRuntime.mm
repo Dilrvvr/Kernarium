@@ -1715,6 +1715,9 @@ struct GuestRequest final {
      * the gadget engine. Only a request that asked for the JIT, on a runtime
      * that has one and found its executable memory ready, sets it. */
     std::size_t jitCacheBudget {};
+    /* How the request for the JIT ended: ready also when none was made. */
+    uml::runtime::JitMemoryStatus jitStatus {
+        uml::runtime::JitMemoryStatus::ready};
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
     /* The guest's two disks: the release's system disk and the instance's
      * data disk. */
@@ -1892,6 +1895,11 @@ public:
         uml::runtime::set_session_boot_facts(true, restarts);
 #else
         uml::runtime::set_session_boot_facts(false, restarts);
+        /* An image guest's console names the programs it runs (game titles
+         * among them), so its record quotes none of it. */
+        uml::runtime::set_session_console_quoted(!request_.image.has_value());
+        uml::runtime::set_session_jit_fallback(request_.image ?
+            request_.jitStatus : uml::runtime::JitMemoryStatus::ready);
 #endif
         try {
             ignoreBrokenPipes();
@@ -2633,15 +2641,16 @@ constexpr std::size_t bootSizeBeforeHostFeatures =
  * runs on gadgets. Preparing again is cheap when an earlier prepare_jit
  * succeeded, and it is what prepares the memory for a caller that never called
  * prepare_jit. */
-std::size_t readyJitCacheBudget(
-    std::uint32_t guestMemoryMiB, std::uint32_t guestProcessorCount)
+std::size_t readyJitCacheBudget(std::uint32_t guestMemoryMiB,
+    std::uint32_t guestProcessorCount, uml::runtime::JitMemoryStatus& status)
 {
     const std::size_t memory =
         static_cast<std::size_t>(guestMemoryMiB) * mebibyte;
     const char* reason = nullptr;
-    switch (uml::runtime::prepare_jit_memory(
+    status = uml::runtime::prepare_jit_memory(
         memory, guestProcessorCount,
-        uml::emulator::default_jit_executor_cache_budget)) {
+        uml::emulator::default_jit_executor_cache_budget);
+    switch (status) {
     case uml::runtime::JitMemoryStatus::ready:
         return uml::runtime::jit_cache_budget_for(
             memory, guestProcessorCount);
@@ -2782,8 +2791,8 @@ int runtimeRun(
             bootSizeBeforeJit + sizeof(boot->use_jit)) {
             request.statedEngine = boot->use_jit;
             if (kernarium::engine::asksForJit(boot->use_jit))
-                request.jitCacheBudget =
-                    readyJitCacheBudget(guestMemoryMiB, guestProcessorCount);
+                request.jitCacheBudget = readyJitCacheBudget(
+                    guestMemoryMiB, guestProcessorCount, request.jitStatus);
         }
         request.stylus = kernarium::stylus::requested(*boot);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
