@@ -502,14 +502,12 @@ extension AppModel {
         }
     }
 
-    /// The run shows Android's screen with nothing over it (Settings' sheet counts until it starts to go),
-    /// and the sentence of the run's start has been spoken: the display's direct-touch element is where
-    /// VoiceOver's focus goes as it appears or as the cover goes.
+    /// The run shows Android's screen with nothing over it (Settings' sheet counts until it starts to go) and
+    /// no text message bar is open, and the sentence of the run's start has been spoken: the display's
+    /// direct-touch element is where VoiceOver's focus goes as it appears or as the cover goes.
     var displayUncovered: Bool {
         guard case .running = phase else { return false }
-        let reader = session.reader
-        return !reader.runStartAnnouncing && reader.card == nil && !sessionSettingsOpen
-            && busy == nil && sheet == nil && spacePause == nil && alert == nil
+        return !session.reader.runStartAnnouncing && !guestPictureUnderModal && !session.textMessage.isOpen
     }
 
     /// Whether VoiceOver's focus may go to the display's direct-touch element: the display is uncovered

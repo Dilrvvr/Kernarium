@@ -99,6 +99,16 @@ public:
         words_.insert(words_.end(), payload.begin(), payload.end());
     }
 
+    // A command whose payload is as long as its caller made it.
+    void addWords(
+        std::uint32_t command,
+        const std::vector<std::uint32_t>& payload)
+    {
+        words_.push_back(
+            (static_cast<std::uint32_t>(payload.size()) << 16U) | command);
+        words_.insert(words_.end(), payload.begin(), payload.end());
+    }
+
     // CREATE_OBJECT of a shader from TGSI text, which is sent whole with its
     // terminator and padded to a word.
     void addShader(
