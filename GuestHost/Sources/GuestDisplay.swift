@@ -36,6 +36,11 @@ struct GuestDisplayAccessibility: Equatable {
     /// element does not take it as it appears or as the cover goes, and the
     /// end of this is not such a moment.
     var focusKept = false
+    /// Where the application's cards over the display are, in the window's
+    /// coordinates. VoiceOver takes a touch anywhere in a direct-touch
+    /// element's frame without asking what is over it, so that element keeps
+    /// to the largest part of the display on one side of the cards.
+    var cards: CGRect?
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
@@ -455,7 +460,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        displayElement?.accessibilityFrameInContainerSpace = bounds
+        placeDisplayElement()
         reportLayout()
         checkStylusMapping()
         pointerStyleDidChange()
@@ -558,8 +563,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         // The trait first: the options apply to a direct-touch element.
         element.accessibilityTraits = traits
         if accessibility.directTouch { element.accessibilityDirectTouchOptions = .silentOnTouch }
-        element.accessibilityFrameInContainerSpace = bounds
         displayElement = element
+        placeDisplayElement()
         accessibilityElements = [element]
         guard accessibility.directTouch else {
             focusWasAllowed = false
@@ -574,6 +579,28 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             postsScreenChange(element)
         }
         focusWasAllowed = mayPost
+    }
+
+    /// The element covers the display, but for the cards while it is a
+    /// direct-touch element (`GuestDisplayAccessibility.cards`).
+    private func placeDisplayElement() {
+        var frame = bounds
+        if let accessibility = appliedAccessibility, accessibility.directTouch, let cards = accessibility.cards {
+            frame = Self.largestPart(of: bounds, beside: convert(cards, from: nil))
+        }
+        displayElement?.accessibilityFrameInContainerSpace = frame
+    }
+
+    /// The largest part of `area` above, below or on one side of `covered`.
+    static func largestPart(of area: CGRect, beside covered: CGRect) -> CGRect {
+        let covered = area.intersection(covered)
+        guard !covered.isEmpty else { return area }
+        return [
+            CGRect(x: area.minX, y: covered.maxY, width: area.width, height: area.maxY - covered.maxY),
+            CGRect(x: area.minX, y: area.minY, width: area.width, height: covered.minY - area.minY),
+            CGRect(x: area.minX, y: area.minY, width: covered.minX - area.minX, height: area.height),
+            CGRect(x: covered.maxX, y: area.minY, width: area.maxX - covered.maxX, height: area.height),
+        ].max { $0.width * $0.height < $1.width * $1.height } ?? area
     }
 
     /// VoiceOver reads the display only where a finger would touch it. Asked

@@ -134,8 +134,8 @@ team IDs.
   Applications may supply `touchDidBegin` and `GuestDisplayAccessibility`
   (one VoiceOver child element, which yields to the application's views over
   the display, or a direct-touch one with `allowsDirectInteraction` and
-  `silentOnTouch` so gestures reach a guest screen reader); Kernarium passes
-  neither.
+  `silentOnTouch` so gestures reach a guest screen reader, which keeps clear
+  of `cards`); Kernarium passes neither.
 - **Game controllers.** `GuestGameControllers` connects iOS controllers to the
   guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
   into Core Haptics patterns for playback. The application supplies the run

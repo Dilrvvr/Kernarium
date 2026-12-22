@@ -118,6 +118,39 @@ struct GuestDisplayAccessibilityTests {
         #expect(view.accessibilityElements?.count == 1)
     }
 
+    // MARK: Beside the cards
+
+    @Test func onlyTheDirectTouchElementKeepsClearOfTheCards() throws {
+        let view = display(width: 400, height: 300)
+        var covered = direct()
+        covered.cards = CGRect(x: 50, y: 20, width: 300, height: 60)
+        view.applyAccessibility(covered)
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 80, width: 400, height: 220))
+        covered.cards = nil
+        view.applyAccessibility(covered)
+        #expect(element.accessibilityFrameInContainerSpace == view.bounds)
+        // Asked what is under a finger, the application answers for the plain element itself.
+        covered.cards = CGRect(x: 50, y: 20, width: 300, height: 60)
+        covered.directTouch = false
+        view.applyAccessibility(covered)
+        let plain = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(plain.accessibilityFrameInContainerSpace == view.bounds)
+    }
+
+    @Test func thePartBesideTheCardsIsTheLargestOnOneSideOfThem() {
+        let area = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let sides: [(CGRect, CGRect)] = [
+            (CGRect(x: 50, y: -10, width: 300, height: 60), CGRect(x: 0, y: 50, width: 400, height: 250)),
+            (CGRect(x: 50, y: 250, width: 300, height: 90), CGRect(x: 0, y: 0, width: 400, height: 250)),
+            (CGRect(x: 0, y: 20, width: 80, height: 260), CGRect(x: 80, y: 0, width: 320, height: 300)),
+            (CGRect(x: 320, y: 20, width: 80, height: 260), CGRect(x: 0, y: 0, width: 320, height: 300)),
+            (CGRect(x: 50, y: 400, width: 300, height: 60), area),
+            (.zero, area),
+        ]
+        for (cards, part) in sides { #expect(GuestMetalView.largestPart(of: area, beside: cards) == part, "\(cards)") }
+    }
+
     // MARK: Where VoiceOver's focus goes
 
     /// A display in a window, so that it may take VoiceOver's focus, with the posts it makes collected.

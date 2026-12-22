@@ -147,4 +147,28 @@ struct CardTouchTests {
         Card.faceID.show(on: run.model)
         try await expectTheCardIsTouched(.faceID, run, "\(turn)")
     }
+
+    /// While Android's screen reader is on VoiceOver takes every touch in the display's frame, whatever is over it:
+    /// the frame leaves the cards out while one is up, and is the whole display again after it.
+    @Test(arguments: [AndroidTurn.upright, .left, .right, .upsideDown])
+    func androidsScreenReaderLeavesTheCardsTheirTouches(_ turn: AndroidTurn) async throws {
+        let run = try await Run(readerOn: true, turn: turn)
+        defer { run.lease.give() }
+        let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
+        #expect(run.display?.accessibilityTraits == .allowsDirectInteraction)
+        Card.faceID.show(on: run.model)
+        let (card, _) = try #require(await run.parts(of: .faceID), "no card")
+        let beside = await ScreenTree.eventually { () -> CGRect? in
+            guard let frame = run.display?.accessibilityFrame, frame != whole else { return nil }
+            return frame
+        }
+        let frame = try #require(beside, "the display's frame stayed \(whole) under the card at \(card)")
+        #expect(!frame.intersects(card), "the display's \(frame) is under the card at \(card)")
+        #expect(frame.width * frame.height > whole.width * whole.height / 2, "the display kept \(frame) of \(whole)")
+        try await expectTheCardIsTouched(.faceID, run, "reader on, \(turn)")
+        run.model.faceID.request = nil
+        #expect(
+            await ScreenTree.eventually { run.display?.accessibilityFrame == whole ? true : nil } == true,
+            "the display did not get its frame back")
+    }
 }
