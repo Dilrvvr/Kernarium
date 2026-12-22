@@ -1168,6 +1168,10 @@ public:
 				ranges[index].address, ranges[index].length};
 	}
 
+	/* The writers' turn, taken by the test itself. */
+	void lock_writers() { ring_->lock_writers(); }
+	void unlock_writers() { ring_->unlock_writers(); }
+
 	/* A writer stopped after it claimed the record of the next change. */
 	void claim_next()
 	{
@@ -1856,6 +1860,20 @@ void test_a_publisher_that_holds_a_record_is_neither_overwritten_nor_waited_for(
 	ring.require_every_reader(still_lost);
 }
 
+/* Without turns a publication asks for no lock, so a guest's compiler pays
+ * nothing for one: it goes through while the writers' lock is held, here by
+ * its own thread, where asking for the lock would end the process. */
+void test_a_publication_without_turns_asks_for_no_lock()
+{
+	Ring ring{false};
+	const auto before = ring.current();
+	ring.lock_writers();
+	(void)ring.publish(0x4000'0000, 0x1000);
+	ring.unlock_writers();
+	std::vector<Range> told;
+	require(ring.since(before, told) == 1);
+}
+
 /* Publications are read back in order across the end of the ring, and a
  * record never written is claimed from its zero. */
 void test_publications_are_read_back_across_the_ring(bool turns)
@@ -2031,6 +2049,7 @@ int main()
 	test_page_marks_answer_while_writers_publish();
 #endif
 	test_a_publication_within_a_publication_loses_the_history();
+	test_a_publication_without_turns_asks_for_no_lock();
 	test_a_late_publisher_cannot_overwrite_a_newer_record();
 	test_a_publisher_that_holds_a_record_is_neither_overwritten_nor_waited_for();
 	for (const bool turns : {true, false}) {
