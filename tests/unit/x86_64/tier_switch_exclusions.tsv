@@ -11,7 +11,7 @@
 # upstream, leaves it as the instruction before did, and a handover is the
 # one place that instruction can have run on the other engine.
 #
-# crossing-4-gib: a 32-bit access that runs across 4 GiB faults on the JIT
-# (jit_corpus_exclusions.tsv).
+# crossing-4-gib: a 32-bit access that runs across 4 GiB goes on at 4 GiB on
+# the JIT, not at 0 (jit_corpus_exclusions.tsv).
 repository/compat-read-across-4-gib.s	crossing-4-gib
 repository/legacy-encodings-hardware-runs.s	undefined-af-after-logical-op
