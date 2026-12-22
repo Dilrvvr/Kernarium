@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Andarium/scripts/localization.py checks the String Catalogs and syncs them with the code.
 
-Andarium has five languages besides English (ja, zh-Hans, zh-Hant, es, ar); the fixture's entries carry all five.
+The fixture's entries carry every language of Andarium's set: the texts of ja, zh-Hans, zh-Hant, es and ar are
+written here, and a language that joined the set after them gets a text made from its English.
 The real tree must pass its own check. A small fixture tree (one catalog of
 each kind, the project's permission text, one What's New note in each track) passes it, and
 each defect the script's header lists is made in the fixture alone and must
@@ -32,7 +33,21 @@ NOTE = "Browse the virtual machine’s storage."
 JIT_NOTE = "Start with JIT from StikDebug."
 BACKGROUND_NOTE = "Pause Android while you are away."
 PERMISSION = "Andarium records from the microphone only when you turn on Microphone."
-LANGS = ("ja", "zh-Hans", "zh-Hant", "es", "ar")
+# The languages whose fixture texts are written below.
+WRITTEN = ("ja", "zh-Hans", "zh-Hant", "es", "ar")
+# The languages the owner chose to add, with the plural categories each has (CLDR).
+ONE_FEW_MANY_OTHER = {"one", "few", "many", "other"}
+CHOSEN = {
+    "ru": ONE_FEW_MANY_OTHER,
+    "tr": {"one", "other"},
+    "uk": ONE_FEW_MANY_OTHER,
+    "de": {"one", "other"},
+    "fr": {"one", "many", "other"},
+    "vi": {"other"},
+    "pt-BR": {"one", "many", "other"},
+    "pl": ONE_FEW_MANY_OTHER,
+    "ko": {"other"},
+}
 # The languages whose plural has "other" alone; Spanish has "one" and "other", Arabic all six.
 OTHER_ONLY = ("ja", "zh-Hans", "zh-Hant")
 ARABIC_CATEGORIES = ("zero", "one", "two", "few", "many", "other")
@@ -81,6 +96,14 @@ def load_script():
     return module
 
 
+LANGS = load_script().ANDARIUM_LANGUAGES
+LATER = tuple(language for language in LANGS if language not in WRITTEN)
+# The feedback line's words in a language of LATER.
+CUE_WORDS.update(
+    {language: (f"{language}: {CUE_FIRST}", f"{language}: {CUE_WHY}") for language in LATER}
+)
+
+
 def unit(value: str, state: str = "translated") -> dict:
     return {"stringUnit": {"state": state, "value": value}}
 
@@ -103,7 +126,7 @@ def phrases(*values: str, state: str = "translated") -> dict:
 
 
 def entry(**values: str) -> dict:
-    return {"localizations": {lang: unit(values[lang.replace("-", "_")]) for lang in LANGS}}
+    return {"localizations": {lang: unit(values[lang.replace("-", "_")]) for lang in WRITTEN}}
 
 
 def catalog(strings: dict) -> dict:
@@ -112,15 +135,33 @@ def catalog(strings: dict) -> dict:
 
 def cue_strings(**line: str) -> dict:
     """The three strings of the feedback line, as the Feedback table holds them, in every language."""
-    for language, (first, why) in CUE_WORDS.items():
-        line.setdefault(language.replace("-", "_"), f"{first} {why}")
-    return {
-        CUE: entry(**line),
-        CUE_FIRST: entry(
-            **{lang.replace("-", "_"): first for lang, (first, _) in CUE_WORDS.items()}
-        ),
-        CUE_WHY: entry(**{lang.replace("-", "_"): why for lang, (_, why) in CUE_WORDS.items()}),
+    lines = {
+        language: line.get(language.replace("-", "_"), f"{first} {why}")
+        for language, (first, why) in CUE_WORDS.items()
     }
+    return {
+        CUE: {"localizations": {lang: unit(value) for lang, value in lines.items()}},
+        CUE_FIRST: {"localizations": {lang: unit(CUE_WORDS[lang][0]) for lang in CUE_WORDS}},
+        CUE_WHY: {"localizations": {lang: unit(CUE_WORDS[lang][1]) for lang in CUE_WORDS}},
+    }
+
+
+def made_from(script, language: str, key: str, english: dict | None) -> dict:
+    """A fixture text in a language of LATER: each text of the English, marked with the language; a plural has every
+    category the language has."""
+    if english is not None and "stringSet" in english:
+        return phrases(*(f"{language}: {value}" for value in english["stringSet"]["values"]))
+    if english is not None and "variations" in english:
+        return {
+            "variations": {
+                "plural": {
+                    case: unit(f"{language}: %lld {case}")
+                    for case in sorted(script.PLURAL_CATEGORIES[language])
+                }
+            }
+        }
+    source = english["stringUnit"]["value"] if english is not None else key
+    return unit(f"{language}: {source}")
 
 
 class Tree:
@@ -293,7 +334,7 @@ class Tree:
                     "NSMicrophoneUsageDescription": {
                         "localizations": {
                             "en": unit(PERMISSION),
-                            **{lang: unit(tagged(lang, WORD[lang])) for lang in LANGS},
+                            **{lang: unit(tagged(lang, WORD.get(lang, "word"))) for lang in LANGS},
                         }
                     }
                 }
@@ -341,6 +382,15 @@ class Tree:
                 }
             ),
         }
+        for held in self.files.values():
+            for key, value in held["strings"].items():
+                localizations = value.get("localizations")
+                if localizations is None:
+                    continue
+                for language in LATER:
+                    localizations.setdefault(
+                        language, made_from(script, language, key, localizations.get("en"))
+                    )
         self.english_only = {
             "identical": [{"catalog": "Localizable", "key": "Retina", "reason": "a name"}],
             "required": [
@@ -359,8 +409,9 @@ class Tree:
         self.whats_new = [{"entries": [{"text": NOTE}]}]
         self.whats_new_background = [{"build": 1, "entries": [{"text": BACKGROUND_NOTE}]}]
         self.whats_new_jit = [{"build": 1, "entries": [{"text": JIT_NOTE}]}]
+        supported = ", ".join(f'"{language}"' for language in ("Base", *sorted(LANGS)))
         self.project = (
-            '{ "localizations": { "development": "en", "supported": [ "Base", "ar", "es", "ja", "zh-Hans", "zh-Hant", ], },\n'
+            f'{{ "localizations": {{ "development": "en", "supported": [ {supported}, ], }},\n'
             '  "targets": [ {\n  "name": "Andarium",\n  "id": "A1",\n  "settings": {\n'
             f'    "INFOPLIST_KEY_NSMicrophoneUsageDescription": "{PERMISSION}"\n  }} }},\n'
             '  { "name": "AndariumPreview",\n    "id": "A2", "settings": {} } ] }\n'
@@ -430,15 +481,236 @@ class CheckTests(unittest.TestCase):
         del self.tree.string("Localizable", "Virtual machine")["localizations"]["ja"]
         self.assertFinds("has no ja translation")
 
-    def test_andarium_has_the_five_languages_and_the_check_asks_for_each(self) -> None:
-        self.assertEqual(self.script.ANDARIUM_LANGUAGES, ("ja", "zh-Hans", "zh-Hant", "es", "ar"))
-        self.assertEqual(
-            set(self.script.PLURAL_CATEGORIES), {"en", *self.script.ANDARIUM_LANGUAGES}
-        )
-        self.assertEqual(set(self.script.RETIRED_TERMS), set(self.script.ANDARIUM_LANGUAGES))
+    def test_andarium_has_its_five_languages_and_those_of_the_chosen_that_have_arrived(
+        self,
+    ) -> None:
+        languages = self.script.ANDARIUM_LANGUAGES
+        self.assertEqual(languages[: len(WRITTEN)], WRITTEN)
+        self.assertEqual(len(set(languages)), len(languages))
+        self.assertLessEqual(set(languages[len(WRITTEN) :]), set(CHOSEN))
+        # Every language of the set, and every one that may join it, has its rules.
+        rules = {"en", *WRITTEN, *CHOSEN}
+        self.assertEqual(set(self.script.PLURAL_CATEGORIES), rules)
+        self.assertEqual(set(self.script.RETIRED_TERMS), rules - {"en"})
+        self.assertEqual(self.script.TYPOGRAPHIC_LANGUAGES, tuple(CHOSEN))
+        for language, expected in CHOSEN.items():
+            with self.subTest(language=language):
+                self.assertEqual(self.script.PLURAL_CATEGORIES[language], expected)
         # Arabic has the six categories of CLDR; only the forms for none, one and two may leave the number out.
         self.assertEqual(self.script.PLURAL_CATEGORIES["ar"], set(ARABIC_CATEGORIES))
         self.assertEqual(self.script.NUMBER_IN_WORDS_CATEGORIES, {"ar": {"zero", "one", "two"}})
+
+    def found_in(self, language: str, value, key: str = "Virtual machine") -> list[str]:
+        """The problems of a catalog whose one key has `value` as its only translation, in `language`."""
+        localization = value if isinstance(value, dict) else unit(value)
+        english = (
+            {
+                "en": {
+                    "variations": {
+                        "plural": {"one": unit("%lld file"), "other": unit("%lld files")}
+                    }
+                }
+            }
+            if "%lld" in key
+            else {}
+        )
+        held = catalog({key: {"localizations": {**english, language: localization}}})
+        self.tree.put("One/Localizable.xcstrings", json.dumps(held, ensure_ascii=False))
+        problems = self.script.Problems()
+        self.script.check_catalog(
+            "Localizable",
+            self.tree.root / "One/Localizable.xcstrings",
+            {"identical": []},
+            problems,
+            (language,),
+        )
+        return problems.items
+
+    def test_each_chosen_language_is_asked_for_each_of_its_plural_categories(self) -> None:
+        for language, expected in CHOSEN.items():
+            complete = {case: unit(f"%lld X {case}") for case in expected}
+            plural = {"variations": {"plural": complete}}
+            with self.subTest(language=language):
+                self.assertEqual(self.found_in(language, plural, "%lld files"), [])
+            for case in expected:
+                rest = {name: held for name, held in complete.items() if name != case}
+                if not rest:
+                    continue
+                with self.subTest(language=language, without=case):
+                    found = self.found_in(language, {"variations": {"plural": rest}}, "%lld files")
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn(f"without {case!r}", found[0])
+            with self.subTest(language=language, extra="two"):
+                extra = {**complete, "two": unit("%lld X two")}
+                found = self.found_in(language, {"variations": {"plural": extra}}, "%lld files")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("uses the plural category 'two'", found[0])
+
+    def test_a_word_a_chosen_glossary_retired(self) -> None:
+        for language, value, term in (
+            ("ru", "Гость подключён", "гость"),
+            ("ru", "Перезапустить гостя?", "гость"),
+            ("ru", "Гостевая система", "гостевой"),
+            ("ru", "Ты можешь выбрать", "ты"),
+            ("ru", "Выбери твой профиль", "ты"),
+            ("uk", "Гість", "гість"),
+            ("uk", "Перезапустити гостя?", "гість"),
+            ("uk", "Гостьова система", "гостьовий"),
+            ("uk", "Твій профіль", "ти"),
+            ("uk", "Ти можеш", "ти"),
+            ("uk", "Бокові кнопки", "бокові (write бічні)"),
+            ("tr", "Konuk sistemi", "konuk"),
+            ("tr", "Konuğu yeniden başlat", "konuk"),
+            ("tr", "Misafir", "misafir"),
+            ("tr", "Bunu sen seçtin", "sen"),
+            ("tr", "Sanal makina", "makina (write makine)"),
+            ("tr", "Yan anahtarlar", "yan anahtar (write yan düğme or yan tuş)"),
+            ("de", "Der Gast läuft", "Gast"),
+            ("de", "Das Gastsystem", "Gast"),
+            ("de", "Alle Gäste", "Gast"),
+            ("de", "Tippen Sie auf Weiter", "Sie"),
+            ("de", "Das hilft, wenn Sie es brauchen", "Sie"),
+            ("de", "Damit bleibt Ihr Speicher frei", "Sie"),
+            ("fr", "La machine invitée", "invité"),
+            ("fr", "Tu peux le faire", "tu"),
+            ("fr", "Voici tes fichiers", "tu"),
+            ("vi", "Máy khách", "máy khách"),
+            ("vi", "Hệ điều hành khách", "máy khách"),
+            ("vi", "Kính gửi Quý khách", "quý khách"),
+            ("pt-BR", "Sistema convidado", "convidado"),
+            ("pt-BR", "Sistema hóspede", "hóspede"),
+            ("pt-BR", "Ecrã inteiro", "ecrã"),
+            ("pt-BR", "Abrir ficheiro", "ficheiro"),
+            ("pt-BR", "No telemóvel", "telemóvel"),
+            ("pt-BR", "Cada utilizador", "utilizador"),
+            ("pt-BR", "Palavra-passe", "palavra-passe"),
+            ("pt-BR", "Partilhar", "partilhar"),
+            ("pl", "Gość", "gość"),
+            ("pl", "Uruchom gościa ponownie", "gość"),
+            ("pl", "Goście", "gość"),
+            ("pl", "System gościnny", "gość"),
+            ("pl", "Czy Pan chce kontynuować?", "Pan, Pani"),
+            ("pl", "Wybrane przez Panią", "Pan, Pani"),
+            ("ko", "게스트를 다시 시작", "게스트"),
+            ("ko", "당신의 기기", "당신"),
+            ("ko", "가상 기계를 시작", "가상 기계"),
+        ):
+            with self.subTest(language=language, value=value):
+                found = self.found_in(language, value)
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(
+                    found[0].endswith(f"says {term}, which the glossary retired"), found[0]
+                )
+
+    def test_words_that_only_look_like_a_retired_one_are_fine(self) -> None:
+        for language, value in (
+            ("ru", "Гостиница по ГОСТу"),
+            ("ru", "Ваш профиль и тысяча файлов"),
+            ("uk", "Ваш профіль: тиша й бічні кнопки"),
+            ("tr", "Konuşma, konum ve senkronizasyon"),
+            ("tr", "Sanal makine ve yan tuşlar"),
+            ("de", "Der Gastgeber. Sie startet gleich."),
+            ("de", "Ihr Speicher bleibt frei"),
+            ("fr", "Invitation pour vous, tout est prêt"),
+            ("vi", "Máy ảo và khách sạn"),
+            ("pt-BR", "Compartilhar o arquivo na tela"),
+            ("pl", "Panel boczny i panorama"),
+            ("ko", "가상 머신을 시작"),
+        ):
+            with self.subTest(language=language, value=value):
+                self.assertEqual(self.found_in(language, value), [])
+
+    def test_a_retired_word_written_with_combining_marks_is_found(self) -> None:
+        # NFD: each vowel and then U+0301, the accent on its own.
+        decomposed = "Ma\u0301y kha\u0301ch"
+        self.assertNotEqual(decomposed, "Máy khách")
+        found = self.found_in("vi", decomposed)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("says máy khách", found[0])
+
+    def test_a_chosen_language_writes_its_own_quotation_marks(self) -> None:
+        for language in CHOSEN:
+            for value in ('X "Y" Z', "X 'Y' Z"):
+                with self.subTest(language=language, value=value):
+                    found = self.found_in(language, value)
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn("straight quotation mark or apostrophe", found[0])
+            with self.subTest(language=language, value="curly"):
+                self.assertEqual(self.found_in(language, "X “Y” „Z“ «W» ’ X"), [])
+        # The five written before them are not held to the rule.
+        self.assertEqual(self.found_in("es", 'La app "X"'), [])
+
+    def test_a_letter_of_the_neighbouring_alphabet_is_found(self) -> None:
+        for language, value, neighbour in (
+            ("ru", "Настройки і звук", "Ukrainian"),
+            ("uk", "Налаштування ы", "Russian"),
+        ):
+            with self.subTest(language=language):
+                found = self.found_in(language, value)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(f"has a {neighbour} letter", found[0])
+        self.assertEqual(self.found_in("ru", "Всё это ваше"), [])
+        self.assertEqual(self.found_in("uk", "Її налаштування є"), [])
+
+    def test_french_high_punctuation_keeps_to_its_word(self) -> None:
+        for value in (
+            "Continuer ?",
+            "Attention !",
+            "Nom : x",
+            "Un ; deux",
+            "« x »",
+            "a « x\u00a0»",
+        ):
+            with self.subTest(value=value):
+                found = self.found_in("fr", value)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("ordinary space", found[0])
+        for value in (
+            "Continuer\u00a0?",
+            "Attention\u202f!",
+            "Nom\u00a0: x",
+            "«\u00a0x\u00a0»",
+            "%@:%@",
+        ):
+            with self.subTest(value=value):
+                key = "%@:%@" if value.startswith("%") else "Virtual machine"
+                self.assertEqual(self.found_in("fr", value, key), [])
+        # Another language's spacing is not French's.
+        self.assertEqual(self.found_in("de", "Nom : x"), [])
+
+    def test_a_term_may_carry_a_korean_particle(self) -> None:
+        for term, value, keeps in (
+            ("Root", "Root를 켜세요", True),
+            ("Increased Memory Limit", "Increased Memory Limit을 켜세요", True),
+            ("Root", "Rooting", False),
+            ("Root", "Rootё", False),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(self.script.holds_term(term, value), keeps)
+
+    def test_the_notice_may_be_titled_in_turkish(self) -> None:
+        notice = "No Google apps"
+        for value in ("Google Uygulaması Yok", "Google Uygulamaları Yok", "Google uygulaması yok"):
+            with self.subTest(value=value):
+                self.assertEqual(self.found_in("tr", value, notice), [])
+        for value in ("Google Haritalar Yok", "Google Uygulama Mağazası Yok"):
+            with self.subTest(value=value):
+                found = self.found_in("tr", value, notice)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("names a Google product", found[0])
+
+    def test_a_google_name_in_cyrillic_or_hangul_is_a_google_name(self) -> None:
+        for language, value in (
+            ("ru", "Нужен гугл"),
+            ("uk", "Відео на ютуб"),
+            ("ko", "구글 앱"),
+            ("ko", "유튜브"),
+            ("ko", "플레이 스토어"),
+        ):
+            with self.subTest(value=value):
+                found = self.found_in(language, value)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("names a Google product", found[0])
 
     def test_a_missing_spanish_translation_in_every_catalog(self) -> None:
         for name in self.tree.files:
