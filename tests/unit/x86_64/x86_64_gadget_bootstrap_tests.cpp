@@ -5636,6 +5636,26 @@ void decode_gather_register_aliases()
 			decoded.status == DecodeStatus::illegal_instruction;
 		require(shape.legal ? legal : illegal, shape.message);
 	}
+	/* The vector index is named by a SIB byte, which a register operand,
+	 * another r/m field and 16-bit addressing do not have. */
+	constexpr std::array<std::array<std::uint8_t, 6>, 3> unindexed{{
+		{0xc4, 0xe2, 0x69, 0x90, 0x00, 0x90},
+		{0xc4, 0xe2, 0x69, 0x90, 0xc1, 0x90},
+		{0x67, 0xc4, 0xe2, 0x69, 0x90, 0x04},
+	}};
+	for (const auto &bytes : unindexed)
+		for (const auto mode : {ExecutionMode::long64,
+			ExecutionMode::compat32}) {
+			/* In 64-bit code 0x67 keeps the SIB byte. */
+			if (bytes[0] == 0x67 && mode == ExecutionMode::long64)
+				continue;
+			TestMemory memory;
+			memory.load(0, {bytes[0], bytes[1], bytes[2], bytes[3],
+				bytes[4], bytes[5]});
+			require(decode(memory, 0, mode).status ==
+					DecodeStatus::illegal_instruction,
+				"a gather without a vector index decoded");
+		}
 }
 
 /* In 32-bit code C4 and C5 are LES and LDS unless the next byte's top two bits
