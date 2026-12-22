@@ -147,21 +147,32 @@ def cue_strings(**line: str) -> dict:
 
 
 def made_from(script, language: str, key: str, english: dict | None) -> dict:
-    """A fixture text in a language of LATER: each text of the English, marked with the language; a plural has every
-    category the language has."""
-    if english is not None and "stringSet" in english:
+    """A fixture text in a language of LATER: the English, each of its texts marked with the language, so that it
+    keeps the names, units and placeholders. A plural has every category the language has."""
+    if english is None:
+        return unit(f"{language}: {key}")
+    if "stringSet" in english:
         return phrases(*(f"{language}: {value}" for value in english["stringSet"]["values"]))
-    if english is not None and "variations" in english:
-        return {
-            "variations": {
-                "plural": {
-                    case: unit(f"{language}: %lld {case}")
+    made = {}
+    if "stringUnit" in english:
+        made.update(unit(f"{language}: {english['stringUnit']['value']}"))
+    if "variations" in english:
+        made["variations"] = {}
+        for kind, cases in english["variations"].items():
+            if kind == "plural":
+                cases = {
+                    case: cases.get(case, cases["other"])
                     for case in sorted(script.PLURAL_CATEGORIES[language])
                 }
+            made["variations"][kind] = {
+                name: made_from(script, language, key, value) for name, value in cases.items()
             }
+    if "substitutions" in english:
+        made["substitutions"] = {
+            name: {**held, **made_from(script, language, key, held)}
+            for name, held in english["substitutions"].items()
         }
-    source = english["stringUnit"]["value"] if english is not None else key
-    return unit(f"{language}: {source}")
+    return made
 
 
 class Tree:
@@ -382,15 +393,6 @@ class Tree:
                 }
             ),
         }
-        for held in self.files.values():
-            for key, value in held["strings"].items():
-                localizations = value.get("localizations")
-                if localizations is None:
-                    continue
-                for language in LATER:
-                    localizations.setdefault(
-                        language, made_from(script, language, key, localizations.get("en"))
-                    )
         self.english_only = {
             "identical": [{"catalog": "Localizable", "key": "Retina", "reason": "a name"}],
             "required": [
@@ -417,9 +419,28 @@ class Tree:
             '  { "name": "AndariumPreview",\n    "id": "A2", "settings": {} } ] }\n'
         )
 
+    def with_later_languages(self, held: dict) -> dict:
+        """A catalog as it is written: a key that has translations and none in a language of LATER gets one there."""
+        held = copy.deepcopy(held)
+        for key, value in held["strings"].items():
+            localizations = value.get("localizations")
+            if localizations is None:
+                continue
+            english = localizations.get("en")
+            # A text every language written here leaves in English, as a name or a label, stays so.
+            kept = english or unit(key)
+            unchanged = all(localizations.get(language) == kept for language in WRITTEN)
+            for language in LATER:
+                localizations.setdefault(
+                    language,
+                    kept if unchanged else made_from(self.script, language, key, english),
+                )
+        return held
+
     def write(self) -> pathlib.Path:
         for name, relative in self.script.CATALOGS.items():
-            self.put(relative, json.dumps(self.files[name], ensure_ascii=False, indent=2))
+            catalog_text = self.with_later_languages(self.files[name])
+            self.put(relative, json.dumps(catalog_text, ensure_ascii=False, indent=2))
         self.put(self.script.ENGLISH_ONLY, json.dumps(self.english_only, indent=2))
         self.put(self.script.NOTE_FILES["WhatsNew"], json.dumps(self.whats_new, ensure_ascii=False))
         self.put(
@@ -765,9 +786,10 @@ class CheckTests(unittest.TestCase):
         self.script.check_catalog(
             "Localizable", path, {"identical": []}, problems, self.script.ANDARIUM_LANGUAGES
         )
-        self.assertEqual(len(problems.items), 2, problems.items)
-        self.assertIn("has no es translation", problems.items[0])
-        self.assertIn("has no ar translation", problems.items[1])
+        missing = self.script.ANDARIUM_LANGUAGES[len(self.script.LANGUAGES) :]
+        self.assertEqual(len(problems.items), len(missing), problems.items)
+        for language, problem in zip(missing, problems.items, strict=True):
+            self.assertIn(f"has no {language} translation", problem)
 
     def test_a_spanish_value_not_marked_translated(self) -> None:
         self.tree.string("AndariumCore", "Paused")["localizations"]["es"] = unit(
@@ -2298,9 +2320,9 @@ class CheckTests(unittest.TestCase):
         self.assertFinds('has no "localizations" with a "supported" list')
 
     def test_a_project_that_lists_a_language_andarium_does_not_have(self) -> None:
-        self.tree.project = self.tree.project.replace('"Base", ', '"Base", "fr", ')
+        self.tree.project = self.tree.project.replace('"Base", ', '"Base", "it", ')
         self.assertFinds(
-            "lists fr among its supported localizations, which is no language of Andarium"
+            "lists it among its supported localizations, which is no language of Andarium"
         )
 
     def test_a_project_whose_development_language_is_not_english(self) -> None:
@@ -2314,21 +2336,21 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.problems(), [])
 
     def test_a_catalog_carrying_a_language_the_application_does_not_have(self) -> None:
-        self.tree.string("Localizable", "Virtual machine")["localizations"]["fr"] = unit(
-            "Machine virtuelle"
+        self.tree.string("Localizable", "Virtual machine")["localizations"]["it"] = unit(
+            "Macchina virtuale"
         )
-        self.assertFinds("has a fr translation, which the application does not list")
+        self.assertFinds("has a it translation, which the application does not list")
         # Also where the entry is not translated, or is the application's name.
         self.setUp()
-        self.tree.string("InfoPlist", "NSMicrophoneUsageDescription")["localizations"]["fr"] = unit(
-            "Andarium: micro"
+        self.tree.string("InfoPlist", "NSMicrophoneUsageDescription")["localizations"]["it"] = unit(
+            "Andarium: microfono"
         )
-        self.assertFinds("has a fr translation, which the application does not list")
+        self.assertFinds("has a it translation, which the application does not list")
         self.setUp()
         self.tree.files["InfoPlist"]["strings"]["CFBundleName"] = {
-            "localizations": {"fr": unit(APP)}
+            "localizations": {"it": unit(APP)}
         }
-        self.assertFinds("has a fr translation, which the application does not list")
+        self.assertFinds("has a it translation, which the application does not list")
 
     def test_a_catalog_of_another_application_may_not_carry_spanish_or_arabic_either(self) -> None:
         path = self.tree.root / "Other/Localizable.xcstrings"
@@ -3036,7 +3058,7 @@ class CheckTests(unittest.TestCase):
             self.tree.files["InfoPlist"]["strings"]["NSContactsUsageDescription"] = {
                 "localizations": {
                     "en": unit(entry_text),
-                    **{lang: unit(tagged(lang, WORD_CONTACTS[lang])) for lang in LANGS},
+                    **{lang: unit(tagged(lang, WORD_CONTACTS.get(lang, "word"))) for lang in LANGS},
                 }
             }
 
