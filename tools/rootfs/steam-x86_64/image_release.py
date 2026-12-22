@@ -16,6 +16,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import ast
 import datetime
 import hashlib
 import importlib.util
@@ -62,6 +63,10 @@ INPUT_LIST = f"{METADATA}/input-paths.tsv"
 DISK_POLICY = f"{METADATA}/disk-policy.json"
 LOCK = f"{PRODUCER}/sources.json"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
+# The sealer of the guest graphics runtimes writes the cross file of the i386 one.
+SEALER = "tools/rootfs/vulkan/seal-in-vm.py"
+# The image's graphics runtimes: the provenance's field and the architecture whose record it holds.
+GRAPHICS_RECORDS = (("vulkan_runtime", "amd64"), ("vulkan_runtime_i386", "i386"))
 # Schemas 3 to 5 describe the Debian 13 image, schema 6 the Arch Linux image. Schema 3 carries Valve's
 # installer, schema 4 its licence row; from schema 5 the image carries neither.
 LEGACY_SCHEMA_VERSION = 3
@@ -600,6 +605,51 @@ def verify_audit(release_root: Path, manifest: dict, digests: dict[str, str],
     return receipt
 
 
+def i386_cross_file(repository: Path) -> str:
+    """The text of the sealer's cross file, read from the tree without running it."""
+    try:
+        for node in ast.parse((repository / SEALER).read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "I386_CROSS_FILE" for target in node.targets):
+                return ast.literal_eval(node.value)
+    except (OSError, SyntaxError, ValueError) as exc:
+        fail(f"cannot read the i386 cross file from {SEALER}: {exc}")
+    fail(f"{SEALER} writes no i386 cross file")
+
+
+def check_graphics_records(provenance: dict, repository: Path) -> None:
+    """Each graphics runtime of the provenance is the one of its architecture, staged from the receipt the build
+    supplied for it, and the i386 one was built with the tree's cross file."""
+    for key, architecture in GRAPHICS_RECORDS:
+        which = "i386 " if architecture == "i386" else ""
+        runtime = provenance.get(key)
+        if not isinstance(runtime, dict) or not isinstance(runtime.get("mesa"), dict):
+            fail(f"the provenance records no {which}guest graphics runtime")
+        recorded = runtime.get("architecture")
+        if not isinstance(recorded, dict) or recorded.get("debian") != architecture:
+            fail(f"the provenance's {key} is not the {architecture} runtime")
+        receipt = provenance.get(f"{key}_receipt_sha256")
+        if not isinstance(receipt, str):
+            fail(f"the provenance records no {which}guest graphics receipt")
+        if runtime.get("source_receipt_sha256") != receipt:
+            fail(f"the installed {which}graphics runtime was not staged from the receipt the build supplied")
+        if runtime["mesa"].get("cross_file") != (i386_cross_file(repository) if architecture == "i386" else None):
+            fail(f"the {architecture} graphics runtime was not built with the tree's cross file")
+
+
+def check_i386_inventory(release_root: Path, provenance: dict) -> None:
+    """The binary inventory has every library of the i386 runtime as an i386 one."""
+    try:
+        rows = licences.read_tsv(release_root / "inventory/binaries.tsv", "path\tformat\tarchitecture", 3)
+        libraries = [record["path"].lstrip("/") for record in provenance["vulkan_runtime_i386"]["installed_files"]
+                     if ".so" in PurePosixPath(record["path"]).name]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        fail(f"cannot compare the i386 runtime with the binary inventory: {exc}")
+    architectures = {path: architecture for path, _, architecture in rows}
+    if not libraries or any(architectures.get(path) != "I386" for path in libraries):
+        fail("the binary inventory does not list the i386 runtime's libraries as i386")
+
+
 def verify_licence_inventory(release_root: Path, manifest: dict, receipt: dict, provenance: dict,
                              repository: Path | None) -> None:
     if receipt["schema"] != AUDIT_SCHEMA:
@@ -675,6 +725,10 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
             graphics_inputs.check_provenance(provenance)
         except graphics_inputs.BindingError as exc:
             fail(f"invalid release graphics provenance: {exc}")
+    if repository is not None:
+        # A candidate or a release of this tree; an accepted release is what its descriptor names.
+        check_graphics_records(provenance, repository)
+        check_i386_inventory(release_root, provenance)
     if manifest["schema_version"] >= LICENCE_ARCHIVE_SCHEMA:
         verify_licence_inventory(release_root, manifest, receipt, provenance, repository)
 

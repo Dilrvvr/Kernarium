@@ -104,7 +104,9 @@ TEXT_FILES = {
     f"{RELATIVE}/publish-release.py": "# publisher\n",
     f"{RELATIVE}/verify-image.py": "# audit\n",
 }
-VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv")
+VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv", "seal-in-vm.py")
+# The library of the fixture's i386 runtime.
+I386_LIBRARY = "usr/lib32/libvulkan_virtio.so"
 # The prepared roots a build is made in: the policy and the package inventories of the builder and base roots.
 POLICY_DIGEST = "11" * 32
 INVENTORY_DIGESTS = {"builder.packages.tsv": "33" * 32, "base.packages.tsv": "44" * 32}
@@ -209,6 +211,9 @@ def graphics_runtime(
         )
         record["release"] = row["release_ref"]
         sections[section] = record
+    if architecture == "i386":
+        sections["mesa"]["cross_file"] = image_release.i386_cross_file(ROOT)
+        sections["installed_files"] = [{"path": f"/{I386_LIBRARY}", "sha256": "55" * 32}]
     return {**sections, "source_receipt_sha256": ("22" if architecture == "amd64" else "33") * 32}
 
 
@@ -347,6 +352,7 @@ class Fixture:
         *,
         pending: tuple[str, ...] = (),
         listed: list[str] | None = None,
+        binaries: str | None = None,
         **overrides: object,
     ) -> Path:
         """The producer's output directory for all three variants.
@@ -357,7 +363,9 @@ class Fixture:
         """
         candidate = self.root / "candidate"
         shutil.rmtree(candidate, ignore_errors=True)
-        binaries = b"path\tformat\tarchitecture\nusr/bin/bash\tELF\tAMD64\n"
+        if binaries is None:
+            binaries = f"usr/bin/bash\tELF\tAMD64\n{I386_LIBRARY}\tELF\tI386\n"
+        binaries = ("path\tformat\tarchitecture\n" + binaries).encode()
         for variant in image_release.VARIANTS:
             directory = candidate / "variants" / variant
             directory.mkdir(parents=True)

@@ -143,7 +143,10 @@ that digest is the candidate's sum and the receipt's, the receipt names this
 commit's audit script and lock, the image's superblock accounts for the whole
 file, and the build consumed exactly this commit's input files and built both
 guest graphics runtimes from the pinned sources, in the prepared roots the
-provenance records; verification checks that record again. New verification
+provenance records; verification checks that record again. Both also require
+each runtime's record to be of its architecture and staged from the receipt the
+build supplied, the i386 one built with the tree's cross file and listed as i386
+in the binary inventory. New verification
 and acceptance require schema 6, the Arch image. An older release can be
 installed against its committed acceptance descriptor. A candidate may carry pending licences;
 acceptance, staging and verification against a descriptor refuse a release that
