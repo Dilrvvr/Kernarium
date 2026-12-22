@@ -795,7 +795,6 @@ public:
             runtime.resuming = true;
             runtime.quietUntil = !runtime.told && !wasFailedBefore && runtime.interruption == Interruption::none && !runtime.lost
                 ? now() + startQuietNanoseconds + exposureWaitOf(runtime, rate) : 0;
-            applySettings(runtime, true);
             // A capture that failed is not told to be back until it delivers
             // (pump): a start that fails again and again would otherwise tell
             // the guest at every try.

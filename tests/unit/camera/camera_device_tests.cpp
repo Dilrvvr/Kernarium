@@ -3814,13 +3814,13 @@ void testARateChangeOfARunningVideoIsOneStartAndNoRestart()
     rig.step();
     require(rig.done(second) && rig.result(second).base.flags == 0, "the next frame is an ordinary one");
 
-    // A stream of a larger size joins: the capture restarts, with its settings applied before and after, and stands in
+    // A stream of a larger size joins: the capture restarts, with its settings applied before it, and stands in
     // for the picture it has not yet.
     rig.watched->calls.clear();
     const auto third = rig.queue(1, 3);
     videoStream(rig, 2, 0, 1280, 720, 2);
     (void)rig.queue(2, 1);
-    require(countOf(rig, Kind::startVideo) == 1 && countOf(rig, Kind::apply) == 2, "a change of the size restarts the capture");
+    require(countOf(rig, Kind::startVideo) == 1 && countOf(rig, Kind::apply) == 1, "a change of the size restarts the capture");
     rig.passStartQuiet();
     require(rig.waitFor([&] { return rig.done(third); }) && rig.result(third).base.flags == (blackFlag | resumingFlag),
             "and the pictures it has not yet are black and resuming");

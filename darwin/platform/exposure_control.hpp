@@ -170,18 +170,19 @@ struct ExposureReading {
 // for a whole N, a sensitivity on the series of third-stops), and the device's own reading, taken a moment later, is
 // exact. They state the same exposure when the device's reading is the frame's own 1/N: the reciprocals round to the
 // same whole N (a time of 39.15 ms is a 1/26 s, not the 1/25 s that a 40 ms frame states). A time that is not a 1/N
-// (the frame's attachment in whole nanoseconds, as the device states it) agrees within a nanosecond, and a time of over a
-// second, of the device or of the frame, within one percent: no 1/N is longer than a second, so a device of 2 s is not the
-// 1/1 s of a frame.
+// (the frame's attachment in whole nanoseconds, as the device states it) agrees within a nanosecond where it is shorter
+// than 250 ms, and within one percent from there on (0.3 s or 0.8 s, which the device holds a line time off). A time of
+// over a second, of the device or of the frame, agrees within one percent too: no 1/N is longer than a second, so a
+// device of 2 s is not the 1/1 s of a frame.
 [[nodiscard]] inline bool exposureTimeAgrees(std::uint64_t deviceNanoseconds, std::uint64_t frameNanoseconds) noexcept
 {
     if (deviceNanoseconds == 0 || frameNanoseconds == 0) return false;
     const double device = double(deviceNanoseconds), frame = double(frameNanoseconds);
     if (std::abs(device - frame) <= 1.0) return true;
-    if (frame > 1e9 || device > 1e9) return std::abs(device - frame) <= 0.01 * frame + 1.0;
     const double steps = std::round(1e9 / frame);
-    if (steps < 1.0 || std::abs(frame - 1e9 / steps) > 2.0) return false;
-    return std::round(1e9 / device) == steps;
+    const bool reciprocal = steps >= 1.0 && std::abs(frame - 1e9 / steps) <= 2.0;
+    if (frame > 1e9 || device > 1e9 || (frame >= 250e6 && !reciprocal)) return std::abs(device - frame) <= 0.01 * frame + 1.0;
+    return reciprocal && std::round(1e9 / device) == steps;
 }
 
 // Adjacent standard sensitivities are at most 28 % apart (the third-stop series is rounded to 1250, 1600, 2000, 2500 ...).

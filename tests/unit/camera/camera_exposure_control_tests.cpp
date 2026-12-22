@@ -156,6 +156,12 @@ void aTimeAgreesWithAFramesOwnStepOnlyWhereItIsTheSameStep()
     require(!exposureTimeAgrees(23'002, 23'000) && !exposureTimeAgrees(39'150'500, 39'150'000), "any other is another step");
     require(exposureTimeAgrees(666'991'000, 1'000'000'000), "the 1 s the attachment states is the device's 667 ms step");
     require(!exposureTimeAgrees(400'000'000, 1'000'000'000), "and a 2.5 s step is not");
+    // From 250 ms on a time that is no 1/N, which the attachment states in decimals, is the device's within a percent.
+    require(exposureTimeAgrees(299'980'000, 300'000'000) && exposureTimeAgrees(400'400'000, 400'000'000) &&
+                exposureTimeAgrees(597'000'000, 600'000'000) && exposureTimeAgrees(807'000'000, 800'000'000),
+            "a line time off a 0.3, 0.4, 0.6 or 0.8 s exposure is that exposure");
+    require(!exposureTimeAgrees(304'000'000, 300'000'000) && !exposureTimeAgrees(500'000'000, 400'000'000), "more than a percent is another");
+    require(!exposureTimeAgrees(249'000'000, 249'500'000), "and a shorter time that is no 1/N has to be the device's own");
     // A time over a second agrees within a percent.
     require(exposureTimeAgrees(1'505'000'000, 1'500'000'000) && !exposureTimeAgrees(1'530'000'000, 1'500'000'000), "over a second: a percent");
     require(!exposureTimeAgrees(0, 1000) && !exposureTimeAgrees(1000, 0), "no time agrees with nothing");
