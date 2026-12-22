@@ -47,6 +47,9 @@ struct Hooks {
 };
 Hooks hooks;
 
+/* The sizes of this thread's mappings of plain memory, while asked for. */
+thread_local std::vector<std::size_t> *mapped_memory{};
+
 } // namespace
 
 extern "C" void *mmap(void *hint, std::size_t length, int protection,
@@ -58,6 +61,8 @@ extern "C" void *mmap(void *hint, std::size_t length, int protection,
 	if (descriptor >= 0 && protection == PROT_READ && flags == MAP_PRIVATE && hooks.cutting.exchange(false) &&
 	    ::ftruncate(descriptor, 0) != 0)
 		(void)::truncate(hooks.cut.c_str(), 0);
+	if (mapped_memory != nullptr && descriptor < 0 && flags == (MAP_PRIVATE | MAP_ANON))
+		mapped_memory->push_back(length);
 	return real_map(hint, length, protection, flags, descriptor, offset);
 }
 
@@ -871,11 +876,13 @@ void admission()
 	std::puts("translated files admission passed");
 }
 
-/* No space: nothing partial stays and nothing fails. */
+/* No space: nothing partial stays and nothing fails. Writing ends for the run,
+ * and what the folder held is still served. */
 void full_disk()
 {
 	const auto key = random_key();
-	const auto directory = folder("full");
+	const std::array earlier{make_piece(500)};
+	const auto directory = filled("full", key, earlier);
 	auto store = open_files(config(directory, key));
 	struct rlimit old{};
 	require(::getrlimit(RLIMIT_FSIZE, &old) == 0, "no file size limit to read");
@@ -889,10 +896,18 @@ void full_disk()
 	}
 	require(::setrlimit(RLIMIT_FSIZE, &old) == 0, "could not restore the file size limit");
 	require(store->counts().dropped != 0, "writing to a full disk went on");
+	require(hit(*store, earlier[0]), "a full disk stopped serving");
+	/* Once writing has ended, space that comes back is not written to. */
+	store->flush();
+	const auto before = store->counts();
+	append(*store, make_piece(501));
+	store->flush();
+	require(store->counts().appended == before.appended && store->counts().dropped == before.dropped + 1 &&
+		store->counts().buffers == 0, "writing did not end");
 	store.reset();
+	require(segments(directory).size() == 1, "a failed write left a file");
 	for (const auto &entry : fs::directory_iterator{directory})
-		require(entry.path().extension() != ".seg" && entry.path().extension() != ".tmp",
-			"a failed write left a file");
+		require(entry.path().extension() != ".tmp", "a failed write left a temporary file");
 	std::puts("translated files full disk passed");
 }
 
@@ -913,6 +928,89 @@ void read_only_folder()
 	require(segments(directory).size() == 1, "a read only folder gained a file");
 	require(::chmod(directory.c_str(), 0700) == 0, "could not restore the folder");
 	std::puts("translated files read only folder passed");
+}
+
+/* iOS may remove the folder, or files of it, while the application is not
+ * running. What is gone is a miss, what is left is served and the next run
+ * writes again: each file stands alone under the key. */
+void folder_purged_between_runs()
+{
+	const auto key = random_key();
+	const auto directory = folder("purge");
+	const std::array pieces{make_piece(601), make_piece(602)};
+	for (const auto &piece : pieces) /* a file each */
+		append(*open_files(config(directory, key)), piece);
+	require(segments(directory).size() == 2, "the runs did not leave a file each");
+	fs::remove(segments(directory).front());
+	{
+		auto store = open_files(config(directory, key));
+		const auto counts = store->counts();
+		require(counts.segments == 1 && counts.entries == 1 && counts.removed == 0 && counts.damaged == 0,
+			"a file that is gone upset the other");
+		const bool first_left = hit(*store, pieces[0]);
+		require(first_left != hit(*store, pieces[1]), "not exactly what was left was served");
+		append(*store, pieces[first_left ? 1 : 0]);
+		require(store->counts().appended == 1 && store->counts().known == 0,
+			"what was removed was not written again");
+	}
+	{
+		auto store = open_files(config(directory, key));
+		require(hit(*store, pieces[0]) && hit(*store, pieces[1]), "the folder was not filled again");
+	}
+	fs::remove_all(directory);
+	{
+		auto store = open_files(config(directory, key));
+		const auto counts = store->counts();
+		require(counts.segments == 0 && counts.entries == 0 && counts.disk_bytes == 0 && counts.removed == 0 &&
+			counts.damaged == 0, "a removed folder did not start empty");
+		require(!hit(*store, pieces[0]) && !hit(*store, pieces[1]), "a removed folder served");
+		append(*store, pieces[0]);
+	}
+	require(hit(*open_files(config(directory, key)), pieces[0]), "the new folder was not written");
+	std::puts("translated files purged folder passed");
+}
+
+/* A measurement sets the limit in the environment. The index follows it, and
+ * the store gives up exactly what the files take. */
+void limit_set_for_a_measurement()
+{
+	static_assert(jit::translated_files_memory_bytes(256 * mib) == 14 * mib &&
+		jit::translated_files_memory_bytes(512 * mib) == 22 * mib &&
+		jit::translated_files_memory_bytes(1024 * mib) == 38 * mib);
+	struct Setting {
+		const char *value;
+		std::size_t limit;
+	};
+	for (const auto &[value, limit] : {Setting{nullptr, 256 * mib}, Setting{"256", 256 * mib},
+			Setting{"512", 512 * mib}, Setting{"1024", 1024 * mib}, Setting{"", 256 * mib},
+			Setting{"2048", 256 * mib}, Setting{"512M", 256 * mib}, Setting{"0", 256 * mib}}) {
+		if (value != nullptr)
+			(void)::setenv(jit::translated_files_limit_variable, value, 1);
+		else
+			(void)::unsetenv(jit::translated_files_limit_variable);
+		require(jit::TranslatedFilesConfig{}.limit_bytes == limit, "the environment's limit was not taken");
+	}
+	(void)::unsetenv(jit::translated_files_limit_variable);
+	const auto key = random_key();
+	const auto piece = make_piece(700);
+	for (const auto limit : {256 * mib, 512 * mib, 1024 * mib}) {
+		auto settings = config(folder("limits"), key);
+		settings.limit_bytes = limit;
+		std::vector<std::size_t> mapped;
+		{
+			mapped_memory = &mapped;
+			jit::TranslatedCodeStore store{&settings};
+			mapped_memory = nullptr;
+			require(store.available() && store.files() != nullptr, "the store took no folder");
+		}
+		require(std::ranges::count(mapped, limit / 32) == 1, "the index does not follow the limit");
+		require(std::ranges::count(mapped,
+				jit::translated_store_bytes - jit::translated_files_memory_bytes(limit)) == 1,
+			"the store does not give up what the files take");
+		append(*open_files(settings), piece);
+		require(hit(*open_files(settings), piece), "an index of this size lost a translation");
+	}
+	std::puts("translated files limit setting passed");
 }
 
 /* The writer's thread, by the name it takes. */
@@ -1646,6 +1744,8 @@ int main(int argc, char **argv)
 		Case{"order", &eviction_goes_by_the_last_service},
 		Case{"admission", &admission},
 		Case{"full", &full_disk},
+		Case{"purge", &folder_purged_between_runs},
+		Case{"limit-setting", &limit_set_for_a_measurement},
 		Case{"read-only", &read_only_folder},
 		Case{"stall", &a_stalled_writer_drops},
 		Case{"stale", &stale_temporaries},

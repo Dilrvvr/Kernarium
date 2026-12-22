@@ -12,6 +12,8 @@
 #include "translated_code_files_config.hpp"
 #include "translated_code_store.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -20,15 +22,22 @@
 namespace uml::cpu::x86_64::jit {
 
 /* The index of what the folder holds: a slot of 8 bytes for each 256 bytes of
- * the folder's limit. */
-inline constexpr std::size_t translated_files_index_bytes = translated_files_limit_bytes / 32U;
-/* All the memory the files hold for themselves: the index, the writer's
- * buffers (one being filled, two waiting, one being written), the filter and a
- * record of each file, the last three of which do not grow with the limit. The
- * memory store gives up as much, so translated_store_bytes stays what the
- * budget is charged. */
-inline constexpr std::size_t translated_files_memory_bytes =
-	translated_files_index_bytes + 6U * 1024U * 1024U;
+ * the folder's limit, within the default limit and the largest. */
+[[nodiscard]] constexpr std::size_t translated_files_index_bytes(std::size_t limit) noexcept
+{
+	return std::bit_ceil(std::clamp(limit, translated_files_limit_bytes,
+		translated_files_largest_limit_bytes)) / 32U;
+}
+/* Beside the index: the writer's buffers (one being filled, two waiting, one
+ * being written), the filter and a record of each file, which do not grow with
+ * the limit. */
+inline constexpr std::size_t translated_files_other_bytes = 6U * 1024U * 1024U;
+/* All the memory the files hold for themselves. The memory store gives up as
+ * much, so translated_store_bytes stays what the budget is charged. */
+[[nodiscard]] constexpr std::size_t translated_files_memory_bytes(std::size_t limit) noexcept
+{
+	return translated_files_index_bytes(limit) + translated_files_other_bytes;
+}
 
 struct TranslatedFilesCounts {
 	std::uint64_t segments{}; /* files in the index */

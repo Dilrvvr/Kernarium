@@ -34,7 +34,6 @@ using Clock = std::chrono::steady_clock;
 /* The index is 8 bytes a slot, written by the writer's thread alone and read
  * without a lock. A slot holds the high bits of the hash, the segment's
  * number from one and the entry's offset in eights. */
-constexpr std::size_t index_slots = translated_files_index_bytes / sizeof(std::uint64_t);
 constexpr std::uint64_t dead_slot = ~std::uint64_t{};
 /* A lookup reads at most this many slots and checks at most this many
  * entries of its hash. */
@@ -320,6 +319,7 @@ struct TranslatedCodeFiles::Impl {
 	const ImageIdentity image;
 	const files::Keys keys;
 
+	const std::size_t index_bytes, slot_mask; /* the slots are a power of two */
 	std::atomic_uint64_t *index{};
 	std::array<std::unique_ptr<Segment>, maximum_segments> segments;
 	std::atomic_size_t segment_count{};
@@ -347,9 +347,11 @@ struct TranslatedCodeFiles::Impl {
 
 	Impl(const TranslatedFilesConfig &config, const ImageIdentity &identity)
 		: directory{config.directory}, limit{config.limit_bytes}, interval{config.flush_interval},
-		  stop_bound{config.stop_bound}, image{identity}, keys{config.key, identity}
+		  stop_bound{config.stop_bound}, image{identity}, keys{config.key, identity},
+		  index_bytes{translated_files_index_bytes(config.limit_bytes)},
+		  slot_mask{index_bytes / sizeof(std::uint64_t) - 1}
 	{
-		auto *memory = ::mmap(nullptr, translated_files_index_bytes, PROT_READ | PROT_WRITE,
+		auto *memory = ::mmap(nullptr, index_bytes, PROT_READ | PROT_WRITE,
 			MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (memory != MAP_FAILED)
 			index = static_cast<std::atomic_uint64_t *>(memory);
@@ -358,7 +360,7 @@ struct TranslatedCodeFiles::Impl {
 	~Impl()
 	{
 		if (index != nullptr)
-			(void)::munmap(index, translated_files_index_bytes);
+			(void)::munmap(index, index_bytes);
 	}
 
 	[[nodiscard]] bool header_valid(const files::Header &header, std::size_t size) const noexcept
@@ -468,7 +470,7 @@ struct TranslatedCodeFiles::Impl {
 		total += size;
 		++kept;
 		disk_bytes.fetch_add(size, std::memory_order_relaxed);
-		if (entries.load(std::memory_order_relaxed) + rows.size() > index_slots / 10 * 7)
+		if (entries.load(std::memory_order_relaxed) + rows.size() > (slot_mask + 1) / 10 * 7)
 			return true;
 		auto *mapped = map_whole(file.fd, size);
 		if (mapped == MAP_FAILED)
@@ -487,7 +489,7 @@ struct TranslatedCodeFiles::Impl {
 		std::unique_ptr<Segment> segment{new (std::nothrow) Segment{keys.segment_gmac(header.segment)}};
 		const auto number = segment_count.load(std::memory_order_relaxed);
 		if (!segment || number == maximum_segments ||
-		    entries.load(std::memory_order_relaxed) + rows.size() > index_slots / 10 * 7) {
+		    entries.load(std::memory_order_relaxed) + rows.size() > (slot_mask + 1) / 10 * 7) {
 			(void)::munmap(mapped, size);
 			return;
 		}
@@ -517,7 +519,7 @@ struct TranslatedCodeFiles::Impl {
 			}
 			const auto value = slot_tag(row.hash) << 36U | name | row.offset / 8;
 			for (std::size_t n = 0; n < probe_slots; ++n) {
-				auto &place = index[(row.hash + n) % index_slots];
+				auto &place = index[(row.hash + n) & slot_mask];
 				if (place.load(std::memory_order_relaxed) != 0)
 					continue;
 				place.store(value, std::memory_order_release);
@@ -541,7 +543,7 @@ struct TranslatedCodeFiles::Impl {
 		auto *scratch = copy.bytes.data();
 		unsigned candidates{};
 		for (std::size_t n = 0; n < probe_slots; ++n) {
-			auto &place = index[(hash + n) % index_slots];
+			auto &place = index[(hash + n) & slot_mask];
 			const auto slot = place.load(std::memory_order_acquire);
 			if (slot == 0)
 				break;
@@ -632,7 +634,7 @@ struct TranslatedCodeFiles::Impl {
 		std::span<const files::Run> runs, std::span<const std::uint8_t> values) const noexcept
 	{
 		for (std::size_t n = 0; n < probe_slots; ++n) {
-			const auto slot = index[(hash + n) % index_slots].load(std::memory_order_acquire);
+			const auto slot = index[(hash + n) & slot_mask].load(std::memory_order_acquire);
 			if (slot == 0)
 				return false;
 			if (slot == dead_slot || slot_tag(slot) != slot_tag(hash))
@@ -958,6 +960,9 @@ struct TranslatedCodeFiles::Impl {
 			 * written beside files that were not read. */
 			closed.store(true, std::memory_order_relaxed);
 		}
+		std::fprintf(stderr, "Darwin UML: x86 code cache: limit %zu MiB; files %zu, entries %llu, removed %llu\n",
+			limit >> 20U, segment_count.load(), static_cast<unsigned long long>(entries.load()),
+			static_cast<unsigned long long>(removed.load()));
 		{
 			std::lock_guard lock{mutex};
 			opened.store(true, std::memory_order_release);
@@ -1014,8 +1019,13 @@ struct TranslatedCodeFiles::Impl {
 				filling.reset();
 			}
 			if (stopping && drained)
-				return;
+				break;
 		}
+		std::fprintf(stderr,
+			"Darwin UML: x86 code cache: served %llu, missed %llu, added %llu, dropped %llu, damaged %llu\n",
+			static_cast<unsigned long long>(hits.load()), static_cast<unsigned long long>(misses.load()),
+			static_cast<unsigned long long>(appended.load()), static_cast<unsigned long long>(dropped.load()),
+			static_cast<unsigned long long>(damaged.load()));
 	}
 };
 
@@ -1036,8 +1046,8 @@ std::unique_ptr<TranslatedCodeFiles> TranslatedCodeFiles::open(const TranslatedF
 	struct stat status{};
 	if (::lstat(config.directory.c_str(), &status) != 0 || !S_ISDIR(status.st_mode))
 		return nullptr;
-	static_assert(translated_files_index_bytes + (maximum_queued + 2) * Pending::bytes + sizeof(Impl) +
-		maximum_segments * (sizeof(Segment) + path_allowance) <= translated_files_memory_bytes);
+	static_assert((maximum_queued + 2) * Pending::bytes + sizeof(Impl) +
+		maximum_segments * (sizeof(Segment) + path_allowance) <= translated_files_other_bytes);
 	try {
 		auto impl = std::make_shared<Impl>(config, *image);
 		if (impl->index == nullptr)

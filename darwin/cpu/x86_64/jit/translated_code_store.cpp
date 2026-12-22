@@ -166,11 +166,13 @@ TranslatedCodeStore::TranslatedCodeStore(const TranslatedFilesConfig *files) noe
 {
 	constexpr auto owner_bytes = (sizeof(Impl) + segment_bytes - 1) / segment_bytes * segment_bytes;
 	static_assert(owner_bytes + (shards_count * segments_per_shard - 1) * segment_bytes <= translated_store_bytes);
-	/* The files take their memory out of the store's. */
-	static_assert(owner_bytes + translated_files_memory_bytes < translated_store_bytes);
-	constexpr auto beside_files = (translated_store_bytes - translated_files_memory_bytes - owner_bytes) /
+	/* The files take their memory out of the store's, more for a larger
+	 * limit. */
+	static_assert(owner_bytes + translated_files_memory_bytes(translated_files_largest_limit_bytes) +
+		shards_count * segment_bytes <= translated_store_bytes);
+	const auto beside_files = (translated_store_bytes - owner_bytes -
+		translated_files_memory_bytes(files != nullptr ? files->limit_bytes : translated_files_limit_bytes)) /
 		segment_bytes;
-	static_assert(beside_files >= shards_count);
 	if (files != nullptr)
 		files_ = TranslatedCodeFiles::open(*files);
 	bytes_ = files_ ? owner_bytes + beside_files * segment_bytes : translated_store_bytes;
