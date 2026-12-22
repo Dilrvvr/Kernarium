@@ -295,6 +295,72 @@ Program locked_add()
 	return program;
 }
 
+/* A string instruction, which the host runs, meeting a page nothing holds: at
+ * its destination, or for a copy at its source. The fault names the
+ * instruction, RCX, RSI and RDI say how far it got, and it goes on from there
+ * once the page is there. */
+void string_faults()
+{
+	struct Case {
+		const char *name;
+		std::vector<std::uint8_t> bytes;
+		std::uint64_t width;
+		bool copy;
+		bool at_source;
+	};
+	const Case tests[] = {{"rep stosb", {0xf3, 0xaa}, 1, false, false},
+		{"rep stosq", {0xf3, 0x48, 0xab}, 8, false, false},
+		{"rep movsb", {0xf3, 0xa4}, 1, true, false},
+		{"rep movsq", {0xf3, 0x48, 0xa5}, 8, true, false},
+		{"rep movsb from", {0xf3, 0xa4}, 1, true, true},
+		{"rep movsq from", {0xf3, 0x48, 0xa5}, 8, true, true}};
+	constexpr std::uint64_t before = 0x40, after = 0x20;
+	constexpr std::uint64_t pattern = 0x5a5a5a5a5a5a5a5aULL;
+	for (const auto &test : tests) {
+		const std::string label = std::string{"fault inside "} + test.name;
+		Program program;
+		program.add({0xfc}) /* cld */
+			.add_bytes(test.bytes)
+			.add({0x0f, 0x05}); /* syscall */
+		Machine machine{program};
+		fill(machine);
+		auto cpu = entry_state();
+		const auto held = data_base + 0x200;
+		const auto source = test.at_source ? data_end - before : held;
+		const auto destination = test.at_source ? held : data_end - before;
+		cpu.gpr(Register::rax) = pattern;
+		cpu.gpr(Register::rsi) = source;
+		cpu.gpr(Register::rdi) = destination;
+		cpu.gpr(Register::rcx) = (before + after) / test.width;
+		auto result = machine.run(cpu, 4096);
+		dump(label, result, cpu, machine.digest());
+		expect(result.reason == ExitReason::memory_fault, label, "reason");
+		expect(cpu.rip == program.at[1], label, "rip");
+		expect_fault(result, data_end,
+			test.at_source ? MemoryAccess::read : MemoryAccess::write, label);
+		expect(cpu.gpr(Register::rcx) == after / test.width, label, "count left");
+		expect(cpu.gpr(Register::rdi) == destination + before, label, "destination");
+		expect(cpu.gpr(Register::rsi) == source + (test.copy ? before : 0),
+			label, "source");
+		auto *added = machine.memory.add_region(data_end, 0x1000, false);
+		std::memset(added, 0x33, 0x1000);
+		result = machine.run(cpu, 4096);
+		expect(result.reason == ExitReason::system_call, label, "resumed");
+		expect(cpu.gpr(Register::rdi) == destination + before + after, label,
+			"the rest");
+		/* The last element lies past the old end of the data for a store,
+		 * and was read from there for a copy from it. */
+		std::uint64_t last = 0;
+		if (test.at_source)
+			last = machine.get(held + before + after - 8);
+		else
+			std::memcpy(&last, added + after - 8, sizeof last);
+		expect(last == (test.at_source ? 0x3333333333333333ULL :
+			test.copy ? machine.get(held + before + after - 8) : pattern),
+			label, "bytes");
+	}
+}
+
 /* `fault` is the access a failing operand is reported as, none for one that
  * succeeds. */
 void locked(const char *name, std::uint64_t operand,
@@ -1255,6 +1321,7 @@ int main(int argc, char **argv)
 			}
 		}
 		crossing_pages();
+		string_faults();
 		locked("locked in a page", data_base + 0x10c);
 		locked("locked across pages", data_base + 0xffc);
 		/* A split operand is read into the host's copy first, but x86

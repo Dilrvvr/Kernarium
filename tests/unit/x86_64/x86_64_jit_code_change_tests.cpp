@@ -283,6 +283,29 @@ void test_store(std::string_view name, unsigned long generation,
 		memory.early_publications);
 }
 
+/* A store into the code of the unit that makes it: the instructions after it
+ * have to run the new bytes. The function is a unit of its own, and the call
+ * into it has stored the return address on a page not touched before, so the
+ * last way into the host was the caller's: the store has to name its own unit
+ * there. */
+void test_own_store(std::string_view name, unsigned long generation,
+	std::initializer_list<std::uint8_t> function)
+{
+	/* mov $0x11000, %esi; call *%rsi; syscall */
+	Memory memory{{0xbe, 0x00, 0x10, 0x01, 0x00, 0xff, 0xd6, 0x0f, 0x05}};
+	memory.put(function_page, function);
+	unsigned runs = 0;
+	bool finished = false;
+	x86_64::CpuState at_end{};
+	(void)run_to_system_call(memory, generation, runs, finished, &at_end);
+	const auto edx = at_end.gpr(x86_64::Register::rdx);
+	expect(finished, name, "the program did not reach its system call");
+	expect(edx == 2, name, "the instruction after the store ran the old bytes");
+	std::printf("%s %.*s: edx=%llu runs=%u\n", edx == 2 ? "ok" : "FAIL",
+		static_cast<int>(name.size()), name.data(),
+		static_cast<unsigned long long>(edx), runs);
+}
+
 /* An unsettled same-location writer may still land a store without
  * publishing. Retry the fetch after its epoch moves and read the new bytes. */
 void test_stuck_participant(unsigned long generation)
@@ -666,6 +689,17 @@ int main()
 	test_store("rep-stosb", 4, {0xbe, 0x00, 0x10, 0x01, 0x00, 0xff, 0xd6, 0x48,
 		0x8d, 0x7e, 0x01, 0xb8, 0x02, 0x00, 0x00, 0x00, 0xb9, 0x01, 0x00, 0x00,
 		0x00, 0xfc, 0xf3, 0xaa, 0xff, 0xd6, 0x0f, 0x05});
+	/* movb $2, 1f+1(%rip); 1: mov $1, %edx; ret */
+	test_own_store("own-store", 8, {0xc6, 0x05, 0x01, 0x00, 0x00, 0x00, 0x02,
+		0xba, 0x01, 0x00, 0x00, 0x00, 0xc3});
+	/* The same with lock xorb $3. */
+	test_own_store("own-locked", 9, {0xf0, 0x80, 0x35, 0x01, 0x00, 0x00, 0x00,
+		0x03, 0xba, 0x01, 0x00, 0x00, 0x00, 0xc3});
+	/* lea 1f+1(%rip), %rdi; mov $2, %al; mov $1, %ecx; cld; rep stosb;
+	 * 1: mov $1, %edx; ret */
+	test_own_store("own-rep-stosb", 10, {0x48, 0x8d, 0x3d, 0x0b, 0x00, 0x00,
+		0x00, 0xb0, 0x02, 0xb9, 0x01, 0x00, 0x00, 0x00, 0xfc, 0xf3, 0xaa,
+		0xba, 0x01, 0x00, 0x00, 0x00, 0xc3});
 	/* mov $0x11000, %esi; call *%rsi; mov 0x20000, %ebx; xor %eax, %eax;
 	 * xor %ecx, %ecx; cpuid; call *%rsi; syscall. CPUID's own results
 	 * survive its exit (RCX is SYSCALL's). */
