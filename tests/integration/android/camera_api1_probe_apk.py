@@ -6,21 +6,27 @@ older make) take the camera's orientation from ``CameraInfo.orientation`` and tu
 handed by it. The probe is that application's shape: the camera id comes from the intent (default 1, the front
 camera), it opens the camera, writes ``info.txt`` (orientation, facing, preview size and format), starts a preview
 into a dummy SurfaceTexture and writes each preview frame, as the NV21 bytes the application receives, to
-``frame.nv21`` (through a temporary name, so a reader never sees half a frame). Java of this shape:
+``frame.nv21`` (through a temporary name, so a reader never sees half a frame). The camera and its texture stay
+in static fields: the camera stays open for as long as the process lives, where a local reference would let the
+collector close it a few frames later. Java of this shape:
 
     public class Probe extends Activity implements Camera.PreviewCallback {
+        public static Camera held;
+        public static SurfaceTexture texture;
         protected void onCreate(Bundle b) {
             super.onCreate(b);
             int id = getIntent().getIntExtra("camera", 1);
             Camera.CameraInfo info = new Camera.CameraInfo();
             Camera.getCameraInfo(id, info);
             Camera camera = Camera.open(id);
+            held = camera;
             Camera.Parameters p = camera.getParameters();
             Camera.Size s = p.getPreviewSize();
             String t = "orientation=" + info.orientation + " facing=" + info.facing + " preview=" + s.width + "x"
                 + s.height + " format=" + p.getPreviewFormat() + " camera=" + id + "\\n";
             FileOutputStream out = openFileOutput("info.txt", 0); out.write(t.getBytes()); out.close();
-            camera.setPreviewTexture(new SurfaceTexture(7));
+            texture = new SurfaceTexture(7);
+            camera.setPreviewTexture(texture);
             camera.setPreviewCallback(this);
             camera.startPreview();
         }
@@ -63,7 +69,7 @@ CALLBACK = "Landroid/hardware/Camera$PreviewCallback;"
 SURFACE_TEXTURE = "Landroid/graphics/SurfaceTexture;"
 
 NO_INDEX = 0xFFFFFFFF
-ACC_PUBLIC, ACC_PROTECTED, ACC_CONSTRUCTOR = 0x1, 0x4, 0x10000
+ACC_PUBLIC, ACC_PROTECTED, ACC_STATIC, ACC_CONSTRUCTOR = 0x1, 0x4, 0x8, 0x10000
 TYPE_HEADER, TYPE_STRING_ID, TYPE_TYPE_ID, TYPE_PROTO_ID, TYPE_FIELD_ID = (
     0x0000,
     0x0001,
@@ -216,6 +222,7 @@ OPCODES = {
     "move-result": (0x0A, "11x"),
     "move-result-object": (0x0C, "11x"),
     "iget": (0x52, "22c-field"),
+    "sput-object": (0x69, "21c-field"),
     "invoke-virtual": (0x6E, "35c"),
     "invoke-super": (0x6F, "35c"),
     "invoke-direct": (0x70, "35c"),
@@ -242,6 +249,8 @@ def assemble(code: Code, pools: Pools) -> bytes:
             units += [operands[0] << 8 | opcode, index]
         elif form == "21c-type":
             units += [operands[0] << 8 | opcode, pools.type_index[operands[1]]]
+        elif form == "21c-field":
+            units += [operands[0] << 8 | opcode, pools.field_index[operands[1].key()]]
         elif form == "22c-field":
             destination, objekt, field = operands
             assert destination < 16 and objekt < 16
@@ -298,6 +307,8 @@ def build_dex() -> bytes:
     facing = pools.field(CAMERA_INFO, "facing", "I")
     width = pools.field(SIZE, "width", "I")
     height = pools.field(SIZE, "height", "I")
+    held = pools.field(owner, "held", CAMERA)
+    texture = pools.field(owner, "texture", SURFACE_TEXTURE)
     labels = ("orientation=", " facing=", " preview=", "x", " format=", " camera=", "\n")
     for text in ("camera", "info.txt", "frame.tmp", "frame.nv21", *labels):
         pools.string(text)
@@ -320,6 +331,7 @@ def build_dex() -> bytes:
     create.op("invoke-static", camera_info, 0, 1)
     create.op("invoke-static", camera_open, 0)
     create.op("move-result-object", 2)
+    create.op("sput-object", 2, held)
     create.op("invoke-virtual", parameters, 2)
     create.op("move-result-object", 3)
     create.op("invoke-virtual", preview_size, 3)
@@ -366,6 +378,7 @@ def build_dex() -> bytes:
     create.op("new-instance", 6, SURFACE_TEXTURE)
     create.op("const/4", 7, 7)
     create.op("invoke-direct", texture_init, 6, 7)
+    create.op("sput-object", 6, texture)
     create.op("invoke-virtual", preview_texture, 2, 6)
     create.op("invoke-virtual", preview_callback, 2, 8)
     create.op("invoke-virtual", start_preview, 2)
@@ -450,7 +463,12 @@ def build_dex() -> bytes:
             (pools.method_index[on_frame.key()], ACC_PUBLIC, offsets["frame"]),
         )
     )
-    data += uleb128(0) + uleb128(0) + uleb128(1) + uleb128(len(virtuals))
+    statics = sorted(pools.field_index[field.key()] for field in (held, texture))
+    data += uleb128(len(statics)) + uleb128(0) + uleb128(1) + uleb128(len(virtuals))
+    previous = 0
+    for index in statics:
+        data += uleb128(index - previous) + uleb128(ACC_PUBLIC | ACC_STATIC)
+        previous = index
     data += (
         uleb128(pools.method_index[init.key()])
         + uleb128(ACC_PUBLIC | ACC_CONSTRUCTOR)

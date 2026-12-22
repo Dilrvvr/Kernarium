@@ -16,6 +16,9 @@ struct SideKeyActions {
     var settings: () -> Void
     /// Android's Overview, which only the key bar has.
     var overview: () -> Void = {}
+    /// Whether something plays in Android now (`KeyBarSlidePacer.somethingPlays`), which the key bar's slide on
+    /// Volume asks; false where that is not known.
+    var androidPlays: () -> Bool = { false }
 }
 
 /// Where VoiceOver goes as the keys open and close.

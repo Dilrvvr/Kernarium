@@ -647,6 +647,16 @@ test device. A release is qualified with every row of the list except the
 `unverified` ones, which have never run to a verdict.
 
 - The release boots with its ahead-of-time component, as a product runs it.
+- One process holds a campaign folder at a time. Every launch of tradefed is
+  recorded before it starts and has a log and results folder of its own: a
+  resume first counts the failures and guest `SIGILL` of a launch that was cut
+  off, and stops while its tradefed still runs. A report counts only when it
+  lies in its launch's results folder and records the job's own command line. A
+  report that does not, cannot be read or is missing makes the attempt a
+  tooling error; a guest `SIGILL` in any of them is recorded. A folder of an
+  older evidence version is neither resumed nor merged.
+- A failure in a module its job was not run for is listed and keeps the
+  campaign INCOMPLETE until someone has looked at it.
 - A module runs only in its place. `--place device:camera` runs the device rows
   on one connected test device, a fresh test guest at a time on the installed
   Andarium build, under the device lease and at thermal state nominal, which
@@ -668,6 +678,10 @@ test device. A release is qualified with every row of the list except the
   a test guest is left on the device; when the device refused its erase the
   report says why, and the worker runs no later row. The device report options and the
   report-slot exit status are those of the other device runners.
+- Before each camera job the device worker measures what every lens sees and
+  keeps only the numbers. A dark or covered lens, or a main lens without a
+  picture, at the first look ends the run before any camera test
+  (`--allow-dark-scene` starts anyway), and the report names a later one.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
   fails both times, the campaign fails. A failure any attempt saw is one,
   whatever a retry showed. A guest `SIGILL` fails the campaign at once.
