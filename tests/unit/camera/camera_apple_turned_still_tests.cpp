@@ -637,11 +637,11 @@ void aBt709PictureIsPutInBt601()
 
 int main()
 {
+    const auto hardware = uml::testing::takeVideoHardwareLock();
+    const uml::testing::DiscoverySettledAtExit discoverySettled;
     aPhotoThatCannotBeTurnedIsRefused();
     aPictureThatCannotBeReadOrMadeIsRefused();
     aBt709PictureIsPutInBt601();
-    const auto hardware = uml::testing::takeVideoHardwareLock();
-    const uml::testing::DiscoverySettledAtExit discoverySettled;
     if (!hasHardwareJpeg()) {
         std::puts("no hardware JPEG encoder on this host; the encodes are skipped");
         return 0;

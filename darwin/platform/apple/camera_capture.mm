@@ -689,11 +689,6 @@ std::vector<Entry> discover()
     std::stable_sort(entries.begin(), entries.end(),
                      [&](const Entry& a, const Entry& b) { return rank(a.info) < rank(b.info); });
     logFormatTables(entries);
-#if TARGET_OS_IOS
-    // The host encodes a still that it turns or scales (encodedStillOf), and the first such still needs the hardware
-    // encoder's capabilities: their discovery starts now, on its own thread, so that neither a still nor an open waits.
-    if (!entries.empty()) prepareVideoEncodeCapabilities();
-#endif
     return entries;
 }
 
@@ -3360,6 +3355,11 @@ public:
         // act that starts the capture indicator, and only a granted app may.
         if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized)
             return nullptr;
+#if TARGET_OS_IOS
+        // The host encodes a still that it turns or scales (encodedStillOf), and the first such still needs the hardware
+        // encoder's capabilities: their discovery starts with the open, on its own thread, so that no still waits for it.
+        prepareVideoEncodeCapabilities();
+#endif
         return std::make_unique<AppleSession>(entries_, delegate);
     }
 
