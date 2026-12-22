@@ -4,7 +4,8 @@ import Testing
 @testable import AndariumCore
 
 /// A host that does not take Android's copies: whatever Android reports, the device's pasteboard is neither read nor
-/// written nor cleared and no text is held, while the Paste control still sends the device's text to Android.
+/// written nor cleared and no text is held, while the Paste control still sends the device's text to Android. Not even
+/// the pasteboard's count is read: the host runs on the main thread, and a read waits for the system's service.
 @MainActor
 struct ClipboardHostOneWayTests {
     /// Every road a report takes to the pasteboard: live, staged behind another, sensitive, away and back, deferred by
@@ -44,6 +45,7 @@ struct ClipboardHostOneWayTests {
     func androidsCopiesReachTheDeviceOnlyWhenTheRunTakesThem(receives: Bool) {
         let kit = ClipboardKit(receivesAndroidCopies: receives)
         kit.env.copyElsewhere("on the device")
+        let reads = kit.env.metadataReads
         androidCopies(kit) {
             guard !receives else { return }
             #expect(kit.host.held == nil && kit.host.pending == nil && kit.host.pendingWrite == nil)
@@ -52,7 +54,38 @@ struct ClipboardHostOneWayTests {
         }
         #expect(kit.env.writes.isEmpty == !receives)
         #expect(kit.env.contentReads == 0)
+        #expect((kit.env.metadataReads == reads) == !receives)
         if !receives { #expect(kit.env.clears == 0) }
+    }
+
+    @Test func aRunFromStartToRestartReadsNothingOfThePasteboard() {
+        let kit = ClipboardKit(receivesAndroidCopies: false, up: false)
+        kit.host.guestWillStart()
+        kit.host.guestDidBoot()
+        kit.rig.activate()
+        kit.rig.connect()
+        #expect(kit.host.controlAvailable)
+        kit.host.willResignActive()
+        kit.host.didBecomeActive()
+        kit.rig.pump()
+        kit.host.linkLost()
+        kit.rig.connect()
+        kit.host.guestDidStop()
+        kit.host.guestWillStart()
+        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0)
+    }
+
+    @Test func theFirstLookIsTheBaselineAndWhatIsSettledIsNotOffered() {
+        let kit = ClipboardKit(receivesAndroidCopies: false, up: false)
+        #expect(kit.host.settledCounts == nil, "the first look is for the count alone")
+        kit.rig.bringUp()
+        let first = kit.env.changeCount
+        #expect(kit.host.settledCounts == [first])
+        #expect(!kit.host.pasteOfferDue(count: first, hasStrings: true))
+        #expect(!kit.host.pasteOfferDue(count: first + 1, hasStrings: false))
+        #expect(kit.host.pasteOfferDue(count: first + 2, hasStrings: true))
+        kit.host.lookedAtPasteboard(count: first + 3)
+        #expect(kit.host.settledCounts == [first, first + 2], "a later look moves no baseline")
     }
 
     @Test(arguments: [false, true])

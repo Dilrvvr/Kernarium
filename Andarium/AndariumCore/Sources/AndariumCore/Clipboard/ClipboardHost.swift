@@ -210,7 +210,7 @@ public final class ClipboardHost {
     var ownWriteCount: Int?
     var lastWriteSensitive = false
     var lastWriteTime: Int64?
-    /// The count when the run's clipboard started (H0a): the copy of a run that began with it is not offered.
+    /// The count that the run's first look at the pasteboard found: the copy a run began with is not offered.
     var offerBaseline: Int?
     /// The count of the copy last offered to the Paste control: a copy is offered once.
     var lastOffered: Int?
@@ -277,6 +277,12 @@ public final class ClipboardHost {
     var isLive: Bool { phase == .live }
 
     func count() -> Int { env.pasteboardCount }
+
+    /// The count the next echo compares with. Only a run that writes Android's copies needs one: a read of the
+    /// pasteboard waits for the system's pasteboard service, however long that takes, so another run makes none.
+    func takeBaseCount() {
+        if receivesAndroidCopies { baseCount = .count(count()) }
+    }
 
     func trace(_ row: String, _ values: Int64...) {
         var line = row
@@ -453,13 +459,10 @@ public final class ClipboardHost {
     /// a restart inside the run.
     public func guestWillStart() {
         turn {
-            guard capability else { return }
-            // The first start of the run: the offer's baseline, once for the run.
-            if offerBaseline == nil, !Self.offersACopyFromBeforeTheRun { offerBaseline = count() }
             // S = On and baseCount is not a count.
-            guard baseCount.count == nil else { return }
-            baseCount = .count(count())
-            trace("H0a", Int64(count()))
+            guard capability, baseCount.count == nil else { return }
+            takeBaseCount()
+            trace("H0a", Int64(baseCount.count ?? 0))
         }
     }
 
@@ -578,7 +581,7 @@ public final class ClipboardHost {
             env.cancelLoad()
             loading = nil
         }
-        if phase != .away, baseCount == .none { baseCount = .count(count()) }
+        if phase != .away, baseCount == .none { takeBaseCount() }
         settleStagedWrite()
         if let held, held.seq > androidSeq { apply(held, live: false) }
         held = nil
@@ -825,6 +828,17 @@ public final class ClipboardHost {
         }
         // H14.
         trace("H14", id: frame.ref)
+        if receivesAndroidCopies { reconcile() }
+        pending = nil
+        changedAway = false
+        baseCount = .none
+        phase = .live
+        flush()
+        startTap()
+    }
+
+    /// H14 for the pasteboard: Android's copy from the time away is staged where the device has no copy of its own.
+    private func reconcile() {
         let c = count()
         if let base = baseCount.count, c == base || !env.pasteboardHasItems {
             if let staged = pending, staged.report.seq == androidSeq,
@@ -837,12 +851,6 @@ public final class ClipboardHost {
             }
         }
         if androidState == .empty, lastWriteSensitive, let own = ownWriteCount, c == own { clear() } // P-clear
-        pending = nil
-        changedAway = false
-        baseCount = .none
-        phase = .live
-        flush()
-        startTap()
     }
 
     // MARK: App lifecycle and focus
@@ -852,7 +860,7 @@ public final class ClipboardHost {
         settling {
             guard phase != .away else { return }
             trace("H16")
-            if baseCount == .none { baseCount = .count(count()) }
+            if baseCount == .none { takeBaseCount() }
             focusGen += 1
             invalidate() // P-invalidate
             liftKeys() // K9
