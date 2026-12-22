@@ -390,6 +390,9 @@ def _serve(
         and time.monotonic() < deadline
     ):
         time.sleep(0.2)
+        # An attach may still be under way: its target and process are the
+        # selected ones only once it is done.
+        process = debugger.GetSelectedTarget().GetProcess()
     if process.GetState() != lldb.eStateStopped:
         log("the process is not stopped; nothing to serve")
         return

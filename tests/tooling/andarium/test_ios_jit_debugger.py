@@ -453,6 +453,21 @@ class LldbTests(unittest.TestCase):
                 # The region is served all the same.
                 self.assertEqual(fake.results, [REGION])
 
+    def test_a_process_that_appears_after_the_script_starts_is_served(self) -> None:
+        class AttachingLate(FakeLldb):
+            looks = 0
+
+            def GetProcess(self):
+                self.looks += 1
+                # Before the attach is done the selected target has no process.
+                return types.SimpleNamespace(GetState=lambda: 0) if self.looks < 3 else self
+
+        fake = AttachingLate(self.requests(1))
+        with mock.patch.object(debugger.time, "sleep"):
+            messages = fake.serve()
+        self.assertIn("attached to pid 4242", messages)
+        self.assertEqual(fake.results, [REGION])
+
     def test_no_probe_is_made_unless_asked_for(self) -> None:
         fake = FakeLldb(self.requests(1))
         fake.serve()
