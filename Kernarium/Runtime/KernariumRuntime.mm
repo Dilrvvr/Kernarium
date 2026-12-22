@@ -3,7 +3,7 @@
 #include "KernariumRuntime.h"
 #include "KernariumAdbChannel.hpp"
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
-#include "KernariumAndroidRoot.hpp"
+#include "KernariumAndroidPreparation.hpp"
 #include "KernariumAotRelease.hpp"
 #include "KernariumCamera.hpp"
 #endif
@@ -2910,73 +2910,11 @@ int runtimeRun(
         }
         request.androidBootMode =
             static_cast<uml::android::BootMode>(boot->android_boot_mode);
-        try {
-            const std::filesystem::path release = boot->android_release_path;
-            const std::filesystem::path dataDisk = boot->android_data_disk_path;
-            /* Locked from the data disk's preparation to the identity's
-             * resolution: a start that creates the disk and a start that
-             * finds it are not interleaved. The identity comes from the file
-             * beside the data disk unless the request states values, and a
-             * data disk this start made is a new installation. The host's own
-             * messages never carry the values. */
-            const auto prepared = uml::android::prepareInstallation(
-                uml::android::readReleaseLayout(release),
-                dataDisk,
-                boot->android_data_gib,
-                kernarium::identity::identityRequest(
-                    statedIdentity, dataDisk,
-                    { release / uml::android::releaseSystemDisk,
-                      release / uml::android::releaseRootBootImage }));
-            const auto& resolved = prepared.identity;
-            if (prepared.disk.change != uml::android::DataDiskChange::none)
-                std::printf(
-                    "Kernarium: %s the data disk, %u GiB\n",
-                    prepared.disk.change == uml::android::DataDiskChange::created
-                        ? "created" : "grew",
-                    prepared.disk.capacityGiB);
-            switch (resolved.outcome) {
-            case uml::android::IdentityOutcome::created:
-                std::puts("Kernarium: made the installation's identity");
-                break;
-            case uml::android::IdentityOutcome::replaced:
-                std::puts(
-                    "Kernarium: replaced an identity file that was not valid");
-                break;
-            case uml::android::IdentityOutcome::unsaved:
-                std::puts(
-                    "Kernarium: the identity file cannot be kept; this start "
-                    "uses values it will not keep");
-                break;
-            case uml::android::IdentityOutcome::fixed:
-            case uml::android::IdentityOutcome::stated:
-            case uml::android::IdentityOutcome::kept:
-                break;
-            }
-            request.identity = kernarium::identity::guestIdentity(resolved);
-            request.androidStorage.emplace(release, dataDisk);
-            /* The root ramdisk is the release's own file; a release that has
-             * none cannot be asked for root. */
-            request.androidRoot = kernarium::androidroot::rootMode(*boot);
-            request.androidSafeMode = kernarium::androidroot::safeMode(*boot);
-            if (request.androidRoot == uml::android::RootMode::on) {
-                if (!request.androidStorage->carriesRoot()) {
-                    std::fputs(
-                        "Kernarium: this Android release carries no root "
-                        "boot image\n",
-                        stderr);
-                    return KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE;
-                }
-                std::fputs(
-                    "Kernarium: Android boots the release's root ramdisk\n",
-                    stderr);
-            }
-        } catch (const std::exception& error) {
-            std::fprintf(
-                stderr, "Kernarium: cannot prepare the Android disks: %s\n",
-                error.what());
-            return kernarium::startfailure::resultFor(
-                error, -UML_EMULATOR_INVALID_ARGUMENT);
-        }
+        if (const int status =
+                kernarium::androidprep::prepare(*boot, statedIdentity, request.identity,
+                    request.androidStorage, request.androidRoot, request.androidSafeMode);
+            status != 0)
+            return status;
 #else
         const auto shapes = kernarium::imageboot::shapesOf(boot);
         if (const auto refusal = kernarium::imageboot::refusalFor(
@@ -3115,11 +3053,11 @@ int runtimeRun(
                                 request.camera.mode, cameras.layout,
                                 cameras.reserved, cameras.tier) *
                 mebibyte;
-#endif
             /* A pool of zero is no limit to the renderer: a reserve that
              * leaves none is a launch that cannot be given a pool. */
-            if (uml::platform::gpu_pool_exhausted(
-                    gpuBudget.budget, cameraReserve)) {
+            if (const int refused =
+                    kernarium::androidprep::cameraRefusal(gpuBudget.budget, cameraReserve);
+                refused != 0) {
                 std::fprintf(
                     stderr,
                     "Kernarium: live cameras would hold %llu MiB, all of the "
@@ -3127,8 +3065,9 @@ int runtimeRun(
                     static_cast<unsigned long long>(cameraReserve >> 20),
                     static_cast<unsigned long long>(
                         gpuBudget.budget.bytes >> 20));
-                return KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY;
+                return refused;
             }
+#endif
             const std::uint64_t deviceMemoryLimit =
                 uml::platform::gpu_pool_bytes(gpuBudget.budget, cameraReserve);
             if (gpuBudget.budget.short_of_floor) {

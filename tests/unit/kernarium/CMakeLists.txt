@@ -102,6 +102,26 @@ if(TARGET UML::AndroidBoot)
         COMMAND uml_kernarium_start_failure_tests
         LABELS kernarium
     )
+
+    # The same results from the runtime's preparation of the disks and camera
+    # budget, on the release the block tests assemble.
+    add_executable(uml_kernarium_android_preparation_tests android_preparation_tests.cpp)
+    target_include_directories(
+        uml_kernarium_android_preparation_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+            ${PROJECT_SOURCE_DIR}/darwin
+            ${PROJECT_SOURCE_DIR}/darwin/api/include
+            ${PROJECT_SOURCE_DIR}/darwin/device
+    )
+    target_link_libraries(uml_kernarium_android_preparation_tests PRIVATE UML::AndroidBoot)
+    add_dependencies(uml_kernarium_android_preparation_tests uml_android_release_fixture)
+    uml_add_unit_test(NAME kernarium-android-preparation
+        COMMAND
+            uml_kernarium_android_preparation_tests
+            ${PROJECT_BINARY_DIR}/tests/unit/block/android-release-fixture
+        LABELS kernarium
+    )
 endif()
 
 # The application's hold of the guest's GPU requests as the runtime runs it, over
