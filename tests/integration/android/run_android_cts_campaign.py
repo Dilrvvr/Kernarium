@@ -1262,6 +1262,11 @@ def run_campaign(
     modules = chosen_modules(options, suite)
     identity = identity_of(options, suite, modules, release)
     output = options.output.resolve()
+    if not options.report:
+        # cts-tradefed splits its own paths at a space, and every job would fail.
+        for name, path in (("--output", output), ("--cts", options.cts)):
+            if path and len(str(path.resolve()).split()) > 1:
+                raise CampaignError(f"{name} holds a space, which cts-tradefed cannot run from")
     with held(output):
         return run_folder(options, suite, known, release, modules, identity, output)
 

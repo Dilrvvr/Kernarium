@@ -1169,6 +1169,21 @@ class Resume(unittest.TestCase):
                     self.merged(directory, output=folder)
             self.assertEqual(self.merged(directory, output=folder)[0], 3)
 
+    def test_a_path_tradefed_cannot_run_from_is_refused_before_anything(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            for name, output, cts in (
+                ("--output", folder / "a campaign", folder),
+                ("--cts", folder / "campaign", folder / "android cts"),
+            ):
+                options = types.SimpleNamespace(release=None, output=output, cts=cts, report=False)
+                with unittest.mock.patch.object(runner.boot_android, "release_path"):
+                    with unittest.mock.patch.object(runner, "chosen_modules", return_value=()):
+                        with unittest.mock.patch.object(runner, "identity_of"):
+                            with self.assertRaisesRegex(runner.CampaignError, f"{name} holds"):
+                                runner.run_campaign(options, None, {})
+            self.assertEqual(list(folder.iterdir()), [])
+
     def test_a_folder_is_not_resumed_with_another_memory_of_a_row(self):
         plain = self.modules
         big = (plain[0], module("N", group="other", memory="8G", reason="why"))
