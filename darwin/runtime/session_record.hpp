@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "cpu/jit_memory_status.hpp"
 #include "guest_statistics.hpp"
 #include "platform/camera_presentation.hpp"
 #include "platform/camera_still_failure.hpp"
@@ -427,6 +428,12 @@ void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept;
  * host turns it off for a guest whose console names the programs it runs. On
  * until it is set. Set it before each run; any thread. */
 void set_session_console_quoted(bool quoted) noexcept;
+
+/* What the host's request for the JIT ended with for the boot that begins:
+ * any status but ready says that the boot runs on gadgets instead, and why
+ * (the state's "jit-fallback" line). Ready, the default, says nothing: also a
+ * boot that did not ask for the JIT. Set it before each run; any thread. */
+void set_session_jit_fallback(uml::cpu::JitMemoryStatus status) noexcept;
 
 /* The loader's reason for a kernel that did not run ("UML ELF: ..."), kept
  * for the end of the run that refused it: the loader, which returns a bare

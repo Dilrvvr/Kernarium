@@ -2096,6 +2096,39 @@ void test_a_stopped_restart_loop_replaces_the_restart()
 	unlink(path.c_str());
 }
 
+/* The state says why a boot that asked for the JIT runs on gadgets, and says
+ * nothing of a boot that did not ask or got it. */
+void test_the_jit_fallback()
+{
+	using uml::cpu::JitMemoryStatus;
+	const std::string path = temporary_record();
+	const std::pair<JitMemoryStatus, std::string> statuses[]{
+		{JitMemoryStatus::ready, ""},
+		{JitMemoryStatus::unsupported, "unsupported"},
+		{JitMemoryStatus::no_debugger, "no-debugger"},
+		{JitMemoryStatus::failed, "not-prepared"},
+		{JitMemoryStatus::other_settings, "other-settings"},
+	};
+	for (const auto &[status, word] : statuses) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_session_jit_fallback(status);
+		require(uml::runtime::begin_session_record(path, {}));
+		const std::string running = read_file(path);
+		uml::runtime::end_session_record(SessionEnd::powered_off, 0);
+		for (const std::string &record : {running, read_file(path)})
+			require(word.empty() ?
+				!has(record, "jit-fallback") :
+				has(record, "\njit-fallback " + word + "\n"),
+				"the fallback was recorded wrong: " + record);
+	}
+	/* The status of the run before does not outlast a reset. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	require(!has(read_file(path), "jit-fallback"));
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
 /* A host that must not keep what the console printed (an image guest's names
  * the programs it runs) gets no line of it in any state, nor in the name of
  * the thread that crashed, whatever ends the session; how it ended and the
@@ -3504,6 +3537,7 @@ int main(int argc, char **argv)
 		test_a_host_signal_ends_the_session();
 		test_a_stopped_restart_loop_replaces_the_restart();
 		test_a_console_the_record_does_not_quote();
+		test_the_jit_fallback();
 		test_the_loaders_reason_reaches_the_record();
 		test_size_bound_and_stall_slot();
 		test_unopenable_record();

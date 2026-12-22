@@ -73,6 +73,10 @@ std::atomic<BootRamdisk> boot_ramdisk{BootRamdisk::unreported};
 /* Whether a state may carry text the guest or a library wrote
  * (set_session_console_quoted). */
 std::atomic<bool> console_quoted{true};
+/* Why the boot's request for the JIT runs on gadgets
+ * (set_session_jit_fallback). */
+std::atomic<uml::cpu::JitMemoryStatus> jit_fallback{
+	uml::cpu::JitMemoryStatus::ready};
 std::atomic<int> console_descriptors[console_slots] = {-1, -1, -1, -1};
 
 std::atomic<int> record_descriptor{-1};
@@ -1633,6 +1637,21 @@ std::size_t format_state(char *buffer, char *scratch, SessionEnd end,
 		case BootRamdisk::unreported: break;
 		}
 	}
+	switch (jit_fallback.load(std::memory_order_relaxed)) {
+	case uml::cpu::JitMemoryStatus::ready: break;
+	case uml::cpu::JitMemoryStatus::unsupported:
+		record.text("\njit-fallback unsupported");
+		break;
+	case uml::cpu::JitMemoryStatus::no_debugger:
+		record.text("\njit-fallback no-debugger");
+		break;
+	case uml::cpu::JitMemoryStatus::failed:
+		record.text("\njit-fallback not-prepared");
+		break;
+	case uml::cpu::JitMemoryStatus::other_settings:
+		record.text("\njit-fallback other-settings");
+		break;
+	}
 	if (!message.empty()) {
 		record.text("\nmessage ");
 		keep_masked(record, scratch, message, false);
@@ -2215,6 +2234,11 @@ void set_session_console_quoted(bool quoted) noexcept
 	console_quoted.store(quoted, std::memory_order_relaxed);
 }
 
+void set_session_jit_fallback(uml::cpu::JitMemoryStatus status) noexcept
+{
+	jit_fallback.store(status, std::memory_order_relaxed);
+}
+
 void set_network_notice(NetworkNotice notice) noexcept
 {
 	const auto before =
@@ -2458,6 +2482,8 @@ void reset_session_record() noexcept
 	boot_restarts.store(0, std::memory_order_relaxed);
 	boot_ramdisk.store(BootRamdisk::unreported, std::memory_order_relaxed);
 	console_quoted.store(true, std::memory_order_relaxed);
+	jit_fallback.store(uml::cpu::JitMemoryStatus::ready,
+		std::memory_order_relaxed);
 	crash_recorded.store(false, std::memory_order_release);
 	crash_written.store(false, std::memory_order_release);
 	terminal_end.store(SessionEnd::running, std::memory_order_release);
