@@ -117,7 +117,10 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url) }
         let watch = AndariumMainThreadWatch(file: url, rule: quickRule(), symbolNames: false)
         #expect(watch.start())
-        watch.note("active")
+        // The watch keeps the words' address, so they are a static string's.
+        ("active" as StaticString).withUTF8Buffer { words in
+            watch.note(UnsafeRawPointer(words.baseAddress!).assumingMemoryBound(to: CChar.self))
+        }
         for _ in 0..<500 where watch.checks < 20 { try await Task.sleep(for: .milliseconds(20)) }
         watch.stop()
         #expect(watch.checks >= 20)
