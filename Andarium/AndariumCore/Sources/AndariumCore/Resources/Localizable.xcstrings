@@ -63,6 +63,12 @@
             "value" : "Не вдалося відкрити порт %1$@ %2$@."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể mở cổng %1$@ %2$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -137,6 +143,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Порт %1$@ %2$@ уже використовується на цьому пристрої."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cổng %1$@ %2$@ đã được sử dụng trên thiết bị này."
           }
         },
         "zh-Hans" : {
@@ -285,6 +297,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не працює: %lld"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld mục không hoạt động"
           }
         },
         "zh-Hans" : {
@@ -439,6 +457,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Увімкнено: %lld"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld mục đang bật"
           }
         },
         "zh-Hans" : {
@@ -691,6 +715,18 @@
             }
           }
         },
+        "vi" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans" : {
           "variations" : {
             "plural" : {
@@ -774,6 +810,12 @@
             "value" : "Файл віртуальної машини не вилучено."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa xóa được một tệp của máy ảo."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -842,6 +884,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Якщо вибрати понад %@, іграм може забракнути графічної памʼяті."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi vượt quá %@, trò chơi có thể hết bộ nhớ đồ họa."
           }
         },
         "zh-Hans" : {
@@ -915,6 +963,12 @@
             "value" : "Аварійне завершення Andarium"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium đã gặp sự cố"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -984,6 +1038,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium завершив роботу, поки працював Android."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium đã dừng khi Android đang chạy."
           }
         },
         "zh-Hans" : {
@@ -1057,6 +1117,12 @@
             "value" : "Andarium зупинився через власну помилку, поки працював Android."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium đã dừng do lỗi của chính ứng dụng khi Android đang chạy."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1126,6 +1192,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium несподівано зупинився"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium đã dừng bất ngờ"
           }
         },
         "zh-Hans" : {
@@ -1198,6 +1270,12 @@
             "value" : "Android не може інсталювати програму з одного файлу .apk розміром %@ або більше."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android không thể cài đặt ứng dụng từ một tệp .apk duy nhất có kích cỡ từ %@ trở lên."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1266,6 +1344,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android не може інсталювати програму, частина якої має розмір %@ або більше."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android không thể cài đặt ứng dụng có một phần từ %@ trở lên."
           }
         },
         "zh-Hans" : {
@@ -1339,6 +1423,12 @@
             "value" : "Android не вдалося продовжити роботу"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android không thể tiếp tục"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1408,6 +1498,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android отримує менше памʼяті, а iOS може частіше закривати Andarium. Цю можливість можна зберегти з безкоштовним обліковим записом Apple."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android nhận được ít bộ nhớ hơn và iOS có thể đóng Andarium thường xuyên hơn. Tài khoản Apple miễn phí vẫn có thể giữ tính năng này."
           }
         },
         "zh-Hans" : {
@@ -1481,6 +1577,12 @@
             "value" : "Android залишився в безпечній області"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android chỉ nằm trong vùng an toàn"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1550,6 +1652,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android може бути частково перекритий"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android có thể bị che một phần"
           }
         },
         "zh-Hans" : {
@@ -1622,6 +1730,12 @@
             "value" : "Android потребує %@ вільного місця, а має %@. Звільніть місце в Android або додайте кнопкою «Збільшити»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android cần %@ trống và hiện còn %@. Hãy giải phóng bớt trong Android hoặc thêm dung lượng bằng nút Mở rộng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1690,6 +1804,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android вичерпав графічну памʼять"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android đã hết bộ nhớ đồ họa"
           }
         },
         "zh-Hans" : {
@@ -1763,6 +1883,12 @@
             "value" : "Android зупинився"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android đã dừng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1832,6 +1958,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android зупинився через помилку ядра."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android đã dừng do lỗi nhân."
           }
         },
         "zh-Hans" : {
@@ -1905,6 +2037,12 @@
             "value" : "Android несподівано зупинився."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android đã dừng bất ngờ."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1974,6 +2112,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android зупинився через паніку ядра."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android đã dừng do lỗi nghiêm trọng của nhân (kernel panic)."
           }
         },
         "zh-Hans" : {
@@ -2047,6 +2191,12 @@
             "value" : "Android зупинився через паніку ядра: %@."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android đã dừng do lỗi nghiêm trọng của nhân (kernel panic): %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2116,6 +2266,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android використав майже всю памʼять, яку дозволяє iOS. Менший розмір безпечніший."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android đã dùng gần hết bộ nhớ mà iOS cho phép. Kích cỡ nhỏ hơn sẽ an toàn hơn."
           }
         },
         "zh-Hans" : {
@@ -2189,6 +2345,12 @@
             "value" : "Аварійне завершення ядра Android"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhân của Android đã gặp sự cố"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2258,6 +2420,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ядро Android завершило роботу Andarium."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhân của Android đã đóng Andarium."
           }
         },
         "zh-Hans" : {
@@ -2331,6 +2499,12 @@
             "value" : "Паніка ядра Android"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhân của Android gặp lỗi nghiêm trọng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2400,6 +2574,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не вдалося відновити памʼять Android, тому він завантажується заново."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể khôi phục bộ nhớ của Android nên Android sẽ khởi động lại từ đầu."
           }
         },
         "zh-Hans" : {
@@ -2473,6 +2653,12 @@
             "value" : "arm64, сторінки по %lld KiB"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arm64, trang %lld KiB"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2543,6 +2729,12 @@
             "value" : "Закрити"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bỏ qua"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2611,6 +2803,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Введіть порт від 1 до 65535."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy nhập cổng từ 1 đến 65535."
           }
         },
         "zh-Hans" : {
@@ -2684,6 +2882,12 @@
             "value" : "Стерти віртуальну машину"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xóa máy ảo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2755,6 +2959,12 @@
             "value" : "Доступно в Налаштуваннях, поки віртуальна машина працює"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Có trong Cài đặt khi máy ảo đang chạy"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2823,6 +3033,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Частоту кадрів знижено, поки цей пристрій гарячий"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã giảm tốc độ khung hình khi thiết bị này nóng"
           }
         },
         "zh-Hans" : {
@@ -2896,6 +3112,12 @@
             "value" : "Як виправити"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cách khắc phục"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2967,6 +3189,12 @@
             "value" : "Якщо програма відображається неправильно, змахніть її в списку «Нещодавні додатки» і відкрийте знову."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu một ứng dụng hiển thị không đúng, hãy vuốt để đóng ứng dụng đó trong Ứng dụng gần đây rồi mở lại."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3036,6 +3264,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Інстальовано без %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã cài đặt mà không có %@"
           }
         },
         "zh-Hans" : {
@@ -3114,6 +3348,12 @@
             "value" : "iOS не дозволяє програмам використовувати порт %1$@ %2$@."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS không cho phép ứng dụng dùng cổng %1$@ %2$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3185,6 +3425,12 @@
             "value" : "iOS завершила роботу Andarium"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS đã đóng Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3253,6 +3499,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Якщо вибрати понад %@, iOS, імовірно, закриватиме Andarium."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS rất có thể sẽ đóng Andarium khi vượt quá %@."
           }
         },
         "zh-Hans" : {
@@ -3326,6 +3578,12 @@
             "value" : "iOS може закрити Andarium. Зменште памʼять до %@ або менше кнопкою «Редагувати» в розділі «Віртуальна машина»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS có thể đóng Andarium. Hãy giảm bộ nhớ xuống %@ hoặc thấp hơn bằng nút Sửa trong mục Máy ảo."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3395,6 +3653,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "не вдалося запустити (%@)"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "không thể khởi động (%@)"
           }
         },
         "zh-Hans" : {
@@ -3468,6 +3732,12 @@
             "value" : "не вдалося запустити (інстальовано без %@)"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "không thể khởi động (đã cài đặt mà không có %@)"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3536,6 +3806,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "не вдалося запустити (цей пристрій не зміг надати %@ памʼяті)"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "không thể khởi động (thiết bị này không thể cấp %@ bộ nhớ)"
           }
         },
         "zh-Hans" : {
@@ -3609,6 +3885,12 @@
             "value" : "Цього разу не вдалося зайняти весь екран. Перезапустіть Android, щоб спробувати ще раз."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lần này, Android không thể dùng toàn màn hình. Hãy khởi động lại Android để thử lại."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3677,6 +3959,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Востаннє вона працювала з новішою версією Andarium. Інсталюйте новішу версію або зітріть віртуальну машину, щоб почати спочатку."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lần gần nhất, máy ảo chạy với phiên bản Andarium mới hơn. Hãy cài đặt phiên bản mới hơn hoặc xóa máy ảo để bắt đầu lại."
           }
         },
         "zh-Hans" : {
@@ -3750,6 +4038,12 @@
             "value" : "її зупинено з екрана запуску"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "đã bị dừng từ màn hình khởi động"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3820,6 +4114,12 @@
             "value" : "Для її даних потрібна новіша версія Andarium. Зітріть віртуальну машину, щоб почати спочатку з цією версією."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dữ liệu của máy ảo cần Andarium mới hơn. Hãy xóa máy ảo để bắt đầu lại với phiên bản này."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3888,6 +4188,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Її файли не відповідають цій версії програми. Зітріть віртуальну машину, щоб почати спочатку."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các tệp của máy ảo không khớp với phiên bản ứng dụng này. Hãy xóa máy ảo để bắt đầu lại."
           }
         },
         "zh-Hans" : {
@@ -3967,6 +4273,12 @@
             "value" : "%1$@, %2$@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4037,6 +4349,12 @@
             "value" : "Потрібен чип A14 або новіший"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cần chip A14 trở lên"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4105,6 +4423,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Немає"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có"
           }
         },
         "zh-Hans" : {
@@ -4178,6 +4502,12 @@
             "value" : "Не зараз"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Để sau"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4246,6 +4576,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вимкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tắt"
           }
         },
         "zh-Hans" : {
@@ -4319,6 +4655,12 @@
             "value" : "Відкриває нотатки про інсталювання поза App Store на GitHub."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở ghi chú về cách cài đặt ngoài App Store trên GitHub."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4388,6 +4730,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Деякі частини можуть опинитися під кутами екрана або смужкою внизу. Перезапустіть Android, щоб спробувати ще раз."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một số phần có thể nằm dưới các góc hoặc thanh ở cuối màn hình. Hãy khởi động lại Android để thử lại."
           }
         },
         "zh-Hans" : {
@@ -4460,6 +4808,12 @@
             "value" : "Порт %@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cổng %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4528,6 +4882,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Порт 5555 зарезервовано для ADB через мережу."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cổng 5555 được dành riêng cho ADB qua mạng."
           }
         },
         "zh-Hans" : {
@@ -4601,6 +4961,12 @@
             "value" : "Виправити"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa chữa"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4672,6 +5038,12 @@
             "value" : "Виправлення віртуальної машини"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang sửa chữa máy ảo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4741,6 +5113,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "результат середовища виконання: %lld"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mã kết quả runtime %lld"
           }
         },
         "zh-Hans" : {
@@ -4820,6 +5198,12 @@
             "value" : "%1$@ %2$@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4885,6 +5269,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP"
@@ -4966,6 +5356,12 @@
             "value" : "TCP %1$@ → %2$@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5034,6 +5430,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP і UDP"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP và UDP"
           }
         },
         "zh-Hans" : {
@@ -5112,6 +5514,12 @@
             "value" : "TCP і UDP, порт %1$@ на порт %2$@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP và UDP, cổng %1$@ đến cổng %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5183,6 +5591,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP+UDP %1$@ → %2$@"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP+UDP %1$@ → %2$@"
@@ -5264,6 +5678,12 @@
             "value" : "TCP, порт %1$@ на порт %2$@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP, cổng %1$@ đến cổng %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5332,6 +5752,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Віртуальна машина не може запуститися з %@: назва містить пробіл, кому, двокрапку або лапки."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo không thể khởi động từ %@: tên có dấu cách, dấu phẩy, dấu hai chấm hoặc dấu ngoặc kép."
           }
         },
         "zh-Hans" : {
@@ -5405,6 +5831,12 @@
             "value" : "Не вдалося виправити віртуальну машину"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể sửa chữa máy ảo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5474,6 +5906,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Віртуальна машина не змогла отримати %@ памʼяті. Відкрийте «Як виправити», щоб інсталювати Andarium знову з цією можливістю. Або закрийте Andarium у перемикачі програм, відкрийте знову й зменште памʼять кнопкою «Редагувати» в розділі «Віртуальна машина»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo không nhận được %@ bộ nhớ. Hãy xem Cách khắc phục để cài đặt lại Andarium với tính năng này. Hoặc đóng Andarium trong Bộ chuyển đổi ứng dụng, mở lại rồi giảm bộ nhớ bằng nút Sửa trong mục Máy ảo."
           }
         },
         "zh-Hans" : {
@@ -5547,6 +5985,12 @@
             "value" : "Віртуальна машина не змогла отримати достатньо памʼяті для запуску. Відкрийте «Як виправити», щоб інсталювати Andarium знову з цією можливістю."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo không nhận được đủ bộ nhớ để khởi động. Hãy xem Cách khắc phục để cài đặt lại Andarium với tính năng này."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5616,6 +6060,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "віртуальна машина постійно перезапускалася"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "máy ảo liên tục khởi động lại"
           }
         },
         "zh-Hans" : {
@@ -5689,6 +6139,12 @@
             "value" : "Віртуальній машині потрібен Metal 4, якого немає на цьому %@."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo cần Metal 4 nhưng %@ này không có."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5758,6 +6214,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Дані віртуальної машини на місці, але її налаштувань немає. «Виправити» зберігає дані й записує нові налаштування."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dữ liệu của máy ảo vẫn còn ở đây nhưng thiếu cài đặt. Sửa chữa sẽ giữ lại dữ liệu và ghi cài đặt mới."
           }
         },
         "zh-Hans" : {
@@ -5831,6 +6293,12 @@
             "value" : "Файли віртуальної машини неможливо прочитати в нинішньому вигляді, тому нові налаштування не записано. Нічого не змінено."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc các tệp của máy ảo như hiện tại nên cài đặt mới chưa được ghi. Không có gì bị thay đổi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5902,6 +6370,12 @@
             "value" : "Зараз не вдається прочитати папку віртуальної машини. Нічого не змінено."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiện không thể đọc thư mục của máy ảo. Không có gì bị thay đổi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5970,6 +6444,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Недостатньо вільного місця, щоб налаштувати віртуальну машину."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không đủ dung lượng trống để thiết lập máy ảo."
           }
         },
         "zh-Hans" : {
@@ -6049,6 +6529,12 @@
             "value" : "Для інсталювання потрібно %2$@ вільного місця, а на цьому %1$@ є %3$@. Звільніть місце: Параметри › Загальні › Сховище %4$@."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cần %2$@ trống để cài đặt, %1$@ này còn %3$@. Hãy giải phóng dung lượng trong Cài đặt › Cài đặt chung › Dung lượng %4$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6117,6 +6603,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "У цьому файлі немає програми. Виберіть файл .apk, .apks, .xapk або .apkm."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có ứng dụng nào trong tệp này. Hãy chọn tệp .apk, .apks, .xapk hoặc .apkm."
           }
         },
         "zh-Hans" : {
@@ -6189,6 +6681,12 @@
             "value" : "Ця програма не призначена для процесорів ARM. Виберіть її версію для ARM."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng này không dành cho bộ xử lý ARM. Hãy chọn phiên bản ARM của ứng dụng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6259,6 +6757,12 @@
             "value" : "Цей пакет призначений лише для публікації. Виберіть файл .apk, .apks, .xapk або .apkm."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gói này chỉ dùng để phát hành ứng dụng. Hãy chọn tệp .apk, .apks, .xapk hoặc .apkm."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6327,6 +6831,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ця копія Andarium не містить системи."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bản Andarium này không kèm theo hệ thống."
           }
         },
         "zh-Hans" : {
@@ -6400,6 +6910,12 @@
             "value" : "Без цієї можливості на цьому пристрої немає місця для віртуальної машини. Щоб увімкнути її, потрібен платний обліковий запис Apple Developer."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiết bị này không có đủ chỗ cho máy ảo nếu thiếu tính năng này. Để bật tính năng này, cần có tài khoản Apple Developer trả phí."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6468,6 +6984,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Цей файл пошкоджено або зашифровано. Викачайте його знову або виберіть інший."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp này bị hỏng hoặc đã mã hóa. Hãy tải về lại hoặc chọn tệp khác."
           }
         },
         "zh-Hans" : {
@@ -6540,6 +7062,12 @@
             "value" : "Цей файл пошкоджено, або його частини не відповідають одна одній. Викачайте його знову або виберіть інший."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp này bị hỏng hoặc các phần không khớp nhau. Hãy tải về lại hoặc chọn tệp khác."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6608,6 +7136,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Цей файл зашифровано. Виберіть незашифрований."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp này đã mã hóa. Hãy chọn tệp không mã hóa."
           }
         },
         "zh-Hans" : {
@@ -6680,6 +7214,12 @@
             "value" : "Це не програма. Виберіть файл із розширенням .apk, .apks, .xapk або .apkm."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đây không phải là ứng dụng. Hãy chọn tệp có đuôi .apk, .apks, .xapk hoặc .apkm."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6748,6 +7288,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Цю віртуальну машину не можна запустити"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo này không thể khởi động"
           }
         },
         "zh-Hans" : {
@@ -6821,6 +7367,12 @@
             "value" : "Цю віртуальну машину створено в ранішій версії, і ця версія не може її запустити. Зітріть її, щоб налаштувати нову, або спочатку скопіюйте її в інше місце програмою «Файли»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo này được tạo bằng một phiên bản cũ hơn và không thể khởi động bằng phiên bản này. Hãy xóa để thiết lập máy ảo mới hoặc sao chép máy ảo ra nơi khác trước bằng ứng dụng Tệp."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6890,6 +7442,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Налаштування цієї віртуальної машини вже є."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cài đặt của máy ảo này đã có ở đây rồi."
           }
         },
         "zh-Hans" : {
@@ -6963,6 +7521,12 @@
             "value" : "Ще раз"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thử lại"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7028,6 +7592,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "UDP"
@@ -7109,6 +7679,12 @@
             "value" : "UDP %1$@ → %2$@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7185,6 +7761,12 @@
             "value" : "UDP, порт %1$@ на порт %2$@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP, cổng %1$@ đến cổng %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7254,6 +7836,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Віртуальна машина завершила роботу: %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo đã dừng: %@"
           }
         },
         "zh-Hans" : {
@@ -7327,6 +7915,12 @@
             "value" : "Віртуальна машина завершила роботу: %@ (тривалість: %@)"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo đã dừng sau %2$@: %1$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7396,6 +7990,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не вдається прочитати папку віртуальної машини"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc thư mục máy ảo"
           }
         },
         "zh-Hans" : {
@@ -7469,6 +8069,12 @@
             "value" : "Віртуальна машина з ранішої версії"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo từ phiên bản cũ hơn"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7537,6 +8143,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Завеликий обсяг памʼяті віртуальної машини"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bộ nhớ máy ảo ở mức cao"
           }
         },
         "zh-Hans" : {
@@ -7610,6 +8222,12 @@
             "value" : "Немає налаштувань віртуальної машини"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiếu cài đặt máy ảo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7676,6 +8294,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "VRAM"
@@ -7751,6 +8375,12 @@
             "value" : "VRAM — це графічна памʼять, окрема від оперативної памʼяті віртуальної машини."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM là bộ nhớ đồ họa, tách biệt với RAM của máy ảo."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7819,6 +8449,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Очікування, доки Android продовжить роботу."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chờ Android tiếp tục."
           }
         },
         "zh-Hans" : {
@@ -7892,6 +8528,12 @@
             "value" : "Записування нових налаштувань для даних віртуальної машини."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang ghi cài đặt mới cho dữ liệu của máy ảo."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7960,6 +8602,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Можна мати до 16 переадресацій."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn có thể có tối đa 16 mục chuyển tiếp."
           }
         },
         "zh-Hans" : {
@@ -8038,6 +8686,12 @@
             "value" : "«%1$@» уже переадресовує UDP на порт %2$@ в Android."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” đang chuyển tiếp UDP đến cổng %2$@ trong Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8112,6 +8766,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "«%1$@» уже використовує порт %2$@ %3$@ на цьому пристрої."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” đang dùng cổng %2$@ %3$@ trên thiết bị này."
           }
         },
         "zh-Hans" : {

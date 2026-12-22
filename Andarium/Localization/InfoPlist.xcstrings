@@ -63,6 +63,12 @@
             "value" : "Andarium"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -134,6 +140,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -215,6 +227,12 @@
             "value" : "Andarium використовує камеру, лише якщо ви ввімкнете перемикач «Камера», щоб програми у віртуальній машині могли нею користуватися."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ sử dụng camera khi bạn bật Camera, để các ứng dụng trong máy ảo có thể dùng camera."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -289,6 +307,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium використовує Face ID, лише якщо ви ввімкнете «Face ID в Android», щоб програми у віртуальній машині могли перевірити, що це ви."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ sử dụng Face ID khi bạn bật Face ID trong Android, để các ứng dụng trong máy ảo có thể xác minh đó là bạn."
           }
         },
         "zh-Hans" : {
@@ -367,6 +391,12 @@
             "value" : "Програми, що працюють в Andarium, використовують це, щоб підʼєднуватися до пристроїв у вашій локальній мережі. Для доступу до інтернету це не потрібно."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các ứng dụng chạy trong Andarium dùng quyền này để kết nối với các thiết bị trên mạng cục bộ của bạn. Truy cập internet không cần quyền này."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -443,6 +473,12 @@
             "value" : "Andarium надає геопозицію цього пристрою, лише якщо ви ввімкнете перемикач «Геопозиція», щоб програми у віртуальній машині могли нею користуватися."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ chia sẻ vị trí của thiết bị này khi bạn bật Vị trí, để các ứng dụng trong máy ảo có thể dùng vị trí."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -517,6 +553,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium записує звук із мікрофона, лише якщо ви ввімкнете перемикач «Мікрофон», щоб програми у віртуальній машині могли ним користуватися."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ ghi âm từ micrô khi bạn bật Micrô, để các ứng dụng trong máy ảo có thể dùng micrô."
           }
         },
         "zh-Hans" : {

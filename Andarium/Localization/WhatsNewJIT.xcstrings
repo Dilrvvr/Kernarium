@@ -59,6 +59,12 @@
             "value" : "Програми відкриваються до 20% швидше, ніж у версії 1.2. З JIT вони відкриваються до 51% швидше, а 32-бітні програми працюють до 91% швидше."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng mở nhanh hơn tới 20% so với phiên bản 1.2. Với JIT, ứng dụng mở nhanh hơn tới 51% và ứng dụng 32-bit chạy nhanh hơn tới 91%."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -125,6 +131,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT"
@@ -201,6 +213,12 @@
             "value" : "JIT тепер вмикається сам, коли приєднується StikDebug: на iPhone та iPad торкніть «Увімкнути JIT» у розділі «Продуктивність» на головній сторінці. JIT підвищує продуктивність процесора більш ніж на 100% і водночас зменшує навантаження на пристрій приблизно на 5%. 32-бітні програми з JIT працюють значно повільніше, тому не вмикайте JIT, якщо користуєтеся ними."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT giờ tự bật khi StikDebug kết nối: trên iPhone và iPad, hãy chạm vào Bật JIT trong mục Hiệu năng trên Trang chủ. JIT cải thiện hiệu năng CPU hơn 100% và giảm khoảng 5% tải cho thiết bị này. Ứng dụng 32-bit chạy chậm hơn nhiều với JIT, vì vậy hãy để JIT tắt nếu bạn dùng những ứng dụng đó."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -273,6 +291,12 @@
             "value" : "Продуктивність"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiệu năng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -342,6 +366,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Статистика тепер показує, чи працює Android із JIT. Якщо ви ввімкнули JIT, але він не готовий, Andarium запитає, перш ніж запускати без JIT."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thông số giờ cho biết Android có đang chạy bằng JIT hay không. Nếu bạn đã bật JIT nhưng JIT chưa sẵn sàng, Andarium sẽ hỏi trước khi khởi động không có JIT."
           }
         },
         "zh-Hans" : {

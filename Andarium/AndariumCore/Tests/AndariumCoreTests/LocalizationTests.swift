@@ -13,7 +13,7 @@ private final class Anchor {}
 /// here.
 private enum Say {
     /// The languages besides English; a language joins here in the commit that adds its catalog.
-    static let translated = ["ja", "zh-Hans", "zh-Hant", "es", "ar", "pt-BR", "ru", "tr", "uk", "de", "fr"]
+    static let translated = ["ja", "zh-Hans", "zh-Hant", "es", "ar", "pt-BR", "ru", "tr", "uk", "de", "fr", "vi"]
     static let languages = ["en"] + translated
 
     /// The package's resource bundle: SwiftPM and Xcode both put it beside the

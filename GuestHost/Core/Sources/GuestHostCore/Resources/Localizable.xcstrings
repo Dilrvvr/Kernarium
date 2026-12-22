@@ -58,6 +58,12 @@
             "value" : "Випущено %@ %@. У вас %@."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã có %@ %@. Bạn đang dùng %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -126,6 +132,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Шукати оновлення"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kiểm tra bản cập nhật"
           }
         },
         "zh-Hans" : {
@@ -198,6 +210,12 @@
             "value" : "Перевіряє раз на день. Не надсилає даних про обліковий запис, ідентифікатор чи використання."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kiểm tra mỗi ngày một lần. Không gửi tài khoản, mã định danh hay dữ liệu sử dụng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -266,6 +284,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Готово"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xong"
           }
         },
         "zh-Hans" : {
@@ -338,6 +362,12 @@
             "value" : "Викачати файл програми"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tải về tệp ứng dụng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -406,6 +436,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Викачайте файл програми."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tải về tệp ứng dụng."
           }
         },
         "zh-Hans" : {
@@ -478,6 +514,12 @@
             "value" : "Отримати оновлення"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhận bản cập nhật"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -546,6 +588,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Як оновити"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cách cập nhật"
           }
         },
         "zh-Hans" : {
@@ -618,6 +666,12 @@
             "value" : "Інсталюйте його тією самою програмою або з того самого компʼютера та з тим самим Apple ID, що й раніше."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy cài đặt bằng đúng ứng dụng hoặc máy tính và đúng Tài khoản Apple như trước."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -686,6 +740,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Інстальовано"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã cài đặt"
           }
         },
         "zh-Hans" : {
@@ -759,6 +819,12 @@
             "value" : "Пізніше"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Để sau"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -827,6 +893,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відкрити сторінку випуску"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở trang phát hành"
           }
         },
         "zh-Hans" : {
@@ -899,6 +971,12 @@
             "value" : "Випущено"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ngày phát hành"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -967,6 +1045,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Потребує"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yêu cầu"
           }
         },
         "zh-Hans" : {
@@ -1039,6 +1123,12 @@
             "value" : "Розмір"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kích cỡ"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1107,6 +1197,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Пропустити цю версію"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bỏ qua phiên bản này"
           }
         },
         "zh-Hans" : {
@@ -1179,6 +1275,12 @@
             "value" : "Є оновлення"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Có sẵn bản cập nhật"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1247,6 +1349,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Є оновлення"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Có sẵn bản cập nhật"
           }
         },
         "zh-Hans" : {
@@ -1320,6 +1428,12 @@
             "value" : "Оновити через %@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cập nhật bằng %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1390,6 +1504,12 @@
             "value" : "Оновлення"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cập nhật"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1458,6 +1578,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Щоб зберегти віртуальну машину, використовуйте той самий Apple ID і ту саму програму, що й раніше."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy dùng đúng Tài khoản Apple và ứng dụng như trước để giữ lại máy ảo của bạn."
           }
         },
         "zh-Hans" : {
@@ -1531,6 +1657,12 @@
             "value" : "Версія %@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phiên bản %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1600,6 +1732,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS %@ або новіша"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ trở lên"
           }
         },
         "zh-Hans" : {

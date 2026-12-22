@@ -58,6 +58,12 @@
             "value" : "Закрийте Andarium, а тоді відкрийте його зі StikDebug за допомогою скрипта «universal script»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đóng Andarium rồi mở từ StikDebug bằng “universal script”."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -127,6 +133,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Закрийте й знову відкрийте %@, відкрийте всередині Andarium, а тоді торкніть «Увімкнути JIT»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đóng rồi mở lại %@, mở Andarium trong đó, sau đó chạm vào Bật JIT."
           }
         },
         "zh-Hans" : {
@@ -200,6 +212,12 @@
             "value" : "Закрийте й знову відкрийте програму, яка запускає Andarium, відкрийте в ній Andarium, а тоді торкніть «Увімкнути JIT»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đóng rồi mở lại ứng dụng đang chạy Andarium, mở Andarium trong đó, sau đó chạm vào Bật JIT."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -269,6 +287,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT — експериментальна функція: складні завдання виконуються швидше, але програми можуть запускатися повільніше."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT đang trong giai đoạn thử nghiệm: xử lý tác vụ nặng nhanh hơn nhưng ứng dụng có thể khởi động chậm hơn."
           }
         },
         "zh-Hans" : {
@@ -342,6 +366,12 @@
             "value" : "JIT вимкнено"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT đang tắt"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -411,6 +441,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT увімкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT đang bật"
           }
         },
         "zh-Hans" : {
@@ -484,6 +520,12 @@
             "value" : "JIT вимкнено"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT tắt"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -553,6 +595,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT увімкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT bật"
           }
         },
         "zh-Hans" : {
@@ -626,6 +674,12 @@
             "value" : "Відкриється, коли JIT буде готовий."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sẽ mở khi JIT sẵn sàng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -695,6 +749,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відкриває нотатки про JIT на GitHub."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở ghi chú về JIT trên GitHub."
           }
         },
         "zh-Hans" : {
@@ -768,6 +828,12 @@
             "value" : "Підготовка JIT"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chuẩn bị JIT"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -837,6 +903,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Без JIT працює повільніше."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chạy chậm hơn khi không có JIT."
           }
         },
         "zh-Hans" : {
@@ -910,6 +982,12 @@
             "value" : "Запустити без JIT"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khởi động không có JIT"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -979,6 +1057,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Запустити без JIT?"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khởi động không có JIT?"
           }
         },
         "zh-Hans" : {
@@ -1052,6 +1136,12 @@
             "value" : "StikDebug не вдалося підготувати JIT."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug không thể chuẩn bị JIT."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1121,6 +1211,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebug не відповів. Спробуйте ще раз."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug không phản hồi. Hãy thử lại."
           }
         },
         "zh-Hans" : {
@@ -1194,6 +1290,12 @@
             "value" : "StikDebug відʼєднався, перш ніж JIT був готовий."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug đã ngắt kết nối trước khi JIT sẵn sàng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1263,6 +1365,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Торкніть «Увімкнути JIT», а тоді підтвердьте в StikDebug."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy chạm vào Bật JIT, sau đó xác nhận trong StikDebug."
           }
         },
         "zh-Hans" : {
@@ -1336,6 +1444,12 @@
             "value" : "Налаштування процесора або памʼяті змінено після підготовки JIT."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi sau khi JIT được chuẩn bị."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1405,6 +1519,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Налаштування процесора або памʼяті змінено. Закрийте Andarium, а тоді відкрийте його зі StikDebug."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi. Hãy đóng Andarium rồi mở lại từ StikDebug."
           }
         },
         "zh-Hans" : {
@@ -1478,6 +1598,12 @@
             "value" : "Налаштування процесора або памʼяті змінено. Закрийте й знову відкрийте %@, відкрийте всередині Andarium, а тоді торкніть «Увімкнути JIT»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi. Hãy đóng rồi mở lại %@, mở Andarium trong đó, sau đó chạm vào Bật JIT."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1547,6 +1673,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Налаштування процесора або памʼяті змінено. Закрийте й знову відкрийте програму, яка запускає Andarium, відкрийте в ній Andarium, а тоді торкніть «Увімкнути JIT»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi. Hãy đóng rồi mở lại ứng dụng đang chạy Andarium, mở Andarium trong đó, sau đó chạm vào Bật JIT."
           }
         },
         "zh-Hans" : {
@@ -1620,6 +1752,12 @@
             "value" : "Ця копія Andarium не може використовувати JIT."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bản Andarium này không thể sử dụng JIT."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1689,6 +1827,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Щоб використовувати JIT, відкрийте Andarium зі StikDebug."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Để sử dụng JIT, hãy mở Andarium từ StikDebug."
           }
         },
         "zh-Hans" : {
@@ -1762,6 +1906,12 @@
             "value" : "Увімкнути JIT"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật JIT"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1831,6 +1981,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Очікування StikDebug"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chờ StikDebug"
           }
         },
         "zh-Hans" : {

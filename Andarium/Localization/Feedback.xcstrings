@@ -58,6 +58,12 @@
             "value" : "%@ із %@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ / %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -129,6 +135,12 @@
             "value" : "Розпаковано: %@"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ sau khi giải nén"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -195,6 +207,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · %@"
@@ -269,6 +287,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · %@. Деякі поштові служби не приймають листи понад 20 MiB."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@. Một số dịch vụ email từ chối thư trên 20 MiB."
           }
         },
         "zh-Hans" : {
@@ -444,6 +468,12 @@
             }
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld mục chưa được thêm"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -591,6 +621,12 @@
                 }
               }
             }
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld mục đã bị gỡ khỏi danh sách. Hãy kiểm tra danh sách rồi gửi lại."
           }
         },
         "zh-Hans" : {
@@ -796,6 +832,12 @@
             }
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld tệp đính kèm"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -997,6 +1039,12 @@
                 }
               }
             }
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld tệp"
           }
         },
         "zh-Hans" : {
@@ -1202,6 +1250,12 @@
             }
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld giây"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1271,6 +1325,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не вдалося прочитати файл. Переконайтеся, що він досі є в програмі «Файли» і викачаний, а тоді спробуйте ще раз."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc một tệp. Hãy kiểm tra xem tệp vẫn còn trong ứng dụng Tệp và đã được tải về chưa, rồi thử lại."
           }
         },
         "zh-Hans" : {
@@ -1344,6 +1404,12 @@
             "value" : "Папку або пакет не можна додати. Спочатку торкніть «Створити архів» у програмі «Файли»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đính kèm thư mục hoặc gói. Trước tiên, hãy nén trong ứng dụng Tệp."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1413,6 +1479,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Додати"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm"
           }
         },
         "zh-Hans" : {
@@ -1486,6 +1558,12 @@
             "value" : "Додайте обліковий запис: Параметри › Програми › Пошта › Облікові записи Пошти. Тоді поверніться сюди."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy thêm một tài khoản email trong Cài đặt › Ứng dụng › Mail › Tài khoản Mail rồi quay lại."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1555,6 +1633,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Додати фото або файл"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm ảnh hoặc tệp"
           }
         },
         "zh-Hans" : {
@@ -1628,6 +1712,12 @@
             "value" : "Додати файли"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm tệp"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1697,6 +1787,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Додати фото або відео"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm ảnh hoặc video"
           }
         },
         "zh-Hans" : {
@@ -1770,6 +1866,12 @@
             "value" : "Порожній файл не можна додати."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đính kèm tệp trống."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1839,6 +1941,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium не вдалося відкрити вікно нового листа."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium không thể mở trình soạn thư."
           }
         },
         "zh-Hans" : {
@@ -1912,6 +2020,12 @@
             "value" : "Файли APK не можна надсилати поштою"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể gửi tệp APK qua email"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1981,6 +2095,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Архів"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp nén"
           }
         },
         "zh-Hans" : {
@@ -2054,6 +2174,12 @@
             "value" : "Архів, не показується"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp nén, không hiển thị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2123,6 +2249,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Додано"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã đính kèm"
           }
         },
         "zh-Hans" : {
@@ -2196,6 +2328,12 @@
             "value" : "Вкладення недоступне"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp đính kèm không còn khả dụng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2265,6 +2403,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вкладення недоступні"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các tệp đính kèm không còn khả dụng"
           }
         },
         "zh-Hans" : {
@@ -2338,6 +2482,12 @@
             "value" : "Звіт про помилку"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Báo cáo lỗi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2407,6 +2557,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Звіт про помилку не додано"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa đính kèm được báo cáo lỗi"
           }
         },
         "zh-Hans" : {
@@ -2480,6 +2636,12 @@
             "value" : "Скасувати"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2549,6 +2711,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ще не можна надіслати"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa thể gửi"
           }
         },
         "zh-Hans" : {
@@ -2622,6 +2790,12 @@
             "value" : "Копіювання файлу"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang sao chép tệp"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2691,6 +2865,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Створити звіт про помилку"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tạo báo cáo lỗi"
           }
         },
         "zh-Hans" : {
@@ -2764,6 +2944,12 @@
             "value" : "Пошкоджено, не показується"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bị hỏng, không hiển thị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2833,6 +3019,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Опишіть, що ви робили й що сталося, а тоді надішліть знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy mô tả bạn đã làm gì và điều gì đã xảy ra rồi gửi lại."
           }
         },
         "zh-Hans" : {
@@ -2906,6 +3098,12 @@
             "value" : "Подробиці"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chi tiết"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2975,6 +3173,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відхилити"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy bỏ"
           }
         },
         "zh-Hans" : {
@@ -3048,6 +3252,12 @@
             "value" : "Відхилити цей відгук?"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy bỏ phản hồi này?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3117,6 +3327,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Закрити"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bỏ qua"
           }
         },
         "zh-Hans" : {
@@ -3190,6 +3406,12 @@
             "value" : "Закрити примітку про програми Google"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bỏ qua ghi chú về ứng dụng Google"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3259,6 +3481,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Порожній"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trống"
           }
         },
         "zh-Hans" : {
@@ -3332,6 +3560,12 @@
             "value" : "Зашифровано, не показується"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã mã hóa, không hiển thị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3401,6 +3635,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відгук не надіслано"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa gửi được phản hồi"
           }
         },
         "zh-Hans" : {
@@ -3474,6 +3714,12 @@
             "value" : "Відгук надіслано"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã gửi phản hồi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3543,6 +3789,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Файл"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp"
           }
         },
         "zh-Hans" : {
@@ -3616,6 +3868,12 @@
             "value" : "Файли"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3685,6 +3943,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Заповніть рядок «Проблема» й опишіть, що сталося, а тоді надішліть знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy điền dòng Sự cố và mô tả điều đã xảy ra rồi gửi lại."
           }
         },
         "zh-Hans" : {
@@ -3758,6 +4022,12 @@
             "value" : "Папка"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thư mục"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3827,6 +4097,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Якщо повідомляєте про помилку, додайте звіт про неї. Він показує нам, що відбувалося."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Với bất kỳ lỗi nào, hãy đính kèm báo cáo lỗi. Báo cáo cho chúng tôi biết điều gì đã diễn ra."
           }
         },
         "zh-Hans" : {
@@ -3900,6 +4176,12 @@
             "value" : "Google надає ліцензію на них лише виробникам сертифікованих пристроїв. Інсталюйте програми з файлів; багато з них працюють і без програм Google."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google chỉ cấp phép các ứng dụng này cho nhà sản xuất thiết bị được chứng nhận. Hãy cài đặt ứng dụng từ tệp; nhiều ứng dụng vẫn hoạt động khi không có chúng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3969,6 +4251,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сховати"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ẩn"
           }
         },
         "zh-Hans" : {
@@ -4042,6 +4330,12 @@
             "value" : "Сховати подробиці про програму та пристрій"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ẩn chi tiết về ứng dụng và thiết bị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4111,6 +4405,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Усередині звіту про помилку."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nằm trong báo cáo lỗi."
           }
         },
         "zh-Hans" : {
@@ -4184,6 +4484,12 @@
             "value" : "Інстальовано через"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cài đặt bằng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4253,6 +4559,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Його не вдалося скопіювати. Перевірте вільне місце на цьому %@ і спробуйте ще раз."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể sao chép mục này. Hãy kiểm tra dung lượng trống trên %@ này rồi thử lại."
           }
         },
         "zh-Hans" : {
@@ -4326,6 +4638,12 @@
             "value" : "Його вилучено зі списку. Перевірте список і надішліть знову."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mục này đã bị gỡ khỏi danh sách. Hãy kiểm tra danh sách rồi gửi lại."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4395,6 +4713,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Редагувати далі"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiếp tục sửa"
           }
         },
         "zh-Hans" : {
@@ -4468,6 +4792,12 @@
             "value" : "Для великих файлів потрібен час."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp lớn sẽ mất một lúc."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4537,6 +4867,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Пошта не може надсилати листи з цього %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail không thể gửi từ %@ này"
           }
         },
         "zh-Hans" : {
@@ -4610,6 +4946,12 @@
             "value" : "Програмі «Пошта» не вдалося надіслати лист."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail không thể gửi thư."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4679,6 +5021,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Пошту не відкрито"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa mở được Mail"
           }
         },
         "zh-Hans" : {
@@ -4752,6 +5100,12 @@
             "value" : "Поштові служби не приймають файли APK. Натомість вставте в подробиці посилання, за яким їх можна викачати."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các dịch vụ email từ chối tệp APK. Thay vào đó, hãy dán liên kết tải về vào phần chi tiết."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4821,6 +5175,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відтворіть проблему ще раз."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Làm lại các bước đã gây ra sự cố."
           }
         },
         "zh-Hans" : {
@@ -4894,6 +5254,12 @@
             "value" : "Немає програм Google?"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiếu ứng dụng Google?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4963,6 +5329,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не вибрано"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa chọn"
           }
         },
         "zh-Hans" : {
@@ -5036,6 +5408,12 @@
             "value" : "Не підтримується, не показується"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không được hỗ trợ, không hiển thị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5107,6 +5485,12 @@
             "value" : "Не текст, не показується"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không phải văn bản, không hiển thị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5173,6 +5557,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
@@ -5247,6 +5637,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Один елемент не додано"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một mục chưa được thêm"
           }
         },
         "zh-Hans" : {
@@ -5404,6 +5800,12 @@
             }
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ %lld tệp đầu tiên được liệt kê."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5473,6 +5875,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Лише коли працює віртуальна машина"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ khi máy ảo đang chạy"
           }
         },
         "zh-Hans" : {
@@ -5546,6 +5954,12 @@
             "value" : "Відкрийте Налаштування кнопкою внизу екрана, торкніть «Надіслати відгук» і додайте звіт про помилку."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở Cài đặt từ các phím ở cuối màn hình, sau đó mở Gửi phản hồi và đính kèm báo cáo lỗi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5615,6 +6029,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Необовʼязково. Виберіть засіб, яким інстальовано Andarium."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không bắt buộc. Hãy chọn công cụ bạn đã dùng để cài đặt Andarium."
           }
         },
         "zh-Hans" : {
@@ -5688,6 +6108,12 @@
             "value" : "Інше"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khác"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5757,6 +6183,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Фото"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ảnh"
           }
         },
         "zh-Hans" : {
@@ -5830,6 +6262,12 @@
             "value" : "Фото"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ảnh"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5899,6 +6337,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Зображення"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hình ảnh"
           }
         },
         "zh-Hans" : {
@@ -5972,6 +6416,12 @@
             "value" : "Зображення, не показується"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hình ảnh, không hiển thị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6041,6 +6491,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Положення"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vị trí"
           }
         },
         "zh-Hans" : {
@@ -6114,6 +6570,12 @@
             "value" : "Проблема"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sự cố"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6183,6 +6645,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вилучити звіт про помилку"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gỡ bỏ báo cáo lỗi"
           }
         },
         "zh-Hans" : {
@@ -6256,6 +6724,12 @@
             "value" : "Вилучити файл"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gỡ bỏ tệp"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6325,6 +6799,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вилучити фото"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gỡ bỏ ảnh"
           }
         },
         "zh-Hans" : {
@@ -6398,6 +6878,12 @@
             "value" : "Вилучити знімок екрана"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gỡ bỏ ảnh màn hình"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6467,6 +6953,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вилучити журнал запуску"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gỡ bỏ nhật ký khởi động"
           }
         },
         "zh-Hans" : {
@@ -6540,6 +7032,12 @@
             "value" : "Вилучити відео"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gỡ bỏ video"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6609,6 +7107,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Повідомляєте про повільний запуск?"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn muốn báo cáo việc khởi động chậm?"
           }
         },
         "zh-Hans" : {
@@ -6682,6 +7186,12 @@
             "value" : "Знімок екрана"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ảnh màn hình"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6751,6 +7261,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Знімок екрана не зроблено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa chụp được ảnh màn hình"
           }
         },
         "zh-Hans" : {
@@ -6824,6 +7340,12 @@
             "value" : "Надіслати"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6893,6 +7415,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Надіслати відгук"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi phản hồi"
           }
         },
         "zh-Hans" : {
@@ -6966,6 +7494,12 @@
             "value" : "Надіслати відгук…"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi phản hồi…"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7035,6 +7569,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Надіслати без звіту про помилку?"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi không kèm báo cáo lỗi?"
           }
         },
         "zh-Hans" : {
@@ -7108,6 +7648,12 @@
             "value" : "Надіслати без звіту"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi không kèm báo cáo lỗi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7177,6 +7723,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показати"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị"
           }
         },
         "zh-Hans" : {
@@ -7250,6 +7802,12 @@
             "value" : "Показати подробиці про програму та пристрій"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị chi tiết về ứng dụng và thiết bị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7319,6 +7877,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показує відповідь"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị câu trả lời"
           }
         },
         "zh-Hans" : {
@@ -7392,6 +7956,12 @@
             "value" : "Показує журнал запуску"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị nhật ký khởi động"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7461,6 +8031,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показує вміст звіту про помилку"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiển thị nội dung của báo cáo lỗi"
           }
         },
         "zh-Hans" : {
@@ -7534,6 +8110,12 @@
             "value" : "Журнал запуску"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhật ký khởi động"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7603,6 +8185,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Запустіть віртуальну машину."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khởi động máy ảo."
           }
         },
         "zh-Hans" : {
@@ -7676,6 +8264,12 @@
             "value" : "Торкніть бічні кнопки на екрані, потім Налаштування › Надіслати відгук, і додайте звіт про помилку."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chạm vào các phím cạnh, sau đó vào Cài đặt › Gửi phản hồi và đính kèm báo cáo lỗi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7745,6 +8339,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Текст"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Văn bản"
           }
         },
         "zh-Hans" : {
@@ -7818,6 +8418,12 @@
             "value" : "Дякуємо, що допомагаєте покращити Andarium."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cảm ơn bạn đã giúp Andarium tốt hơn."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7887,6 +8493,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Так і задумано."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đây là điều có chủ ý."
           }
         },
         "zh-Hans" : {
@@ -7960,6 +8572,12 @@
             "value" : "Так і задумано. Чому"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đây là điều có chủ ý. Lý do"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8029,6 +8647,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не вдалося прочитати файл."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc tệp."
           }
         },
         "zh-Hans" : {
@@ -8102,6 +8726,12 @@
             "value" : "Журнал запуску додано. Звіт про помилку й знімок екрана можливі, лише коли Android завершить запуск."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhật ký khởi động đã được đính kèm. Để có báo cáo lỗi và ảnh màn hình, Android cần khởi động xong."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8171,6 +8801,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Дисплей віртуальної машини зараз недоступний."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Màn hình của máy ảo hiện không khả dụng."
           }
         },
         "zh-Hans" : {
@@ -8244,6 +8880,12 @@
             "value" : "На цьому %@ недостатньо вільного місця. Звільніть місце і спробуйте ще раз."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có đủ dung lượng trống trên %@ này. Hãy giải phóng dung lượng rồi thử lại."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8313,6 +8955,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Їх не вдалося скопіювати. Перевірте вільне місце на цьому %@ і спробуйте ще раз."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể sao chép các mục này. Hãy kiểm tra dung lượng trống trên %@ này rồi thử lại."
           }
         },
         "zh-Hans" : {
@@ -8386,6 +9034,12 @@
             "value" : "У цьому архіві немає файлів."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp nén này không chứa tệp nào."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8455,6 +9109,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Неможливо прочитати цей звіт про помилку. Можливо, він пошкоджений або обрізаний."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc báo cáo lỗi này. Báo cáo có thể bị hỏng hoặc không đầy đủ."
           }
         },
         "zh-Hans" : {
@@ -8528,6 +9188,12 @@
             "value" : "Цей звіт про помилку не можна показати тут."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể hiển thị báo cáo lỗi này ở đây."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8597,6 +9263,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Неможливо прочитати цей файл. Можливо, він пошкоджений або обрізаний."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc tệp này. Tệp có thể bị hỏng hoặc không đầy đủ."
           }
         },
         "zh-Hans" : {
@@ -8670,6 +9342,12 @@
             "value" : "Цей файл не можна показати."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể hiển thị tệp này."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8739,6 +9417,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Цей файл надсилається з вашим листом без змін."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp này được gửi nguyên vẹn cùng thư của bạn."
           }
         },
         "zh-Hans" : {
@@ -8812,6 +9496,12 @@
             "value" : "Завеликий, не показується"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quá lớn, không hiển thị"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8881,6 +9571,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Файл без назви"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tệp chưa đặt tên"
           }
         },
         "zh-Hans" : {
@@ -8954,6 +9650,12 @@
             "value" : "Відео"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9023,6 +9725,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Що ви робили й що сталося?"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn đã làm gì và điều gì đã xảy ra?"
           }
         },
         "zh-Hans" : {
@@ -9096,6 +9804,12 @@
             "value" : "Що пішло не так?"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã xảy ra sự cố gì?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9165,6 +9879,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Чому"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lý do"
           }
         },
         "zh-Hans" : {
@@ -9238,6 +9958,12 @@
             "value" : "Без звіту про помилку проблему, найімовірніше, не буде виправлено."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu không có báo cáo lỗi, rất có thể sự cố sẽ không được khắc phục."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9309,6 +10035,12 @@
             "value" : "Без нього проблему, найімовірніше, не буде виправлено. Пропустіть його, якщо це пропозиція чи запитання або якщо ви не хочете ним ділитися."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu không có báo cáo, rất có thể sự cố sẽ không được khắc phục. Hãy bỏ qua nếu đây là góp ý hoặc câu hỏi, hoặc nếu bạn không muốn chia sẻ báo cáo."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9378,6 +10110,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Напишіть у рядку «Проблема», що пішло не так, а тоді надішліть знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy ghi điều đã xảy ra vào dòng Sự cố rồi gửi lại."
           }
         },
         "zh-Hans" : {

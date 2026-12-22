@@ -58,6 +58,12 @@
             "value" : "Android працює далі в маленькому вікні. Закрийте його, щоб призупинити Android."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android tiếp tục chạy trong một cửa sổ nhỏ. Đóng cửa sổ đó để tạm dừng Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -127,6 +133,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Поки ви не в Andarium, Android на паузі."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android tạm dừng khi bạn rời Andarium."
           }
         },
         "zh-Hans" : {
@@ -200,6 +212,12 @@
             "value" : "Android залишається в маленькому вікні"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android vẫn hiện trong một cửa sổ nhỏ"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -269,6 +287,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Фоновий режим"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chạy trong nền"
           }
         },
         "zh-Hans" : {
@@ -342,6 +366,12 @@
             "value" : "Усе призупиняється"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mọi thứ đều tạm dừng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -411,6 +441,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не зупиняти медіа"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiếp tục phát phương tiện"
           }
         },
         "zh-Hans" : {
@@ -484,6 +520,12 @@
             "value" : "Музика й подкасти відтворюються далі"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhạc và podcast vẫn phát"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -553,6 +595,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Музика й подкасти відтворюються далі після вашого виходу. Інші програми призупиняються."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhạc và podcast vẫn phát sau khi bạn rời Andarium. Các ứng dụng khác tạm dừng."
           }
         },
         "zh-Hans" : {
@@ -626,6 +674,12 @@
             "value" : "Призупинити Android"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tạm dừng Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -697,6 +751,12 @@
             "value" : "Кадр у кадрі"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hình trong hình"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -766,6 +826,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Коли ви виходите"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi bạn rời Andarium"
           }
         },
         "zh-Hans" : {

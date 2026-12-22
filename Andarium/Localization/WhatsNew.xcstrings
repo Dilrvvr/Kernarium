@@ -58,6 +58,12 @@
             "value" : "120 Hz"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -127,6 +133,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Запис із камери тепер завершується та зберігається, коли ви виходите з Andarium"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi bạn rời Andarium, video đang quay bằng camera giờ sẽ dừng và được lưu"
           }
         },
         "zh-Hans" : {
@@ -200,6 +212,12 @@
             "value" : "Якщо запуск не вдається через брак можливості Increased Memory Limit, Andarium тепер каже про це й пояснює, що робити"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi không khởi động được vì thiếu tính năng Increased Memory Limit, Andarium giờ sẽ nói rõ điều đó và cho bạn biết cần làm gì"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -271,6 +289,12 @@
             "value" : "Термінальна програма на цьому пристрої тепер може підʼєднатися до ADB через мережу"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng terminal trên thiết bị này giờ có thể kết nối với ADB qua mạng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -337,6 +361,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AOT"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "AOT"
@@ -413,6 +443,12 @@
             "value" : "На Початковий екран"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thêm vào Màn hình chính"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -482,6 +518,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium тепер є й іспанською"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium giờ có thêm tiếng Tây Ban Nha"
           }
         },
         "zh-Hans" : {
@@ -555,6 +597,12 @@
             "value" : "Andarium тепер вмикає читач екрана, який в Android використовувався востаннє, а не лише TalkBack"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium giờ dùng đúng trình đọc màn hình mà Android sử dụng gần nhất, không chỉ riêng TalkBack"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -626,6 +674,12 @@
             "value" : "Andarium тепер працює з VoiceOver. Щоб чути екран Android, увімкніть TalkBack, читач екрана Android, у розділі «Доступність»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium giờ hoạt động với VoiceOver. Để nghe nội dung màn hình của Android, hãy bật TalkBack, trình đọc màn hình của Android, trong mục Trợ năng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -695,6 +749,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android тепер може отримати текстове повідомлення, яке ви напишете. Торкніть «Надіслати текстове повідомлення…» у Налаштуваннях, поки працює Android, і воно надійде як вхідне."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android giờ có thể nhận tin nhắn văn bản do bạn viết. Chọn Gửi tin nhắn văn bản… trong Cài đặt khi Android đang chạy, và tin nhắn sẽ xuất hiện như một tin nhắn đến."
           }
         },
         "zh-Hans" : {
@@ -769,6 +829,12 @@
             "value" : "Android тепер може говорити голосами цього пристрою. Виберіть «iOS voices» у налаштуваннях синтезу мовлення Android."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android giờ có thể nói bằng các giọng nói của thiết bị này. Chọn “iOS voices” trong cài đặt chuyển văn bản sang lời nói của Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -838,6 +904,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android тепер типово займає весь екран. Яку його частину займати, можна вибрати в розділі «Дисплей» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android giờ hiển thị toàn màn hình theo mặc định. Hãy chọn vùng hiển thị trong mục Màn hình trên Trang chủ."
           }
         },
         "zh-Hans" : {
@@ -911,6 +983,12 @@
             "value" : "Android тепер знижує частоту кадрів, лише коли цей пристрій дуже гарячий. Щоб вона не знижувалася й тоді, виберіть «Повна частота кадрів» для «Під час нагрівання» в розділі «Продуктивність»."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android giờ chỉ giảm tốc độ khung hình khi thiết bị này rất nóng. Để giữ nguyên tốc độ ngay cả khi đó, hãy đặt Khi nóng thành Tốc độ khung hình tối đa trong mục Hiệu năng."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -980,6 +1058,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android запускається швидше"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android khởi động nhanh hơn"
           }
         },
         "zh-Hans" : {
@@ -1054,6 +1138,12 @@
             "value" : "Оновлення системи безпеки Android тепер від 1 листопада 2026 року."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mức bản vá bảo mật của Android giờ là ngày 1 tháng 11 năm 2026."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1125,6 +1215,12 @@
             "value" : "Системні бібліотеки Android тепер виконуються з коду, трансльованого заздалегідь, тому Android працює швидше."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các thư viện hệ thống của Android giờ chạy từ mã được dịch sẵn, nhờ đó Android chạy nhanh hơn."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1191,6 +1287,12 @@
           }
         },
         "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple Pencil"
@@ -1268,6 +1370,12 @@
             "value" : "Програми відкриваються до 20% швидше, ніж у версії 1.2."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng mở nhanh hơn tới 20% so với phiên bản 1.2."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1337,6 +1445,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Програми, яким ви дасте дозвіл у Magisk, тепер можуть працювати з правами root. Увімкніть «Root-доступ» на головній сторінці, і наступний запуск інсталює офіційну програму Magisk."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Những ứng dụng bạn cho phép trong Magisk giờ có thể chạy với quyền root. Hãy bật Quyền root trên Trang chủ, và lần khởi động tiếp theo sẽ cài đặt ứng dụng Magisk chính thức."
           }
         },
         "zh-Hans" : {
@@ -1410,6 +1524,12 @@
             "value" : "Переглядайте внутрішню памʼять віртуальної машини, імпортуйте й експортуйте файли та папки."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duyệt bộ nhớ trong của máy ảo, nhập hoặc xuất tệp và thư mục."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1479,6 +1599,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Камера"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera"
           }
         },
         "zh-Hans" : {
@@ -1552,6 +1678,12 @@
             "value" : "Буфер обміну"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bảng nhớ tạm"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1621,6 +1753,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Дисплей"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Màn hình"
           }
         },
         "zh-Hans" : {
@@ -1694,6 +1832,12 @@
             "value" : "Напишіть розробнику електронною поштою з меню «Інфо» на головній сторінці або з Налаштувань, поки працює віртуальна машина. За бажання додайте знімки екрана та звіт про помилку."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi email cho nhà phát triển từ menu Thông tin trên Trang chủ, hoặc từ Cài đặt khi máy ảo đang chạy, kèm ảnh màn hình và báo cáo lỗi nếu bạn muốn."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1763,6 +1907,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Файловий менеджер"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trình duyệt tệp"
           }
         },
         "zh-Hans" : {
@@ -1836,6 +1986,12 @@
             "value" : "Виправлено помилку, через яку 3D-графіка не запускалася в програмах, що виконують програми для ПК"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi đồ họa 3D không khởi động được trong các ứng dụng chạy chương trình PC"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1905,6 +2061,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено закриття Andarium під час інсталювання дуже великого APK"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi Andarium tự thoát khi cài đặt một APK rất lớn"
           }
         },
         "zh-Hans" : {
@@ -1978,6 +2140,12 @@
             "value" : "Виправлено помилку, через яку Android не запускався на деяких пристроях з iOS 26"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi Android không khởi động được trên một số thiết bị chạy iOS 26"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2047,6 +2215,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено втрату геопозиції в Android, коли цей пристрій не рухається"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi Android bị mất vị trí khi thiết bị này nằm yên"
           }
         },
         "zh-Hans" : {
@@ -2120,6 +2294,12 @@
             "value" : "Виправлено аварійне закриття, коли мережеве зʼєднання раптово розривається"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi thoát đột ngột khi một kết nối mạng đóng bất ngờ"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2189,6 +2369,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено аварійне закриття під час повернення до Andarium із фонового режиму"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi thoát đột ngột khi quay lại Andarium từ chế độ nền"
           }
         },
         "zh-Hans" : {
@@ -2262,6 +2448,12 @@
             "value" : "Виправлено аварійне закриття під час використання гіроскопа"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi thoát đột ngột khi dùng con quay hồi chuyển"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2331,6 +2523,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено помилку, через яку іноді втрачалися програми й файли, додані безпосередньо перед закриттям Andarium"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi đôi khi mất ứng dụng và tệp được thêm ngay trước khi Andarium đóng"
           }
         },
         "zh-Hans" : {
@@ -2404,6 +2602,12 @@
             "value" : "Виправлено помилку, через яку після відновлення мережі програми певний час не могли звʼязатися із серверами"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi ứng dụng không kết nối được với máy chủ trong một lúc sau khi có mạng trở lại"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2473,6 +2677,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено помилку, через яку програми, інстальовані за допомогою «Інсталювати APK», не зʼявлялися на головному екрані Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi ứng dụng được cài bằng Cài APK không xuất hiện trên màn hình chính của Android"
           }
         },
         "zh-Hans" : {
@@ -2546,6 +2756,12 @@
             "value" : "Виправлено зависання зʼєднань після переходу цього пристрою з Wi‑Fi на стільникові дані"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi kết nối bị treo sau khi thiết bị này chuyển từ Wi-Fi sang dữ liệu di động"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2615,6 +2831,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено аварійне закриття деяких 3D-ігор і програм"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi thoát đột ngột ở một số trò chơi và ứng dụng 3D"
           }
         },
         "zh-Hans" : {
@@ -2688,6 +2910,12 @@
             "value" : "Виправлено помилку, через яку в деяких програмах не вдавалося сканувати обличчя передньою камерою"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi không quét được khuôn mặt trong một số ứng dụng dùng camera trước"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2757,6 +2985,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено високе навантаження на процесор і нагрівання після розриву мережевого зʼєднання"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi CPU hoạt động nhiều và máy nóng lên sau khi một kết nối mạng bị ngắt"
           }
         },
         "zh-Hans" : {
@@ -2830,6 +3064,12 @@
             "value" : "Виправлено інші випадки аварійного закриття 3D-ігор і програм"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa thêm các lỗi thoát đột ngột ở trò chơi và ứng dụng 3D"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2899,6 +3139,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено закриття деяких 32-бітних програм одразу після відкриття"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi một số ứng dụng 32-bit đóng ngay khi vừa mở"
           }
         },
         "zh-Hans" : {
@@ -2972,6 +3218,12 @@
             "value" : "Виправлено перезапуск звуку після короткочасного зависання"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi âm thanh khởi động lại sau khi bị gián đoạn trong chốc lát"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3041,6 +3293,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено зависання зображення з камери після знімання фото"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi hình xem trước của camera bị đứng sau khi bạn chụp ảnh"
           }
         },
         "zh-Hans" : {
@@ -3114,6 +3372,12 @@
             "value" : "Виправлено відставання зображення з камери в режимі відео"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi hình xem trước của camera bị trễ ở chế độ video"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3183,6 +3447,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено відсутність звуку на початку відеозапису"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi video quay bị mất tiếng ở đoạn đầu"
           }
         },
         "zh-Hans" : {
@@ -3256,6 +3526,12 @@
             "value" : "Виправлено аварійне завершення віртуальної машини на багатьох iPhone"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi máy ảo gặp sự cố trên nhiều iPhone"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3325,6 +3601,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено помилку, через яку віртуальна машина не запускалася, якщо мала понад 4 GiB оперативної памʼяті"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi máy ảo không khởi động được với RAM trên 4 GiB"
           }
         },
         "zh-Hans" : {
@@ -3398,6 +3680,12 @@
             "value" : "Виправлено короткочасне зникнення Wi‑Fi віртуальної машини під час повернення до Andarium"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi Wi-Fi của máy ảo bị ngắt trong chốc lát khi bạn quay lại Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3467,6 +3755,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виправлено помилку, через яку Wi‑Fi віртуальної машини не підʼєднувався знову після розриву"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi Wi-Fi của máy ảo không kết nối lại sau khi bị ngắt"
           }
         },
         "zh-Hans" : {
@@ -3540,6 +3834,12 @@
             "value" : "Виправлення й покращення"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa lỗi và cải tiến"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3609,6 +3909,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Частота кадрів під час нагрівання"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tốc độ khung hình khi nóng"
           }
         },
         "zh-Hans" : {
@@ -3682,6 +3988,12 @@
             "value" : "Вібровідгуки"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phản hồi cảm ứng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3751,6 +4063,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Головна сторінка тепер попереджає, якщо Andarium інстальовано без можливості Increased Memory Limit"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trang chủ giờ sẽ cảnh báo khi Andarium được cài đặt mà không có tính năng Increased Memory Limit"
           }
         },
         "zh-Hans" : {
@@ -3824,6 +4142,12 @@
             "value" : "Якщо програма, створена для Android до версії 4.0, аварійно закривається, увімкніть для неї «Сумісність старих програм». Тоді Android виконуватиме її приблизно так, як це робили старіші версії."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu một ứng dụng dành cho phiên bản Android trước 4.0 thoát đột ngột, hãy bật Tương thích ứng dụng cũ cho ứng dụng đó. Khi đó, Android sẽ chạy ứng dụng gần giống như các phiên bản cũ."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3893,6 +4217,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Інсталювання старіших програм Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cài ứng dụng Android cũ"
           }
         },
         "zh-Hans" : {
@@ -3966,6 +4296,12 @@
             "value" : "Зберігайте кілька Android на одному пристрої: кожен профіль має власні програми, облікові записи й файли. Створюйте й вибирайте профілі в розділі «Профілі» на головній сторінці, де є і ваші знімки."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng nhiều bản Android trên một thiết bị, mỗi hồ sơ có ứng dụng, tài khoản và tệp riêng. Tạo và chọn hồ sơ trong mục Hồ sơ trên Trang chủ, nơi cũng có các ảnh chụp nhanh của bạn."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4035,6 +4371,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Клавіатура, миша й контролери"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bàn phím, chuột và bộ điều khiển"
           }
         },
         "zh-Hans" : {
@@ -4108,6 +4450,12 @@
             "value" : "Геопозиція"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vị trí"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4177,6 +4525,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Інші виправлення"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các bản sửa lỗi khác"
           }
         },
         "zh-Hans" : {
@@ -4250,6 +4604,12 @@
             "value" : "Більше памʼяті"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhiều bộ nhớ hơn"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4319,6 +4679,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сумісність старих програм"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tương thích ứng dụng cũ"
           }
         },
         "zh-Hans" : {
@@ -4392,6 +4758,12 @@
             "value" : "На головній сторінці можна вибрати роздільність дисплея віртуальної машини, аж до рідної роздільності вашого екрана."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên Trang chủ, hãy chọn độ phân giải cho màn hình của máy ảo, tối đa bằng độ phân giải gốc của màn hình thiết bị."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4461,6 +4833,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "На iPhone або iPad із ProMotion Android тепер може працювати із частотою 120 Hz: рух плавніший, але акумулятор розряджається швидше. Функцію вимкнено, доки ви не ввімкнете її в розділі «Дисплей» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPhone hoặc iPad có ProMotion, Android giờ có thể chạy ở 120 Hz để chuyển động mượt hơn, nhưng dùng nhiều pin hơn. Tùy chọn này tắt cho đến khi bạn bật trong mục Màn hình trên Trang chủ."
           }
         },
         "zh-Hans" : {
@@ -4534,6 +4912,12 @@
             "value" : "На пристроях, які це дозволяють, оперативна памʼять віртуальної машини тепер може перевищувати 4 GiB."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên những thiết bị cho phép, RAM của máy ảo giờ có thể vượt quá 4 GiB."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4603,6 +4987,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "На iPad Apple Pencil тепер працює в Android як стилус, із силою натиску й нахилом."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPad, Apple Pencil giờ hoạt động trong Android như một bút cảm ứng, hỗ trợ lực nhấn và độ nghiêng."
           }
         },
         "zh-Hans" : {
@@ -4676,6 +5066,12 @@
             "value" : "На iPad уся програма тепер повертається разом із пристроєм, навіть коли працює віртуальна машина."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPad, toàn bộ ứng dụng giờ xoay theo thiết bị, kể cả khi máy ảo đang chạy."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4747,6 +5143,12 @@
             "value" : "На iPhone та iPad з iOS 27 можна додати іконку програми Android на Початковий екран і відкривати її звідти, з програми «Команди» або через Siri."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPhone và iPad chạy iOS 27, hãy đặt biểu tượng của ứng dụng Android lên Màn hình chính rồi mở ứng dụng từ đó, từ Phím tắt hoặc bằng Siri."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4816,6 +5218,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "На iPhone вібрація віртуальної машини тепер відтворюється через Taptic Engine. Її можна вимкнути в розділі «Можливості» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPhone, độ rung của máy ảo giờ được phát bằng Taptic Engine. Bạn có thể tắt trong mục Tính năng trên Trang chủ."
           }
         },
         "zh-Hans" : {
@@ -4890,6 +5298,12 @@
             "value" : "Продуктивність"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiệu năng"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4959,6 +5373,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Переадресація портів"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chuyển tiếp cổng"
           }
         },
         "zh-Hans" : {
@@ -5032,6 +5452,12 @@
             "value" : "Профілі"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hồ sơ"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5101,6 +5527,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Звертайтеся до сервера, що працює в Android, із цього пристрою або, якщо дозволите, з інших. Виберіть «Переадресація портів» у розділі «Розробник»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Truy cập máy chủ đang chạy trong Android từ thiết bị này, hoặc từ các thiết bị khác nếu bạn cho phép. Chọn Chuyển tiếp cổng trong mục Nhà phát triển."
           }
         },
         "zh-Hans" : {
@@ -5174,6 +5606,12 @@
             "value" : "Менше ривків і переривань звуку під навантаженням"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giảm giật hình và mất tiếng khi tải cao"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5243,6 +5681,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Роздільність"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Độ phân giải"
           }
         },
         "zh-Hans" : {
@@ -5316,6 +5760,12 @@
             "value" : "Роздільність і область екрана тепер разом у розділі «Дисплей» на головній сторінці, як і 120 Hz на iPhone або iPad із ProMotion."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Độ phân giải và vùng màn hình giờ nằm cùng nhau trong mục Màn hình trên Trang chủ, cùng với 120 Hz trên iPhone hoặc iPad có ProMotion."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5385,6 +5835,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Root-доступ"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quyền root"
           }
         },
         "zh-Hans" : {
@@ -5458,6 +5914,12 @@
             "value" : "Поворот на iPad"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xoay trên iPad"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5529,6 +5991,12 @@
             "value" : "Зберігайте дані віртуальної машини та відновлюйте їх пізніше з головної сторінки."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Từ Trang chủ, lưu dữ liệu của máy ảo và khôi phục sau này."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5598,6 +6066,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Область екрана"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vùng màn hình"
           }
         },
         "zh-Hans" : {
@@ -5672,6 +6146,12 @@
             "value" : "Оновлення системи безпеки"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bản vá bảo mật"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5743,6 +6223,12 @@
             "value" : "Надіслати відгук"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi phản hồi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5812,6 +6298,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Надсилайте текст, скопійований на цьому пристрої, у буфер обміну Android одним дотиком."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gửi văn bản bạn sao chép trên thiết bị này vào bảng nhớ tạm của Android bằng một lần chạm."
           }
         },
         "zh-Hans" : {
@@ -5886,6 +6378,12 @@
             "value" : "Надайте віртуальній машині доступ до геопозиції цього пристрою. Функцію вимкнено, доки ви не ввімкнете її в розділі «Можливості» на головній сторінці."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chia sẻ vị trí của thiết bị này với máy ảo. Tùy chọn này tắt cho đến khi bạn bật trong mục Tính năng trên Trang chủ."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5955,6 +6453,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Знімки"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ảnh chụp nhanh"
           }
         },
         "zh-Hans" : {
@@ -6028,6 +6532,12 @@
             "value" : "Покращення стабільності"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa lỗi về độ ổn định"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6099,6 +6609,12 @@
             "value" : "Текстові повідомлення"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tin nhắn văn bản"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6168,6 +6684,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Для текстових повідомлень, які ви пишете, тепер можна вказати більше імен відправника"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tin nhắn văn bản bạn viết giờ có thể đến từ nhiều tên người gửi hơn"
           }
         },
         "zh-Hans" : {
@@ -6242,6 +6764,12 @@
             "value" : "Синтез мовлення"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chuyển văn bản sang lời nói"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6311,6 +6839,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Бічні кнопки тепер тьмяніють, коли ними не користуються, а наскільки — можна вибрати в Налаштуваннях"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các phím cạnh giờ mờ đi khi không dùng, và bạn có thể chọn độ mờ trong Cài đặt"
           }
         },
         "zh-Hans" : {
@@ -6384,6 +6918,12 @@
             "value" : "Повідомлення про оновлення"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thông báo cập nhật"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6453,6 +6993,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "За допомогою «Інсталювати APK» можна інсталювати програму, створену для значно старішої версії Android. Спочатку Andarium попередить, що програма може не працювати належним чином."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng Cài APK để cài ứng dụng dành cho phiên bản Android cũ hơn nhiều. Trước tiên, Andarium sẽ cảnh báo rằng ứng dụng có thể không hoạt động đúng cách."
           }
         },
         "zh-Hans" : {
@@ -6526,6 +7072,12 @@
             "value" : "Використовуйте з віртуальною машиною апаратну клавіатуру та ігрові контролери, а на iPad — ще й мишу або трекпед."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng bàn phím thực và bộ điều khiển trò chơi với máy ảo, và trên iPad còn có thể dùng chuột hoặc bàn di chuột."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6595,6 +7147,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Використовуйте камери цього пристрою у віртуальній машині. Функцію вимкнено, доки ви не ввімкнете її в розділі «Можливості» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng camera của thiết bị này trong máy ảo. Tùy chọn này tắt cho đến khi bạn bật trong mục Tính năng trên Trang chủ."
           }
         },
         "zh-Hans" : {
@@ -6668,6 +7226,12 @@
             "value" : "Відео VP9 тепер відтворюються апаратним декодером цього пристрою"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video VP9 giờ phát bằng bộ giải mã phần cứng của thiết bị này"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6737,6 +7301,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VoiceOver і TalkBack"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver và TalkBack"
           }
         },
         "zh-Hans" : {
@@ -6810,6 +7380,12 @@
             "value" : "Коли Android запитує геопозицію, а її вимкнено, повідомлення пропонує ввімкнути її"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi Android yêu cầu vị trí trong lúc Vị trí đang tắt, một thông báo sẽ đề nghị bật mục này"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6879,6 +7455,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Коли виходить новіша версія Andarium, головна сторінка повідомляє про це й показує, як оновити. Перевірка відбувається раз на день, і її можна вимкнути в розділі «Інфо»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi có phiên bản Andarium mới hơn, Trang chủ sẽ báo cho bạn và chỉ cách cập nhật. Andarium kiểm tra mỗi ngày một lần, và bạn có thể tắt tính năng này trong Thông tin."
           }
         },
         "zh-Hans" : {
@@ -6952,6 +7534,12 @@
             "value" : "Коли VoiceOver увімкнено, Налаштування тепер займають увесь екран"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi VoiceOver đang bật, Cài đặt giờ hiển thị toàn màn hình"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7021,6 +7609,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Коли root увімкнено, з головної сторінки можна запустити Android у безпечному режимі та інсталювати програму Magisk знову"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi root đang bật, Trang chủ có thể khởi động Android ở chế độ an toàn và cài đặt lại ứng dụng Magisk"
           }
         },
         "zh-Hans" : {

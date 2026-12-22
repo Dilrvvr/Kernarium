@@ -58,6 +58,12 @@
             "value" : "Не зупиняти медіа"
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiếp tục phát phương tiện"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -127,6 +133,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Музика й подкасти тепер відтворюються далі, коли ви виходите з Andarium, а керувати ними можна на замкненому екрані та в Dynamic Island. Це типовий вибір у розділі «Фоновий режим» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhạc và podcast giờ vẫn phát sau khi bạn rời Andarium, với các nút điều khiển trên Màn hình khóa và trong Dynamic Island. Đây là lựa chọn mặc định trong mục Chạy trong nền trên Trang chủ."
           }
         },
         "zh-Hans" : {
@@ -200,6 +212,12 @@
             "value" : "На iPhone та iPad Android тепер може працювати далі в маленькому вікні, поки ви користуєтеся іншими програмами. Виберіть «Кадр у кадрі» в розділі «Фоновий режим» на головній сторінці."
           }
         },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPhone và iPad, Android giờ có thể tiếp tục chạy trong một cửa sổ nhỏ khi bạn dùng ứng dụng khác. Chọn Hình trong hình ở mục Chạy trong nền trên Trang chủ."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -269,6 +287,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Кадр у кадрі"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hình trong hình"
           }
         },
         "zh-Hans" : {

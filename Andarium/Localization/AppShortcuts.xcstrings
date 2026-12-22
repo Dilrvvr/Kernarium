@@ -93,6 +93,15 @@
             ]
           }
         },
+        "vi" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Mở ${target} trong ${applicationName}",
+              "Mở một ứng dụng Android trong ${applicationName}"
+            ]
+          }
+        },
         "zh-Hans" : {
           "stringSet" : {
             "state" : "translated",
