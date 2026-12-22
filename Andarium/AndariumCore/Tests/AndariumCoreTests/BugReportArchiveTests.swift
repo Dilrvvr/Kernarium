@@ -120,6 +120,22 @@ struct BugReportArchiveTests {
         #expect(listing.contains("andarium/session-current.txt") && listing.contains("andarium/metrickit/metrics-3.json"))
     }
 
+    @Test func theRecordsOfTheMainThreadGoWithTheReportWithinTheirBound() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let freeze = "main-thread-watch 1 started 1\nfreeze no answer for 3.0 s, stage 1, 4\n  0 Andarium+0x10\n"
+        try freeze.write(
+            to: directory.appendingPathComponent(BugReportAttachments.mainThreadRecord), atomically: true,
+            encoding: .utf8)
+        try String(repeating: "x", count: BugReportAttachments.maximumMainThreadBytes + 1).write(
+            to: directory.appendingPathComponent(BugReportAttachments.previousMainThreadRecord), atomically: true,
+            encoding: .utf8)
+        let entries = BugReportAttachments.entries(from: directory, containers: [directory.path])
+        #expect(entries.map(\.name) == ["andarium/main-thread-previous.txt", "andarium/main-thread.txt"])
+        #expect(entries[0].data.count == BugReportAttachments.maximumMainThreadBytes)
+        #expect(entries[1].data == Data(freeze.utf8))
+    }
+
     /// A virtual machine's session records and the install's MetricKit reports are in two folders:
     /// the report takes the records of the one it is made for and the reports of the install.
     @Test func theSessionRecordsAreOneVirtualMachinesAndTheMetricKitReportsTheInstalls() throws {

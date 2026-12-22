@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// A Debug build has it for the hosted tests, and only MAIN_THREAD_WATCH starts it.
+// Release carries it (MAIN_THREAD_WATCH_CONDITION of Release.xcconfig); a Debug
+// build has it for the hosted tests alone.
 #if DEBUG || MAIN_THREAD_WATCH
 #import "MainThreadWatch.h"
 
@@ -24,12 +25,10 @@
 
 namespace {
 
-constexpr size_t kMaximumFrames = 64;
+constexpr size_t kMaximumFrames = ANDARIUM_MAIN_THREAD_FRAMES;
 constexpr size_t kMaximumThreads = 192;
 constexpr size_t kMaximumImages = 2048;
 constexpr size_t kMaximumNamed = 512;
-constexpr size_t kNotes = 64;
-constexpr size_t kMaximumFileBytes = 512 * 1024;
 // A user address never has these bits; a pointer signature does.
 constexpr uint64_t kAddressMask = 0x00007FFFFFFFFFFFULL;
 
@@ -68,49 +67,63 @@ void readString(uint64_t address, char* into, size_t size) {
     into[used] = 0;
 }
 
-struct Frames {
+// Microseconds the thread ran, and what it does now.
+uint64_t processorTime(thread_t thread, int& runState) {
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(thread, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &size) !=
+        KERN_SUCCESS) {
+        runState = 0;
+        return 0;
+    }
+    runState = info.run_state;
+    return (static_cast<uint64_t>(info.user_time.seconds) +
+               static_cast<uint64_t>(info.system_time.seconds)) *
+        1000000 +
+        static_cast<uint64_t>(info.user_time.microseconds) +
+        static_cast<uint64_t>(info.system_time.microseconds);
+}
+
+struct ThreadStack {
+    int runState;
+    bool main;
+    // It ran while it was read, so only where it stood is known.
+    bool moving;
     size_t count;
     uint64_t pcs[kMaximumFrames];
 };
 
-// Nothing between the suspension and the resumption allocates, locks or calls
-// into anything but the kernel: the stopped thread may hold any lock there is.
-void capture(thread_t thread, Frames& frames) {
-    frames.count = 0;
-    if (thread_suspend(thread) != KERN_SUCCESS) {
-        return;
-    }
-    arm_thread_state64_t state;
+bool readRegisters(thread_t thread, arm_thread_state64_t& state) {
+    state = {};
     mach_msg_type_number_t size = ARM_THREAD_STATE64_COUNT;
-    if (thread_get_state(thread, ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&state),
-            &size) == KERN_SUCCESS) {
-        frames.pcs[frames.count++] = arm_thread_state64_get_pc(state) & kAddressMask;
-        // A function that made no frame of its own, as a system call's stub
-        // does not, has its caller only here.
-        const uint64_t link =
-            reinterpret_cast<uint64_t>(arm_thread_state64_get_lr(state)) & kAddressMask;
-        frames.pcs[frames.count++] = link;
-        uint64_t frame = arm_thread_state64_get_fp(state) & kAddressMask;
-        while (frame != 0 && (frame & 7) == 0 && frames.count < kMaximumFrames) {
-            uint64_t record[2];
-            if (!readMemory(frame, record, sizeof(record))) {
-                break;
-            }
-            const uint64_t caller = record[1] & kAddressMask;
-            if (caller == 0) {
-                break;
-            }
-            if (frames.count != 2 || caller != link) {
-                frames.pcs[frames.count++] = caller;
-            }
-            const uint64_t next = record[0] & kAddressMask;
-            if (next <= frame) {
-                break;
-            }
-            frame = next;
+    return thread_get_state(thread, ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&state),
+               &size) == KERN_SUCCESS;
+}
+
+// Never stops the thread: a stopped one keeps its locks, and one that is not
+// resumed never runs again. A stack stands still while its thread waits, and
+// the same registers and processor time after the walk say that it did.
+void readStack(thread_t thread, ThreadStack& stack) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const uint64_t spent = processorTime(thread, stack.runState);
+        arm_thread_state64_t state;
+        stack.moving = false;
+        stack.count = 0;
+        if (!readRegisters(thread, state)) {
+            return;
+        }
+        stack.count = andarium_main_thread_walk(arm_thread_state64_get_pc(state),
+            reinterpret_cast<uint64_t>(arm_thread_state64_get_lr(state)),
+            arm_thread_state64_get_fp(state), stack.pcs);
+        arm_thread_state64_t after;
+        int runState = 0;
+        if (readRegisters(thread, after) && memcmp(&state, &after, sizeof(state)) == 0 &&
+            processorTime(thread, runState) == spent) {
+            return;
         }
     }
-    thread_resume(thread);
+    stack.moving = true;
+    stack.count = std::min<size_t>(stack.count, 2);
 }
 
 struct Image {
@@ -122,15 +135,8 @@ struct Image {
     bool written;
 };
 
-struct ThreadStack {
-    char name[MAXTHREADNAMESIZE];
-    int runState;
-    bool main;
-    Frames frames;
-};
-
 // Everything a report needs, held from the start: a report never allocates,
-// because the main thread may be stopped inside the allocator.
+// because the main thread may wait with the allocator's lock.
 struct Room {
     std::array<Image, kMaximumImages> images;
     size_t imageCount;
@@ -143,26 +149,21 @@ struct Room {
     size_t used;
 };
 
-struct Note {
-    std::atomic<const char*> words{nullptr};
-    std::atomic<double> at{0};
-};
-
 struct Watch {
     AndariumMainThreadRule rule;
-    bool symbolNames = false;
+    size_t limit = 0;
     int file = -1;
     size_t written = 0;
     std::unique_ptr<Room> room;
-    dispatch_semaphore_t stop = dispatch_semaphore_create(0);
+    // Signalled after a change of `resting` or `stopping`.
+    dispatch_semaphore_t told = dispatch_semaphore_create(0);
+    std::atomic<bool> resting{true};
+    std::atomic<bool> stopping{false};
 
     std::atomic<uint64_t> asked{0};
     std::atomic<uint64_t> answered{0};
     std::atomic<double> answeredAt{0};
     std::atomic<thread_t> mainThread{MACH_PORT_NULL};
-    std::array<Note, kNotes> notes;
-    std::atomic<uint64_t> noted{0};
-    uint64_t notesWritten = 0;
 
     std::atomic<uint64_t> captures{0};
     std::atomic<uint64_t> ended{0};
@@ -175,10 +176,27 @@ struct Watch {
         }
     }
 
+    // The record starts, or starts again without the freezes it had.
+    void begin() {
+        if (written > 0) {
+            if (ftruncate(file, 0) != 0 || lseek(file, 0, SEEK_SET) != 0) {
+                return;
+            }
+            written = 0;
+        }
+        line("main-thread-watch 1 started %lld", static_cast<long long>(time(nullptr)));
+        flush();
+    }
+
     void flush() {
+        // Whole lines, and none beyond the limit.
+        size_t size = std::min(room->used, limit - written);
+        while (size < room->used && size > 0 && room->out[size - 1] != '\n') {
+            --size;
+        }
         size_t from = 0;
-        while (from < room->used && written < kMaximumFileBytes) {
-            const ssize_t part = ::write(file, room->out + from, room->used - from);
+        while (from < size) {
+            const ssize_t part = ::write(file, room->out + from, size - from);
             if (part <= 0) {
                 break;
             }
@@ -297,17 +315,7 @@ struct Watch {
         const auto add = [&](thread_t thread) {
             ThreadStack& stack = room->threads[room->threadCount++];
             stack.main = thread == main;
-            stack.name[0] = 0;
-            stack.runState = 0;
-            thread_extended_info_data_t info;
-            mach_msg_type_number_t size = THREAD_EXTENDED_INFO_COUNT;
-            if (thread_info(thread, THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&info),
-                    &size) == KERN_SUCCESS) {
-                memcpy(stack.name, info.pth_name, sizeof(stack.name));
-                stack.name[sizeof(stack.name) - 1] = 0;
-                stack.runState = info.pth_run_state;
-            }
-            capture(thread, stack.frames);
+            readStack(thread, stack);
         };
         add(main);
         if (!others) {
@@ -331,6 +339,10 @@ struct Watch {
     }
 
     void report(double silent, bool others) {
+        // Room for all of a freeze: the newest one is the one a person reports.
+        if (rule.stage == 1 && written > limit / 2) {
+            begin();
+        }
         captureThreads(others);
         readImages();
         line("%s no answer for %.1f s, stage %d, %lld", rule.stage == 1 ? "freeze" : "still",
@@ -338,8 +350,8 @@ struct Watch {
         for (size_t index = 0; index < room->threadCount; ++index) {
             const ThreadStack& stack = room->threads[index];
             const auto runsOurs = [&] {
-                for (size_t at = 0; at < stack.frames.count; ++at) {
-                    const Image* image = imageOf(stack.frames.pcs[at]);
+                for (size_t at = 0; at < stack.count; ++at) {
+                    const Image* image = imageOf(stack.pcs[at]);
                     if (image != nullptr && image->ours) {
                         return true;
                     }
@@ -349,17 +361,17 @@ struct Watch {
             if (!stack.main && !runsOurs()) {
                 continue;
             }
-            line("thread %zu %s%s state %d", index, stack.main ? "main " : "", stack.name,
-                stack.runState);
-            for (size_t at = 0; at < stack.frames.count; ++at) {
+            line("thread %zu %sstate %d%s", index, stack.main ? "main " : "", stack.runState,
+                stack.moving ? " moving" : "");
+            for (size_t at = 0; at < stack.count; ++at) {
                 // An address in no image is generated code or not an address
                 // at all: a guest's register can stand in a frame pointer.
-                Image* image = imageOf(stack.frames.pcs[at]);
+                Image* image = imageOf(stack.pcs[at]);
                 if (image == nullptr) {
                     continue;
                 }
                 image->written = true;
-                line("  %zu %s+0x%llx", at, image->name, stack.frames.pcs[at] - image->start);
+                line("  %zu %s+0x%llx", at, image->name, stack.pcs[at] - image->start);
             }
         }
         for (size_t index = 0; index < room->imageCount; ++index) {
@@ -376,19 +388,17 @@ struct Watch {
         flush();
         fsync(file);
         captures.fetch_add(1);
-        if (symbolNames) {
-            writeNames();
-        }
+        writeNames();
     }
 
     // After the report is on the disk: `dladdr` may wait for the main thread.
     void writeNames() {
         size_t count = 0;
         for (size_t index = 0; index < room->threadCount; ++index) {
-            const Frames& frames = room->threads[index].frames;
-            for (size_t at = 0; at < frames.count && count < room->named.size(); ++at) {
-                if (imageOf(frames.pcs[at]) != nullptr) {
-                    room->named[count++] = frames.pcs[at];
+            const ThreadStack& stack = room->threads[index];
+            for (size_t at = 0; at < stack.count && count < room->named.size(); ++at) {
+                if (imageOf(stack.pcs[at]) != nullptr) {
+                    room->named[count++] = stack.pcs[at];
                 }
             }
         }
@@ -409,109 +419,116 @@ struct Watch {
         flush();
     }
 
-    void writeNotes() {
-        const uint64_t last = noted.load(std::memory_order_acquire);
-        if (last == notesWritten) {
-            return;
-        }
-        if (last - notesWritten > notes.size()) {
-            notesWritten = last - notes.size();
-        }
-        for (; notesWritten < last; ++notesWritten) {
-            Note& note = notes[notesWritten % notes.size()];
-            const char* words = note.words.load(std::memory_order_acquire);
-            // Counted, and not stored yet: the next step writes it.
-            if (words == nullptr) {
-                break;
-            }
-            line("note %.3f %s", note.at.load(), words);
-            note.words.store(nullptr);
-        }
-        line("checks %llu took %llu us", checks.load(), checkNanoseconds.load() / 1000);
-        flush();
-    }
-
-    static uint64_t processorTime(thread_t thread, int& runState) {
-        thread_basic_info_data_t info;
-        mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
-        if (thread_info(thread, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &size) !=
-            KERN_SUCCESS) {
-            runState = 0;
-            return 0;
-        }
-        runState = info.run_state;
-        return (static_cast<uint64_t>(info.user_time.seconds) +
-                   static_cast<uint64_t>(info.system_time.seconds)) *
-            1000000 +
-            static_cast<uint64_t>(info.user_time.microseconds) +
-            static_cast<uint64_t>(info.system_time.microseconds);
-    }
-
     static void ask(const std::shared_ptr<Watch>& watch) {
         const uint64_t question = watch->asked.fetch_add(1) + 1;
+        // A block takes a reference as it is: only a copy outlives a stop.
+        const std::shared_ptr<Watch> held = watch;
         dispatch_async(dispatch_get_main_queue(), ^{
-          if (watch->mainThread.load() == MACH_PORT_NULL) {
-              watch->mainThread.store(pthread_mach_thread_np(pthread_self()));
-          }
-          watch->answeredAt.store(seconds());
-          watch->answered.store(question);
+          held->answeredAt.store(seconds());
+          held->answered.store(question);
         });
     }
 
     static void run(const std::shared_ptr<Watch>& watch) {
         uint64_t spentAtAsk = 0;
-        double askedAt = seconds();
-        ask(watch);
-        while (dispatch_semaphore_wait(watch->stop,
-                   dispatch_time(DISPATCH_TIME_NOW,
-                       static_cast<int64_t>(watch->rule.tick * NSEC_PER_SEC))) != 0) {
+        double askedAt = 0;
+        const auto askAgain = [&] {
+            int runState = 0;
+            spentAtAsk = processorTime(watch->mainThread.load(), runState);
+            askedAt = seconds();
+            ask(watch);
+        };
+        const auto end = [&](double at) {
+            watch->line("answered after %.1f s", at - askedAt);
+            watch->flush();
+            watch->ended.fetch_add(1);
+        };
+        while (true) {
+            // No step, and so no wake-up, while the application is not in front.
+            const dispatch_time_t next = watch->resting.load()
+                ? DISPATCH_TIME_FOREVER
+                : dispatch_time(
+                      DISPATCH_TIME_NOW, static_cast<int64_t>(watch->rule.tick * NSEC_PER_SEC));
+            if (dispatch_semaphore_wait(watch->told, next) == 0) {
+                if (watch->stopping.load()) {
+                    return;
+                }
+                // The main thread itself told: a freeze is over, and what comes counts from here.
+                if (watch->rule.stage > 0) {
+                    end(seconds());
+                }
+                watch->rule.stage = 0;
+                watch->rule.stepped = false;
+                if (!watch->resting.load()) {
+                    askAgain();
+                }
+                continue;
+            }
             const uint64_t before = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
             const bool answered = watch->answered.load() == watch->asked.load();
             const double now = seconds();
-            const thread_t main = watch->mainThread.load();
             bool waiting = false;
-            if (!answered && main != MACH_PORT_NULL) {
+            if (!answered) {
                 int runState = 0;
-                const uint64_t spent = processorTime(main, runState) - spentAtAsk;
+                const uint64_t spent =
+                    processorTime(watch->mainThread.load(), runState) - spentAtAsk;
                 // An uninterruptible wait is the kernel's, bringing in memory from a slow disk for one: busy too.
                 waiting = runState == TH_STATE_WAITING &&
                     static_cast<double>(spent) / 1e6 < (now - askedAt) / 10;
             }
             double silent = 0;
-            const auto step =
-                andarium_main_thread_rule_step(&watch->rule, now, answered, waiting, &silent);
-            bool counted = true;
-            switch (step) {
+            switch (andarium_main_thread_rule_step(&watch->rule, now, answered, waiting, &silent)) {
             case AndariumMainThreadStepNone:
                 break;
             case AndariumMainThreadStepCapture:
-                counted = false;
                 watch->report(silent, watch->rule.stage != 2);
-                break;
+                continue;
             case AndariumMainThreadStepEnded:
-                counted = false;
-                watch->line("answered after %.1f s", watch->answeredAt.load() - askedAt);
-                watch->flush();
-                watch->ended.fetch_add(1);
-                [[fallthrough]];
+                end(watch->answeredAt.load());
+                askAgain();
+                continue;
             case AndariumMainThreadStepAsk:
-                int runState = 0;
-                spentAtAsk = processorTime(main, runState);
-                askedAt = now;
-                ask(watch);
+                askAgain();
                 break;
             }
-            watch->writeNotes();
-            if (counted) {
-                watch->checks.fetch_add(1);
-                watch->checkNanoseconds.fetch_add(
-                    clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - before);
-            }
+            watch->checks.fetch_add(1);
+            watch->checkNanoseconds.fetch_add(
+                clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - before);
         }
     }
 };
 
 } // namespace
+
+size_t andarium_main_thread_walk(
+    uint64_t counter, uint64_t link, uint64_t frame, uint64_t* addresses) {
+    size_t count = 0;
+    link &= kAddressMask;
+    frame &= kAddressMask;
+    addresses[count++] = counter & kAddressMask;
+    // A function that made no frame of its own, as a system call's stub does
+    // not, has its caller only here. One that made a frame has it there again.
+    addresses[count++] = link;
+    for (size_t read = 0; read < kMaximumFrames - 2 && frame != 0 && (frame & 7) == 0; ++read) {
+        uint64_t record[2];
+        if (!readMemory(frame, record, sizeof(record))) {
+            break;
+        }
+        const uint64_t caller = record[1] & kAddressMask;
+        if (caller == 0) {
+            break;
+        }
+        if (read != 0 || caller != link) {
+            addresses[count++] = caller;
+        }
+        const uint64_t next = record[0] & kAddressMask;
+        if (next <= frame) {
+            break;
+        }
+        frame = next;
+    }
+    return count;
+}
 
 AndariumMainThreadRule andarium_main_thread_rule(void) {
     AndariumMainThreadRule rule = {};
@@ -563,13 +580,13 @@ AndariumMainThreadStep andarium_main_thread_rule_step(
 
 - (instancetype)initWithFile:(NSURL*)file
                         rule:(AndariumMainThreadRule)rule
-                 symbolNames:(BOOL)symbolNames {
+                       limit:(NSUInteger)limit {
     self = [super init];
     if (self != nil) {
         _file = file;
         _watch = std::make_shared<Watch>();
         _watch->rule = rule;
-        _watch->symbolNames = symbolNames;
+        _watch->limit = limit;
     }
     return self;
 }
@@ -589,9 +606,7 @@ AndariumMainThreadStep andarium_main_thread_rule_step(
     }
     _watch->room = std::make_unique_for_overwrite<Room>();
     _watch->room->used = 0;
-    _watch->line("main-thread-watch 1 started %lld at %.3f", static_cast<long long>(time(nullptr)),
-        seconds());
-    _watch->flush();
+    _watch->begin();
     auto* held = new std::shared_ptr<Watch>(_watch);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -625,14 +640,21 @@ AndariumMainThreadStep andarium_main_thread_rule_step(
         return;
     }
     _started = NO;
-    dispatch_semaphore_signal(_watch->stop);
+    _watch->stopping.store(true);
+    dispatch_semaphore_signal(_watch->told);
 }
 
-- (void)note:(const char*)words {
-    const uint64_t index = _watch->noted.fetch_add(1);
-    Note& note = _watch->notes[index % kNotes];
-    note.at.store(seconds());
-    note.words.store(words, std::memory_order_release);
+- (void)resume {
+    dispatch_assert_queue(dispatch_get_main_queue());
+    _watch->mainThread.store(pthread_mach_thread_np(pthread_self()));
+    _watch->resting.store(false);
+    dispatch_semaphore_signal(_watch->told);
+}
+
+- (void)rest {
+    dispatch_assert_queue(dispatch_get_main_queue());
+    _watch->resting.store(true);
+    dispatch_semaphore_signal(_watch->told);
 }
 
 - (NSUInteger)captures {

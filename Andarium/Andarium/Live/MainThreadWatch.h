@@ -39,11 +39,27 @@ FOUNDATION_EXPORT AndariumMainThreadRule andarium_main_thread_rule(void);
 FOUNDATION_EXPORT AndariumMainThreadStep andarium_main_thread_rule_step(
     AndariumMainThreadRule* rule, double now, bool answered, bool waiting, double* silent);
 
+enum {
+    /// The most addresses one stack has, and the bound of its memory reads.
+    ANDARIUM_MAIN_THREAD_FRAMES = 64,
+};
+
+/// A waiting thread's call stack from its program counter, link register and
+/// frame pointer: the count of `addresses`, which has room for
+/// `ANDARIUM_MAIN_THREAD_FRAMES`. It allocates nothing and takes no lock.
+FOUNDATION_EXPORT size_t andarium_main_thread_walk(
+    uint64_t counter, uint64_t link, uint64_t frame, uint64_t* addresses);
+
 /// Records what the main thread waits in when it stops answering: a background
 /// thread writes its call stack, and those of the threads that run this
 /// application's code, to `file`. A line names a loaded image and an offset
-/// into it; no register, argument or memory content is ever written, and an
-/// address outside every image is left out.
+/// into it, or the name dyld knows for that place; no thread name, register, argument or memory content is ever
+/// written, and an address outside every image is left out. No thread is ever
+/// stopped for it.
+///
+/// It starts at rest. `resume` and `rest`, on the main thread, say that the
+/// application came to the front and left it: what the main thread does
+/// elsewhere, and what was before a `resume`, is never a freeze.
 @interface AndariumMainThreadWatch : NSObject
 @property(readonly) NSUInteger captures;
 @property(readonly) NSUInteger endedFreezes;
@@ -51,15 +67,16 @@ FOUNDATION_EXPORT AndariumMainThreadStep andarium_main_thread_rule_step(
 /// Processor time the checks took on the watch's own thread.
 @property(readonly) uint64_t checkNanoseconds;
 
-/// `symbolNames` adds the names dyld knows after each report.
+/// The file never holds more than `limit` bytes. A freeze that begins with more
+/// than half of them used starts the record again.
 - (instancetype)initWithFile:(NSURL*)file
                         rule:(AndariumMainThreadRule)rule
-                 symbolNames:(BOOL)symbolNames NS_DESIGNATED_INITIALIZER;
+                       limit:(NSUInteger)limit NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 - (BOOL)start;
+- (void)resume;
+- (void)rest;
 - (void)stop;
-/// Adds a line with the time. `words` must live as long as the process.
-- (void)note:(const char*)words;
 @end
 
 NS_ASSUME_NONNULL_END

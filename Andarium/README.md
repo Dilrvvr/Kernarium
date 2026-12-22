@@ -750,11 +750,10 @@ wait).
   In-session notices use opaque high-contrast cards (`Shared/NoticeBacking.swift`).
   `PreviousSession`, `ExitReports` (MetricKit), `StallRecord`,
   `GraphicsWaitRecord` and `GuestProcFiles` attach bounded, identifier-masked
-  records to bug reports.
-  `MainThreadWatch` records the call stacks, code addresses and names alone, of
-  a main thread that stops answering for three seconds (`main-thread.txt`);
-  only a test build with `MAIN_THREAD_WATCH` starts it, and no bug report
-  carries it.
+  records to bug reports, and so does `MainThreadWatch`: the call stacks, as
+  addresses and names of code alone, of a main thread that stops answering for
+  three seconds while the app is in front. It stops no thread. Only a build
+  with `MAIN_THREAD_WATCH_CONDITION` (`Config/Andarium.xcconfig`) carries it.
 
 ## Android operations
 
