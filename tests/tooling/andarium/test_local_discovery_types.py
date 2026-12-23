@@ -10,8 +10,6 @@ bad entry, or too many, is refused as a whole.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import pathlib
 import re
 import unittest

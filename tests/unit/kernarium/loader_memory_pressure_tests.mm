@@ -594,6 +594,38 @@ void settleForTerminationTests()
     selectedApi.store(nullptr);
 }
 
+/* The loader hands the runtime the service types Android finds devices by,
+ * and the runtime's answer back; with no runtime loaded it answers -ENODEV and
+ * asks nothing. */
+void localDiscoveryTests()
+{
+    static std::string given;
+    static unsigned calls;
+    static int answer;
+    calls = 0;
+    answer = 0;
+    given = "untouched";
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_local_discovery = [](const char* types) {
+        given = types != nullptr ? types : "(null)";
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_set_local_discovery("_ipp._tcp") == -ENODEV && calls == 0,
+        "an unloaded runtime was asked to find devices");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_set_local_discovery("_ipp._tcp,_smb._tcp") == 0 && calls == 1 &&
+            given == "_ipp._tcp,_smb._tcp",
+        "the service types did not reach the runtime as given");
+    check(kernarium_runtime_loader_set_local_discovery("") == 0 && calls == 2 && given.empty(),
+        "the empty list, which switches the search off, did not reach the runtime");
+    answer = -EINVAL;
+    check(kernarium_runtime_loader_set_local_discovery("_nonsense") == -EINVAL && calls == 3,
+        "the runtime's refusal of a list was not reported");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 and 59 are
@@ -766,6 +798,16 @@ void tableTests()
     check(api.struct_size == sizeof(api), "the table with no termination entry is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a termination entry was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_local_discovery);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the device search was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_local_discovery = nullptr;
+    check(api.struct_size == sizeof(api),
+        "the table with no device search entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a device search entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
@@ -778,6 +820,7 @@ void tableTests()
     stylusTests();
     forwardCheckTests();
     captureTests();
+    localDiscoveryTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);

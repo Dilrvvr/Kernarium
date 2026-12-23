@@ -283,6 +283,11 @@ Kernarium attaches:
 - Android-only Virtio battery reflecting host battery;
 - SLiRP networking from the verified iOS prefix, recording DNS/DHCP/TCP counts
   and app network notices (`set_network_notice`) in the session record;
+- Android-only local discovery: `set_local_discovery` (runtime API 73;
+  `kernarium_runtime_loader_set_local_discovery`) names the DNS service types
+  by which the guest's apps find devices on the local network
+  ([`darwin/README.md`](../darwin/README.md#user-network)); no list, the
+  default, keeps the guest's multicast on the virtual link;
 - Virtio vsock ([`darwin/device/vsock`](../darwin/device/vsock/README.md)) for
   host-initiated streams (`connect_vsock`);
 - Android-only Virtio GNSS
