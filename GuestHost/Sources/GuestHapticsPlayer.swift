@@ -17,7 +17,8 @@ nonisolated extension HapticShape {
             ]
             switch piece.kind {
             case .transient:
-                events.append(CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: piece.start))
+                events.append(
+                    CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: piece.start))
             case .continuous:
                 if !piece.sustained {
                     parameters.append(CHHapticEventParameter(parameterID: .sustained, value: 0))
@@ -200,7 +201,8 @@ nonisolated final class CoreHapticsPlayer: HapticPlayer, @unchecked Sendable {
         do {
             for (event, shape) in shaped {
                 let player = try channel.engine.makePlayer(with: shape.makePattern())
-                let start = event.startMilliseconds == 0
+                let start =
+                    event.startMilliseconds == 0
                     ? CHHapticTimeImmediate : channel.engine.currentTime + Double(event.startMilliseconds) / 1000
                 try player.start(atTime: start)
                 let end = (start == CHHapticTimeImmediate ? channel.engine.currentTime : start) + shape.end

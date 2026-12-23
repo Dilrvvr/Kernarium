@@ -257,7 +257,8 @@ public final class GamepadSession: @unchecked Sendable {
                 log("gamepad: no free slot for \(controller.name)")
                 return
             }
-            let profile = GamepadProfiles.profile(family: controller.family, name: controller.name, elements: controller.elements)
+            let profile = GamepadProfiles.profile(
+                family: controller.family, name: controller.name, elements: controller.elements)
             // A controller that connects while the application is away holds
             // nothing: its input is not the application's to give.
             slots[index] = Slot(
@@ -324,7 +325,9 @@ public final class GamepadSession: @unchecked Sendable {
                 slot.state.digitalDiffers(from: previous)
             {
                 slot.edges.append(slot.state.pressesOnly)
-                if slot.edges.count > Self.maximumKeptEdges { slot.edges.removeFirst(slot.edges.count - Self.maximumKeptEdges) }
+                if slot.edges.count > Self.maximumKeptEdges {
+                    slot.edges.removeFirst(slot.edges.count - Self.maximumKeptEdges)
+                }
             }
             slots[index] = slot
             guard slot.phase == .ready else { return }
@@ -485,7 +488,10 @@ public final class GamepadSession: @unchecked Sendable {
         for index in slots.indices {
             guard let slot = slots[index], slot.phase == .ready else { continue }
             sendNow(index)
-            if let light = slot.light { indicators.setLight(controller: slot.controller.id, red: light.red, green: light.green, blue: light.blue) }
+            if let light = slot.light {
+                indicators.setLight(
+                    controller: slot.controller.id, red: light.red, green: light.green, blue: light.blue)
+            }
             applyPlayer(slot)
         }
     }
@@ -525,7 +531,9 @@ public final class GamepadSession: @unchecked Sendable {
         let incarnation = slot.incarnation
         schedule(Self.settleDelay) { [weak self] in
             self?.queue.async { [weak self] in
-                guard let self, let slot = slots[index], slot.incarnation == incarnation, slot.phase == .ready else { return }
+                guard let self, let slot = slots[index], slot.incarnation == incarnation, slot.phase == .ready else {
+                    return
+                }
                 if foreground { sendNow(index) }
             }
         }
@@ -646,10 +654,12 @@ public final class GamepadSession: @unchecked Sendable {
             // made: uhid matches a reply by the device's own counter, so the
             // new device's probe could take the reply meant for the old one.
             guard unanswered[index] == 0 else { return }
-            let report = reportType == GamepadReportType.feature
+            let report =
+                reportType == GamepadReportType.feature
                 ? slots[index]?.profile.featureReport(number: number, slot: index) : nil
             stream?.send(
-                .getReportReply(slot: index, id: id, error: report == nil ? GamepadErrno.invalid : 0, data: report ?? []))
+                .getReportReply(
+                    slot: index, id: id, error: report == nil ? GamepadErrno.invalid : 0, data: report ?? []))
         case .setReport(let index, _, _, let id, _):
             guard greeted else { return protocolBroken() }
             guard unanswered[index] == 0 else { return }  // See GET_REPORT.
@@ -711,7 +721,8 @@ public final class GamepadSession: @unchecked Sendable {
                             durationMilliseconds: GamepadRumble.toneMilliseconds, intensity: tone.intensity,
                             sharpness: tone.sharpness)
                     ])
-                slot.tones[tone.target] = player.play(score) == .played ? Tone(began: now, intensity: tone.intensity) : nil
+                slot.tones[tone.target] =
+                    player.play(score) == .played ? Tone(began: now, intensity: tone.intensity) : nil
             }
         }
         slots[index] = slot
