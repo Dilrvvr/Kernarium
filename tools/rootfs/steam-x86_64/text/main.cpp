@@ -38,8 +38,9 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// The usual map is back this long after the last letter.
-constexpr std::chrono::milliseconds idleLimit{1000};
+// The usual map is back this long after the last letter, unless the host asks sooner: a program that
+// is busy, such as Steam just after its start, reads the letters late.
+constexpr std::chrono::milliseconds idleLimit{5000};
 // And not sooner than this after it, when the host asks: Wine looks a letter up late.
 constexpr std::chrono::milliseconds releaseGuard{200};
 

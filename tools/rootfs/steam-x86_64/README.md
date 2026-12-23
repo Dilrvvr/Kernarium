@@ -612,15 +612,15 @@ before the host presses a key of its own.
 
 The service lends the ordinary letter and digit key codes of the X server to the
 letters of a text (`XChangeKeyboardMapping`), asks the focused window twice
-whether it has caught up (`_NET_WM_PING`), presses the codes and, after a second
-without text, gives the usual map back. In the gaming session it presses them
+whether it has caught up (`_NET_WM_PING`), presses the codes and, after five
+seconds without text, gives the usual map back. In the gaming session it presses them
 through XTEST, in the desktop session through KWin's fake input, which KWin offers
 it because of [its desktop entry](overlay/usr/share/applications/kernarium-text.desktop)
 (XTEST raises a permission dialog there), and a Wayland program there takes the
 keysyms without any map. The usual map is kept on the X server while codes are
 lent, and comes back when the service stops or dies (`--restore`). Steam's page
-loses letters when too many come at once, so at most 40 go together, then 8 in
-each 0.32 s.
+loses a key when about 50 reach it without a pause, so at most 40 keys go
+together, and the next ones wait 2.5 seconds.
 
 A game that has no text field takes a letter that is not on a US key for the key
 it was lent, and may act on it.

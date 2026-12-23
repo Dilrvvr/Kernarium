@@ -334,7 +334,7 @@ void require_the_order_of_a_text() {
     std::u32string text;
     for (int index = 0; index < 40; ++index)
         text += static_cast<char32_t>(U'\u0400' + index);
-    clock.time += std::chrono::seconds(2);
+    clock.time += burstRest;
     require(typist.letters(keys, text, never), "typed");
     const std::string sequence = kinds(keys.events);
     require(sequence.starts_with("mqq" + std::string(partLimit, 'p') + "rqqmqq"),
@@ -353,57 +353,70 @@ void require_a_window_that_does_not_answer() {
     require(clock.time - began >= 2 * silentWait + settleLeast, "and a wait in its place");
 }
 
-// The letters that reach the window within any one window of time, after the first burst.
+// The sizes of the parts that were typed.
+std::vector<int> part_sizes(const std::vector<Event>& events) {
+    std::vector<int> sizes;
+    for (const Event& event : events) {
+        if (event.kind == 'r')
+            sizes.push_back(event.value);
+    }
+    return sizes;
+}
+
+std::size_t presses(const std::vector<Event>& events) {
+    return static_cast<std::size_t>(std::count_if(
+        events.begin(), events.end(), [](const Event& event) { return event.kind == 'p'; }));
+}
+
+// The most keys that reach the window with no rest of burstRest between them.
+std::size_t longest_run(const std::vector<Event>& events) {
+    std::size_t longest = 0;
+    std::size_t run = 0;
+    Clock::time_point last{};
+    for (const Event& event : events) {
+        if (event.kind != 'p')
+            continue;
+        run = event.time - last >= burstRest ? 1 : run + 1;
+        longest = std::max(longest, run);
+        last = event.time;
+    }
+    return longest;
+}
+
 void require_the_pace() {
     FakeClock clock;
     FakeKeys keys{clock};
     Typist<FakeClock> typist(clock);
-    std::u32string text(200, U'x');
+    const std::u32string text(200, U'x');
     require(typist.letters(keys, text, never), "typed");
-    std::vector<Clock::time_point> presses;
-    std::vector<Clock::time_point> parts;
-    std::vector<int> sizes;
-    for (const Event& event : keys.events) {
-        if (event.kind == 'p')
-            presses.push_back(event.time);
-        if (event.kind == 'r') {
-            sizes.push_back(event.value);
-        }
-        if (event.kind == 'm')
-            parts.push_back(event.time);
-    }
-    require(presses.size() == 200, "every letter is pressed");
-    require(sizes[0] == 32 && sizes[1] == 8 && sizes[2] == 8 && sizes.back() == 8,
-        "40 at once, then 8 at a time");
-    for (std::size_t index = 2; index + 1 < parts.size(); ++index)
-        require(parts[index + 1] - parts[index] >= paceTime, "8 in each 0.32 s");
+    require(presses(keys.events) == 200, "every letter is pressed");
+    require(longest_run(keys.events) == burstLimit, "never more than 40 without a rest");
+    require(part_sizes(keys.events) == std::vector<int>{32, 8, 32, 8, 32, 8, 32, 8, 32, 8},
+        "and 40 at once each time");
 
-    // A rest of more than a second starts a new burst.
+    // After a rest nothing waits.
     keys.events.clear();
-    clock.time += burstRest + milliseconds(1);
+    clock.time += burstRest;
+    const auto began = clock.time;
     require(typist.letters(keys, text.substr(0, 40), never), "typed");
-    std::vector<int> fresh;
-    for (const Event& event : keys.events) {
-        if (event.kind == 'r')
-            fresh.push_back(event.value);
-    }
-    require(fresh == std::vector<int>{32, 8}, "a new burst");
+    require(keys.events.front().time == began, "at once");
+    require(part_sizes(keys.events) == std::vector<int>{32, 8}, "a new run");
 }
 
-void require_the_burst_counts_across_texts() {
+void require_the_run_counts_across_texts() {
     FakeClock clock;
     FakeKeys keys{clock};
     Typist<FakeClock> typist(clock);
     const std::u32string part(30, U'x');
     require(typist.letters(keys, part, never), "typed");
+    const Clock::time_point before = clock.time;
     keys.events.clear();
+    clock.time += burstRest - milliseconds(1);
     require(typist.letters(keys, part, never), "typed");
-    std::vector<int> sizes;
-    for (const Event& event : keys.events) {
-        if (event.kind == 'r')
-            sizes.push_back(event.value);
-    }
-    require(sizes == std::vector<int>{10, 8, 8, 4}, "10 are left of the burst, then 8 at a time");
+    require(part_sizes(keys.events) == std::vector<int>{10, 20},
+        "10 are left of the run when the rest was too short");
+    require(keys.events.back().time - before >= 2 * burstRest - milliseconds(1),
+        "and the others wait for theirs");
 }
 
 void require_a_stop_and_a_failure() {
@@ -417,6 +430,13 @@ void require_a_stop_and_a_failure() {
                 [](const Event& event) { return event.kind == 'p'; }) == 32,
         "after the part that was on its way");
     keys.events.clear();
+    clock.time += burstRest;
+    const auto began = clock.time;
+    require(!typist.letters(keys, text, [&] { return clock.time - began >= burstRest; }),
+        "stopped in the rest");
+    require(presses(keys.events) == burstLimit, "nothing is typed after it");
+    keys.events.clear();
+    clock.time += burstRest;
     keys.pressLimit = 3;
     require(!typist.letters(keys, std::u32string_view(U"abcdef"), never),
         "a press that failed ends the text");
@@ -434,6 +454,10 @@ void require_single_keys() {
     keys.events.clear();
     require(!typist.key(keys, enterCode, 3, [] { return true; }), "stopped before the first");
     require(keys.events.empty(), "nothing pressed");
+    clock.time += burstRest;
+    require(typist.key(keys, backspaceCode, 100, never), "pressed");
+    require(presses(keys.events) == 100 && longest_run(keys.events) == burstLimit,
+        "backspaces rest like letters");
 }
 
 } // namespace
@@ -452,7 +476,7 @@ int main() {
     require_the_order_of_a_text();
     require_a_window_that_does_not_answer();
     require_the_pace();
-    require_the_burst_counts_across_texts();
+    require_the_run_counts_across_texts();
     require_a_stop_and_a_failure();
     require_single_keys();
     return 0;

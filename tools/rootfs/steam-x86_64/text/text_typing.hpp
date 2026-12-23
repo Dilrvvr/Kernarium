@@ -54,13 +54,12 @@ inline constexpr std::uint32_t returnSym = 0xff0d;
         : 0x01000000u | value;
 }
 
-// Steam's page loses letters when more than about 45 come at once (its log: React error 185), so at
-// most burstLimit come together, and then paceCount in each paceTime, until a rest of burstRest.
+// Steam's page loses a key when about 50 reach it without a pause (its log: React error 185), also
+// when they come at a slow pace, and it takes about 2 s without one to start over. So at most
+// burstLimit keys go together, and then none for burstRest.
 inline constexpr std::size_t partLimit = 32;
 inline constexpr std::size_t burstLimit = 40;
-inline constexpr std::size_t paceCount = 8;
-inline constexpr std::chrono::milliseconds paceTime{320};
-inline constexpr std::chrono::milliseconds burstRest{1000};
+inline constexpr std::chrono::milliseconds burstRest{2500};
 inline constexpr std::chrono::milliseconds releaseWait{500};
 // A window that does not answer the question gets this long instead.
 inline constexpr std::chrono::milliseconds silentWait{300};
@@ -214,11 +213,12 @@ public:
         std::size_t at = 0;
         bool done = true;
         while (at < text.size() && done) {
+            rest();
             if (stop()) {
                 done = false;
                 break;
             }
-            const std::size_t count = next(text.size() - at);
+            const std::size_t count = take(text.size() - at);
             const std::span<const char32_t> part = text.subspan(at, count);
             ring_.assign(part, codes);
             done = keys.lend(ring_.syms());
@@ -238,9 +238,10 @@ public:
         std::array<std::uint8_t, partLimit> codes{};
         codes.fill(code);
         while (count != 0) {
+            rest();
             if (stop())
                 return false;
-            const std::size_t taken = next(count);
+            const std::size_t taken = take(count);
             catchUp(keys);
             if (!press(keys, std::span(codes).first(taken)))
                 return false;
@@ -255,18 +256,18 @@ public:
     }
 
 private:
-    // Waits until the next part may start and says how many letters it takes.
-    std::size_t next(std::size_t remaining) {
-        if (clock_.now() - ended_ > burstRest)
+    // A run that is full waits until the page has had its rest.
+    void rest() {
+        if (run_ >= burstLimit)
+            clock_.sleepUntil(ended_ + burstRest);
+        if (clock_.now() - ended_ >= burstRest)
             run_ = 0;
-        std::size_t room = paceCount;
-        if (run_ < burstLimit)
-            room = std::min(partLimit, burstLimit - run_);
-        else
-            clock_.sleepUntil(began_ + paceTime);
-        const std::size_t count = std::min(remaining, room);
+    }
+
+    // How many keys the next part takes.
+    std::size_t take(std::size_t remaining) {
+        const std::size_t count = std::min({remaining, partLimit, burstLimit - run_});
         run_ += count;
-        began_ = clock_.now();
         return count;
     }
 
@@ -294,7 +295,6 @@ private:
     Clock& clock_;
     Ring ring_;
     std::size_t run_ = 0;
-    std::chrono::steady_clock::time_point began_{};
     std::chrono::steady_clock::time_point ended_{};
 };
 
