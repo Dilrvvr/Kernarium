@@ -293,7 +293,8 @@ struct Sim {
                 if world.micClosed == value, !isRestartReapply(input) { fail("redundant setMicClosed(\(value))") }
                 world.micClosed = value
             case .setAudio(let mode):
-                if world.audio == mode { fail("redundant setAudio(\(mode))") }
+                // A run that starts in front says so, changed or not.
+                if world.audio == mode, !(isRunStart(input) && mode == .front) { fail("redundant setAudio(\(mode))") }
                 world.audio = mode
             case .setMediaPaused(let paused):
                 if world.mediaPaused == paused { fail("redundant setMediaPaused(\(paused))") }
@@ -364,6 +365,11 @@ struct Sim {
 
     private func isRestartReapply(_ input: M.Input) -> Bool {
         if case .guestDidRestart = input { return true }
+        return false
+    }
+
+    private func isRunStart(_ input: M.Input) -> Bool {
+        if case .guestDidStart = input { return true }
         return false
     }
 
@@ -974,6 +980,16 @@ struct MediaModelFoundTests {
     }
 
     private func pauses(_ sim: Sim) -> Int { sim.dispatched.filter { $0.0 == .pause || $0.0 == .stop }.count }
+
+    /// The output counts an application as in front only once it was told, so
+    /// each run that starts there says it, though the level does not change.
+    @Test func aRunThatStartsInFrontSaysItsAudioLevel() {
+        var sim = Sim()
+        for _ in 0..<2 {
+            #expect(sim.feed(.guestDidStart).filter { $0 == .setAudio(.front) }.count == 1)
+            _ = sim.feed(.guestDidEnd)
+        }
+    }
 
     @Test func aWaitingSessionKeepsItsEvidenceThroughASilence() {
         // BUFFERING is silent as a matter of course: the silence says nothing

@@ -63,8 +63,10 @@ struct GamepadSessionTests {
 
     /// The first report a fresh encoder of the controller's family writes for `state`.
     private func firstReport(_ controller: GamepadController, _ state: GamepadState) -> [UInt8] {
-        var encoder = GamepadProfiles.profile(family: controller.family, name: controller.name, elements: controller.elements)
-            .makeEncoder()
+        var encoder = GamepadProfiles.profile(
+            family: controller.family, name: controller.name, elements: controller.elements
+        )
+        .makeEncoder()
         return encoder.reports(for: state, after: nil)[0]
     }
 
@@ -128,7 +130,9 @@ struct GamepadSessionTests {
     }
 
     /// An output report of the DualSense's driver.
-    private func dualSenseOutput(flag0: UInt8 = 0, flag1: UInt8 = 0, right: UInt8 = 0, left: UInt8 = 0, leds: UInt8 = 0) -> [UInt8] {
+    private func dualSenseOutput(flag0: UInt8 = 0, flag1: UInt8 = 0, right: UInt8 = 0, left: UInt8 = 0, leds: UInt8 = 0)
+        -> [UInt8]
+    {
         var report = [UInt8](repeating: 0, count: 63)
         report[0] = 2
         report[1] = flag0
@@ -141,7 +145,9 @@ struct GamepadSessionTests {
     }
 
     private func rumble(strong: UInt8, weak: UInt8, slot: Int = 0) -> GamepadGuestFrame {
-        .output(slot: slot, reportType: GamepadReportType.output, data: dualSenseOutput(flag0: 0x03, right: weak, left: strong))
+        .output(
+            slot: slot, reportType: GamepadReportType.output,
+            data: dualSenseOutput(flag0: 0x03, right: weak, left: strong))
     }
 
     // MARK: Making devices
@@ -189,7 +195,9 @@ struct GamepadSessionTests {
 
     @Test func aNinthControllerHasNoSlotAndIsSaidSo() {
         let rig = greeted()
-        for id in 1...9 { rig.session.connect(GamepadController(id: id, family: .generic, name: "P\(id)"), state: .neutral) }
+        for id in 1...9 {
+            rig.session.connect(GamepadController(id: id, family: .generic, name: "P\(id)"), state: .neutral)
+        }
         // The marker is a request of slot 7's device, which the session answers once its CREATE has been.
         rig.guest.send(.created(slot: 7, result: 0))
         let frames = framesUntilBarrier(rig) ?? []
@@ -378,9 +386,10 @@ struct GamepadSessionTests {
         let held = GamepadState(buttons: .south)
         rig.session.submit(held, for: 1)
         makeAnswered(rig)
-        #expect(framesUntilBarrier(rig) == [
-            .input(slot: 0, report: firstReport(pad, held)), .input(slot: 0, report: firstReport(pad, held)),
-        ])
+        #expect(
+            framesUntilBarrier(rig) == [
+                .input(slot: 0, report: firstReport(pad, held)), .input(slot: 0, report: firstReport(pad, held)),
+            ])
     }
 
     /// A stick moved while the guest made the device: the press that follows
@@ -398,11 +407,12 @@ struct GamepadSessionTests {
         rig.session.submit(.neutral, for: 1)
         makeAnswered(rig)
         let frames = framesUntilBarrier(rig)
-        #expect(frames == [
-            .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .south))),
-            .input(slot: 0, report: firstReport(pad, .neutral)),
-            .input(slot: 0, report: firstReport(pad, .neutral)),
-        ])
+        #expect(
+            frames == [
+                .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .south))),
+                .input(slot: 0, report: firstReport(pad, .neutral)),
+                .input(slot: 0, report: firstReport(pad, .neutral)),
+            ])
         #expect(frames?.contains(.input(slot: 0, report: firstReport(pad, GamepadState(leftStick: stick)))) == false)
     }
 
@@ -415,11 +425,12 @@ struct GamepadSessionTests {
         rig.session.submit(GamepadState(buttons: .south, leftStick: stick), for: 1)
         rig.session.submit(GamepadState(leftStick: stick), for: 1)
         makeAnswered(rig)
-        #expect(framesUntilBarrier(rig) == [
-            .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .south))),
-            .input(slot: 0, report: firstReport(pad, .neutral)),
-            .input(slot: 0, report: firstReport(pad, GamepadState(leftStick: stick))),
-        ])
+        #expect(
+            framesUntilBarrier(rig) == [
+                .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .south))),
+                .input(slot: 0, report: firstReport(pad, .neutral)),
+                .input(slot: 0, report: firstReport(pad, GamepadState(leftStick: stick))),
+            ])
     }
 
     @Test func aTriggerTapKeepsItsValueWhileDownAndTheGuestSeesItPressed() {
@@ -431,10 +442,11 @@ struct GamepadSessionTests {
         rig.session.submit(pressed, for: 1)
         rig.session.submit(.neutral, for: 1)
         makeAnswered(rig)
-        #expect(framesUntilBarrier(rig) == [
-            .input(slot: 0, report: firstReport(pad, pressed)), .input(slot: 0, report: firstReport(pad, .neutral)),
-            .input(slot: 0, report: firstReport(pad, .neutral)),
-        ])
+        #expect(
+            framesUntilBarrier(rig) == [
+                .input(slot: 0, report: firstReport(pad, pressed)), .input(slot: 0, report: firstReport(pad, .neutral)),
+                .input(slot: 0, report: firstReport(pad, .neutral)),
+            ])
     }
 
     /// The touches a change was of are gone (the pad's layout was replaced):
@@ -452,10 +464,12 @@ struct GamepadSessionTests {
         rig.session.submit(GamepadState(buttons: .east), for: 1)
         rig.session.submit(.neutral, for: 1)
         makeAnswered(rig)
-        #expect(framesUntilBarrier(rig) == [
-            .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .east))),
-            .input(slot: 0, report: firstReport(pad, .neutral)), .input(slot: 0, report: firstReport(pad, .neutral)),
-        ])
+        #expect(
+            framesUntilBarrier(rig) == [
+                .input(slot: 0, report: firstReport(pad, GamepadState(buttons: .east))),
+                .input(slot: 0, report: firstReport(pad, .neutral)),
+                .input(slot: 0, report: firstReport(pad, .neutral)),
+            ])
 
         let dropped = greeted()
         dropped.session.connect(pad, state: .neutral)
@@ -516,7 +530,9 @@ struct GamepadSessionTests {
         let pad = edgePad(1)
         rig.session.connect(pad, state: .neutral)
         _ = rig.guest.nextFrame()
-        for value in [0.2, 0.4, 0.6] as [Float] { rig.session.submit(GamepadState(leftStick: GamepadStick(x: value)), for: 1) }
+        for value in [0.2, 0.4, 0.6] as [Float] {
+            rig.session.submit(GamepadState(leftStick: GamepadStick(x: value)), for: 1)
+        }
         makeAnswered(rig)
         let newest = GamepadState(leftStick: GamepadStick(x: 0.6))
         #expect(framesUntilBarrier(rig) == [.input(slot: 0, report: firstReport(pad, newest))])
@@ -762,7 +778,7 @@ struct GamepadSessionTests {
         #expect(report[5] == 0)
         // The neutral report is written before the rumble is stopped, in the same step of the session.
         rig.session.settle()
-        #expect(rig.player.calls.contains(.stop(.controller(slot: 0, locality: .leftHandle))))
+        #expect(rig.player.calls.contains(.forget(.controller(slot: 0, locality: .leftHandle))))
         // The guest's vibrator is not this session's to stop.
         #expect(!rig.player.calls.contains(.stopAll))
     }
@@ -865,14 +881,21 @@ struct GamepadSessionTests {
 
     // MARK: Rumble
 
-    private func tone(_ slot: Int, _ locality: HapticTarget.ControllerLocality, sequence: UInt32, intensity: Float, sharpness: Float) -> GamepadFakePlayer.Call {
+    /// What iOS is asked for when the guest sets a motor to `level` of 255 (`GamepadRumble.strength`).
+    private func asked(_ level: Float) -> Float { (level / 255).squareRoot() }
+
+    private func tone(
+        _ slot: Int, _ locality: HapticTarget.ControllerLocality, sequence: UInt32, intensity: Float, sharpness: Float
+    ) -> GamepadFakePlayer.Call {
         .play(
             HapticScore(
                 target: .controller(slot: slot, locality: locality), sequence: sequence,
                 events: [.tone(durationMilliseconds: 65_535, intensity: intensity, sharpness: sharpness)]))
     }
 
-    private func waitForCalls(_ rig: Rig, _ count: Int) -> Bool { gamepadEventually { rig.player.calls.count >= count } }
+    private func waitForCalls(_ rig: Rig, _ count: Int) -> Bool {
+        gamepadEventually { rig.player.calls.count >= count }
+    }
 
     @Test func aRumbleReportPlaysTheStrongMotorOnTheLeftHandleAndTheWeakOneOnTheRight() {
         let rig = greeted()
@@ -882,7 +905,7 @@ struct GamepadSessionTests {
         #expect(
             rig.player.calls == [
                 tone(0, .leftHandle, sequence: 1, intensity: 1, sharpness: 0.2),
-                tone(0, .rightHandle, sequence: 2, intensity: 51.0 / 255, sharpness: 0.8),
+                tone(0, .rightHandle, sequence: 2, intensity: asked(51), sharpness: 0.8),
             ])
     }
 
@@ -900,7 +923,7 @@ struct GamepadSessionTests {
         #expect(
             rig.player.calls == [
                 tone(0, .leftHandle, sequence: 1, intensity: 1, sharpness: 0.2),
-                .intensity(102.0 / 255, left),
+                .intensity(asked(102), left),
                 .stop(left),
             ])
         // Nothing playing: a zero asks for nothing.
@@ -922,14 +945,14 @@ struct GamepadSessionTests {
         #expect(
             rig.player.calls == [
                 tone(0, .leftHandle, sequence: 1, intensity: 1, sharpness: 0.2),
-                .intensity(102.0 / 255, left),
-                tone(0, .leftHandle, sequence: 2, intensity: 102.0 / 255, sharpness: 0.2),
+                .intensity(asked(102), left),
+                tone(0, .leftHandle, sequence: 2, intensity: asked(102), sharpness: 0.2),
             ])
         // The new tone is the one that is changed in place from now on.
         rig.player.toneAlive = true
         rig.guest.send(rumble(strong: 51, weak: 0))
         #expect(waitForCalls(rig, 4))
-        #expect(rig.player.calls[3] == .intensity(51.0 / 255, left))
+        #expect(rig.player.calls[3] == .intensity(asked(51), left))
         #expect(rig.player.calls.count == 4)
     }
 
@@ -992,30 +1015,44 @@ struct GamepadSessionTests {
     @Test func theLightbarAndThePlayerLedsAreAppliedToTheController() {
         let rig = greeted()
         ready(rig, dualSense(4))
-        rig.guest.send(.output(slot: 0, reportType: GamepadReportType.output, data: dualSenseOutput(flag1: 0x04 | 0x10, leds: 0b01010)))
+        rig.guest.send(
+            .output(
+                slot: 0, reportType: GamepadReportType.output, data: dualSenseOutput(flag1: 0x04 | 0x10, leds: 0b01010))
+        )
         #expect(gamepadEventually { rig.indicators.calls.count == 2 })
-        #expect(rig.indicators.calls == [.light(controller: 4, red: 1, green: 2, blue: 3), .player(controller: 4, index: 1)])
+        #expect(
+            rig.indicators.calls == [
+                .light(controller: 4, red: 1, green: 2, blue: 3), .player(controller: 4, index: 1),
+            ])
     }
 
     @Test func theLightAndPlayerAreAppliedAgainWhenTheApplicationReturnsToTheFront() {
         let rig = greeted()
         ready(rig, dualSense(4))
-        rig.guest.send(.output(slot: 0, reportType: GamepadReportType.output, data: dualSenseOutput(flag1: 0x04 | 0x10, leds: 0b00100)))
+        rig.guest.send(
+            .output(
+                slot: 0, reportType: GamepadReportType.output, data: dualSenseOutput(flag1: 0x04 | 0x10, leds: 0b00100))
+        )
         #expect(gamepadEventually { rig.indicators.calls.count == 2 })
         rig.session.update(running: true, booted: true, foreground: false)
         _ = rig.guest.nextFrame()
         rig.indicators.clear()
         rig.session.update(running: true, booted: true, foreground: true)
         _ = rig.guest.nextFrame()
-        #expect(rig.indicators.calls == [.light(controller: 4, red: 1, green: 2, blue: 3), .player(controller: 4, index: 0)])
+        #expect(
+            rig.indicators.calls == [
+                .light(controller: 4, red: 1, green: 2, blue: 3), .player(controller: 4, index: 0),
+            ])
     }
 
     @Test func aReportThatIsNotTheDriversOutputReportAsksNothing() {
         let rig = greeted()
         ready(rig, dualSense(4))
         // A feature report type, and an output report for a slot with no controller.
-        rig.guest.send(.output(slot: 0, reportType: GamepadReportType.feature, data: dualSenseOutput(flag1: 0x14, leds: 1)))
-        rig.guest.send(.output(slot: 3, reportType: GamepadReportType.output, data: dualSenseOutput(flag1: 0x14, leds: 1)))
+        rig.guest.send(
+            .output(slot: 0, reportType: GamepadReportType.feature, data: dualSenseOutput(flag1: 0x14, leds: 1)))
+        rig.guest.send(
+            .output(slot: 3, reportType: GamepadReportType.output, data: dualSenseOutput(flag1: 0x14, leds: 1)))
         rig.guest.send(rumble(strong: 255, weak: 255, slot: 5))
         #expect(barrier(rig))
         #expect(rig.indicators.calls.isEmpty)
@@ -1034,7 +1071,9 @@ struct GamepadSessionTests {
             rig.guest.nextFrame()
                 == .getReportReply(slot: 0, id: 5, error: 0, data: profile.featureReport(number: 0x09, slot: 0)!))
         rig.guest.send(.getReport(slot: 0, reportType: GamepadReportType.feature, number: 0x05, id: 6))
-        guard case .getReportReply(0, 6, 0, let calibration)? = rig.guest.nextFrame() else { Issue.record("no reply"); return }
+        guard case .getReportReply(0, 6, 0, let calibration)? = rig.guest.nextFrame() else {
+            Issue.record("no reply"); return
+        }
         #expect(calibration.count == 41)
     }
 
@@ -1068,7 +1107,7 @@ struct GamepadSessionTests {
         rig.guest.dropLatest()
         #expect(gamepadEventually { !rig.session.isConnected })
         // What the guest played is stopped, since its device went with the connection.
-        #expect(gamepadEventually { rig.player.calls.contains(.stop(.controller(slot: 0, locality: .leftHandle))) })
+        #expect(gamepadEventually { rig.player.calls.contains(.forget(.controller(slot: 0, locality: .leftHandle))) })
         #expect(gamepadEventually { rig.guest.connections == 2 })
         rig.guest.send(.hello(version: 1, slotCount: 8))
         #expect(rig.guest.nextFrame() == createFrame(pad, slot: 0))

@@ -1,10 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Build only the instrumented archive. Headers and other libraries still
-# come from the separately verified production prefix.
+# Build only a test archive of FEXCore: the store observer's, or the code
+# pool checker's. Headers and other libraries still come from the separately
+# verified production prefix.
 set -eu
 [ "$#" -eq 4 ] || {
-	printf '%s\n' "Usage: $0 SOURCE_ROOT BUILD_ROOT macos|ios observer|reference" >&2
+	printf '%s\n' "Usage: $0 SOURCE_ROOT BUILD_ROOT macos|ios observer|reference|pool-check" >&2
 	exit 2
 }
 sources=$1 output=$2 platform=$3 variant=$4
@@ -13,11 +14,15 @@ ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 case "$platform:$variant" in
 macos:reference) sdk=macosx system=Darwin deployment=27.0 ;;
 macos:observer) sdk=macosx system=Darwin deployment=27.0 ;;
+macos:pool-check) sdk=macosx system=Darwin deployment=27.0 ;;
 ios:observer) sdk=iphoneos system=iOS deployment=26.0 ;;
 *) exit 2 ;;
 esac
-flags=-DFEX_TRANSLATED_CODE_OBSERVER=1
-[ "$variant" = observer ] || flags="$flags -DFEX_TRANSLATED_CODE_REFERENCE=1"
+case "$variant" in
+observer) flags=-DFEX_TRANSLATED_CODE_OBSERVER=1 check=OFF ;;
+reference) flags="-DFEX_TRANSLATED_CODE_OBSERVER=1 -DFEX_TRANSLATED_CODE_REFERENCE=1" check=OFF ;;
+pool-check) flags="" check=ON ;;
+esac
 "$ROOT_DIR/dependencies/prepare.sh" --product ios-x86-device --root "$sources" --verify
 # shellcheck source=dependencies/build-common.sh
 . "$ROOT_DIR/dependencies/build-common.sh"
@@ -45,6 +50,7 @@ env CMAKE_PREFIX_PATH= CPATH= CPLUS_INCLUDE_PATH= LIBRARY_PATH= \
 	-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF \
 	-DCMAKE_IGNORE_PREFIX_PATH='/opt/homebrew;/usr/local;/opt/local' \
 	-DFEXCORE_EMBEDDED=ON -DOVERRIDE_VERSION=FEX-2611.1 \
+	-DFEXCORE_CODE_POOL_CHECK="$check" \
 	-DOVERRIDE_HASH="$(awk -F '\t' '$1 == "fex" {print $5}' "$ROOT_DIR/dependencies/manifest.tsv")" \
 	-DTUNE_CPU=none -DTUNE_ARCH=generic -DHAS_CLANG_PRESERVE_ALL=OFF \
 	-DENABLE_LTO=OFF -DENABLE_CCACHE=OFF -DENABLE_FEX_ALLOCATOR=OFF \
@@ -55,7 +61,10 @@ env CMAKE_PREFIX_PATH= CPATH= CPLUS_INCLUDE_PATH= LIBRARY_PATH= \
 cmake --build "$output/build" --parallel 8 --target FEXCore
 archive="$output/build/FEXCore/Source/libFEXCore.a"
 nm -g "$archive" >"$output/symbols.txt"
-grep -q 'FEXTranslatedCodePublication' "$output/symbols.txt"
+case "$variant" in
+pool-check) grep -q 'CodePool9CheckTurn' "$output/symbols.txt" ;;
+*) grep -q 'FEXTranslatedCodePublication' "$output/symbols.txt" ;;
+esac
 if [ "$variant" = reference ]; then
 	grep -q 'FEXTranslatedCodeReferenceResult' "$output/symbols.txt"
 elif grep -q 'FEXTranslatedCodeReference' "$output/symbols.txt"; then

@@ -194,6 +194,8 @@ private struct Rig {
                 window: { settings.window },
                 callActive: { settings.callActive }, now: { timers.now }))
         controller.guestDidStart()
+        // The start says its level (`MediaModelTests`): a flow is read from here.
+        log.calls.removeAll()
     }
 
     var calls: [String] { log.calls }

@@ -2,13 +2,13 @@
 /* The x86-64 JIT with a translated unit larger than a megabyte. A run of 300
  * `ENTER 0, 31` is one guest block, and each of its 62 accesses has its own
  * lookup in line and its own cold path, so the host code is a few megabytes.
- * The unit's cold paths lie further from the code that uses them than a
- * short address reaches, and the unit lands in the code buffer after another
- * block, at an offset that is not a page: the addresses its cold paths return
- * to must still be the ones in the unit. A host that fixes the code buffer's
- * size may also give a unit less room than it needs, and the guest block
- * then runs as shorter ones with the same result. The cases that finish end
- * in the stack and registers that a model of ENTER leaves.
+ * In FEXCore's own buffers the unit's cold paths lie further from the code
+ * that uses them than a short address reaches, and the unit lands after
+ * another block, at an offset that is not a page: the addresses its cold paths
+ * return to must still be the ones in the unit. A code pool gives a unit no
+ * more room than one segment, so there the guest block runs as shorter units
+ * with the same result. The cases that finish end in the stack and registers
+ * that a model of ENTER leaves.
  *
  * Further cases run the stack out: early in the unit, and late in it, at an
  * access whose cold path names the unit from further than a short address
@@ -16,6 +16,7 @@
  * it and what they stored. The last ones end a unit in ordered loads, whose
  * cold paths return through a branch of their own, one of them faulting. */
 #include "cpu/execution_types.hpp"
+#include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "platform/apple/host_features.hpp"
@@ -182,8 +183,23 @@ Outcome run_case(const x86_64::jit::FexEngineOptions &options,
 	return outcome;
 }
 
+/* A pool far larger than the unit, and one whose segments are a fraction of
+ * it. */
+constexpr x86_64::jit::FexEngineOptions large_pool{
+	.code_pool_bytes = 8U * 1024U * 1024U,
+	.code_pool_start_bytes = 8U * 1024U * 1024U};
+constexpr x86_64::jit::FexEngineOptions small_pool{
+	.code_pool_bytes = 256U * 1024U};
+
+/* With no pool named, the direct route gives a unit FEXCore's own buffers and
+ * the region route the engine's pool. */
+bool splits_by_default()
+{
+	return uml::cpu::jit_memory::debugger_route();
+}
+
 /* `splits` says whether the unit had to be compiled from fewer instructions,
- * 1 for yes, 0 for no, and -1 when the engine's own buffer decides. */
+ * 1 for yes, 0 for no, and -1 when the route decides. */
 void check(const char *label, const x86_64::jit::FexEngineOptions &options,
 	bool after_the_preamble, int splits)
 {
@@ -196,7 +212,8 @@ void check(const char *label, const x86_64::jit::FexEngineOptions &options,
 
 /* ENTER number `faulting`, counted from none, runs out of stack on its sixth
  * push; every one before it has run. */
-void check_fault(const char *label, unsigned faulting)
+void check_fault(const char *label, unsigned faulting,
+	const x86_64::jit::FexEngineOptions &options, bool splits)
 {
 	uml::testing::FlatMemory memory;
 	auto *code = memory.add_region(code_base, 0x4000, true);
@@ -208,8 +225,8 @@ void check_fault(const char *label, unsigned faulting)
 		model.enter_31();
 	write_code(code, fault_enters);
 
-	x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(),
-		{.code_buffer_bytes = 8U * 1024U * 1024U}};
+	x86_64::jit::FexEngine engine{
+		uml::platform::apple::probed_host_capabilities(), options};
 	x86_64::CpuState cpu{};
 	cpu.rip = preamble;
 	cpu.rflags = 0x202;
@@ -230,14 +247,15 @@ void check_fault(const char *label, unsigned faulting)
 	const auto kept = model.rsp - stack_base;
 	expect(std::memcmp(stack + kept, model.bytes.data() + kept,
 		stack_size - kept) == 0, label);
-	expect(engine.code_buffer_splits() == 0, label);
+	expect((engine.code_buffer_splits() != 0) == splits, label);
 }
 
 /* Two loads end a unit of as many ENTERs as it holds, in a space that orders
  * stores: each is an ordered access, whose cold path lies past the pushes'
  * and returns to it through a branch of its own, naming its instruction for
  * the host. The second one faults when `faults`. */
-void check_late_loads(const char *label, bool faults)
+void check_late_loads(const char *label, bool faults,
+	const x86_64::jit::FexEngineOptions &options, bool splits)
 {
 	constexpr unsigned length = 495;
 	constexpr std::uint64_t data = 0x300000;
@@ -259,8 +277,8 @@ void check_late_loads(const char *label, bool faults)
 		0x99aabbccddeeff00ULL};
 	std::memcpy(loaded, values, sizeof values);
 
-	x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(),
-		{.code_buffer_bytes = 8U * 1024U * 1024U}};
+	x86_64::jit::FexEngine engine{
+		uml::platform::apple::probed_host_capabilities(), options};
 	x86_64::CpuState cpu{};
 	cpu.rip = preamble;
 	cpu.rflags = 0x202;
@@ -288,7 +306,7 @@ void check_late_loads(const char *label, bool faults)
 	const auto kept = model.rsp - stack_base;
 	expect(std::memcmp(stack + kept, model.bytes.data() + kept,
 		stack_size - kept) == 0, label);
-	expect(engine.code_buffer_splits() == 0, label);
+	expect((engine.code_buffer_splits() != 0) == splits, label);
 }
 
 } // namespace
@@ -298,29 +316,42 @@ int main(int argc, char **argv)
 	/* One case, by number, when the arguments name it; every case otherwise. */
 	const int only = argc == 2 ? std::atoi(argv[1]) : 0;
 	if (only == 0 || only == 1)
-		/* The engine's own code buffer. */
-		check("the unit runs in the engine's code buffers", {}, true, -1);
+		/* What a caller that names no size gets. */
+		check("the unit runs with the engine's default code memory", {}, true,
+			splits_by_default() ? 1 : 0);
 	if (only == 0 || only == 2)
-		/* A fixed buffer with room for it. */
-		check("the unit runs in a fixed buffer with room for it",
-			{.code_buffer_bytes = 8U * 1024U * 1024U}, true, 0);
+		check("the unit runs as shorter ones in a pool far larger than it",
+			large_pool, true, 1);
 	if (only == 0 || only == 3)
-		/* A fixed buffer far smaller than the unit. */
-		check("the unit runs as shorter ones in a fixed buffer too small for it",
-			{.code_buffer_bytes = 256U * 1024U}, true, 1);
+		check("the unit runs as shorter ones in a pool of small segments",
+			small_pool, true, 1);
 	if (only == 4)
-		/* The unit first in the buffer starts on a page. */
-		check("the unit runs first in a fixed buffer with room for it",
-			{.code_buffer_bytes = 8U * 1024U * 1024U}, false, 0);
+		/* The unit first in its buffer starts on a page. */
+		check("the unit runs first in the code memory", {}, false,
+			splits_by_default() ? 1 : 0);
 	if (only == 0 || only == 5)
-		check_fault("a fault early in the unit names its instruction", 2);
+		check_fault("a fault early in the unit names its instruction", 2,
+			{}, splits_by_default());
 	if (only == 0 || only == 6)
 		check_fault("a fault late in the unit names its instruction",
-			fault_enters - 10);
+			fault_enters - 10, {}, splits_by_default());
 	if (only == 0 || only == 7)
-		check_late_loads("an ordered load late in the unit", false);
+		check_late_loads("an ordered load late in the unit", false, {},
+			splits_by_default());
 	if (only == 0 || only == 8)
-		check_late_loads("an ordered fault late in the unit", true);
+		check_late_loads("an ordered fault late in the unit", true, {},
+			splits_by_default());
+	if (only == 0 || only == 9)
+		check_fault("a fault early in units of a pool", 2, large_pool, true);
+	if (only == 0 || only == 10)
+		check_fault("a fault late in units of a pool", fault_enters - 10,
+			large_pool, true);
+	if (only == 0 || only == 11)
+		check_late_loads("an ordered load late in units of a pool", false,
+			large_pool, true);
+	if (only == 0 || only == 12)
+		check_late_loads("an ordered fault late in units of a pool", true,
+			large_pool, true);
 	if (failures != 0)
 		return 1;
 	std::puts("x86-64 JIT large unit tests passed");

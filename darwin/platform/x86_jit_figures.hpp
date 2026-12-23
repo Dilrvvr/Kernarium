@@ -24,7 +24,8 @@ struct X86JitFigures final {
     /* Live address spaces released because the engine held as many as it
      * keeps. */
     std::uint64_t evicted{};
-    /* Code buffers that filled and started over. */
+    /* Segments of a code pool given up to make room: their units alone are
+     * lost. */
     std::uint64_t wrapped{};
     /* Every other drop of an address space's whole translation: changed code
      * the engine could not narrow, more pages than it may track, a stuck
@@ -43,7 +44,7 @@ struct X86JitFigures final {
 struct X86JitPlan final {
     std::uint32_t vcpus{};
     std::uint32_t spaces{};
-    std::uint32_t bufferKib{};
+    std::uint32_t poolKib{};
     std::uint32_t storeKib{};
     std::uint32_t regionMib{};
 };
@@ -87,7 +88,7 @@ inline std::array<std::atomic<std::uint32_t>, 5> x86JitPlan{};
 /* Before a run's first engine. */
 inline void beginX86JitRun(const X86JitPlan& plan) noexcept {
     const std::array<std::uint32_t, 5> sizes{
-        plan.vcpus, plan.spaces, plan.bufferKib, plan.storeKib, plan.regionMib};
+        plan.vcpus, plan.spaces, plan.poolKib, plan.storeKib, plan.regionMib};
     for (std::size_t size = 0; size != sizes.size(); ++size) {
         detail::x86JitPlan[size].store(sizes[size], std::memory_order_relaxed);
     }

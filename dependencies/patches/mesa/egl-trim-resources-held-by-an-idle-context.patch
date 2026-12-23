@@ -381,7 +381,7 @@ index 0af30e6e1bdae0969e6456b09be660f260d96023..95995e8c1beaf1270a4209daabd3d53d
  zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs);
  
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index b7277874e004556158e3e3006ce6d5e5b847d08f..171ba836448ccbd9ea99af91a1b3dffe1ebe05b4 100644
+index 8fc3ec259085fd25a9aebb8a2469446df352e5d2..2d5f763897f5ec74a36677d840feddcf1816847c 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -4820,6 +4820,13 @@ zink_check_batch_completion(struct zink_context *ctx, uint64_t batch_id)

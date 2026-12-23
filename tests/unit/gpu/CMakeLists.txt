@@ -961,8 +961,8 @@ if(TARGET uml_gpu_service)
 
     # A host GL context queues its work for a driver thread of its own. A call
     # that has to wait for another context's queued work waits for it, whichever
-    # way the buffer was last touched, and a host-pointer image keeps a fence
-    # asynchronous.
+    # way the buffer was last touched, and a host-pointer image leaves the
+    # contexts' hand-over to the GPU asynchronous.
     uml_add_gpu_unit_test(
         gpu-context-epoch-waits
         uml_gpu_host_gl_context_epoch_tests
@@ -971,6 +971,19 @@ if(TARGET uml_gpu_service)
         INCLUDES ${_uml_gpu_device_directory}
         UNIT_DIRECTORY
         TIMEOUT 180
+    )
+
+    # What one context queued behind a compile is not lost to another that
+    # touches the same object without drawing with it: a resolve, a view, an
+    # export, an unbind, a buffer's replacement and a context's destruction.
+    uml_add_gpu_unit_test(
+        gpu-context-hazards
+        uml_gpu_host_gl_context_hazard_tests
+        host_gl_context_hazard_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 240
     )
 
     # The Metal texture a presenter that waits for about a frame is given is
@@ -989,9 +1002,9 @@ if(TARGET uml_gpu_service)
 
     # What a caller can have from a context that is compiling without waiting
     # for it: a query that is not ready says so, and one that nothing flushes
-    # becomes ready; a fence and a flush queue behind the compile, and only a
-    # switch of context waits for it; an image uploaded into a texture that is
-    # busy behind the compile does not wait.
+    # becomes ready; a run of switches between contexts, each ending in a fence
+    # and a flush, queues behind the compile and does not wait; an image
+    # uploaded into a texture that is busy behind the compile does not wait.
     uml_add_gpu_unit_test(
         gpu-context-nonblocking-polls
         uml_gpu_host_gl_context_nonblocking_tests
@@ -1603,6 +1616,7 @@ if(TARGET uml_gpu_service)
         gpu-ten-bit-renderer-texture
         gpu-cross-context-readback
         gpu-cross-context-order
+        gpu-context-hazards
         gpu-depth-format-advertisement
         gpu-stencil-only-target
         gpu-line-loop-statistics
@@ -1652,6 +1666,18 @@ if(TARGET uml_gpu_service)
         VULKAN
         UNIT_DIRECTORY
         TIMEOUT 120
+    )
+
+    # A context that ends while its ring thread is inside a long command holds
+    # up no other context, and its number is free at once.  No device.
+    uml_add_gpu_unit_test(
+        gpu-venus-context-ending
+        uml_gpu_venus_context_ending_tests
+        venus_context_ending_tests.cpp
+        LIBRARIES UML::ThirdPartyVirglrenderer
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 240
     )
 
     uml_add_gpu_unit_test(

@@ -178,7 +178,8 @@ final class AppModel {
             if lifecycle.phase != oldValue.phase {
                 // The notice belongs to the boot screen: any other screen has
                 // no start under way to call slow.
-                if case .booting = lifecycle.phase {} else {
+                if case .booting = lifecycle.phase {
+                } else {
                     if case .booting = oldValue.phase { driver?.bootScreenClosed() }
                     slowStart.finish()
                     confirmingStop = false
@@ -368,7 +369,8 @@ final class AppModel {
         let scale = statedNativeScale ?? nativeScale
         if screenNativeScale != scale { screenNativeScale = scale }
         if let rate = statedMaximumFramesPerSecond ?? maximumFramesPerSecond,
-           screenMaximumFramesPerSecond != rate {
+            screenMaximumFramesPerSecond != rate
+        {
             screenMaximumFramesPerSecond = rate
         }
         if let gamut = statedDisplayGamutIsP3 ?? displayGamutIsP3, screenShowsDisplayP3 != gamut {
@@ -575,7 +577,7 @@ final class AppModel {
     var needForArea: EdgesNeed? {
         if let need = areaNeed { return need }
         guard let last = lastSettledNeed, let screen,
-              last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)
+            last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)
         else { return nil }
         return last
     }
@@ -643,7 +645,8 @@ final class AppModel {
     /// folding display's plan places them itself (`SessionPlan.hud`).
     var hudLift: CGFloat {
         guard sessionPlan == nil, guestAreaKind == .whole, let screen, screen.fillsScreen,
-              let layout = needForArea?.layout else { return 0 }
+            let layout = needForArea?.layout
+        else { return 0 }
         return layout.hudLift
     }
 
@@ -698,12 +701,14 @@ final class AppModel {
     /// size, which the guest's framework applies only where it is its display's own.
     func edgesToldAtBoot(for mode: StartMode) -> EdgesPayload? {
         guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, let need = edgesNeed,
-              need.layout != nil, need.payload.body != nil
+            need.layout != nil, need.payload.body != nil
         else { return nil }
         // A window keeps the safe rectangle the system draws, and takes its corners after boot.
         if let screen, !screen.fillsScreen { return nil }
         if edgesBootMarker?.consume() == true {
-            print("Andarium: the last start told Android the screen's shape at boot and ended before Android was up: this start tells none")
+            print(
+                "Andarium: the last start told Android the screen's shape at boot and ended before Android was up: this start tells none"
+            )
             return nil
         }
         return need.payload
@@ -752,9 +757,13 @@ final class AppModel {
             if FoldReportWait.awaitsHinge(screen) { bound = max(bound, hingeReportBound) }
             if waited >= bound {
                 if FoldReportWait.awaitsHinge(screen) {
-                    print("Andarium: the hinge did not report within \(Self.milliseconds(waited)) ms: this start is made from the scene as it is")
+                    print(
+                        "Andarium: the hinge did not report within \(Self.milliseconds(waited)) ms: this start is made from the scene as it is"
+                    )
                 } else {
-                    print("Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot")
+                    print(
+                        "Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot"
+                    )
                 }
                 return
             }
@@ -783,10 +792,11 @@ final class AppModel {
     /// changed since the start, tells nothing, and the guest starts as it does without it.
     func edgesBootTelling(width: Int, height: Int) -> (payload: EdgesPayload, value: String)? {
         guard edgesLink.outcome == .boot, let held = edgesLink.held, let need = edgesNeed, need.payload == held,
-              let layout = need.layout,
-              let expected = GuestDisplayLayout(scale: resolution, points: layout.guest.size, nativeScale: screenNativeScale),
-              expected.width == width, expected.height == height,
-              let value = EdgesBootValue.value(for: held, width: width, height: height)
+            let layout = need.layout,
+            let expected = GuestDisplayLayout(
+                scale: resolution, points: layout.guest.size, nativeScale: screenNativeScale),
+            expected.width == width, expected.height == height,
+            let value = EdgesBootValue.value(for: held, width: width, height: height)
         else { return nil }
         return (held, value)
     }
@@ -1102,9 +1112,10 @@ final class AppModel {
     /// Says what a text message came to aloud, for VoiceOver, and tells whether
     /// the announcement was spoken to its end; a test collects the words and
     /// reports the end itself.
-    @ObservationIgnored var textMessageAnnouncer: @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
-        VoiceOver.announce($0, finished: $1)
-    }
+    @ObservationIgnored var textMessageAnnouncer:
+        @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+            VoiceOver.announce($0, finished: $1)
+        }
     /// VoiceOver runs. A line counts as told only when VoiceOver has said it.
     @ObservationIgnored var textMessageVoiceOver: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// The scene is active: a line counts as told only while it is (the bar reports it).
@@ -1137,7 +1148,9 @@ final class AppModel {
                 alerts = []
                 return alertsAnswered()
             }
-            guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else { return }
+            guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else {
+                return
+            }
             alerts.append(newValue)
             displayCovered()
             if alerts.count == 1, !alertWaits { closeSheets() }
@@ -1597,14 +1610,29 @@ final class AppModel {
     /// speech of the element it lands on after the screen change would cut a
     /// queued or default announcement off), and tells whether the sentence was
     /// spoken to its end; a test collects the words and reports the end itself.
-    @ObservationIgnored var runStartAnnouncer: @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
-        VoiceOver.announce($0, priority: .high, finished: $1)
-    }
+    @ObservationIgnored var runStartAnnouncer:
+        @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+            VoiceOver.announce($0, priority: .high, finished: $1)
+        }
     /// How long the card and the display wait for that sentence's end before
     /// they go on without it, where VoiceOver never reports one. The sentence
     /// takes about seven seconds at VoiceOver's default rate; the bound leaves
     /// room for slower speech and longer languages.
     @ObservationIgnored var runStartBound: Duration = .seconds(15)
+    /// Says at high priority what comes before Android's screen reader is turned on or off, and tells whether it was
+    /// spoken to its end; a test collects the words and reports the end itself.
+    @ObservationIgnored var handOverAnnouncer:
+        @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+            VoiceOver.announce($0, priority: .high, finished: $1)
+        }
+    /// How long a change waits for the end of those words, all of them together, before it goes on without it: they
+    /// take about eight seconds at VoiceOver's default rate.
+    @ObservationIgnored var handOverBound: Duration = .seconds(15)
+    /// How long the display says no more than its name to VoiceOver after a reader was turned on, once the way back
+    /// has been spoken: Android's reader speaks its first words three to five seconds after the change.
+    @ObservationIgnored var handOverQuiet: Duration = .seconds(10)
+    /// How long VoiceOver waits, once a reader is off, to say so: the reader's own last words are being spoken.
+    @ObservationIgnored var handBackPause: Duration = .seconds(2)
     /// The preview's mock guest screen reader, where no runtime is behind the
     /// screens; nil in the application.
     @ObservationIgnored var screenReaderStandIn: (any ScreenReaderStandIn)?
@@ -2161,7 +2189,8 @@ final class AppModel {
         runBusy(
             BusyState(
                 title: String(localized: "Creating virtual machine"),
-                detail: String(localized: "Setting up Andarium with \(Formats.size(gib: guest.effectiveCapacityGiB))."), progress: 0
+                detail: String(localized: "Setting up Andarium with \(Formats.size(gib: guest.effectiveCapacityGiB))."),
+                progress: 0
             ),
             failure: String(localized: "The virtual machine could not be created")
         ) { progress in
@@ -2227,7 +2256,9 @@ final class AppModel {
             // The data is what the update started from: its apps may differ.
             androidApps.invalidated()
         } catch {
-            alert = AppAlert(title: String(localized: "The virtual machine could not be restored"), message: error.localizedDescription)
+            alert = AppAlert(
+                title: String(localized: "The virtual machine could not be restored"),
+                message: error.localizedDescription)
         }
         refreshPlan()
     }
@@ -2251,7 +2282,9 @@ final class AppModel {
             return
         }
         runBusy(
-            BusyState(title: String(localized: "Erasing virtual machine"), detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0),
+            BusyState(
+                title: String(localized: "Erasing virtual machine"),
+                detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0),
             failure: String(localized: "The virtual machine could not be erased")
         ) { progress in
             // The answer of a port forwarding request out of the last run is
@@ -2479,7 +2512,8 @@ final class AppModel {
         withAnimation(.snappy) {
             session.adb = true
             session.adbProblem = nil
-            session.adbAddress = loopbackOnly
+            session.adbAddress =
+                loopbackOnly
                 ? nil
                 : (driver?.localNetworkAddress() ?? (driver == nil ? SessionState.previewAddress : nil))
         }
@@ -2617,7 +2651,8 @@ final class AppModel {
     func refreshUsbDebugging() async {
         // A guest paused for space is not asked: a connection waits for it.
         guard capabilities.adbOverNetwork, let driver, case .running(.normal) = phase,
-              spacePause == nil, !readingUsbDebugging else { return }
+            spacePause == nil, !readingUsbDebugging
+        else { return }
         readingUsbDebugging = true
         defer { readingUsbDebugging = false }
         let current = session
@@ -2634,7 +2669,8 @@ final class AppModel {
     /// it is, it stays up for the run.
     func refreshStorage() async {
         guard let driver, case .running(.normal) = phase, spacePause == nil, !readingStorage,
-              session.storageReady != true else { return }
+            session.storageReady != true
+        else { return }
         readingStorage = true
         defer { readingStorage = false }
         let current = session
@@ -2827,10 +2863,11 @@ final class AppModel {
     /// A normal session of a runtime that can make a bug report, with the
     /// guest's one adb channel free.
     var canCreateBugReport: Bool {
-        capabilities.bugReport && fileBrowser?.busy != true && {
-            if case .running(.normal) = phase { return true }
-            return false
-        }()
+        capabilities.bugReport && fileBrowser?.busy != true
+            && {
+                if case .running(.normal) = phase { return true }
+                return false
+            }()
     }
 
     /// What making a bug report does, whoever asks for it: Android's report,
@@ -2839,12 +2876,14 @@ final class AppModel {
         let root = rootReportEntry()
         let location = locationReportEntry()
         let entitlements = EntitlementReport.entry(host.memoryEntitlements)
-        return { [driver, diagnosticsDirectory, metricKitDirectory, diagnosticsContainers, plays = playsBugReport] update in
-            let file = if let driver, !plays {
-                try await driver.createBugReport(update: update)
-            } else {
-                try await Self.playBugReport(update)
-            }
+        return {
+            [driver, diagnosticsDirectory, metricKitDirectory, diagnosticsContainers, plays = playsBugReport] update in
+            let file =
+                if let driver, !plays {
+                    try await driver.createBugReport(update: update)
+                } else {
+                    try await Self.playBugReport(update)
+                }
             // The host's records and the guest's counters travel inside
             // Android's own report.
             if let diagnosticsDirectory {
@@ -2939,7 +2978,8 @@ final class AppModel {
         guard busy == nil else { return }
         guard fileBrowser?.busy != true else {
             alert = AppAlert(
-                title: Self.installFailure, message: String(localized: "Wait for the file transfer to finish, then install the app."))
+                title: Self.installFailure,
+                message: String(localized: "Wait for the file transfer to finish, then install the app."))
             return
         }
         let name = url.lastPathComponent
@@ -2963,7 +3003,8 @@ final class AppModel {
         runOperation(
             BusyState(title: String(localized: "Installing app"), detail: detail, progress: 0),
             failure: Self.installFailure,
-            ending: { (result: ApkInstallResult) in result.outcome.words(fileName: name, oldAppHint: result.oldAppHint) },
+            ending: { (result: ApkInstallResult) in result.outcome.words(fileName: name, oldAppHint: result.oldAppHint)
+            },
             { [driver] update in
                 defer {
                     endAccess()
@@ -3006,7 +3047,8 @@ final class AppModel {
     /// attempt reads the file and checks the room afresh.
     private func installAskingAboutLegacyApps(
         detail: String,
-        attempt: (_ bypassLowTargetSdkBlock: Bool, _ update: @escaping @Sendable (BusyUpdate) -> Void) async throws -> ApkInstallOutcome
+        attempt: (_ bypassLowTargetSdkBlock: Bool, _ update: @escaping @Sendable (BusyUpdate) -> Void) async throws ->
+            ApkInstallOutcome
     ) async throws -> LegacyInstallEnd {
         let epoch = operationEpoch
         var flow = LegacyInstallFlow()
@@ -3060,7 +3102,8 @@ final class AppModel {
                 // itself, so these are the same words. A later route to
                 // `.failed` for another cause needs words of its own: these
                 // would name the wrong one.
-                case .failed: throw AdbFailure(message: PackageInstallMessages.message(forCode: PackageInstallAnswer.tooOldCode))
+                case .failed:
+                    throw AdbFailure(message: PackageInstallMessages.message(forCode: PackageInstallAnswer.tooOldCode))
                 }
             }
         }
@@ -3112,7 +3155,8 @@ final class AppModel {
     /// What one attempt of the preview's install does instead of
     /// `playInstall`, for a preview that plays how the install can end.
     @ObservationIgnored
-    var previewInstallAttempt: (@Sendable (_ bypassLowTargetSdkBlock: Bool, _ update: @Sendable (BusyUpdate) -> Void) async throws -> Void)?
+    var previewInstallAttempt:
+        (@Sendable (_ bypassLowTargetSdkBlock: Bool, _ update: @Sendable (BusyUpdate) -> Void) async throws -> Void)?
     /// How the preview's install ends; an install ends as installed by default.
     @ObservationIgnored
     var previewInstallOutcome = ApkInstallOutcome.installed
@@ -3173,7 +3217,9 @@ final class AppModel {
             try await Task.sleep(for: .milliseconds(100))
             update(BusyUpdate(progress: Double(step) / 20 * 0.8))
         }
-        update(BusyUpdate(detail: String(localized: "The virtual machine is installing the app\u{2026}"), cancellable: false))
+        update(
+            BusyUpdate(
+                detail: String(localized: "The virtual machine is installing the app\u{2026}"), cancellable: false))
         try await Task.sleep(for: .milliseconds(1200))
     }
 
@@ -3185,7 +3231,7 @@ final class AppModel {
     /// Reboots Recovery to Android or back into Recovery.
     func rebootRecovery(to target: RecoveryRebootTarget) {
         guard busy == nil, case .running(.recovery) = phase,
-              capabilities.offersRecoveryActions(in: .recovery)
+            capabilities.offersRecoveryActions(in: .recovery)
         else { return }
         guard let driver else {
             restart()
@@ -3194,7 +3240,8 @@ final class AppModel {
         }
         let controlWait = recoveryControlWaitLimit
         let dropWait = recoveryDropWaitLimit
-        let title = target == .system
+        let title =
+            target == .system
             ? String(localized: "Rebooting to Android")
             : String(localized: "Rebooting to Recovery")
         // No Cancel: Recovery carries the request out from the moment it is written, and closing the
@@ -3204,7 +3251,8 @@ final class AppModel {
             failure: Self.recoveryActionFailure,
             cancellable: false,
             ending: { (outcome: RecoveryControlOutcome) in
-                let detail = outcome == .connectionDropped
+                let detail =
+                    outcome == .connectionDropped
                     ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
                     : String(localized: "Recovery didn\u{2019}t restart in time. Check the Recovery screen.")
                 return BusyWords(title: String(localized: "Result unknown"), detail: detail, style: .warning)
@@ -3220,7 +3268,7 @@ final class AppModel {
     /// Powers off the Recovery session via ADB.
     func powerOffRecovery() {
         guard busy == nil, case .running(.recovery) = phase,
-              capabilities.offersRecoveryActions(in: .recovery)
+            capabilities.offersRecoveryActions(in: .recovery)
         else { return }
         guard let driver else {
             powerOff()
@@ -3237,7 +3285,8 @@ final class AppModel {
             failure: Self.recoveryActionFailure,
             cancellable: false,
             ending: { (outcome: RecoveryControlOutcome) in
-                let detail = outcome == .connectionDropped
+                let detail =
+                    outcome == .connectionDropped
                     ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
                     : String(localized: "Recovery didn\u{2019}t power off in time. Check the Recovery screen.")
                 return BusyWords(title: String(localized: "Result unknown"), detail: detail, style: .warning)
@@ -3253,7 +3302,7 @@ final class AppModel {
     /// Force-stops a hung Recovery session immediately.
     func forceStopRecovery() {
         guard busy == nil, case .running(.recovery) = phase,
-              capabilities.offersRecoveryActions(in: .recovery)
+            capabilities.offersRecoveryActions(in: .recovery)
         else { return }
         sessionSettingsOpen = false
         guard let driver else {
@@ -3271,7 +3320,10 @@ final class AppModel {
             ending: { (_: Void) in
                 BusyWords(
                     title: String(localized: "Result unknown"),
-                    detail: String(localized: "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."),
+                    detail: String(
+                        localized:
+                            "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."
+                    ),
                     style: .warning)
             },
             { _ in
@@ -3284,14 +3336,16 @@ final class AppModel {
     }
 
     /// Makes the file of a Recovery log from what was read for it; a test puts its own here.
-    @ObservationIgnored var stageRecoveryLog: @Sendable (RecoveryLogInputs) throws -> URL = { try RecoveryLogStaging.stage($0) }
+    @ObservationIgnored var stageRecoveryLog: @Sendable (RecoveryLogInputs) throws -> URL = {
+        try RecoveryLogStaging.stage($0)
+    }
 
     /// Collects masked host and Recovery logs into a text file and shares it. The main actor
     /// reads the values once, as the person asks; masking and writing run on a worker, and not
     /// at all for a collection that a restart or the run's end took over.
     func saveRecoveryLog() {
         guard busy == nil, case .running(.recovery) = phase,
-              capabilities.offersRecoveryLog(in: .recovery)
+            capabilities.offersRecoveryLog(in: .recovery)
         else { return }
         let identifiers = driver?.guestIdentifiers() ?? .none
         let inputs = RecoveryLogInputs(
@@ -3307,14 +3361,15 @@ final class AppModel {
             failure: Self.recoveryLogFailure,
             { [driver, inputs] _ in
                 var inputs = inputs
-                inputs.guestLogs = if let driver {
-                    await driver.recoveryGuestLogs()
-                } else {
-                    RecoveryGuestLogs(
-                        commandLine: "console=ttyAMA0 kernarium.recovery=1",
-                        lastInstall: "/cache/recovery/last_install",
-                        recoveryLog: "Starting recovery...\nReady.")
-                }
+                inputs.guestLogs =
+                    if let driver {
+                        await driver.recoveryGuestLogs()
+                    } else {
+                        RecoveryGuestLogs(
+                            commandLine: "console=ttyAMA0 kernarium.recovery=1",
+                            lastInstall: "/cache/recovery/last_install",
+                            recoveryLog: "Starting recovery...\nReady.")
+                    }
                 // A restart or the run's end that came during the collection took the operation
                 // over: nothing is masked or written for it.
                 try Task.checkCancellation()
@@ -3385,8 +3440,9 @@ final class AppModel {
             // Whether this start asks for the Magisk ramdisk. Nothing of it is
             // saved: which ramdisk a boot used is the runtime's record of that
             // boot (`SessionRecord.ramdisk`).
-            let rooted = guest?.bootsRooted(
-                mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
+            let rooted =
+                guest?.bootsRooted(
+                    mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
             let reading = clock()
             slowStart.begin(at: reading, kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
             startTimeline = StartTimeline(at: reading)
@@ -3454,7 +3510,8 @@ final class AppModel {
         // without a message: Home already says what the guest waits for.
         case .unfinishedUpdate, .blocked: break
         case .needsNewerChip:
-            alert = AppAlert(title: DeviceRequirement.title, message: DeviceRequirement.explanation(deviceName: host.name))
+            alert = AppAlert(
+                title: DeviceRequirement.title, message: DeviceRequirement.explanation(deviceName: host.name))
         case .noGuest: break
         case .relaunchRequired: break
         }

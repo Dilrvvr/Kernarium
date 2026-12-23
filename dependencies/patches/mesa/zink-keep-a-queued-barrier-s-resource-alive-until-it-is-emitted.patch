@@ -55,7 +55,7 @@ index 7bbf8723caac70c44f9be385d5eb26636339cee1..d88bf02c6727da4eeb8b173bcab2fb5b
  
        for (; res; res = zink_resource(res->base.b.next)) {
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 2fa23d7c8e39dc2f0605ddfbe8e892f370aacd9c..0644f4e061c5d16f889e7f47428fb14e4321d718 100644
+index acb9e83a0096590a203a73bcdfb1f1a993b4d4a3..dc155f72f3296a904285361832c667153551917a 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -97,6 +97,8 @@ check_resource_for_batch_ref(struct zink_context *ctx, struct zink_resource *res
@@ -258,7 +258,7 @@ index 2fa23d7c8e39dc2f0605ddfbe8e892f370aacd9c..0644f4e061c5d16f889e7f47428fb14e
           }
        }
     }
-@@ -6522,9 +6606,14 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6525,9 +6609,14 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
     ASSERTED bool check_rp = ctx->in_rp && ctx->dynamic_fb.tc_info.zsbuf_invalidate;
     set_foreach(need_barriers, he) {
        struct zink_resource *res = (struct zink_resource *)he->key;
@@ -274,7 +274,7 @@ index 2fa23d7c8e39dc2f0605ddfbe8e892f370aacd9c..0644f4e061c5d16f889e7f47428fb14e
           if (!need_barriers->entries)
              break;
           continue;
-@@ -6555,9 +6644,11 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6558,9 +6647,11 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
            * image write binds and image read binds
            */
           if (res->write_bind_count[is_compute] && res->bind_count[is_compute] > 1)

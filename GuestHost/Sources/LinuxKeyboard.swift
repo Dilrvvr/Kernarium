@@ -11,6 +11,20 @@ enum LinuxKeyboard {
     static let backspace: UInt16 = 14
     static let leftShift: UInt16 = 42
 
+    /// Punctuation the system keyboard offers that a US keyboard has no key
+    /// for, and what is typed in its place.
+    private static let asciiForms: [Character: String] = [
+        "\u{2018}": "'", "\u{2019}": "'", "\u{201A}": "'", "\u{201B}": "'",
+        "\u{201C}": "\"", "\u{201D}": "\"", "\u{201E}": "\"", "\u{201F}": "\"",
+        "\u{2013}": "-", "\u{2014}": "-", "\u{2015}": "-",
+        "\u{2026}": "...", "\u{00A0}": " ", "\u{202F}": " ",
+    ]
+
+    /// `text` with that punctuation in its ASCII form.
+    static func asciiForm(of text: String) -> String {
+        text.reduce(into: "") { $0 += asciiForms[$1] ?? String($1) }
+    }
+
     static func stroke(for character: Character) -> Stroke? {
         if character == "\n" || character == "\r" {
             return Stroke(code: 28, shifted: false)

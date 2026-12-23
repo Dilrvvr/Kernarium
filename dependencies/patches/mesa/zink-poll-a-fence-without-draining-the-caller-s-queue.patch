@@ -75,7 +75,7 @@ index 313a61955fc795551f7ef28e72959e5b1103b755..6c6fafd9818d88cf79eee625300f875a
     ctx->queued_batches++;
     if (screen->threaded_submit) {
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index bdd79f1e5673ec17ba85ecca7c64e2a53b51829f..8f60ebb42c1884ec8ad3e63255d877ef71a1e882 100644
+index 86ffb910143b2191c1bdba844d79b04d864e9bcd..bebd8457ee95d04888c36a5c9d1fe43dc7b3618c 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -4762,7 +4762,7 @@ zink_flush(struct pipe_context *pctx,

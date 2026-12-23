@@ -59,6 +59,12 @@ struct SideKeysOverlay: View {
     @State private var fraction = ClosedKeysPlacement.initialFraction
     /// How far below the top of the frame the keys keep (`SessionPlan.keysClearance`).
     private let clearance: CGFloat
+    /// The screen's top and bottom in this view's frame, on a display that folds. While VoiceOver runs, the closed
+    /// keys are then the whole column at their edge between them, to VoiceOver alone: Android's screen reader's
+    /// display leaves that column out, so a finger anywhere in it finds the keys.
+    private let column: ClosedRange<CGFloat>?
+    /// The keys' place in VoiceOver's order among the pieces of the screen, after Android's screen.
+    private let priority: Double
     @State private var dragStart: CGPoint?
     /// Counts key presses for the click felt on each one.
     @State private var keyPresses = 0
@@ -133,10 +139,12 @@ struct SideKeysOverlay: View {
     /// (`Capabilities.offersApkInstall`).
     init(
         mode: StartMode, lit: Bool, open: Binding<Bool>, leading: Bool = false, clearance: CGFloat = 0,
-        tip: SideKeysTip, actions: SideKeyActions
+        column: ClosedRange<CGFloat>? = nil, priority: Double = 0, tip: SideKeysTip, actions: SideKeyActions
     ) {
         self.mode = mode
         self.clearance = clearance
+        self.column = column
+        self.priority = priority
         self.lit = lit
         _open = open
         self.actions = actions
@@ -270,51 +278,63 @@ struct SideKeysOverlay: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityAction(.escape) { closeUnderVoiceOver() }
                 .accessibilityAddTraits(modal ? .isModal : [])
+                .accessibilitySortPriority(priority)
                 .takesTouchesFromAndroid()
                 .position(x: group.midX, y: group.midY)
             } else {
+                // The column in the closed keys' own coordinates.
+                let reach = modal ? column.map { ($0.lowerBound - closed.minY)...($0.upperBound - closed.minY) } : nil
                 ClosedKeys(
                     space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity,
                     touchWidth: ClosedKeysPlacement.touchWidth(
-                        turn: turn, noticeShowing: model?.noticesShowing ?? false)
+                        turn: turn, noticeShowing: model?.noticesShowing ?? false),
+                    reach: reach
                 )
-                    .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
-                        if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
-                        guard !fade.keepsKeysOpaque else { return }
-                        try? await Task.sleep(for: model?.sideKeysIdleDelay ?? Self.idleDelay)
-                        guard !Task.isCancelled else { return }
-                        withAnimation(.easeOut(duration: 0.6)) { idle = true }
-                    }
-                    // SwiftUI's own popover, not `popoverTip`: TipKit leaves
-                    // its popover on screen when the keys it points at go
-                    // away (opening, or the session ending), over the open
-                    // keys or Home, where its card takes their touches.
-                    // SwiftUI dismisses its popover with the closed keys.
-                    .popover(
-                        // A popover cannot turn: the tip waits while Android is turned. Under VoiceOver it
-                        // would be a place to go that nobody asked for, so it is not shown and not counted.
-                        isPresented: Binding(
-                            get: { tipShown && !sheetOverScreens && turn == .upright && !modal },
-                            set: { tipShown = $0 }),
-                        arrowEdge: leading ? .leading : .trailing
-                    ) {
-                        SideKeysTipCard(
-                            tip: tip, maxHeight: SideKeysTipCard.maxHeight(in: size.height),
-                            width: SideKeysTipCard.width(in: size.width)
-                        )
-                        .readingDirection(readingDirection)
-                    }
-                    .task {
-                        for await shows in tip.shouldDisplayUpdates { tipShown = shows }
-                    }
-                    .onDisappear { tipShown = false }
-                    .accessibilityFocused($focus, equals: .closed)
-                    .accessibilityAction { setOpen(true) }
-                    .accessibilityActions { closedKeysActions(in: size) }
-                    .takesTouchesFromAndroid()
-                    .position(x: closed.midX, y: closed.midY)
-                    .gesture(dragKeys(size: size))
-                    .onTapGesture { setOpen(true) }
+                .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
+                    if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
+                    guard !fade.keepsKeysOpaque else { return }
+                    try? await Task.sleep(for: model?.sideKeysIdleDelay ?? Self.idleDelay)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.6)) { idle = true }
+                }
+                // SwiftUI's own popover, not `popoverTip`: TipKit leaves
+                // its popover on screen when the keys it points at go
+                // away (opening, or the session ending), over the open
+                // keys or Home, where its card takes their touches.
+                // SwiftUI dismisses its popover with the closed keys.
+                .popover(
+                    // A popover cannot turn: the tip waits while Android is turned. Under VoiceOver it
+                    // would be a place to go that nobody asked for, so it is not shown and not counted.
+                    isPresented: Binding(
+                        get: { tipShown && !sheetOverScreens && turn == .upright && !modal },
+                        set: { tipShown = $0 }),
+                    arrowEdge: leading ? .leading : .trailing
+                ) {
+                    SideKeysTipCard(
+                        tip: tip, maxHeight: SideKeysTipCard.maxHeight(in: size.height),
+                        width: SideKeysTipCard.width(in: size.width)
+                    )
+                    .readingDirection(readingDirection)
+                }
+                .task {
+                    for await shows in tip.shouldDisplayUpdates { tipShown = shows }
+                }
+                .onDisappear { tipShown = false }
+                .accessibilityFocused($focus, equals: .closed)
+                .accessibilityAction { setOpen(true) }
+                .accessibilityActions { closedKeysActions(in: size) }
+                .accessibilitySortPriority(priority)
+                .takesTouchesFromAndroid { frame in
+                    guard let reach else { return [frame] }
+                    return [
+                        CGRect(
+                            x: frame.minX, y: frame.minY + reach.lowerBound, width: frame.width,
+                            height: reach.upperBound - reach.lowerBound)
+                    ]
+                }
+                .position(x: closed.midX, y: closed.midY)
+                .gesture(dragKeys(size: size))
+                .onTapGesture { setOpen(true) }
             }
         }
     }
@@ -464,6 +484,9 @@ struct ClosedKeys: View {
     var opacity: Double = 1
     /// How much of the frame, from the edge, takes touches (`ClosedKeysPlacement.touchWidth`).
     var touchWidth = ClosedKeysPlacement.size.width
+    /// From where to where the keys' element goes down at the edge, in the frame's own coordinates, where that is
+    /// more than the frame (the column VoiceOver finds them in).
+    var reach: ClosedRange<CGFloat>?
     @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
@@ -477,14 +500,21 @@ struct ClosedKeys: View {
         .padding(leading ? .leading : .trailing, ClosedKeysPlacement.edgeInset)
         .frame(
             width: ClosedKeysPlacement.size.width, height: ClosedKeysPlacement.size.height,
-            alignment: leading ? .leading : .trailing)
+            alignment: leading ? .leading : .trailing
+        )
         // The strip is the part of the frame at the glass's edge: a shape's own coordinates do not turn with a
         // right-to-left layout, where the keys' edge does (`leading` is the layout's).
         .contentShape(EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight)))
+        // VoiceOver's element is as wide as the touch frame, so that no card's parts are under it either.
+        .contentShape(
+            .accessibility,
+            EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight), reach: reach)
+        )
         .accessibilityElement()
         .accessibilityLabel("Side keys")
         .accessibilityHint(
-            recovery ? "Opens Power, Up, Down and Settings" : "Opens Power, volume, Back, Home and Settings")
+            recovery ? "Opens Power, Up, Down and Settings" : "Opens Power, volume, Back, Home and Settings"
+        )
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("side-keys")
     }
@@ -498,15 +528,19 @@ struct ClosedKeys: View {
     }
 }
 
-/// The part of a frame that lies within `width` of its left or its right edge.
+/// The part of a frame that lies within `width` of its left or its right edge, as high as the frame or, with
+/// `reach`, from and to where that says, in the frame's coordinates.
 private nonisolated struct EdgeStrip: Shape {
     let width: CGFloat
     let onTheLeft: Bool
+    var reach: ClosedRange<CGFloat>?
 
     func path(in rect: CGRect) -> Path {
         let strip = min(width, rect.width)
         let x = onTheLeft ? rect.minX : rect.maxX - strip
-        return Path(CGRect(x: x, y: rect.minY, width: strip, height: rect.height))
+        let top = reach.map { rect.minY + $0.lowerBound } ?? rect.minY
+        let height = reach.map { $0.upperBound - $0.lowerBound } ?? rect.height
+        return Path(CGRect(x: x, y: top, width: strip, height: height))
     }
 }
 
@@ -530,8 +564,14 @@ struct OpenKeys: View {
                 .accessibilityFocused(focus, equals: .power)
 
             KeyPair(
-                top: (recovery ? "chevron.up" : "plus", recovery ? String(localized: "Up") : String(localized: "Volume up"), volumeUp),
-                bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), volumeDown)
+                top: (
+                    recovery ? "chevron.up" : "plus",
+                    recovery ? String(localized: "Up") : String(localized: "Volume up"), volumeUp
+                ),
+                bottom: (
+                    recovery ? "chevron.down" : "minus",
+                    recovery ? String(localized: "Down") : String(localized: "Volume down"), volumeDown
+                )
             )
             .matchedGeometryEffect(id: "rocker", in: space)
         }
@@ -623,7 +663,8 @@ struct SettingsKey: View {
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityLabel("Settings")
         .accessibilityHint(
-            recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options")
+            recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options"
+        )
         .accessibilityActions {
             if let reader = model?.screenReaderAction {
                 Button(reader.name) {
@@ -676,7 +717,8 @@ struct KeyPair: View {
                 .turnedGlyph()
                 .frame(
                     width: axis == .vertical ? KeyMetrics.width : KeyMetrics.deckKey.width - 0.75,
-                    height: axis == .vertical ? keyHeight - 0.75 : KeyMetrics.deckKey.height)
+                    height: axis == .vertical ? keyHeight - 0.75 : KeyMetrics.deckKey.height
+                )
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(key.label)
@@ -704,8 +746,15 @@ struct KeyRail: View {
                 recovery: recovery, lit: lit, size: key, power: { pressed(actions.power) }, powerHold: holdPower,
                 powerMenu: powerMenu)
             KeyPair(
-                top: (recovery ? "chevron.up" : "plus", recovery ? String(localized: "Up") : String(localized: "Volume up"), { pressed(actions.volumeUp) }),
-                bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), { pressed(actions.volumeDown) }),
+                top: (
+                    recovery ? "chevron.up" : "plus",
+                    recovery ? String(localized: "Up") : String(localized: "Volume up"), { pressed(actions.volumeUp) }
+                ),
+                bottom: (
+                    recovery ? "chevron.down" : "minus",
+                    recovery ? String(localized: "Down") : String(localized: "Volume down"),
+                    { pressed(actions.volumeDown) }
+                ),
                 keyHeight: key.height
             )
             SettingsKey(recovery: recovery, size: key, action: actions.settings)
@@ -771,10 +820,16 @@ struct KeyDeck: View {
             SettingsKey(recovery: recovery, size: KeyMetrics.deckKey, action: actions.settings)
             Spacer(minLength: 16)
             KeyPair(
-                top: (recovery ? "chevron.up" : "minus", recovery ? String(localized: "Up") : String(localized: "Volume down"),
-                      { pressed(recovery ? actions.volumeUp : actions.volumeDown) }),
-                bottom: (recovery ? "chevron.down" : "plus", recovery ? String(localized: "Down") : String(localized: "Volume up"),
-                         { pressed(recovery ? actions.volumeDown : actions.volumeUp) }),
+                top: (
+                    recovery ? "chevron.up" : "minus",
+                    recovery ? String(localized: "Up") : String(localized: "Volume down"),
+                    { pressed(recovery ? actions.volumeUp : actions.volumeDown) }
+                ),
+                bottom: (
+                    recovery ? "chevron.down" : "plus",
+                    recovery ? String(localized: "Down") : String(localized: "Volume up"),
+                    { pressed(recovery ? actions.volumeDown : actions.volumeUp) }
+                ),
                 axis: .horizontal
             )
             .padding(.trailing, 14)
@@ -825,11 +880,14 @@ nonisolated struct SideKeysTip: Tip {
 
     /// The tip's words: the keys, and a second line for Install APK.
     static func words(offersInstall: Bool, locale: Locale = .current) -> String {
-        let keys = String(localized: LocalizedStringResource(
-            "Tap for Back, Home and Settings. Hold Power for the power menu. Drag to move.", locale: locale))
+        let keys = String(
+            localized: LocalizedStringResource(
+                "Tap for Back, Home and Settings. Hold Power for the power menu. Drag to move.", locale: locale))
         guard offersInstall else { return keys }
-        return keys + "\n" + String(localized: LocalizedStringResource(
-            "Install apps from Settings › Install APK.", locale: locale))
+        return keys + "\n"
+            + String(
+                localized: LocalizedStringResource(
+                    "Install apps from Settings › Install APK.", locale: locale))
     }
 
     var image: Image? { Image(systemName: "hand.tap") }
@@ -914,12 +972,14 @@ private struct PopoverPassthrough: UIViewRepresentable {
             var responder: UIResponder? = self
             while let current = responder {
                 if let controller = current as? UIViewController,
-                   let popover = controller.popoverPresentationController {
+                    let popover = controller.popoverPresentationController
+                {
                     watch = popover.observe(\.passthroughViews, options: [.initial, .new]) { popover, _ in
                         // UIKit and SwiftUI set the list on the main thread.
                         MainActor.assumeIsolated {
                             guard let screen = popover.presentingViewController.view,
-                                  popover.passthroughViews ?? [] != [screen] else { return }
+                                popover.passthroughViews ?? [] != [screen]
+                            else { return }
                             popover.passthroughViews = [screen]
                         }
                     }
