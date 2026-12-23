@@ -25,7 +25,8 @@ struct AdbAlertScreenTests {
         @MainActor var presented: [UIViewController] {
             Array(sequence(first: root, next: \.presentedViewController).dropFirst())
         }
-        @MainActor var alert: UIAlertController? { presented.last as? UIAlertController }
+        /// The alert, wherever it stands: the side keys' tip may be above it.
+        @MainActor var alert: UIAlertController? { presented.compactMap { $0 as? UIAlertController }.last }
         /// The sheet on top, an alert or the side keys' tip aside.
         @MainActor var sheet: UIViewController? {
             presented.last {
@@ -73,14 +74,23 @@ struct AdbAlertScreenTests {
         return condition()
     }
 
-    /// The alert, once it stands on screen.
+    /// The alert, once it has stood on screen for a second. The test bundle
+    /// shows the side keys' tip, which is offered beside it, and the screens'
+    /// alert is offered again when it is not up.
     private func shownAlert(_ rig: Rig) async throws -> UIAlertController {
-        #expect(
-            await eventually {
-                rig.alert.map { $0.title == AdbStartupWords.title && !$0.isBeingPresented } ?? false
-            })
-        try await Task.sleep(for: .milliseconds(500))
-        return try #require(rig.alert)
+        var held: (alert: UIAlertController, since: ContinuousClock.Instant)?
+        let stood = await eventually(seconds: 20) {
+            guard let alert = rig.alert, alert.title == AdbStartupWords.title, !alert.isBeingPresented,
+                !alert.isBeingDismissed
+            else {
+                held = nil
+                return false
+            }
+            if held?.alert !== alert { held = (alert, .now) }
+            return held.map { ContinuousClock.now - $0.since >= .seconds(1) } ?? false
+        }
+        #expect(stood, "no alert that stays: \(rig.presented)")
+        return try #require(rig.alert, "\(rig.presented)")
     }
 
     /// The person's tap on the alert's button.
@@ -89,24 +99,22 @@ struct AdbAlertScreenTests {
         #expect(ScreenTree.activate(button, over: alert))
     }
 
-    /// Whether Settings stands on screen with the ADB over network rows in view.
-    private func adbRowsShow(_ rig: Rig) -> Bool {
+    /// Whether Settings stands on screen with the ADB over network switch in
+    /// view. An iPad's half-height sheet ends at the commands under it.
+    private func adbSwitchShows(_ rig: Rig) -> Bool {
         guard let sheet = rig.sheet, !sheet.isBeingPresented, sheet.view.window != nil else { return false }
         let visible = sheet.view.convert(sheet.view.bounds, to: nil).intersection(rig.lease.window.bounds)
-        let nodes = ScreenTree.distinctNodes(in: sheet.view)
-        return ["ADB over network", "Start with Android"].allSatisfy { label in
-            nodes.contains { node in
-                let frame = node.accessibilityFrame
-                return node.accessibilityLabel == label && frame.height > 0 && frame.minY >= visible.minY
-                    && frame.maxY <= visible.maxY
-            }
+        return ScreenTree.distinctNodes(in: sheet.view).contains { node in
+            let frame = node.accessibilityFrame
+            return node.accessibilityLabel == "ADB over network" && frame.height > 0 && frame.minY >= visible.minY
+                && frame.maxY <= visible.maxY
         }
     }
 
     @Test func theAlertsButtonShowsTheAdbRowsOfSettings() async throws {
         try await onScreen { rig in
             try tapOpenSettings(try await shownAlert(rig))
-            #expect(await eventually { adbRowsShow(rig) }, "the ADB over network rows are not in view")
+            #expect(await eventually { adbSwitchShows(rig) }, "the ADB over network switch is not in view")
         }
     }
 
@@ -126,7 +134,7 @@ struct AdbAlertScreenTests {
             }
             rig.model.finishBoot(.normal)
             try tapOpenSettings(try await shownAlert(rig))
-            #expect(await eventually { adbRowsShow(rig) }, "Settings did not open in the next run")
+            #expect(await eventually { adbSwitchShows(rig) }, "Settings did not open in the next run")
         }
     }
 }
