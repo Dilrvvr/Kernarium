@@ -41,12 +41,14 @@ FETCH_REASONS = {
 DECK_OPTIONS = ("-steamos3", "-steamdeck", "-gamepadui")
 # The client without the handheld's two options: Big Picture as the desktop client runs it.
 PLAIN_OPTIONS = ("-gamepadui",)
-# Two words of the kernel command line, which the app never passes, let one image be timed both ways:
-# `kernarium.deck=0` starts the client without the handheld's options, and `kernarium.oobe=1` or `=0`
-# shows or leaves out the first-start pages whatever the data disk says. Any other value is no switch.
+# Words of the kernel command line, which the app never passes, let one image be timed both ways:
+# `kernarium.deck=0` starts the client without the handheld's options, `kernarium.oobe=1` or `=0` shows
+# or leaves out the first-start pages whatever the data disk says, and `kernarium.affinity=0` leaves every
+# program on every vCPU while a game runs. Any other value is no switch.
 CMDLINE = Path("/proc/cmdline")
 DECK_SWITCH = "kernarium.deck"
 OOBE_SWITCH = "kernarium.oobe"
+AFFINITY_SWITCH = "kernarium.affinity"
 # The client shows its first-start pages only in its test mode, and in that mode it does not remember
 # having shown them. The supervisor does: it passes this option until FIRST_START_RECORD exists, and writes
 # the record when the client says in its web helper log that the pages are complete.
@@ -894,6 +896,315 @@ def session_environment(home: Path) -> dict[str, str]:
     return environment
 
 
+# While Steam runs a game, the game has vCPUs that neither the sound nor the rest of the session takes turns
+# on. The game is everything below the `reaper` that Steam starts each game under; the sound is the processes
+# of these units; the rest is what else is in the session's control group. The system's own services run as
+# root and stay as they are.
+SOUND_UNITS = frozenset({b"pipewire.service", b"pipewire-pulse.service", b"wireplumber.service"})
+# Processes are gone over again until no thread needs a change, so that one begun during a pass is found, but
+# no more often than this.
+BINDING_PASSES = 3
+
+
+def cpu_layout(cpus: set[int]) -> tuple[frozenset[int], frozenset[int], frozenset[int]] | None:
+    """The vCPUs of the game, of the sound and of the rest; None below four, where nothing is bound."""
+    ordered = sorted(cpus)
+    if len(ordered) < 4:
+        return None
+    rest = frozenset(ordered[-1:])
+    if len(ordered) < 6:
+        return frozenset(ordered[:-1]), rest, rest
+    return frozenset(ordered[:-2]), frozenset(ordered[-2:-1]), rest
+
+
+def proc_file(path: str) -> bytes:
+    """A file of /proc, empty when its process has ended. Read with few calls: every process is looked at."""
+    try:
+        handle = os.open(path, os.O_RDONLY)
+        try:
+            return os.read(handle, 1 << 16)
+        finally:
+            os.close(handle)
+    except OSError:
+        return b""
+
+
+def game_reapers(proc: Path = Path("/proc")) -> dict[tuple[int, int], int]:
+    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time): N."""
+    found = {}
+    for name in os.listdir(proc):
+        if not name.isdigit() or proc_file(f"{proc}/{name}/comm") != b"reaper\n":
+            continue
+        words = proc_file(f"{proc}/{name}/cmdline").split(b"\0")
+        words = words[: words.index(b"--")] if b"--" in words else words
+        app = next((word[6:] for word in words if word.startswith(b"AppId=")), b"")
+        if b"SteamLaunch" not in words or not app.isdigit():
+            continue
+        with suppress(OSError, ValueError, IndexError):
+            if os.stat(f"{proc}/{name}").st_uid == os.getuid():
+                found[int(name), process_stat(int(name), proc)[2]] = int(app) & 0xFFFFFFFF
+    return found
+
+
+def session_tree(reapers: list[int], proc: Path = Path("/proc")) -> tuple[set[int], list[int], list[int], list[int]]:
+    """The processes below and with `reapers`, those of the sound, the rest of the session's, and all of this user's."""
+    uid = os.getuid()
+    own = proc_file(f"{proc}/self/cgroup")
+    children: dict[int, list[int]] = {}
+    mine = []
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        # The parenthesized name may itself contain spaces and parentheses; the parent follows the state.
+        fields = proc_file(f"{proc}/{name}/stat").rpartition(b") ")[2].split()
+        if len(fields) < 2:
+            continue
+        children.setdefault(int(fields[1]), []).append(int(name))
+        with suppress(OSError):
+            if os.stat(f"{proc}/{name}").st_uid == uid:
+                mine.append(int(name))
+    game = set(reapers)
+    below = list(game)
+    while below:
+        for child in children.get(below.pop(), []):
+            if child not in game:
+                game.add(child)
+                below.append(child)
+    sound, rest = [], []
+    for pid in mine:
+        group = proc_file(f"{proc}/{pid}/cgroup")
+        if group.strip().rsplit(b"/", 1)[-1] in SOUND_UNITS:
+            sound.append(pid)
+        elif pid not in game and group and group == own:
+            rest.append(pid)
+    return game, sound, rest, mine
+
+
+def place(
+    pids: list[int],
+    cpus: frozenset[int],
+    only: tuple[frozenset[int], ...] | None = None,
+    proc: Path = Path("/proc"),
+) -> bool:
+    """Give each thread of these processes `cpus`, or only a thread that has one of `only`; whether one changed."""
+    changed = False
+    for pid in pids:
+        # A process or a thread that has ended meanwhile is left out.
+        with suppress(OSError):
+            for task in os.listdir(f"{proc}/{pid}/task"):
+                with suppress(OSError):
+                    mask = os.sched_getaffinity(int(task))
+                    if mask != cpus and (only is None or mask in only):
+                        os.sched_setaffinity(int(task), cpus)
+                        changed = True
+    return changed
+
+
+class GameScreen:
+    """What Gamescope says is in front, asked of the X server over one connection."""
+
+    def __init__(self) -> None:
+        self.xlib = self.display = None
+        self.root = 0
+        self.atoms: dict[str, int] = {}
+        self.handlers: tuple = ()
+        self.lost = False
+
+    def connect(self) -> bool:
+        if self.display:
+            return not self.lost
+        import ctypes
+
+        try:
+            xlib = ctypes.CDLL("libX11.so.6")
+        except OSError:
+            return False
+        pointer = ctypes.POINTER
+        void, number, long = ctypes.c_void_p, ctypes.c_int, ctypes.c_long
+        ulong = window = atom = ctypes.c_ulong
+        xlib.XOpenDisplay.restype = void
+        xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        xlib.XDefaultRootWindow.restype = window
+        xlib.XDefaultRootWindow.argtypes = [void]
+        xlib.XInternAtom.restype = atom
+        xlib.XInternAtom.argtypes = [void, ctypes.c_char_p, number]
+        xlib.XGetWindowProperty.argtypes = [void, window, atom, long, long, number, atom, pointer(atom),
+                                            pointer(number), pointer(ulong), pointer(ulong), pointer(void)]
+        xlib.XQueryTree.argtypes = [void, window, pointer(window), pointer(window), pointer(pointer(window)),
+                                    pointer(ctypes.c_uint)]
+        xlib.XFree.argtypes = [void]
+        xlib.XPending.argtypes = [void]
+        xlib.XNextEvent.argtypes = [void, void]
+
+        def lost(_display, _data) -> None:
+            self.lost = True
+
+        # A window may close between two questions, and the server may end before this process does.
+        # Xlib's own handlers end the process for either, which would leave the programs bound; for a
+        # lost connection it does so even after a handler that returns, unless the exit handler returns too.
+        ignore = ctypes.CFUNCTYPE(number, void, void)(lambda _display, _error: 0)
+        returns = ctypes.CFUNCTYPE(number, void)(lambda _display: 0)
+        leave = ctypes.CFUNCTYPE(None, void, void)(lost)
+        self.handlers = (ignore, returns, leave)  # Xlib keeps only their addresses
+        xlib.XSetErrorHandler(ignore)
+        xlib.XSetIOErrorHandler(returns)
+        display = xlib.XOpenDisplay(None)
+        if not display:
+            return False
+        if hasattr(xlib, "XSetIOErrorExitHandler"):
+            xlib.XSetIOErrorExitHandler.argtypes = [void, type(leave), void]
+            xlib.XSetIOErrorExitHandler(display, leave, None)
+        self.xlib, self.display, self.root = xlib, display, xlib.XDefaultRootWindow(display)
+        return True
+
+    def drain(self) -> None:
+        """Take the events the server sends unasked, which would otherwise pile up."""
+        import ctypes
+
+        event = (ctypes.c_long * 24)()  # an XEvent is at most 24 longs
+        while not self.lost and self.xlib.XPending(self.display):
+            self.xlib.XNextEvent(self.display, event)
+
+    def value(self, window: int, name: str) -> int | None:
+        """The first value of a window's 32-bit property, None without one."""
+        import ctypes
+
+        if name not in self.atoms:
+            self.atoms[name] = self.xlib.XInternAtom(self.display, name.encode(), False)
+        kind, form, data = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_void_p()
+        count, after = ctypes.c_ulong(), ctypes.c_ulong()
+        status = self.xlib.XGetWindowProperty(
+            self.display, window, self.atoms[name], 0, 1, False, 0,
+            ctypes.byref(kind), ctypes.byref(form), ctypes.byref(count), ctypes.byref(after), ctypes.byref(data))
+        if not data:
+            return None
+        try:
+            if status or form.value != 32 or not count.value:
+                return None
+            # Xlib hands 32 bits over as a long, with the top bit as its sign.
+            return ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0] & 0xFFFFFFFF
+        finally:
+            self.xlib.XFree(data)
+
+    def windows(self) -> list[int]:
+        """The windows just below the root."""
+        import ctypes
+
+        root, parent, count = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_uint()
+        children = ctypes.POINTER(ctypes.c_ulong)()
+        if not self.xlib.XQueryTree(self.display, self.root, ctypes.byref(root), ctypes.byref(parent),
+                                    ctypes.byref(children), ctypes.byref(count)):
+            return []
+        if not children:
+            return []
+        try:
+            return children[: count.value]
+        finally:
+            self.xlib.XFree(children)
+
+    def game_in_front(self, apps: set[int]) -> bool:
+        """Whether a window of one of `apps` is in front and no overlay of Steam takes its input."""
+        if not self.connect():
+            return False
+        self.drain()
+        if self.value(self.root, "GAMESCOPE_FOCUSED_APP") not in apps:
+            return False
+        return not any(
+            self.value(window, "STEAM_OVERLAY") and self.value(window, "STEAM_INPUT_FOCUS")
+            for window in self.windows()
+        )
+
+
+class Affinity:
+    """Keeps game, sound and rest on vCPUs of their own while Steam runs a game: one `tick` at each wake.
+
+    A game is bound when its `reaper` appears, and not again: a thread that it places itself later stays
+    where it is. The sound and the rest are bound while the game is in front, and have every vCPU while
+    Steam or its overlay is.
+    """
+
+    def __init__(self, cpus: set[int], screen: GameScreen, proc: Path = Path("/proc")) -> None:
+        self.every = frozenset(cpus)
+        self.layout = cpu_layout(cpus)
+        self.screen = screen
+        self.proc = proc
+        self.reapers: dict[tuple[int, int], int] = {}
+        self.apart = False
+
+    def tick(self) -> None:
+        if self.layout is None:
+            return
+        try:
+            self.look()
+        except Exception as error:  # noqa: BLE001 - no session ends for this
+            print(f"Kernarium: programs are no longer kept on vCPUs of their own: {error!r}", flush=True)
+            self.release()
+            self.layout = None
+
+    def look(self) -> None:
+        reapers = game_reapers(self.proc)
+        if not reapers:
+            if self.reapers:
+                self.release()
+            return
+        game = self.layout[0]
+        if new := [pid for pid, _ in reapers.keys() - self.reapers.keys()]:
+            self.settle(lambda: place(sorted(session_tree(new, self.proc)[0]), game, proc=self.proc))
+        self.reapers = reapers
+        front = self.screen.game_in_front(set(reapers.values()))
+        if front != self.apart:
+            self.apart = front
+            self.settle(self.move)
+
+    def move(self) -> bool:
+        """One pass: the sound and the rest away from the game while it is in front, else everywhere."""
+        game, units, others, mine = session_tree([pid for pid, _ in self.reapers], self.proc)
+        _, sound, rest = self.layout
+        if not self.apart:
+            # Also what a bound program started outside the session's group.
+            return place([pid for pid in mine if pid not in game], self.every, (sound, rest), self.proc)
+        changed = place(units, sound, proc=self.proc)
+        return place(others, rest, proc=self.proc) or changed
+
+    def release(self) -> None:
+        """Give every vCPU back to each thread of this user that has one of the masks set here.
+
+        Not only to the session's: Steam runs a game in a group of its own, and what outlives a game is
+        no longer below its `reaper`.
+        """
+        if self.layout is None:
+            return
+
+        def free() -> bool:
+            return place(session_tree([], self.proc)[3], self.every, self.layout, self.proc)
+
+        try:
+            self.settle(free)
+        except Exception as error:  # noqa: BLE001 - the end of a session goes on
+            print(f"Kernarium: programs keep their vCPUs: {error!r}", flush=True)
+        self.reapers, self.apart = {}, False
+
+    @staticmethod
+    def settle(step) -> None:
+        for _ in range(BINDING_PASSES):
+            if not step():
+                return
+
+
+def session_affinity() -> Affinity | None:
+    """The session's `Affinity`; None when the command line says no, or there are no vCPU masks to set."""
+    if kernel_switch(AFFINITY_SWITCH) is False:
+        return None
+    try:
+        cpus = os.sched_getaffinity(0)
+    except (AttributeError, OSError):
+        return None
+    affinity = Affinity(cpus, GameScreen())
+    # A supervisor that was killed leaves the sound, which outlives its session, where it had put it.
+    affinity.release()
+    return affinity
+
+
 def run_session() -> int:
     steam = Path.home() / ".local/share/Steam"
     marker = steam / ".crash"
@@ -914,7 +1225,7 @@ def run_session() -> int:
 
     signals = (signal.SIGTERM, signal.SIGHUP)
     previous = [signal.getsignal(number) for number in signals]
-    client = reader = startup = None
+    client = reader = startup = affinity = None
     stages = Stages()
     unread = 0
     restarts = 0
@@ -928,6 +1239,7 @@ def run_session() -> int:
         for number in signals:
             signal.signal(number, terminate)
         publish_supervisor()
+        affinity = session_affinity()
         stages.queue("steam-starting")
         stages.flush()
         while restarts < 4:
@@ -1025,7 +1337,11 @@ def run_session() -> int:
                         centre_parked_pointer()
                     except OSError:
                         pass
+                if affinity is not None:
+                    affinity.tick()
                 time.sleep(0.5)
+            if affinity is not None:
+                affinity.release()  # a next client inherits this process's vCPUs
             update_seen |= bool(UPDATE_PHASES & startup.seen)
             keep_marker |= not reader.reliable or reader.identity is None
             mark_client(False)
@@ -1063,6 +1379,8 @@ def run_session() -> int:
         reporter.error("failed")
         return 1
     except SessionStop:
+        if affinity is not None:
+            affinity.release()  # the client and its game end with every vCPU
         clean_stop = False
         if client is not None:
             interrupted, client = client, None
@@ -1083,6 +1401,9 @@ def run_session() -> int:
                         marker.unlink(missing_ok=True)
         raise
     finally:
+        stopping = True  # a signal from here on must not cut the cleanup short
+        if affinity is not None:
+            affinity.release()
         for number, handler in zip(signals, previous):
             signal.signal(number, handler)
         mark_client(False)
