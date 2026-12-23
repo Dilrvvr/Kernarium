@@ -50,7 +50,7 @@ index e739abecd8660dd46bafa5d3d5cf27c335e64e99..9e885a931fc121eb391373b4c2ea0af0
        }
  
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 1a853b89b6ac932f1691ac8dce13e4c1a174cb0c..86aff65654d1d313944b1776f79b92ec563ed0a3 100644
+index 224078efeded5002615a50e51b839e4e64dbf38c..14fd0954ba838a3d474e2eb3bc80c1b92fe10b35 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -1498,7 +1498,7 @@ update_buf_bind_count(struct zink_context *ctx, struct zink_resource *res, bool
