@@ -356,8 +356,13 @@ void installHooks()
             ^(id engine, AVAudioNode* from, AVAudioNode* to,
                 AVAudioFormat* format) {
               noteConnection(from, to);
-              connectOriginal(
-                  engine, @selector(connect:to:format:), from, to, format);
+              // An iOS 26 Simulator raises here for the format given above:
+              // no input hardware stands behind the node.
+              @try {
+                  connectOriginal(
+                      engine, @selector(connect:to:format:), from, to, format);
+              } @catch (NSException*) {
+              }
             }));
     }
     Method receiver = class_getInstanceMethod(
