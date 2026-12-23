@@ -488,13 +488,14 @@ void aMicrophoneThatGetsNoSessionLeavesThePlaybackCategory()
 }
 
 // What the host's picture-in-picture window does to the session.
-void theWindowSets(AVAudioSessionMode mode)
+void theWindowSets(
+    AVAudioSessionMode mode, AVAudioSessionCategoryOptions options = 0)
 {
     NSError* error = nil;
     (void)[[AVAudioSession sharedInstance]
         setCategory:AVAudioSessionCategoryPlayback
                mode:mode
-            options:0
+            options:options
               error:&error];
     clearCounts();
 }
@@ -504,6 +505,12 @@ void theWindowSets(AVAudioSessionMode mode)
     return categories.load() == 0 &&
         [[AVAudioSession sharedInstance].mode
             isEqualToString:AVAudioSessionModeMoviePlayback];
+}
+
+[[nodiscard]] bool playsAlone()
+{
+    return categoryIs(AVAudioSessionCategoryPlayback) &&
+        [AVAudioSession sharedInstance].categoryOptions == 0;
 }
 
 [[nodiscard]] std::string categoriesAndState()
@@ -576,6 +583,15 @@ void aStreamOpenedBehindTheWindowSetsNoCategory()
                 isEqualToString:AVAudioSessionModeDefault],
         "control: and sets the output's category again",
         std::to_string(categories.load()) + " categories, " + sessionState());
+
+    uml::audio::session::release(Client::playbackSecond);
+    theWindowSets(AVAudioSessionModeMoviePlayback,
+        AVAudioSessionCategoryOptionMixWithOthers);
+    check(uml::audio::session::acquire(Client::playbackSecond, {}) ==
+                Acquired::activated &&
+            categories.load() == 1 && playsAlone(),
+        "control: a window that mixes is not the plan, which does not",
+        categoriesAndState());
     uml::audio::session::release(Client::playbackSecond);
     uml::audio::session::release(Client::playback);
 }
@@ -588,12 +604,6 @@ bool soon(bool (*done)())
     while (!done() && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(5ms);
     return done();
-}
-
-[[nodiscard]] bool playsAlone()
-{
-    return categoryIs(AVAudioSessionCategoryPlayback) &&
-        [AVAudioSession sharedInstance].categoryOptions == 0;
 }
 
 /* The session refuses the change back while a call holds the audio: it is made
