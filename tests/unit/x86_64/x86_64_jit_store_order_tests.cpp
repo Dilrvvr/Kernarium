@@ -6,6 +6,8 @@
  * see the reordering it guards against. The data and flag are reached
  * through a general register (mp), or through RSP by the reader (mp-stack-
  * load) or the writer (mp-stack-store), which an ordered space orders too.
+ * mp-split is mp with the pair 9 bytes on, so that x and y each lie across a
+ * 16-byte granule, which an ordered move completes outside translated code.
  *
  * Every round the reader clears its pair, publishes the round with XCHG,
  * spins until it reads y = 1 and then judges the x it read with that y;
@@ -123,6 +125,15 @@ constexpr std::uint64_t reader_plain_entry = 0x000;
 constexpr std::uint64_t reader_stack_entry = 0x100;
 constexpr std::uint64_t writer_plain_entry = 0x200;
 constexpr std::uint64_t writer_stack_entry = 0x300;
+constexpr std::uint64_t reader_split_entry = 0x400;
+constexpr std::uint64_t writer_split_entry = 0x500;
+/* The low byte of the plain programs' LEA displacement, 4096. */
+constexpr std::size_t reader_pair = 21;
+constexpr std::size_t writer_pair = 26;
+static_assert(reader_plain[reader_pair] == 0x00 &&
+	reader_plain[reader_pair + 1] == 0x10);
+static_assert(writer_plain[writer_pair] == 0x00 &&
+	writer_plain[writer_pair + 1] == 0x10);
 
 /* One code page and two data pages, reached by both engines' translations
  * through host pointers, as the static MMU's are. */
@@ -136,6 +147,10 @@ public:
 		load(reader_stack_entry, reader_stack);
 		load(writer_plain_entry, writer_plain);
 		load(writer_stack_entry, writer_stack);
+		load(reader_split_entry, reader_plain);
+		load(writer_split_entry, writer_plain);
+		code_[reader_split_entry + reader_pair] = std::byte{0x09};
+		code_[writer_split_entry + writer_pair] = std::byte{0x09};
 	}
 
 	[[nodiscard]] bool read(std::uint64_t address,
@@ -371,6 +386,7 @@ int main()
 		{"mp", reader_plain_entry, writer_plain_entry},
 		{"mp-stack-load", reader_stack_entry, writer_plain_entry},
 		{"mp-stack-store", reader_plain_entry, writer_stack_entry},
+		{"mp-split", reader_split_entry, writer_split_entry},
 	};
 	int failures = 0;
 	unsigned long generation = 0;
