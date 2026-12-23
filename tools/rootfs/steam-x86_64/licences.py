@@ -13,7 +13,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import subprocess
 import tarfile
@@ -616,26 +616,34 @@ def read_tsv(path: Path, header: str, width: int) -> list[tuple[str, ...]]:
     return rows
 
 
+class LeadsNowhere(ValueError):
+    """A path that Linux cannot resolve: `..` or a `/` after something that is not a folder."""
+
+
 def confined(root: Path, relative: str, label: str) -> Path:
     """The path `relative` names inside `root`, following links within the image and never leaving it."""
-    parts = deque(PurePosixPath(relative).parts)
+    parts = deque(relative.split("/"))
     path = root
     links = 0
     while parts:
         part = parts.popleft()
-        if part == "..":
-            if path == root:
-                raise ValueError(f"{label}: link leaves the image")
-            path = path.parent
-        elif part not in (".", "", "/"):
+        if part in ("", ".", ".."):
+            # The system takes these after a folder alone, a trailing "/" being an empty part.
+            if not path.is_dir():
+                raise LeadsNowhere(f"{label}: the path goes through something that is not a folder")
+            if part == "..":
+                if path == root:
+                    raise ValueError(f"{label}: link leaves the image")
+                path = path.parent
+        else:
             path = path / part
             if path.is_symlink():
                 links += 1
                 if links > 40:
                     raise ValueError(f"{label}: link loop")
-                target = PurePosixPath(os.readlink(path))
-                path = root if target.is_absolute() else path.parent
-                parts.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+                target = os.readlink(path)
+                path = root if target.startswith("/") else path.parent
+                parts.extendleft(reversed(target.split("/")))
     return path
 
 
@@ -658,7 +666,10 @@ def package_files(root: Path, package: Installed) -> list[tuple[str, str]]:
         if (not relative.startswith(LICENCE_DIRECTORY + "/") or relative.startswith(SPDX_DIRECTORY + "/")
                 or relative == SPDX_DIRECTORY):
             continue
-        path = confined(root, relative, package.name)
+        try:
+            path = confined(root, relative, package.name)
+        except LeadsNowhere:
+            continue
         if path.is_dir():
             candidates = sorted(item for item in path.rglob("*") if item.is_file() and not item.is_symlink())
         elif path.is_file():
@@ -688,7 +699,10 @@ def package_notice(root: Path, package: Installed) -> bytes:
         for exception in exception_names(element):
             wanted[f"exception:{exception}"] = f"{SPDX_DIRECTORY}/exceptions/{exception}.txt"
     for name, relative in sorted(wanted.items()):
-        path = confined(root, relative, package.name)
+        try:
+            path = confined(root, relative, package.name)
+        except LeadsNowhere:
+            continue
         if path.is_file() and not path.is_symlink():
             if name.startswith("exception:"):
                 pieces.append(f"{EXCEPTION_PIECE}{name.removeprefix('exception:')} ==\n{read_text(path, relative)}")
