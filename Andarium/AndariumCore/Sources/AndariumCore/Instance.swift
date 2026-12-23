@@ -694,19 +694,29 @@ public struct InstanceFiles: Sendable {
     /// An APFS clone renamed over `destination`: instant, it costs only the
     /// blocks that diverge, and a failure leaves `destination` as it was. The
     /// update's snapshot and the user's snapshots (`SnapshotStore`) share it.
-    static func clone(_ source: URL, to destination: URL) throws {
+    static func clone(
+        _ source: URL, to destination: URL, using io: SnapshotFileOperations = .live
+    ) throws {
         let temporary = destination.appendingPathExtension("tmp")
         try? FileManager.default.removeItem(at: temporary)
         do {
-            try CloneFile.clone(source, to: temporary)
+            try io.clone(source, temporary)
         } catch let failure as CloneFile.Failure {
-            throw InstanceError.cannotClone(String(cString: strerror(failure.code)))
+            throw cloneError(failure)
         }
-        guard rename(temporary.path, destination.path) == 0 else {
-            let message = String(cString: strerror(errno))
+        do {
+            try io.rename(temporary, destination)
+        } catch let failure as POSIXError {
             try? FileManager.default.removeItem(at: temporary)
-            throw InstanceError.cannotClone(message)
+            throw cloneError(CloneFile.Failure(code: failure.code.rawValue))
         }
+    }
+
+    /// What a failed clone of the data is: a full volume is not one that cannot
+    /// clone, and keeps its number for whoever words it (`isOutOfSpace`).
+    static func cloneError(_ failure: CloneFile.Failure) -> any Error {
+        failure.code == ENOSPC || failure.code == EDQUOT
+            ? failure : InstanceError.cannotClone(String(cString: strerror(failure.code)))
     }
 
     public static func timestamp(_ date: Date = Date()) -> String {

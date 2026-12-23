@@ -10,7 +10,7 @@ struct HostStylusTests {
         HostDevice(
             name: "device", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
             freeStorageBytes: 40_000_000_000, idiom: idiom, hasHaptics: false, hasCompass: false,
-            hasCamera: false, memoryEntitlements: .notApplicable, isiOSAppOnVision: onVision)
+            hasCamera: false, memoryEntitlements: .notApplicable, installation: .standalone, isiOSAppOnVision: onVision)
     }
 
     @Test func onlyAnIPadHasOne() {
