@@ -93,7 +93,8 @@ VULKAN_LOADER_SETTINGS = Path("/etc/vulkan/loader_settings.d/vk_loader_settings.
 USER_VULKAN_LOADER_SETTINGS = ".config/vulkan/loader_settings.d"
 # The SHA-256 of each earlier text of the settings file that an image has shipped (none yet). The person's
 # copy is read before /etc's, so a changed file that does not list its old digest here leaves the old copy
-# in force: the image's tests fail until it is listed.
+# in force: the image's tests fail until it is listed. An image that stops shipping the file must also
+# remove the copies it placed, which the launcher otherwise leaves in force.
 EARLIER_VULKAN_LOADER_SETTINGS: frozenset[str] = frozenset()
 # Where the language the person chose is kept for the next boot.
 SYSTEM_STATE = system.STATE

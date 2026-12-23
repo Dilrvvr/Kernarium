@@ -571,21 +571,37 @@ def check_layer_settings(root: Path) -> None:
     """Each layer that the image's Vulkan Loader settings turn off is named by its manifest in the image.
 
     The loader matches a layer by its name: one that a package has renamed is loaded again, and nothing
-    says so.
+    says so. It also passes over a manifest without a file format version, a layer whose type is not
+    GLOBAL or INSTANCE and one of the other word size, so such a manifest names nothing.
     """
     settings = json.loads((root / VULKAN_LOADER_SETTINGS).read_text())
-    turned_off = [layer for entry in settings["settings_array"] for layer in entry["layers"]
+    # An entry may set only the logging and list no layer.
+    turned_off = [layer for entry in settings["settings_array"] for layer in entry.get("layers", ())
                   if layer.get("control") == "off"]
     if not turned_off:
         raise RuntimeError("the image's Vulkan Loader settings turn no layer off")
     for layer in turned_off:
-        relative = layer["path"].lstrip("/")
-        manifest = (root / relative).resolve()
-        if not manifest.is_relative_to(root.resolve()) or not manifest.is_file():
-            raise RuntimeError(f"the image has no manifest of a layer its settings turn off: /{relative}")
+        path = layer.get("path")
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise RuntimeError("the image's Vulkan Loader settings give no absolute manifest path for a layer "
+                               f"they turn off: {layer.get('name')}")
+        relative = path.lstrip("/")
+        missing = f"the image has no manifest of a layer its settings turn off: /{relative}"
+        try:
+            # Links are followed as the guest follows them, inside the image.
+            manifest = licences.confined(root, relative, relative)
+        except ValueError as error:
+            raise RuntimeError(missing) from error
+        if not manifest.is_file():
+            raise RuntimeError(missing)
         try:
             content = json.loads(manifest.read_text())
-            names = [item["name"] for item in content.get("layers") or [content["layer"]]]
+            if not isinstance(content["file_format_version"], str):
+                raise ValueError("no file format version")
+            # The loader reads "layer" only when there is no "layers" at all.
+            entries = content["layers"] if "layers" in content else [content["layer"]]
+            names = [item["name"] for item in entries
+                     if item.get("type") in ("GLOBAL", "INSTANCE") and item.get("library_arch", "64") == "64"]
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise RuntimeError(f"the image's /{relative} is not a layer manifest") from error
         if layer["name"] not in names:

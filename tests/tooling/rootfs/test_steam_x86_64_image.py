@@ -2045,9 +2045,57 @@ class ImageAudit(unittest.TestCase):
                 write(manifest, layer_manifest(WSI_LAYER))
         # A manifest may also list several layers.
         manifest.write_text(
-            json.dumps({"layers": [{"name": "VK_LAYER_other"}, {"name": WSI_LAYER}]})
+            json.dumps(
+                {
+                    "file_format_version": "1.0.0",
+                    "layers": [
+                        {"name": "VK_LAYER_other", "type": "GLOBAL"},
+                        {"name": WSI_LAYER, "type": "INSTANCE", "library_arch": "64"},
+                    ],
+                }
+            )
         )
         self.audit()
+
+    def test_a_layer_manifest_the_loader_passes_over_names_no_layer(self) -> None:
+        manifest = self.root / WSI_MANIFEST
+        layer = {"name": WSI_LAYER, "type": "GLOBAL"}
+        version = {"file_format_version": "1.0.0"}
+        for name, content, message in (
+            ("no format version", {"layer": layer}, "not a layer manifest"),
+            ("an empty list", {**version, "layers": [], "layer": layer}, "does not name"),
+            ("a device layer", {**version, "layer": {**layer, "type": "DEVICE"}}, "does not name"),
+            ("no type", {**version, "layer": {"name": WSI_LAYER}}, "does not name"),
+            ("32-bit", {**version, "layer": {**layer, "library_arch": "32"}}, "does not name"),
+        ):
+            with self.subTest(name):
+                manifest.write_text(json.dumps(content))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    image.check_layer_settings(self.root)
+
+    def test_a_layer_manifest_behind_a_link_is_read_as_the_guest_reads_it(self) -> None:
+        manifest = self.root / WSI_MANIFEST
+        target = "usr/share/gamescope/layer.json"
+        write(self.root / target, layer_manifest(WSI_LAYER))
+        manifest.unlink()
+        manifest.symlink_to("/" + target)
+        image.check_layer_settings(self.root)
+        manifest.unlink()
+        manifest.symlink_to(manifest.name)
+        with self.assertRaisesRegex(RuntimeError, "no manifest"):
+            image.check_layer_settings(self.root)
+
+    def test_loader_settings_give_an_absolute_manifest_path_for_each_layer_turned_off(self) -> None:
+        settings = self.root / image.VULKAN_LOADER_SETTINGS
+        config = json.loads(settings.read_text())
+        # An entry that only sets the logging lists no layer.
+        config["settings_array"].append({"app_keys": ["/usr/bin/other"], "stderr_log": ["error"]})
+        settings.write_text(json.dumps(config))
+        image.check_layer_settings(self.root)
+        config["settings_array"][0]["layers"][0]["path"] = WSI_MANIFEST
+        settings.write_text(json.dumps(config))
+        with self.assertRaisesRegex(RuntimeError, "no absolute manifest path"):
+            image.check_layer_settings(self.root)
 
     def test_loader_settings_that_turn_no_layer_off_are_refused(self) -> None:
         settings = self.root / image.VULKAN_LOADER_SETTINGS
@@ -4705,8 +4753,14 @@ class SessionLauncher(unittest.TestCase):
             self.assertTrue(session_launcher.install_vulkan_loader_settings(self.directory))
         self.assertEqual(installed.read_text(), self.VULKAN_SETTINGS_TEXT)
         installed.unlink()
-        installed.symlink_to(self.directory / "theirs.json")
-        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        # The link leads to a text that would be replaced if it were followed.
+        theirs = self.directory / "theirs.json"
+        write(theirs, edited)
+        installed.symlink_to(theirs)
+        with mock.patch.object(
+            session_launcher, "EARLIER_VULKAN_LOADER_SETTINGS", frozenset({digest})
+        ):
+            self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
         self.assertTrue(installed.is_symlink())
 
     def test_each_start_of_the_client_finds_the_vulkan_loader_settings_in_place(self) -> None:
@@ -4739,19 +4793,32 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(len(self.commands), 1)
         self.assertFalse(installed.exists())
 
+    def test_a_vulkan_settings_folder_that_cannot_be_made_does_not_hold_the_client_back(
+        self,
+    ) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        write(self.directory / ".config", "a file where the folder would be\n")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse(installed.exists())
+
     def test_a_vulkan_settings_file_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
         installed = self.vulkan_settings()
         installed.parent.mkdir(parents=True)
         earlier = self.VULKAN_SETTINGS_TEXT.replace('"1.0.1"', '"1.0.0"')
         digest = hashlib.sha256(earlier.encode()).hexdigest()
+        theirs = self.directory / "theirs.json"
         for name, make in (
             ("a file of their own", lambda: installed.write_text("{}\n")),
             (
                 "the shipped text, edited",
-                lambda: installed.write_text(earlier.replace("off", "on")),
+                lambda: installed.write_text(self.VULKAN_SETTINGS_TEXT.replace("off", "on")),
             ),
             ("an earlier text, edited", lambda: installed.write_text(earlier + " ")),
-            ("a link", lambda: installed.symlink_to(self.directory / "theirs.json")),
+            # The link leads to an earlier text, which would be replaced if it were followed.
+            ("a link", lambda: (write(theirs, earlier), installed.symlink_to(theirs))),
             ("a folder", lambda: installed.mkdir()),
         ):
             with (
@@ -4781,13 +4848,13 @@ class SessionLauncher(unittest.TestCase):
             " ones, and list the one it replaces in EARLIER_VULKAN_LOADER_SETTINGS"
             " (kernarium-steam.py)",
         )
-        replaced = frozenset(self.VULKAN_SETTINGS_DIGESTS[:-1])
-        self.assertLessEqual(
-            replaced - {current},
+        # A text that came back is the current one again, and no earlier one.
+        replaced = frozenset(self.VULKAN_SETTINGS_DIGESTS[:-1]) - {current}
+        self.assertEqual(
             session_launcher.EARLIER_VULKAN_LOADER_SETTINGS,
+            replaced,
             "a copy of an earlier text in a person's folder would shadow the image's file",
         )
-        self.assertLessEqual(session_launcher.EARLIER_VULKAN_LOADER_SETTINGS, replaced)
         for digest in self.VULKAN_SETTINGS_DIGESTS:
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
