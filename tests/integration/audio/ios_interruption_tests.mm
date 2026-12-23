@@ -1794,6 +1794,86 @@ void beganWithNoEnd()
     stream.close();
 }
 
+// The app that interrupted was closed, and the system says that the
+// interruption is over without advising to resume. Another app plays on, which
+// may be silence that keeps it alive, so the hint never turns. The person comes
+// back and presses Play in Android: that start plays. Before the system's word,
+// behind the screen, and with no word from the host the start stays muted.
+void aStartInFrontPlaysOnceTheInterruptionIsOver()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Stream stream(background);
+    check(stream.open(), "the stream opens before the other app");
+    auto seen = stream.window(300ms, 1000ms);
+    check(seen.playing(), "the stream plays", seen.text());
+
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = stream.window(400ms, 1000ms);
+    check(seen.muted(), "the other app mutes the stream", seen.text());
+    stream.close();
+    const auto staysMuted = [&](const char* what) {
+        const auto mark = activations.load();
+        check(stream.open(), "the guest starts", what);
+        seen = stream.window(500ms, 1500ms);
+        check(seen.muted() && activations.load() == mark, what, seen.text());
+        stream.close();
+    };
+    background->setMode(uml::audio::BackgroundMode::media);
+    background->setMode(uml::audio::BackgroundMode::front);
+    staysMuted("a start in front leaves the session to the app that interrupted");
+
+    background->setMode(uml::audio::BackgroundMode::media);
+    postInterruptionEnded(false);
+    staysMuted("a start behind the screen takes nothing from an app that plays");
+
+    background->setMode(uml::audio::BackgroundMode::front);
+    auto mark = activations.load();
+    check(stream.open(), "the person presses Play in front");
+    const auto taken = stream.untilPlayed(recoveryLimit);
+    check(taken < recoveryLimit && activations.load() == mark + 1,
+        "a start in front plays once the interruption is over, by one activation",
+        std::to_string(taken.count()) + " ms, " +
+            std::to_string(activations.load() - mark) + " activation(s)");
+    seen = stream.window(300ms, 1500ms);
+    check(seen.playing() && seen.nominal(), "and plays on", seen.text());
+
+    // The next interruption is a new one: its app keeps the session.
+    postInterruptionBegan();
+    seen = stream.window(400ms, 1000ms);
+    check(seen.muted(), "a new interruption mutes the stream", seen.text());
+    stream.close();
+    staysMuted("and a start leaves the session to that app again");
+    check(stream.healthy(), "no period failed");
+    otherAudioPlaying = false;
+}
+
+// A host that never says where its app is (Kernarium) may be behind the
+// screen: its start takes nothing from an app that plays.
+void aStartWithNoWordFromTheHostTakesNothing()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream(std::make_shared<uml::audio::AudioBackground>());
+    check(stream.open(), "the stream opens before the other app");
+    auto seen = stream.window(300ms, 1000ms);
+    check(seen.playing(), "the stream plays", seen.text());
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    postInterruptionEnded(false);
+    seen = stream.window(400ms, 1000ms);
+    stream.close();
+    const auto mark = activations.load();
+    check(stream.open(), "the guest starts again");
+    seen = stream.window(500ms, 1500ms);
+    check(seen.muted() && activations.load() == mark,
+        "a start with no word from the host takes nothing", seen.text());
+    stream.close();
+    otherAudioPlaying = false;
+}
+
 // Taking the session from an app that has stopped can take the system a
 // while, and the engine more on the route that follows. The guest's periods
 // must go on completing at the rate of real audio meanwhile: a guest whose
@@ -5983,6 +6063,8 @@ int main(int argc, char** argv)
         {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},
+        {"aStartInFrontPlaysOnceTheInterruptionIsOver", aStartInFrontPlaysOnceTheInterruptionIsOver},
+        {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
         {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},
         {"aMediaClaimDoesNotOutliveAnOutputThatFailed", aMediaClaimDoesNotOutliveAnOutputThatFailed},
         {"aModeChangeDuringASlowResumptionDoesNotStallTheClock", aModeChangeDuringASlowResumptionDoesNotStallTheClock},

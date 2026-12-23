@@ -49,10 +49,14 @@ device reset, so single-stream guests allocate only one audio-session client.
 - **iOS interruptions and recovery.** During system audio interruptions
   `ApplePlaybackSink` mutes and paces completions on `MuteClock` without
   stealing the session from an active app, sharing interruption state across
-  outputs via `interruption_record.hpp`. Stale engines from lost routes are
-  replaced and retried on a bounded schedule (`playback_output_recovery.hpp`).
-  A guest START that reaches an output in a restart wait requests an immediate
-  retry unless one is already in flight.
+  outputs via `interruption_record.hpp`. An interrupted output takes the
+  session back when iOS advises resuming or no other app plays. Once iOS has
+  said that the interruption is over, a start with the application in front
+  takes it as any other start does, whatever plays; a start behind the screen,
+  or in a host that never sets a mode, still waits. Stale engines from lost
+  routes are replaced and retried on a bounded schedule
+  (`playback_output_recovery.hpp`). A guest START that reaches an output in a
+  restart wait requests an immediate retry unless one is already in flight.
 - **Back in front.** A wait that was behind the screen at some time while it
   lasted (it began there, or the app left the front during it) and ran out
   (the app was suspended past its deadline, or the session was refused to an

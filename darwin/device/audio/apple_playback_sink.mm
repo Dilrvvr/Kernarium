@@ -824,7 +824,12 @@ public:
         // sink takes the session when that app lets go, not before.
         bool sessionReady = false;
         if (interrupted_) {
-            if (session::otherAudioPlaying()) {
+            // Once the system has said that the interruption is over, an app
+            // that still plays is not the one that interrupted: it may play
+            // silence for as long as it lives. In front, a start then takes
+            // the session as any other start does.
+            if (!(interruptionOver_ && shownInFront()) &&
+                session::otherAudioPlaying()) {
                 faulted_ = false;
                 enterMute();
                 return true;
@@ -1587,12 +1592,22 @@ private:
                 interrupted_.began(event.number);
                 ++interruptions_;
                 endPending_ = false;
+                interruptionOver_ = false;
                 continue;
             }
             endPending_ = true;
+            interruptionOver_ = true;
             endAdvice_ = event.resumeRecommended;
         }
         return began;
+    }
+
+    // Whether the host says that its app is in front. A host that never sets
+    // a mode (Kernarium) stays at front behind the screen too.
+    [[nodiscard]] bool shownInFront() const noexcept
+    {
+        return effective_ == BackgroundMode::front && background_ &&
+            background_->modeWord().sets != 0;
     }
 
     // The system took the session while the stream runs, or the output has no
@@ -1673,7 +1688,8 @@ private:
      * app that still plays keeps the session: the sink stays muted, its
      * periods keep completing on the mute clock, and the next hint poll takes
      * the session back once that app has stopped. A stream that is not running
-     * stays interrupted, and its next start asks the same question. */
+     * stays interrupted, and its next start asks the same question, unless
+     * that start is in front (start()). */
     void endInterruption(bool resumeRecommended, bool mayResume)
     {
         if (!resumeRecommended && session::otherAudioPlaying())
@@ -3606,6 +3622,9 @@ private:
     // and the system's advice with it.
     bool endPending_ {};
     bool endAdvice_ {};
+    // The system said that the last interruption is over. The output may still
+    // wait, because an app plays (endInterruption).
+    bool interruptionOver_ {};
     // The stream runs but plays nothing: the mute clock completes its periods.
     bool muted_ {};
     MuteClock muteClock_;
