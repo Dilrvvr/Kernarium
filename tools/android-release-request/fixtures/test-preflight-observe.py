@@ -89,7 +89,7 @@ esac
     put(sync / "sync.done", "rc=0\n")
     put(work / "u6-prep.done", "rc=0\n")
     put(work / "u6-build.done", "rc=0\n")
-    put(work / "u6-build.number", "74\n")
+    put(work / "u6-build.number", "76\n")
     put(work / "stamp-prepared", f"producer={base}\n")
     put(work / "prep-out/heads.txt", "fixture\n")
     for phase in ("check", "pin", "mesa", "access", "preflight", "apply", "port"):
@@ -115,7 +115,7 @@ esac
         json.dumps(
             {
                 "release_id": D.PIN["BASELINE_ID"],
-                "android": {"build_number": 74},
+                "android": {"build_number": 76},
                 "acceptance": "accepted",
             }
         ),
@@ -172,7 +172,7 @@ def run_shell(model, mode, *, payload=None):
 def floor(model):
     source = (KIT / "host/preflight.sh").read_bytes()
     old = source.replace(
-        b"if module.build_order(number) > module.build_order(75):", b"if number > 75:"
+        b"if module.build_order(number) > module.build_order(78):", b"if number > 78:"
     )
     assert old != source
     baseline = run_shell(model, "launch")
@@ -186,18 +186,18 @@ def floor(model):
         ('{"android":{"build_number":2026110800}}', True),
         ('{"android":{"build_number":2026110899}}', True),
         ('{"android":{"build_number":"2026110822"}}', False),
-        ('{"android":{"build_number":"75"}}', False),
-        ('{"android":{"build_number":75}}', True),
-        ('{"android":{"build_number":76}}', False),
+        ('{"android":{"build_number":"78"}}', False),
+        ('{"android":{"build_number":78}}', True),
+        ('{"android":{"build_number":79}}', False),
         ('{"android":{"build_number":2026110799}}', False),
         ('{"android":{"build_number":2026110900}}', False),
-        ('{"android":{"build_number":75.0}}', False),
+        ('{"android":{"build_number":78.0}}', False),
         ('{"android":{"build_number":true}}', False),
-        ('{"android":{"build_number":"75.0"}}', False),
-        ('{"android":{"build_number":" 75"}}', False),
+        ('{"android":{"build_number":"78.0"}}', False),
+        ('{"android":{"build_number":" 78"}}', False),
         ('{"android":{"build_number":0}}', False),
         ('{"android":{"build_number":null}}', False),
-        ('{"android":{"build_number":75,"build_number":64}}', False),
+        ('{"android":{"build_number":78,"build_number":64}}', False),
         ('{"android":{}}', False),
         ("not JSON", False),
     ):
@@ -237,7 +237,7 @@ def observe(root, model):
         assert repo == str(REPO) and bindings == model.bindings and digest == seal
         return model
 
-    put(bits["GLOBAL_BUILD_LEDGER"], "64\n75\n")
+    put(bits["GLOBAL_BUILD_LEDGER"], "64\n78\n")
     put(
         bits["SIGNING_CERTIFICATE_INVENTORY"],
         f"{INVENTORY.TRUST}\ncert {'1' * 64}\npayload {'2' * 64}\n",
@@ -328,7 +328,7 @@ def observe(root, model):
         assert f"PASS {name}" in lines, lines
     total = lines[-1]
     put(model.work / "u6-build.number", "65\n")
-    put(bits["GLOBAL_BUILD_LEDGER"], "75\n76\n")
+    put(bits["GLOBAL_BUILD_LEDGER"], "78\n79\n")
     bits["LOCAL_JOB_LOCK"].mkdir()
     (root / "r36-proof-work").mkdir()
     (root / "r36-proof-work/request-abandoned").symlink_to("absent")
@@ -379,7 +379,7 @@ def release_preflights(root, model):
     settings = root / "settings"
     bindings = complete_bindings(model, authority)
     write_settings(settings, bindings)
-    put(authority / "numbers", "75\n")
+    put(authority / "numbers", "78\n")
     seal = "e" * 64
     # Exercise the actual SSH argument construction and command-result parser
     # without any network connection. Allow only these fixture operations.
@@ -484,7 +484,7 @@ def release_preflights(root, model):
         H.D2(publisher.r / "settled", b"fixture settlement\n")
         transport.env["FIXTURE_HEAD"] = D.PIN["PRODUCER"]
         put(stamp, f"producer={D.PIN['PRODUCER']}\n")
-        put(model.work / "u6-build.number", "76\n")
+        put(model.work / "u6-build.number", "79\n")
         put(Path(publisher.target), "fixture target files\n")
         published = model.work / f"rel-{D.PIN['RELEASE_ID']}"
         receipt = H.publication(publisher.T, publisher.id)
@@ -537,7 +537,7 @@ def release_preflights(root, model):
             verification.r / "held.txt"
         )
         assert reads == ["p10", "p10", "build-receipt-check"]
-        assert H.read(authority / "numbers") == "75\n"
+        assert H.read(authority / "numbers") == "78\n"
     print("PASS r4m real Bash launch and verify preflight through CLI, admission and transport")
     print(
         "PASS r4m six invalid publication predicates refuse before units and preserve the HELD diagnostic"

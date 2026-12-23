@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Verify the r40 disk and export public identities with partition trust labels."""
+"""Verify the r41 disk and export public identities with partition trust labels."""
 
 import hashlib
 import json
