@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 09:41:34 +0900
+Subject: [PATCH] zink: renew a context's own buffer bindings after a
+ replacement
+
+A context that replaces a buffer's storage renews the bindings it finds
+by the resource's masks, which say that somebody has a slot bound and
+not that this context has: a slot that only another context binds ends
+the search, and an own slot behind it keeps the address of the old
+storage. The same context then took the screen's new counter as seen,
+and with it any step another context had counted since it last looked.
+
+Only count the replacement. The context's next draw or dispatch then
+takes its own bindings again, which happens only where the resource has
+bindings that were not renewed at once. invalidate_buffer also has to
+count the rebind of the resource, as the other replacements do.
+
+Renewing all of them must not drop a bind of vertex buffers that is
+pending: zink_rebind_all_buffers took the flag from
+vertex_buffers_enabled_mask, which the set_vertex_buffers path for
+dynamic vertex input never sets, so the draw after it was recorded
+without the new buffers.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_context.c  | 4 ++--
+ src/gallium/drivers/zink/zink_resource.c | 3 ++-
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b..4fdce2a40bbbfadba56ed0f7b2e5fb1de971bae1 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -5849,7 +5849,7 @@ zink_resource_rebind(struct zink_context *ctx, struct zink_resource *res)
+ void
+ zink_rebind_all_buffers(struct zink_context *ctx)
+ {
+-   ctx->vertex_buffers_dirty = ctx->gfx_pipeline_state.vertex_buffers_enabled_mask > 0;
++   ctx->vertex_buffers_dirty |= ctx->vertex_buffers_count > 0;
+    ctx->dirty_so_targets = ctx->num_so_targets > 0;
+    if (ctx->num_so_targets)
+       zink_screen(ctx->base.screen)->buffer_barrier(ctx, zink_resource(ctx->dummy_xfb_buffer),
+@@ -5980,7 +5980,7 @@ zink_context_replace_buffer_storage(struct pipe_context *pctx, struct pipe_resou
+    }
+    unsigned rebind_count = num_rebinds ? rebind_buffer(ctx, d, rebind_mask, num_rebinds) : 0;
+    if (rebind_count != d->bind_count[0] + d->bind_count[1])
+-      ctx->buffer_rebind_counter = p_atomic_inc_return(&screen->buffer_rebind_counter);
++      p_atomic_inc(&screen->buffer_rebind_counter);
+    if (ctx->index_buffer == dst)
+       ctx->index_buffer = NULL;
+ }
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..eb78d789524ea46b61bc33a0bab39d4a4f09d299 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2671,11 +2671,12 @@ invalidate_buffer(struct zink_context *ctx, struct zink_resource *res)
+    /* this ref must be transferred before rebind or else BOOM */
+    zink_batch_reference_resource_move(ctx, res);
+    res->obj = new_obj;
++   res->rebind_count++;
+    res->queue = VK_QUEUE_FAMILY_IGNORED;
+    if (needs_bda)
+       zink_resource_get_address(screen, res);
+    if (!zink_resource_rebind(ctx, res))
+-      ctx->buffer_rebind_counter = p_atomic_inc_return(&screen->buffer_rebind_counter);
++      p_atomic_inc(&screen->buffer_rebind_counter);
+    return true;
+ }
+ 
