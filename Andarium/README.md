@@ -538,7 +538,8 @@ wait).
   runs off the main thread: iOS's pasteboard service answers it without a time
   limit, so a silent service holds back only the card. The card goes after 8
   seconds (not while VoiceOver or Switch Control runs), on a tap or a close,
-  when the next copy brings its own, or when the app leaves the front. iOS
+  when the next copy brings its own (not announced again within a second and a
+  half of the last announcement), or when the app leaves the front. iOS
   pastes without a prompt only from an opaque, uncovered control, so nothing
   over or around the card fades, covers or scales it, and an offer closes open
   side keys. A card for whose control
