@@ -25,7 +25,10 @@ enum class Client : std::uint8_t {
  * reported settings changed, and in the playback category the movie-playback
  * mode of the host's picture-in-picture window is no change. The session is
  * deactivated when no client is left; one still in play-and-record returns to
- * playback first, mixing with other audio.
+ * playback first, mixing with other audio. A category change that gives the
+ * session back is best effort: one the system refuses, as while a call holds
+ * the audio, is tried again when an interruption ends or the route changes,
+ * with no activation and only if nothing else set a category since.
  *
  * acquire() reports whether the session was activated, refused by the system
  * (the client then is not counted), or superseded: the caller's guard said

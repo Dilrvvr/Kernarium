@@ -198,10 +198,15 @@ permission prompt can appear.
   the microphone is open, recording or in standby, returning to playback/A2DP
   afterwards (`audio_session_category.hpp`). A capture that is superseded or
   refused after it set the category gives the remaining clients their category
-  back, without activating. With no client left, a session still in
-  play-and-record returns to playback, mixing with other audio, before it is
-  deactivated, so that a headset is not left in call mode. Route changes
-  rebuild the input engine and remeasure output latency.
+  back; with none left the session returns from play-and-record to playback,
+  mixing with other audio, and nothing is activated or deactivated. When the
+  last client releases the session, one still in play-and-record returns the
+  same way before it is deactivated, so that a headset is not left in call
+  mode. These returns are best effort: a change the system refuses, as while a
+  call holds the audio, is tried again, with no activation, when an
+  interruption ends or the route changes, unless another category was set
+  meanwhile. Route changes rebuild the input engine and remeasure output
+  latency.
 - Opening and closing the input never wait for the system on the thread that
   serves the guest. `MicrophoneActor` (`microphone_actor.hpp`) makes the engine
   what is wanted on a serial queue of its own: the session, the engine and the

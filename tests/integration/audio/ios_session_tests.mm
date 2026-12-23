@@ -51,6 +51,9 @@ std::atomic<void (*)()> afterCategory {};
 std::atomic<void (*)()> insideActivation {};
 // Makes the next activations fail as the system's refusal does.
 std::atomic<bool> refuseActivation {};
+// The same for the layer's category changes, as while a call holds the audio.
+// The Ambient category is the test's own, which the layer never sets.
+std::atomic<bool> refuseCategory {};
 // The session's category at the last deactivation.
 NSString* __strong categoryAtDeactivation;
 
@@ -113,6 +116,9 @@ void installHooks()
             AVAudioSessionMode mode, AVAudioSessionCategoryOptions options,
             NSError* __autoreleasing* error) {
           ++categories;
+          if (refuseCategory.load() &&
+              ![name isEqualToString:AVAudioSessionCategoryAmbient])
+              return NO;
           const BOOL done = categoryOriginal(self,
               @selector(setCategory:mode:options:error:), name, mode, options,
               error);
@@ -165,6 +171,7 @@ void reset()
     afterCategory = nullptr;
     insideActivation = nullptr;
     refuseActivation = false;
+    refuseCategory = false;
     uml::audio::session::release(Client::capture);
     uml::audio::session::release(Client::playback);
     uml::audio::session::release(Client::playbackSecond);
@@ -573,6 +580,91 @@ void aStreamOpenedBehindTheWindowSetsNoCategory()
     uml::audio::session::release(Client::playback);
 }
 
+// Whether `done` holds within two seconds: the layer tries an owed change on a
+// queue of the system's.
+bool soon(bool (*done)())
+{
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!done() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    return done();
+}
+
+[[nodiscard]] bool playsAlone()
+{
+    return categoryIs(AVAudioSessionCategoryPlayback) &&
+        [AVAudioSession sharedInstance].categoryOptions == 0;
+}
+
+/* The session refuses the change back while a call holds the audio: it is made
+ * at the end of the interruption, with no activation. */
+void aRefusedIdleCategoryIsSetAtTheInterruptionsEnd()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the microphone takes the session");
+    refuseCategory = true;
+    uml::audio::session::release(Client::capture);
+    check(categoryIs(AVAudioSessionCategoryPlayAndRecord),
+        "a refused change leaves play-and-record", sessionState());
+    refuseCategory = false;
+    clearCounts();
+    postInterruptionEnded(false);
+    check(soon(idle), "the end of the interruption sets the idle category",
+        sessionState());
+    check(activations.load() == 0 && deactivations.load() == 0,
+        "with no activation and no deactivation");
+}
+
+/* The same with an output that goes on playing: it gets its own category back
+ * at a route change. */
+void aRefusedPlaybackCategoryIsSetAtARouteChange()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the output and the microphone take the session");
+    refuseCategory = true;
+    uml::audio::session::release(Client::capture);
+    check(categoryIs(AVAudioSessionCategoryPlayAndRecord),
+        "a refused change leaves the output in play-and-record", sessionState());
+    refuseCategory = false;
+    clearCounts();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:AVAudioSessionRouteChangeNotification
+                      object:[AVAudioSession sharedInstance]
+                    userInfo:nil];
+    check(soon(playsAlone), "a route change sets the output's category",
+        sessionState());
+    check(activations.load() == 0 && deactivations.load() == 0,
+        "with no activation and no deactivation");
+    uml::audio::session::release(Client::playback);
+}
+
+/* A category that something else set since the refusal stands. */
+void anOwedCategoryLeavesAnotherCategoryAlone()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the output and the microphone take the session");
+    refuseCategory = true;
+    uml::audio::session::release(Client::capture);
+    NSError* error = nil;
+    [[AVAudioSession sharedInstance]
+        setCategory:AVAudioSessionCategoryAmbient
+              error:&error];
+    check(categoryIs(AVAudioSessionCategoryAmbient),
+        "another category is set meanwhile", sessionState());
+    refuseCategory = false;
+    clearCounts();
+    postInterruptionEnded(false);
+    std::this_thread::sleep_for(500ms);
+    check(categoryIs(AVAudioSessionCategoryAmbient) && categories.load() == 0,
+        "and the end of the interruption leaves it", sessionState());
+    uml::audio::session::release(Client::playback);
+}
+
 /* The cycle a client asks for reaches a session it holds at once, and a
  * session nobody holds is left alone. */
 void aCycleChangedWhileTheSessionIsHeldIsSentAtOnce()
@@ -606,6 +698,9 @@ int main()
         aMicrophoneThatGetsNoSessionLeavesThePlaybackCategory();
         aStreamOpenedBehindTheWindowSetsNoCategory();
         aStreamAfterARecordingKeepsTheWindowsMode();
+        aRefusedIdleCategoryIsSetAtTheInterruptionsEnd();
+        aRefusedPlaybackCategoryIsSetAtARouteChange();
+        anOwedCategoryLeavesAnotherCategoryAlone();
         aCycleChangedWhileTheSessionIsHeldIsSentAtOnce();
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
