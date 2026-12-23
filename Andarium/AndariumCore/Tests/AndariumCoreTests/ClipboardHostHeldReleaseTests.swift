@@ -18,7 +18,7 @@ struct ClipboardHostHeldReleaseTests {
         kit.env.copyElsewhere("typed on the phone")
         _ = kit.keyDown(Self.command)
         _ = kit.keyDown(Self.v)
-        kit.host.paste()
+        kit.paste()
         #expect(kit.host.set != nil)
         return kit
     }
