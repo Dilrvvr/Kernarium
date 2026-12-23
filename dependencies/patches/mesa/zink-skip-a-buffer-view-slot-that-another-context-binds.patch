@@ -14,7 +14,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 4fdce2a40bbbfadba56ed0f7b2e5fb1de971bae1..93452c41322a8e53e841d7047acd6f6a50483400 100644
+index 100fba478af32011b0241d10bb1933bd492546ff..8993211f6d790d9787e22e33d30b4e3340bff59f 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -5285,7 +5285,7 @@ rebind_buffer(struct zink_context *ctx, struct zink_resource *res, uint64_t rebi

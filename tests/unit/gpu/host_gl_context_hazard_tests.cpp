@@ -1275,6 +1275,75 @@ void depthClearThenACopy(World& world, bool masked) {
     }
 }
 
+/* The first context has a depth texture attached and bound to sample. The
+ * second binds it in the same slot and takes it away. The first then writes
+ * depth and samples it with depth writes off. GL asks for a texture barrier
+ * between the two draws; with or without one, the second context changes
+ * nothing. */
+void depthSampledWhileAttached(World& world, bool barrier) {
+    const GLuint use = program("#version 460 core\n"
+                               "uniform float z;\n"
+                               "void main() {\n"
+                               "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+                               "   gl_Position = vec4(p * 2.0 - 1.0, z, 1.0);\n"
+                               "}\n",
+        "#version 460 core\n"
+        "layout(binding = 0) uniform sampler2D kept;\n"
+        "uniform int fetch;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "   o = fetch != 0 ? vec4(texelFetch(kept, ivec2(0), 0).r, 0, 0, 1) : vec4(0, 0, 1, 1);\n"
+        "}\n");
+    const GLint z = glGetUniformLocation(use, "z");
+    const GLint fetch = glGetUniformLocation(use, "fetch");
+    const auto drawAt = [&](float at, int fetching) {
+        glUseProgram(use);
+        glUniform1f(z, at);
+        glUniform1i(fetch, fetching);
+        draw();
+    };
+    for (const bool other : {false, true}) {
+        world.first();
+        const GLuint depth = depthTexture(extent, 1, 1);
+        const GLuint mine = texture(0);
+        const GLuint theirs = texture(0);
+        attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+        glBindTexture(GL_TEXTURE_2D, depth);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_ALWAYS);
+        drawAt(0, 0);
+        glFinish();
+        if (other) {
+            world.second();
+            attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+            glBindTexture(GL_TEXTURE_2D, depth);
+            drawAt(0, 1);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            drawAt(0, 1);
+            glFinish();
+            world.first();
+        }
+        drawAt(-0.5F, 0);
+        if (barrier)
+            glTextureBarrier();
+        glDepthMask(GL_FALSE);
+        drawAt(0, 1);
+        expectIn(other, pixel(world.firstRead, mine), 0xff000040U,
+            "a draw sampled a depth that was not the one written before it");
+        glDepthMask(GL_TRUE);
+        glDisable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, world.firstTarget);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+        drop(depth);
+        drop(mine);
+        drop(theirs);
+    }
+    glDeleteProgram(use);
+}
+
 struct Row {
     const char* name;
     void (*run)(World&);
@@ -1344,6 +1413,10 @@ constexpr Row rows[]{
         [](World& world) { bufferUnbound(world, Slot::vertex); }},
     {"a texel buffer unbound while another context writes it",
         [](World& world) { bufferUnbound(world, Slot::texel); }},
+    {"a depth texture sampled while attached, after another context unbound it",
+        [](World& world) { depthSampledWhileAttached(world, false); }},
+    {"a depth texture sampled after a texture barrier, after another context unbound it",
+        [](World& world) { depthSampledWhileAttached(world, true); }},
     {"a context destroyed that has bound what another writes", destroyed},
     {"a context left after each number of render passes", passesThenLeft},
     {"vertex buffers unbound one by one", [](World& world) { spread(world, Spread::vertex); }},

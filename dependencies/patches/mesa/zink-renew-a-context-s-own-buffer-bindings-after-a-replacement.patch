@@ -22,26 +22,31 @@ vertex_buffers_enabled_mask, which the set_vertex_buffers path for
 dynamic vertex input never sets, so the draw after it was recorded
 without the new buffers.
 
+The index buffer is bound again as well, which an indexed draw only does
+when the resource it names changes.
+
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_context.c  | 4 ++--
- src/gallium/drivers/zink/zink_resource.c | 3 ++-
- 2 files changed, 4 insertions(+), 3 deletions(-)
+ src/gallium/drivers/zink/zink_context.c  | 6 ++++--
+ src/gallium/drivers/zink/zink_resource.c | 5 ++++-
+ 2 files changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b..4fdce2a40bbbfadba56ed0f7b2e5fb1de971bae1 100644
+index 46e171381109a31740fe829809c9c41866b9ce31..100fba478af32011b0241d10bb1933bd492546ff 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -5849,7 +5849,7 @@ zink_resource_rebind(struct zink_context *ctx, struct zink_resource *res)
+@@ -5849,7 +5849,9 @@ zink_resource_rebind(struct zink_context *ctx, struct zink_resource *res)
  void
  zink_rebind_all_buffers(struct zink_context *ctx)
  {
 -   ctx->vertex_buffers_dirty = ctx->gfx_pipeline_state.vertex_buffers_enabled_mask > 0;
 +   ctx->vertex_buffers_dirty |= ctx->vertex_buffers_count > 0;
++   /* an indexed draw binds it again only when it changes */
++   ctx->index_buffer = NULL;
     ctx->dirty_so_targets = ctx->num_so_targets > 0;
     if (ctx->num_so_targets)
        zink_screen(ctx->base.screen)->buffer_barrier(ctx, zink_resource(ctx->dummy_xfb_buffer),
-@@ -5980,7 +5980,7 @@ zink_context_replace_buffer_storage(struct pipe_context *pctx, struct pipe_resou
+@@ -5983,7 +5985,7 @@ zink_context_replace_buffer_storage(struct pipe_context *pctx, struct pipe_resou
     }
     unsigned rebind_count = num_rebinds ? rebind_buffer(ctx, d, rebind_mask, num_rebinds) : 0;
     if (rebind_count != d->bind_count[0] + d->bind_count[1])
@@ -51,15 +56,17 @@ index ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b..4fdce2a40bbbfadba56ed0f7b2e5fb1d
        ctx->index_buffer = NULL;
  }
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..eb78d789524ea46b61bc33a0bab39d4a4f09d299 100644
+index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..a699c62dbf37595145bcc9686693cbcef01a9905 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -2671,11 +2671,12 @@ invalidate_buffer(struct zink_context *ctx, struct zink_resource *res)
+@@ -2671,11 +2671,14 @@ invalidate_buffer(struct zink_context *ctx, struct zink_resource *res)
     /* this ref must be transferred before rebind or else BOOM */
     zink_batch_reference_resource_move(ctx, res);
     res->obj = new_obj;
 +   res->rebind_count++;
     res->queue = VK_QUEUE_FAMILY_IGNORED;
++   if (ctx->index_buffer == &res->base.b)
++      ctx->index_buffer = NULL;
     if (needs_bda)
        zink_resource_get_address(screen, res);
     if (!zink_resource_rebind(ctx, res))

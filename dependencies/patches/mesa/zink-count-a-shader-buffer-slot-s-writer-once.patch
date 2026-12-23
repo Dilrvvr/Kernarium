@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:23:05 +0900
+Subject: [PATCH] zink: count a shader buffer slot's writer once
+
+Binding the buffer a slot already has as writable to it again counted one
+more writer, and unbinding the slot took one back, so a buffer stayed
+marked as written and went on being barriered. A slot that turned
+read-only with the same buffer kept its count as well.
+
+Count where the slot's buffer or its write flag changes.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_context.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index f477408c85967e92dd81e1b75739537fa7e6dfd0..843253a43b1e99a0e2be71a83385de18497ff193 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -2037,6 +2037,7 @@ zink_set_shader_buffers_internal(struct pipe_context *pctx,
+       bool was_writable = old_writable_mask & BITFIELD64_BIT(slot);
+       if (buffers && buffers[i].buffer) {
+          struct zink_resource *new_res = zink_resource(buffers[i].buffer);
++         bool writable = ctx->writable_ssbos[p_stage] & BITFIELD64_BIT(slot);
+          if (new_res != res) {
+             unbind_ssbo(ctx, res, p_stage, slot, was_writable);
+             new_res->ssbo_bind_mask[p_stage] |= BITFIELD_BIT(slot);
+@@ -2045,9 +2046,17 @@ zink_set_shader_buffers_internal(struct pipe_context *pctx,
+             update_buf_bind_count(ctx, new_res, p_stage == MESA_SHADER_COMPUTE, false);
+          }
+          VkAccessFlags access = VK_ACCESS_SHADER_READ_BIT;
+-         if (ctx->writable_ssbos[p_stage] & BITFIELD64_BIT(slot)) {
+-            new_res->write_bind_count[p_stage == MESA_SHADER_COMPUTE]++;
++         if (writable)
+             access |= VK_ACCESS_SHADER_WRITE_BIT;
++         /* a slot counts its writer once: the same buffer bound to it again
++          * changes the count only where the write flag changes
++          */
++         bool counted = new_res == res && was_writable;
++         if (writable && !counted) {
++            new_res->write_bind_count[p_stage == MESA_SHADER_COMPUTE]++;
++         } else if (!writable && counted) {
++            if (!--new_res->write_bind_count[p_stage == MESA_SHADER_COMPUTE])
++               new_res->barrier_access[p_stage == MESA_SHADER_COMPUTE] &= ~VK_ACCESS_SHADER_WRITE_BIT;
+          }
+          ssbo->buffer = buffers[i].buffer;
+          new_res->barrier_access[p_stage == MESA_SHADER_COMPUTE] |= access;
