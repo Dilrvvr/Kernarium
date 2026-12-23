@@ -583,11 +583,12 @@ struct SessionSettingsSheet: View {
                     [ConnectCommand(verb: "adb connect", target: "127.0.0.1:\(port)")],
                     place: "device", heading: "In an app on this device, run:")
             }
-            Toggle(
-                "Start with Android",
-                isOn: Binding(
-                    get: { model.keepsAdbOverNetwork }, set: { model.setKeepAdbOverNetwork($0) })
-            )
+            Toggle(isOn: Binding(get: { model.keepsAdbOverNetwork }, set: { model.setKeepAdbOverNetwork($0) })) {
+                Text(
+                    "Start with Android",
+                    comment: "The switch under ADB over network: turn ADB over network on each time Android starts."
+                )
+            }
             // With USB debugging off it could only be cleared again.
             .disabled(!model.keepsAdbOverNetwork && !model.adbOverNetworkAvailable)
         } header: {
@@ -601,7 +602,9 @@ struct SessionSettingsSheet: View {
             } else if session.adb {
                 if model.keepsAdbOverNetwork {
                     Text(
-                        "Android asks before a new computer or app connects. This turns off when USB debugging goes off, and turns on again each time Android starts."
+                        "Android asks before a new computer or app connects. ADB over network turns on each time Android starts until USB debugging or Start with Android is turned off.",
+                        comment:
+                            "Under ADB over network while it is on and Start with Android is on. ADB over network and Start with Android are the switches above; USB debugging is Android's setting."
                     )
                 } else {
                     Text(
@@ -612,8 +615,8 @@ struct SessionSettingsSheet: View {
                 Text("Turn on USB debugging in Android\u{2019}s Developer options first.")
             } else if model.keepsAdbOverNetwork {
                 Text(
-                    "Lets a computer on your network, or an app on this device, connect with adb. It turns on again each time Android starts."
-                )
+                    "Lets a computer on your network, or an app on this device, connect with adb. It turns on again each time Android starts.",
+                    comment: "Under ADB over network while it is off and Start with Android is on.")
             } else {
                 Text("Lets a computer on your network, or an app on this device, connect with adb.")
             }

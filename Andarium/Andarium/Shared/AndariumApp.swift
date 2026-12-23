@@ -256,7 +256,7 @@ private struct RootAlert: ViewModifier {
                 presenting: model.alert
             ) { shown in
                 if shown.opensAdbSettings {
-                    Button("Open Settings") {
+                    Button(AdbStartupWords.openSettings) {
                         model.answerAlert(shown.id)
                         model.openAdbSettings()
                     }
