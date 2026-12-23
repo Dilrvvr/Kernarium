@@ -223,8 +223,9 @@ reports, and copy-mode document picking (`Shared/CopyDocumentPicker.swift`,
 enforced by the "Check document pickers" build phase running
 [`scripts/check-document-pickers.py`](scripts/check-document-pickers.py),
 staging copies under `tmp/PickedFiles/` and sweeping stale temporary folders on
-startup). JIT policy and UI live in the app target (`Shared/Jit.swift`,
-`Live/JitDebugger.swift`), not `AndariumCore`.
+startup). Debug and Release launches outside a harness discard standard output
+and error that are pipes (`StandardStreams`). JIT policy and UI live in the app
+target (`Shared/Jit.swift`, `Live/JitDebugger.swift`), not `AndariumCore`.
 
 Release is used by Archive (`xcodebuild -project Andarium/Andarium.xcodeproj
 -scheme Andarium archive`, app icon `DuskJade`).

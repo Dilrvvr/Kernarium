@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import AndariumCore
+import GuestHostCore
 import SwiftUI
 import UIKit
 
@@ -17,7 +18,26 @@ final class AndariumApp: UIResponder, UIApplicationDelegate {
         // environment when the runtime thread creates the guest's screen.
         // Set them here, before any scene or runtime exists.
         MesaShaderCache.configureBeforeFirstUse()
+        Self.discardPipedOutputAtLaunch()
         return true
+    }
+
+    /// Points standard output and error at `/dev/null` for the rest of the
+    /// process, each only when it is a pipe, so that a `print` cannot block the
+    /// main thread once the debugger stops reading: everything written to them
+    /// from here on, by Swift, C or C++, is discarded. A launch whose output is
+    /// read keeps it (`StandardStreams.discardsPipedOutput`), and so do the
+    /// preview and AltStore builds, which no debugger launches for JIT.
+    static func discardPipedOutputAtLaunch(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        #if !ANDARIUM_PREVIEW && !NO_JIT
+        guard
+            StandardStreams.discardsPipedOutput(
+                environment: environment, isHosted: HostedRun.current,
+                isiOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac)
+        else { return }
+        StandardStreams.discardIfPipe(STDOUT_FILENO)
+        StandardStreams.discardIfPipe(STDERR_FILENO)
+        #endif
     }
 
     func application(
