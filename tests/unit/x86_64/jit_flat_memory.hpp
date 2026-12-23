@@ -21,9 +21,9 @@ class FlatMemory final : public ::uml::memory::GuestAddressSpace {
 public:
 	static constexpr std::size_t page_size = 4096;
 
-	/* Set, a refused read, write or validation is recorded at its address,
-	 * and validation refuses what a read or write would, as the guest's
-	 * memory does. */
+	/* Set, a refused read, write, validation or host pointer is recorded at
+	 * its address, and validation refuses what a read or write would, as the
+	 * guest's memory does. */
 	bool records_faults{};
 
 	/* A region of `size` bytes (a multiple of the page) at `base`. An
@@ -90,10 +90,11 @@ public:
 	[[nodiscard]] std::byte *atomic_pointer(std::uint64_t address,
 		std::size_t size, ::uml::memory::MemoryAccess access) override
 	{
-		if (access == ::uml::memory::MemoryAccess::write &&
-			!is_writable(address))
-			return nullptr;
-		return locate(address, size);
+		auto *bytes = access != ::uml::memory::MemoryAccess::write || is_writable(address) ?
+			locate(address, size) : nullptr;
+		if (bytes == nullptr)
+			refuse(address, access);
+		return bytes;
 	}
 
 	[[nodiscard]] bool is_executable(std::uint64_t address) noexcept override
