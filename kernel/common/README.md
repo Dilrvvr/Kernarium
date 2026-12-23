@@ -92,6 +92,12 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
 - Ptrace syscall conventions match native arm64 (`PTRACE_SET_SYSCALL_INFO`,
   `NT_ARM_SYSTEM_CALL`, x7/r12 entry/exit; `guest-ptrace-syscall-args-*`), while
   the x86_64 slice keeps x86 conventions.
+- On every slice a system call number is an `int` and -1 alone is no call: any
+  other number without a call returns `ENOSYS`, and a call runs and restarts by
+  the low half of its number.
+- Only a pending signal restarts a call: without one, an `-ERESTART*` result
+  that a tracer or a seccomp filter gave it reaches the program. On arm64 a
+  call's number reads -1 once nothing can restart it.
 - Arm64 tasks see `paca` and `pacg`. The four address keys stay disabled.
   Exec draws a generic key, children inherit it, and `PR_PAC_RESET_KEYS`
   can replace it. `PR_PAC_GET_ENABLED_KEYS` returns zero and
@@ -182,6 +188,9 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
 
 ## Block devices and filesystems
 
+- CRC32 and CRC32C, which check ext4 and btrfs, use the arm64 CRC32
+  instructions on every slice without probing: every supported host is Armv8.1
+  or later (`guest-kernel-crc32c`).
 - Releasing ext4 inode preallocation allocates no memory, and index/extent-status
   inserts use non-failing atomic allocations (`guest-ext4-prealloc-reclaim`).
 - Direct UBD images advertise discard ranges up to 128 MiB as host hole punches

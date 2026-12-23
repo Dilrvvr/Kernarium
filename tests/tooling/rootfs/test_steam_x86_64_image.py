@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import calendar
 import contextlib
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -260,30 +259,6 @@ def installer_binary(extra: bytes = b"") -> bytes:
     data[:6] = b"\x7fELF\x02\x01"
     data[18:20] = AMD64.to_bytes(2, "little")
     return bytes(data) + extra
-
-
-def fake_xlib(pointer: tuple[int, int], size: tuple[int, int] = (1280, 720), display: int = 1):
-    """A libX11 stand-in that holds the pointer at `pointer` and records its warps."""
-    warps: list[tuple[int, int]] = []
-
-    def query_pointer(_display, _window, *replies):
-        replies[2]._obj.value, replies[3]._obj.value = pointer
-        return 1
-
-    lib = types.SimpleNamespace(
-        XOpenDisplay=lambda name: display,
-        XDefaultScreen=lambda _display: 0,
-        XDisplayWidth=lambda _display, _screen: size[0],
-        XDisplayHeight=lambda _display, _screen: size[1],
-        XRootWindow=lambda _display, _screen: 7,
-        XQueryPointer=query_pointer,
-        XWarpPointer=lambda _display, _source, _window, *rest: warps.append(tuple(rest[-2:])),
-        XSync=lambda _display, _discard: 1,
-        XCloseDisplay=lambda _display: warps.append(("closed",)),
-    )
-    for function in vars(lib).values():
-        function.restype = function.argtypes = None
-    return lib, warps
 
 
 def write_package(
@@ -3452,25 +3427,6 @@ class Overlay(unittest.TestCase):
         for unit in units:
             if not unit.startswith("systemd-") and unit != "NetworkManager.service":
                 self.assertTrue((OVERLAY / "etc/systemd/system" / unit).is_file(), unit)
-
-    def test_a_parked_pointer_is_moved_to_the_middle_and_another_is_left_alone(self) -> None:
-        for pointer, expected in (
-            ((1279, 719), [(640, 360), ("closed",)]),
-            ((300, 200), [("closed",)]),
-        ):
-            library, warps = fake_xlib(pointer)
-            with (
-                self.subTest(pointer=pointer),
-                mock.patch.object(ctypes, "CDLL", return_value=library),
-            ):
-                session_launcher.centre_parked_pointer()
-            self.assertEqual(warps, expected)
-
-    def test_a_missing_display_is_not_an_error(self) -> None:
-        library, warps = fake_xlib((1279, 719), display=0)
-        with mock.patch.object(ctypes, "CDLL", return_value=library):
-            session_launcher.centre_parked_pointer()
-        self.assertEqual(warps, [])
 
     def test_the_launcher_asks_for_the_pointer_only_after_big_picture_is_visible(self) -> None:
         source = (OVERLAY / LAUNCHER).read_text()

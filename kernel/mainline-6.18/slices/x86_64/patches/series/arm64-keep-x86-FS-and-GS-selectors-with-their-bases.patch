@@ -520,7 +520,7 @@ index b5928e08d6271161496d9163b97032d115abc5d9..694092ba7a20935d107e5fa6fce25f44
  
  /* An i386 tracer's requests, as Linux's ia32_arch_ptrace() serves them: its
 diff --git a/arch/arm64/um/signal.c b/arch/arm64/um/signal.c
-index d5b4dca002aa063374e4ba27b0c25e02050f0841..8a6040478a732049bcbe6234e82e242f686ea0b1 100644
+index fe3d48dfc5350a2cb53e17b1775f78eab09c6ce6..966d59629e3f50f4a94ce09d1638306aa17182a6 100644
 --- a/arch/arm64/um/signal.c
 +++ b/arch/arm64/um/signal.c
 @@ -552,6 +552,17 @@ static unsigned short x86_32_fixup_rpl(unsigned short selector)
@@ -746,7 +746,7 @@ index bf9d9d8a789afb0e9718d9f6b0482a031147b546..cd8f32fcdbbd79d128726f99593c3a0e
   * their address argument; Linux reads a descriptor's own entry number only
   * when that is -1.
 diff --git a/arch/arm64/um/x86_64_syscalls.c b/arch/arm64/um/x86_64_syscalls.c
-index 2e716a9e40f02ccb588adc49d96ae5115d29e08a..13ba22b1b660881c1fc4fc32119ded3f0ba5577c 100644
+index f865be219d028f55f7bb3db2f7932403cc037fa2..a61a37e21e94bda71bbd5963b9461e33bc167d81 100644
 --- a/arch/arm64/um/x86_64_syscalls.c
 +++ b/arch/arm64/um/x86_64_syscalls.c
 @@ -20,6 +20,7 @@
@@ -757,7 +757,7 @@ index 2e716a9e40f02ccb588adc49d96ae5115d29e08a..13ba22b1b660881c1fc4fc32119ded3f
  #include "x86_syscall_abi.h"
  
  struct uml_x86_64_epoll_event {
-@@ -627,13 +628,16 @@ long uml_x86_64_arch_prctl(struct uml_pt_regs *regs)
+@@ -628,13 +629,16 @@ long uml_x86_64_arch_prctl(struct uml_pt_regs *regs)
  	unsigned long operation = UML_SYSCALL_ARG(regs, UPT_SYSCALL_ARG1(regs));
  	unsigned long address = UML_SYSCALL_ARG(regs, UPT_SYSCALL_ARG2(regs));
  

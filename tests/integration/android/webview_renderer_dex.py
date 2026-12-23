@@ -74,10 +74,12 @@ ACC_PROTECTED = 0x4
 
 
 class DexClass:
-    """One class of the file: its descriptor, its superclass, and its methods with their bodies (None: native)."""
+    """One class of the file: its descriptor, its superclass, its interfaces, and its methods with their bodies
+    (None: native)."""
 
-    def __init__(self, descriptor: str, superclass: str) -> None:
+    def __init__(self, descriptor: str, superclass: str, interfaces: tuple[str, ...] = ()) -> None:
         self.descriptor, self.superclass = descriptor, superclass
+        self.interfaces = interfaces
         self.methods: list[
             tuple[base.Method, int, base.Code | None, bool]
         ] = []  # (method, access, body, direct)
@@ -203,8 +205,11 @@ def build_dex() -> bytes:
     client.add(client_init, base.ACC_PUBLIC | base.ACC_CONSTRUCTOR, client_constructor, direct=True)
     client.add(on_gone, base.ACC_PUBLIC, gone)
     client.add(on_intercept, base.ACC_PUBLIC, intercept)
-    classes = [main, client]
+    return write_dex(pools, [main, client])
 
+
+def write_dex(pools: base.Pools, classes: list[DexClass]) -> bytes:
+    """The DEX file of `classes`, whose methods and strings `pools` already holds."""
     pools.finish()
     string_count, type_count = len(pools.sorted_strings), len(pools.sorted_types)
     proto_count, method_count = len(pools.sorted_protos), len(pools.sorted_methods)
@@ -233,6 +238,13 @@ def build_dex() -> bytes:
             list_offsets[parameters] = data_off + len(data)
             data += struct.pack("<I", len(parameters)) + b"".join(
                 struct.pack("<H", pools.type_id(item)) for item in parameters
+            )
+    for dex_class in classes:
+        if dex_class.interfaces and dex_class.interfaces not in list_offsets:
+            align(4)
+            list_offsets[dex_class.interfaces] = data_off + len(data)
+            data += struct.pack("<I", len(dex_class.interfaces)) + b"".join(
+                struct.pack("<H", pools.type_id(item)) for item in dex_class.interfaces
             )
     sections.append((base.TYPE_TYPE_LIST, len(list_offsets), first))
 
@@ -327,7 +339,7 @@ def build_dex() -> bytes:
             pools.type_id(dex_class.descriptor),
             base.ACC_PUBLIC,
             pools.type_id(dex_class.superclass),
-            0,
+            list_offsets.get(dex_class.interfaces, 0),
             base.NO_INDEX,
             0,
             class_data_offsets[dex_class.descriptor],
