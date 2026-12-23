@@ -32,7 +32,8 @@ struct KeyBarAccessibilityTests {
         recovery: Bool, log: Log, volume: KeyBarVolume? = nil, model: AppModel? = nil, in lease: HostWindow.Lease
     ) async -> [NSObject]? {
         let bar = SideKeysBar(recovery: recovery, actions: actions(log), volume: volume).frame(width: 390, height: 300)
-        let controller = UIHostingController(rootView: AnyView(model.map { AnyView(bar.environment($0)) } ?? AnyView(bar)))
+        let controller = UIHostingController(
+            rootView: AnyView(model.map { AnyView(bar.environment($0)) } ?? AnyView(bar)))
         lease.window.rootViewController = controller
         controller.view.layoutIfNeeded()
         let expected = KeyBar.keys(recovery: recovery).count
