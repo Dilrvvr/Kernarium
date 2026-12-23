@@ -6,6 +6,8 @@
  * see the reordering it guards against. The data and flag are reached
  * through a general register (mp), or through RSP by the reader (mp-stack-
  * load) or the writer (mp-stack-store), which an ordered space orders too.
+ * mp-split is mp with the pair 9 bytes on, so that x and y each lie across a
+ * 16-byte granule, which an ordered move completes outside translated code.
  *
  * Every round the reader clears its pair, publishes the round with XCHG,
  * spins until it reads y = 1 and then judges the x it read with that y;
@@ -45,7 +47,16 @@
  *
  * mp-store runs MP on fresh engines that share one translated code store:
  * unordered, unordered again, which places what the first run stored, and
- * ordered, which must be served none of it. */
+ * ordered, which must be served none of it.
+ *
+ * sb is store buffering: each engine stores and then loads what the other
+ * stored. The follower has MFENCE between the two, so only the leader's order
+ * decides whether both loads can miss both stores. x86 allows that when the
+ * leader has a vector store and a load, and both modes must show it. A LOCKed
+ * operation forbids it in both. One whose operand crosses a 16-byte granule
+ * completes outside translated code: sb-lock-load has its store followed by a
+ * load, and sb-store-lock a vector store followed by its load. A second such
+ * operand in the follower would order the two engines by itself. */
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
@@ -63,6 +74,7 @@
 #include <initializer_list>
 #include <span>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -123,6 +135,133 @@ constexpr std::uint64_t reader_plain_entry = 0x000;
 constexpr std::uint64_t reader_stack_entry = 0x100;
 constexpr std::uint64_t writer_plain_entry = 0x200;
 constexpr std::uint64_t writer_stack_entry = 0x300;
+constexpr std::uint64_t reader_split_entry = 0x400;
+constexpr std::uint64_t writer_split_entry = 0x500;
+/* The low byte of the plain programs' LEA displacement, 4096. */
+constexpr std::size_t reader_pair = 21;
+constexpr std::size_t writer_pair = 26;
+static_assert(reader_plain[reader_pair] == 0x00 &&
+	reader_plain[reader_pair + 1] == 0x10);
+static_assert(writer_plain[writer_pair] == 0x00 &&
+	writer_plain[writer_pair + 1] == 0x10);
+
+/* The store buffering programs, in pieces, so that a case supplies the
+ * accesses that race. A leader clears the round's pair, publishes the round
+ * with XCHG, delays by the round's low ten bits, runs its body and, once the
+ * follower has counted the round, takes the round for forbidden when both
+ * bodies left 0 in R9; a follower waits for the round and runs its own. RDX
+ * names the pair: x in its first line and y in its second.
+ *
+ *	leader:	xor %r8d,%r8d; mov $1,%ecx; mov $1,%eax; movd %eax,%xmm0
+ *	1:	mov %rcx,%rax; and $15,%eax; shl $8,%eax
+ *		lea 4096(%rdi,%rax),%rdx
+ *		movq $0 to 0, 8, 16, 128, 136 and 144(%rdx)
+ *		mov %rcx,%rax; xchg %rax,(%rdi)
+ *		mov (%rdx),%rax; mov 128(%rdx),%rax
+ *		mov %ecx,%eax; and $1023,%eax
+ *	2:	dec %eax; jns 2b
+ *		[body]
+ *	3:	mov 64(%rdi),%rax; cmp %rcx,%rax; jb 3b
+ *		mfence; or 256(%rdi),%r9; jnz 4f; inc %r8
+ *	4:	inc %rcx; cmp %rsi,%rcx; jbe 1b
+ *		mov %r8,128(%rdi); xor %eax,%eax; syscall
+ *
+ *	follower: mov $1,%ecx; mov $1,%eax; movd %eax,%xmm0
+ *	1:	mov (%rdi),%rax; cmp %rcx,%rax; jb 1b
+ *		mov %rcx,%rax; and $15,%eax; shl $8,%eax
+ *		lea 4096(%rdi,%rax),%rdx
+ *		mov (%rdx),%rax; mov 128(%rdx),%rax
+ *		[body]
+ *		mov %r9,256(%rdi); lock incq 64(%rdi)
+ *		inc %rcx; cmp %rsi,%rcx; jbe 1b
+ *		xor %eax,%eax; syscall
+ */
+constexpr std::uint8_t sb_leader_head[] = {
+	0x45, 0x31, 0xc0, 0xb9, 0x01, 0x00, 0x00, 0x00, 0xb8, 0x01, 0x00, 0x00,
+	0x00, 0x66, 0x0f, 0x6e, 0xc0, 0x48, 0x89, 0xc8, 0x83, 0xe0, 0x0f, 0xc1,
+	0xe0, 0x08, 0x48, 0x8d, 0x94, 0x07, 0x00, 0x10, 0x00, 0x00, 0x48, 0xc7,
+	0x02, 0x00, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x42, 0x08, 0x00, 0x00, 0x00,
+	0x00, 0x48, 0xc7, 0x42, 0x10, 0x00, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x82,
+	0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x82, 0x88,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x82, 0x90, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0xc8, 0x48, 0x87, 0x07,
+	0x48, 0x8b, 0x02, 0x48, 0x8b, 0x82, 0x80, 0x00, 0x00, 0x00, 0x89, 0xc8,
+	0x25, 0xff, 0x03, 0x00, 0x00, 0xff, 0xc8, 0x79, 0xfc,
+};
+constexpr std::uint8_t sb_leader_wait[] = {
+	0x48, 0x8b, 0x47, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf7, 0x0f, 0xae, 0xf0,
+	0x4c, 0x0b, 0x8f, 0x00, 0x01, 0x00, 0x00, 0x75, 0x03, 0x49, 0xff, 0xc0,
+	0x48, 0xff, 0xc1, 0x48, 0x39, 0xf1,
+};
+constexpr std::uint8_t sb_leader_exit[] = {
+	0x4c, 0x89, 0x87, 0x80, 0x00, 0x00, 0x00, 0x31, 0xc0, 0x0f, 0x05,
+};
+constexpr std::uint8_t sb_follower_head[] = {
+	0xb9, 0x01, 0x00, 0x00, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x66, 0x0f,
+	0x6e, 0xc0, 0x48, 0x8b, 0x07, 0x48, 0x39, 0xc8, 0x72, 0xf8, 0x48, 0x89,
+	0xc8, 0x83, 0xe0, 0x0f, 0xc1, 0xe0, 0x08, 0x48, 0x8d, 0x94, 0x07, 0x00,
+	0x10, 0x00, 0x00, 0x48, 0x8b, 0x02, 0x48, 0x8b, 0x82, 0x80, 0x00, 0x00,
+	0x00,
+};
+constexpr std::uint8_t sb_follower_count[] = {
+	0x4c, 0x89, 0x8f, 0x00, 0x01, 0x00, 0x00, 0xf0, 0x48, 0xff, 0x47, 0x40,
+	0x48, 0xff, 0xc1, 0x48, 0x39, 0xf1,
+};
+constexpr std::uint8_t sb_follower_exit[] = {0x31, 0xc0, 0x0f, 0x05};
+/* movdqu %xmm0,(%rdx); movzbl 128(%rdx),%r9d */
+constexpr std::uint8_t sb_leader[] = {
+	0xf3, 0x0f, 0x7f, 0x02, 0x44, 0x0f, 0xb6, 0x8a, 0x80, 0x00, 0x00, 0x00,
+};
+/* movq $1,128(%rdx); mfence; movzbl (%rdx),%r9d */
+constexpr std::uint8_t sb_follower[] = {
+	0x48, 0xc7, 0x82, 0x80, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0f,
+	0xae, 0xf0, 0x44, 0x0f, 0xb6, 0x0a,
+};
+/* lock addl $1,14(%rdx); movzbl 128(%rdx),%r9d */
+constexpr std::uint8_t sb_lock_load_leader[] = {
+	0xf0, 0x83, 0x42, 0x0e, 0x01, 0x44, 0x0f, 0xb6, 0x8a, 0x80, 0x00, 0x00,
+	0x00,
+};
+/* movq $1,128(%rdx); mfence; movzbl 14(%rdx),%r9d */
+constexpr std::uint8_t sb_lock_load_follower[] = {
+	0x48, 0xc7, 0x82, 0x80, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0f,
+	0xae, 0xf0, 0x44, 0x0f, 0xb6, 0x4a, 0x0e,
+};
+/* movdqu %xmm0,(%rdx); xor %r9d,%r9d; lock xaddl %r9d,142(%rdx) */
+constexpr std::uint8_t sb_store_lock_leader[] = {
+	0xf3, 0x0f, 0x7f, 0x02, 0x45, 0x31, 0xc9, 0xf0, 0x44, 0x0f, 0xc1, 0x8a,
+	0x8e, 0x00, 0x00, 0x00,
+};
+/* movb $1,142(%rdx); mfence; movzbl (%rdx),%r9d */
+constexpr std::uint8_t sb_store_lock_follower[] = {
+	0xc6, 0x82, 0x8e, 0x00, 0x00, 0x00, 0x01, 0x0f, 0xae, 0xf0, 0x44, 0x0f,
+	0xb6, 0x0a,
+};
+/* Where each program's loop starts. */
+constexpr std::size_t sb_leader_top = 0x11;
+constexpr std::size_t sb_follower_top = 0x0e;
+constexpr std::uint64_t sb_leader_entry = 0x600;
+constexpr std::uint64_t sb_follower_entry = 0x700;
+constexpr std::uint64_t sb_lock_load_leader_entry = 0x800;
+constexpr std::uint64_t sb_lock_load_follower_entry = 0x900;
+constexpr std::uint64_t sb_store_lock_leader_entry = 0xa00;
+constexpr std::uint64_t sb_store_lock_follower_entry = 0xb00;
+
+/* `head`, `body` and `count`, a JBE back to `top`, then `exit`. */
+std::vector<std::uint8_t> sb_program(std::span<const std::uint8_t> head,
+	std::span<const std::uint8_t> body, std::span<const std::uint8_t> count,
+	std::size_t top, std::span<const std::uint8_t> exit)
+{
+	std::vector<std::uint8_t> program;
+	for (const auto part : {head, body, count})
+		program.insert(program.end(), part.begin(), part.end());
+	const auto back = static_cast<std::uint32_t>(top - (program.size() + 6));
+	program.insert(program.end(), {0x0f, 0x86});
+	for (unsigned shift = 0; shift < 32; shift += 8)
+		program.push_back(static_cast<std::uint8_t>(back >> shift));
+	program.insert(program.end(), exit.begin(), exit.end());
+	return program;
+}
 
 /* One code page and two data pages, reached by both engines' translations
  * through host pointers, as the static MMU's are. */
@@ -136,6 +275,26 @@ public:
 		load(reader_stack_entry, reader_stack);
 		load(writer_plain_entry, writer_plain);
 		load(writer_stack_entry, writer_stack);
+		load(reader_split_entry, reader_plain);
+		load(writer_split_entry, writer_plain);
+		code_[reader_split_entry + reader_pair] = std::byte{0x09};
+		code_[writer_split_entry + writer_pair] = std::byte{0x09};
+		const auto leader = [this](std::uint64_t entry,
+			std::span<const std::uint8_t> body) {
+			load(entry, sb_program(sb_leader_head, body, sb_leader_wait,
+				sb_leader_top, sb_leader_exit));
+		};
+		const auto follower = [this](std::uint64_t entry,
+			std::span<const std::uint8_t> body) {
+			load(entry, sb_program(sb_follower_head, body,
+				sb_follower_count, sb_follower_top, sb_follower_exit));
+		};
+		leader(sb_leader_entry, sb_leader);
+		follower(sb_follower_entry, sb_follower);
+		leader(sb_lock_load_leader_entry, sb_lock_load_leader);
+		follower(sb_lock_load_follower_entry, sb_lock_load_follower);
+		leader(sb_store_lock_leader_entry, sb_store_lock_leader);
+		follower(sb_store_lock_follower_entry, sb_store_lock_follower);
 	}
 
 	[[nodiscard]] bool read(std::uint64_t address,
@@ -284,10 +443,15 @@ struct Agent final {
 	}
 };
 
+/* When a case's forbidden outcome shows: in the unordered mode alone, as MP's
+ * does, or in both or in neither. */
+enum class Shows { unordered, both, neither };
+
 struct Case final {
 	const char *name;
 	std::uint64_t reader_entry;
 	std::uint64_t writer_entry;
+	Shows shows = Shows::unordered;
 };
 
 /* Judges one run of the case and returns 0 when it shows what its ordering
@@ -310,7 +474,9 @@ int judge(const Case &test, const LitmusMemory &memory, const Agent &reader,
 		}
 	}
 	const auto forbidden = memory.result();
-	const bool passed = ordered ? forbidden == 0 : forbidden != 0;
+	const bool shows = test.shows == Shows::both ||
+		(test.shows == Shows::unordered && !ordered);
+	const bool passed = (forbidden != 0) == shows;
 	std::printf("%s %s %s: %llu forbidden outcome(s) in %llu rounds\n",
 		passed ? "PASS" : "FAIL", test.name, mode,
 		static_cast<unsigned long long>(forbidden),
@@ -371,6 +537,12 @@ int main()
 		{"mp", reader_plain_entry, writer_plain_entry},
 		{"mp-stack-load", reader_stack_entry, writer_plain_entry},
 		{"mp-stack-store", reader_plain_entry, writer_stack_entry},
+		{"mp-split", reader_split_entry, writer_split_entry},
+		{"sb", sb_leader_entry, sb_follower_entry, Shows::both},
+		{"sb-lock-load", sb_lock_load_leader_entry,
+			sb_lock_load_follower_entry, Shows::neither},
+		{"sb-store-lock", sb_store_lock_leader_entry,
+			sb_store_lock_follower_entry, Shows::neither},
 	};
 	int failures = 0;
 	unsigned long generation = 0;
