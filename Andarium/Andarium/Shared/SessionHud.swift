@@ -41,7 +41,9 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
                     .turnedSlot(.capsule)
             }
             notices()
-                .environment(\.faceIDBesidePrompt, TurnedHudPlacement.besidePrompt(turn: turn, area: room))
+                .environment(
+                    \.faceIDBesidePrompt,
+                    TurnedHudPlacement.besidePrompt(turn: turn, area: room, picture: model.sidewaysPictureSpan))
         }
     }
 }

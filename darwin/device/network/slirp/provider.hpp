@@ -555,6 +555,8 @@ private:
 	std::array<Frame, ring_size> transmit_ring_{};
 	std::size_t receive_head_{};
 	std::size_t receive_tail_{};
+	/* Bytes in receive_pipe_, under receive_mutex_. */
+	std::size_t receive_signals_{};
 	std::size_t transmit_head_{};
 	std::size_t transmit_tail_{};
 	std::list<std::unique_ptr<Timer>> timers_;

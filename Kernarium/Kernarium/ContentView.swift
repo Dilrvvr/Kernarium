@@ -1356,7 +1356,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
             ThermalStateReport.line(
                 phase: phase,
                 state: ProcessInfo.processInfo.thermalState,
-                uptime: ProcessInfo.processInfo.systemUptime
+                uptime: MonotonicClock.suspendingSeconds()
             )
         )
     }

@@ -30,6 +30,9 @@ int uml_slirp_net_set_mac(void *context, const unsigned char mac[6]);
  * open, and lasts across stop and open. Returns 0, or -EINVAL for a list with a
  * malformed entry or more than 64 types. */
 int uml_slirp_net_set_discovery(void *context, const char *types);
+/* The descriptor that is readable while received frames wait. A caller only
+ * watches it and never reads from it: the provider counts the bytes in it, and
+ * uml_slirp_net_read takes them. */
 int uml_slirp_net_irq_fd(void *context);
 int uml_slirp_net_read(void *context, void *buffer, size_t capacity);
 int uml_slirp_net_write(void *context, const void *buffer, size_t length);
