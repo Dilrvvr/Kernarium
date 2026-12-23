@@ -8,13 +8,14 @@ import UIKit
 @main
 final class AndariumApp: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // First of all: Metal reads its shader cache's whole index into memory
-        // as the first pipeline in the process compiles, and the guest's
-        // display compiles its own as the screen is made. A cache that
-        // conformance runs left large is removed here, before anything can
-        // open it.
-        MetalShaderCache.removeIfBloatedBeforeFirstUse()
+        // First of all, before anything writes: output that nobody reads must
+        // not block the launch.
         Self.discardPipedOutputAtLaunch()
+        // Metal reads its shader cache's whole index into memory as the first
+        // pipeline in the process compiles, and the guest's display compiles
+        // its own as the screen is made. A cache that conformance runs left
+        // large is removed here, before anything can open it.
+        MetalShaderCache.removeIfBloatedBeforeFirstUse()
         // Mesa reads its disk cache's location and limit from the process
         // environment when the runtime thread creates the guest's screen.
         // Set them here, before any scene or runtime exists.
