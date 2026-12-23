@@ -2534,6 +2534,7 @@ public:
     float bias {};
     std::uint64_t at {start};
     unsigned writes {};  // custom exposures written
+    unsigned retimed {};  // the device configured for a change of the frames
     bool delivers {true};  // the session delivers frames: before that the device states no exposure
     CameraSettings held;
     bool applied {};
@@ -2587,6 +2588,8 @@ public:
     {
         format.frame = frame;
         longest(frame);
+        if (!lock.holdsCustom()) return;
+        ++retimed;
         if (const auto moved = lock.retime(device())) custom(*moved, tracker.beginCall(locked, at, moved->asked, moved->stops));
     }
 
@@ -2994,6 +2997,30 @@ void aLockAfterALongManualExposureKeepsTheStreamsFrame()
     require(compareExposureDurations(automatics.longestRun, {1, 30}) == 0, "which the automatic exposure does not keep");
 }
 
+// A change of the frames configures the device only for a lock's custom exposure: not for an automatic exposure, for a lock
+// at its own bias or for a camera without manual exposure.
+void aRateChangeConfiguresNothingWhereNothingIsWritten()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    camera.runsFrames({1, 60});
+    (void)lockedPreview(camera);
+    camera.runsFrames({1, 30});
+    require(camera.retimed == 0, "no custom exposure, nothing to configure");
+    camera.biasTo(1.0f);
+    camera.runsFrames({1, 60});
+    require(camera.retimed == 1, "a custom one is worked out again");
+    camera.unlock();
+    camera.runsFrames({1, 30});
+    require(camera.retimed == 1, "and none after the unlock");
+
+    PhoneCamera zoom({}, {1, 100}, 200.0f, false);
+    (void)lockedPreview(zoom);
+    zoom.biasTo(1.0f);
+    zoom.runsFrames({1, 60});
+    require(zoom.retimed == 0, "nothing of a camera without manual exposure");
+}
+
 }  // namespace
 
 int main()
@@ -3098,5 +3125,6 @@ int main()
     aCameraOpenedAgainTakesItsLockAnew();
     aLockBeforeTheSessionDeliversIsWrittenWhenItDoes();
     aLockAfterALongManualExposureKeepsTheStreamsFrame();
+    aRateChangeConfiguresNothingWhereNothingIsWritten();
     return 0;
 }

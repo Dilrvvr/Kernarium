@@ -1598,7 +1598,7 @@ public:
     {
 #if TARGET_OS_IOS
         const auto found = cameras_.find(camera);
-        if (found == cameras_.end() || found->second.input == nil) return;
+        if (found == cameras_.end() || found->second.input == nil || !found->second.exposureLock.holdsCustom()) return;
         RunningCamera& running = found->second;
         AVCaptureDevice* device = entries_[camera].device;
         NSError* error = nil;

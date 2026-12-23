@@ -221,6 +221,9 @@ public:
     // once the device states one.
     [[nodiscard]] bool waits() const noexcept { return waits_; }
 
+    // Whether a custom exposure holds, which a change of the frames may have to write again (retime).
+    [[nodiscard]] bool holdsCustom() const noexcept { return written_.has_value(); }
+
     // The writes of one apply under the lock, with `biasStops` the guest's bias as the device takes it (`modeChanges`,
     // `biasChanges`: exposureModeChanged, exposureBiasChanged). `forced`: what the device holds is not known, so the
     // lock's exposure is written out and not left to the locked mode.
