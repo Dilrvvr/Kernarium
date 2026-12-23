@@ -31263,7 +31263,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Вибрация"
+            "value" : "Тактильные сигналы"
           }
         },
         "tr" : {
@@ -56651,7 +56651,7 @@
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Büyüklük"
+            "value" : "Boyut"
           }
         },
         "uk" : {
