@@ -726,9 +726,29 @@ if(TARGET uml_x86_64_jit)
         uml_add_unit_test(
             NAME x86-64-jit-pool${_n}
             COMMAND uml_x86_64_jit_pool_tests${_t}
-            LABELS cpu;x86-64
+            LABELS cpu;x86-64;tsan
             TIMEOUT 300
         )
+        if(UML_X86_CODE_POOL_CHECK)
+            # Each mistake that the checker knows, made on purpose in a pool
+            # small enough to turn often, with owner numbers that start over.
+            foreach(_mistake RANGE 1 13)
+                set(_test x86-64-jit-pool-mistake-${_mistake}${_n})
+                uml_add_unit_test(
+                    NAME ${_test}
+                    COMMAND uml_x86_64_jit_pool_tests${_t}
+                    LABELS cpu;x86-64
+                    TIMEOUT 300
+                )
+                set_tests_properties(
+                    ${_test}
+                    PROPERTIES
+                        ENVIRONMENT
+                            "FEXCORE_CODE_POOL_SHAPE=16,64,3;FEXCORE_CODE_POOL_MISTAKE=${_mistake}"
+                        PASS_REGULAR_EXPRESSION "code pool check failed"
+                )
+            endforeach()
+        endif()
         # The guest state a dispatch leaves from inside a unit, and from units
         # all over the largest code pool.
         uml_add_x86_64_test_binary(

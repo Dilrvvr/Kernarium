@@ -54,3 +54,12 @@ is inconclusive. High-boot frequencies from the 3.05 GiB BOOT+30 s split are
 reported as diagnostics. The repeat ratio must reach 1.2 and paired start and presented
 frame rate must meet their non-regression lines. SIGILL or jetsam fails the
 proof. Clean the run's disk and trace files after preserving the report.
+
+## Checking the code pool
+
+The `pool-check` variant of `build-store-test-fex.sh` builds a FEXCore that
+walks its code pool after each segment's turn and ends the process on the
+first thing that does not hold. A Mac unit-test build configured with
+`-DUML_X86_CODE_POOL_CHECK=ON` and `-DUML_X86_TEST_FEX_ARCHIVE` set to that
+archive links it, and registers the tests that make each of the checker's
+mistakes on purpose. It is never linked into a product.

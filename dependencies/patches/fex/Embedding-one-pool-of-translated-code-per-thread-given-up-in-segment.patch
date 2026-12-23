@@ -17,8 +17,8 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  FEXCore/Source/Interface/Context/Context.h    |   3 +
  FEXCore/Source/Interface/Core/CPUBackend.h    |   5 +-
  FEXCore/Source/Interface/Core/Core.cpp        |  45 +-
- .../Interface/Core/EmbedderCodePool.cpp       | 789 ++++++++++++++++++
- .../Source/Interface/Core/EmbedderCodePool.h  | 315 +++++++
+ .../Interface/Core/EmbedderCodePool.cpp       | 815 ++++++++++++++++++
+ .../Source/Interface/Core/EmbedderCodePool.h  | 318 +++++++
  .../Interface/Core/EmbedderCodePoolCheck.cpp  | 310 +++++++
  .../Source/Interface/Core/JIT/BranchOps.cpp   |  45 +-
  .../Interface/Core/JIT/EmbedderMemory.cpp     |  25 +-
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  FEXCore/Source/Interface/IR/IR.json           |   5 +-
  FEXCore/include/FEXCore/Core/Context.h        |  22 +
  .../include/FEXCore/Core/EmbedderCodePool.h   |  55 ++
- 20 files changed, 1808 insertions(+), 21 deletions(-)
+ 20 files changed, 1837 insertions(+), 21 deletions(-)
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.h
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
@@ -183,10 +183,10 @@ index 3bb67cd7c6def8252bc76e5e13cdaded3c990ce5..97d5741d987d4be870ef87622df4ba8c
    Thread->CPUBackend->ClearRelocations();
 diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5d0228334da0f6fa4818a289573632caaf4e91e7
+index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f758f5f57e
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
-@@ -0,0 +1,789 @@
+@@ -0,0 +1,815 @@
 +// SPDX-License-Identifier: MIT
 +#include "Interface/Core/EmbedderCodePool.h"
 +
@@ -203,6 +203,7 @@ index 0000000000000000000000000000000000000000..5d0228334da0f6fa4818a289573632ca
 +#include <algorithm>
 +#include <atomic>
 +#include <bit>
++#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
 +#include <time.h>
@@ -219,11 +220,16 @@ index 0000000000000000000000000000000000000000..5d0228334da0f6fa4818a289573632ca
 +fextl::shared_ptr<EmbedderCodePool> EmbedderCodePool::Create(const Options& Requested) {
 +  Options Shape = Requested;
 +#ifdef FEXCORE_CODE_POOL_CHECK
-+  // A checked run makes turns often with a small pool: both sizes in KiB, the segment's first.
++  // A checked run makes turns often with a small pool: both sizes in KiB, the segment's first, then
++  // optionally the last owner number, so that the numbers start over.
 +  if (const char* Small = std::getenv("FEXCORE_CODE_POOL_SHAPE")) {
 +    char* Rest {};
 +    const size_t Segment = std::strtoull(Small, &Rest, 10) * 1024;
-+    const size_t Code = *Rest == ',' ? std::strtoull(Rest + 1, nullptr, 10) * 1024 : 0;
++    const size_t Code = *Rest == ',' ? std::strtoull(Rest + 1, &Rest, 10) * 1024 : 0;
++    const uint64_t Last = *Rest == ',' ? std::strtoull(Rest + 1, nullptr, 10) : 0;
++    if (Last && Last < UINT32_MAX) {
++      Shape.LargestOwner = Last;
++    }
 +    if (Segment && Code >= 4 * Segment && Code <= Shape.Bytes) {
 +      Shape.SegmentBytes = Segment;
 +      Shape.Bytes = Code / Segment * Segment;
@@ -498,10 +504,23 @@ index 0000000000000000000000000000000000000000..5d0228334da0f6fa4818a289573632ca
 +  if (LimitSegments == Segments.size() || Used < LimitSegments || Placed < Limit) {
 +    return;
 +  }
-+  const uint64_t Now = Clock();
-+  if (Now - Mark < GrowNanoseconds) {
++  uint64_t Now = Clock();
++#ifdef FEXCORE_CODE_POOL_CHECK
++  // The checker's own time is not the program's.
++  if (Clock == ThreadCPUNanoseconds) {
++    Now -= Checking;
++  }
++#endif
++  const bool Grows = Now - Mark < GrowNanoseconds;
++  if (Grows) {
 +    LimitSegments = std::min(LimitSegments * 2, Segments.size());
 +  }
++#ifdef FEXCORE_CODE_POOL_CHECK
++  char What[64];
++  std::snprintf(What, sizeof(What), "%s after %llu ms, turns", Grows ? "grown" : "held",
++                static_cast<unsigned long long>((Now - Mark) / 1'000'000));
++  Say(What);
++#endif
 +  Placed = 0;
 +  Mark = Now;
 +}
@@ -554,19 +573,26 @@ index 0000000000000000000000000000000000000000..5d0228334da0f6fa4818a289573632ca
 +
 +void CodePool::Turn(uint32_t Running, size_t Index) {
 +#ifdef FEXCORE_CODE_POOL_CHECK
++  auto Before = ThreadCPUNanoseconds();
 +  fextl::string Fault;
 +  if (!CheckReturns(Running, &Fault)) {
 +    Fail(Fault);
 +  }
++  Checking += ThreadCPUNanoseconds() - Before;
 +#else
 +  (void)Running;
++#endif
++#ifdef FEXCORE_CODE_POOL_CHECK
++  const bool GivesUp = Segments[Index].Serial != 0;
 +#endif
 +  Use(Index);
 +  Sync();
 +#ifdef FEXCORE_CODE_POOL_CHECK
-+  if (!CheckTurn(&Fault)) {
++  Before = ThreadCPUNanoseconds();
++  if (!CheckTurn(GivesUp, &Fault)) {
 +    Fail(Fault);
 +  }
++  Checking += ThreadCPUNanoseconds() - Before;
 +  if (++Turns % 4096 == 0) {
 +    Say("turns");
 +  }
@@ -978,10 +1004,10 @@ index 0000000000000000000000000000000000000000..5d0228334da0f6fa4818a289573632ca
 +} // namespace FEXCore::CPU
 diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.h b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..76b84d879abc9842d42eeabd1e9850c3a6178526
+index 0000000000000000000000000000000000000000..e7f03f1ec77dcf15e990976945b18b827877a41a
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,318 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
 +
@@ -1281,8 +1307,11 @@ index 0000000000000000000000000000000000000000..76b84d879abc9842d42eeabd1e9850c3
 +  fextl::vector<Listed> Seen;
 +  fextl::vector<Loose> Once;
 +  uint64_t Turns {};
-+  // The state that a segment's turn leaves: Check, and nothing of any thread still points into the open segment.
-+  bool CheckTurn(fextl::string* Fault) const;
++  // The thread's CPU time spent in the checks, which the growth leaves out.
++  uint64_t Checking {};
++  // The state that a segment's turn leaves: Check, and nothing of any thread points into the open segment; a turn
++  // that gave a segment up also leaves the return stacks empty.
++  bool CheckTurn(bool GaveUp, fextl::string* Fault) const;
 +  // Before a turn: every entry of the call-return stack of Owner's thread returns to a branch of a unit.
 +  bool CheckReturns(uint32_t Owner, fextl::string* Fault) const;
 +  static void Fail(const fextl::string& Fault);
@@ -1299,7 +1328,7 @@ index 0000000000000000000000000000000000000000..76b84d879abc9842d42eeabd1e9850c3
 +} // namespace FEXCore::CPU
 diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp b/FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b5445dd32222c7e66abbf0d4abf8bc8c26119076
+index 0000000000000000000000000000000000000000..4e621531e0b5f59af5fb301e9f3a69ad9415151a
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
 @@ -0,0 +1,310 @@
@@ -1555,7 +1584,7 @@ index 0000000000000000000000000000000000000000..b5445dd32222c7e66abbf0d4abf8bc8c
 +  return true;
 +}
 +
-+bool CodePool::CheckTurn(fextl::string* Fault) const {
++bool CodePool::CheckTurn(bool GaveUp, fextl::string* Fault) const {
 +  if (!Check(Fault)) {
 +    return false;
 +  }
@@ -1565,7 +1594,7 @@ index 0000000000000000000000000000000000000000..b5445dd32222c7e66abbf0d4abf8bc8c
 +    const auto& Frame = Entry.Thread->CurrentFrame->State;
 +    POOL_EXPECT(Frame.InlineJITBlockHeader < First || Frame.InlineJITBlockHeader >= End);
 +    const auto Middle = MiddleOf(Entry.Thread);
-+    POOL_EXPECT(Frame.callret_sp == Middle);
++    POOL_EXPECT(!GaveUp || Frame.callret_sp == Middle);
 +    const auto* Sentinel = reinterpret_cast<const uint64_t*>(Middle);
 +    POOL_EXPECT(!Sentinel[0] && !Sentinel[1]);
 +  }

@@ -12,6 +12,8 @@
  *   segment of a call's return went before the call came back;
  * - a return into a unit that the callee rewrote runs the new code;
  * - a unit at the top of the compat32 address space goes with its page;
+ * - nothing of a space that goes, or of code that changes, is found again,
+ *   also with a second vCPU at work in the same address space;
  * - the pool takes more only while it fills within a second of the thread's
  *   CPU time. */
 #include "cpu/execution_types.hpp"
@@ -24,6 +26,7 @@
 
 #include <time.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +34,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -370,6 +374,100 @@ void a_return_into_rewritten_code_runs_the_new_code()
 		"a return ran stale code: " + std::to_string(result.ebx));
 }
 
+/* `call far_base` `calls` times, then `end`: a system call, or a jump to the
+ * next page. */
+void write_calls(std::byte *bytes, std::uint64_t address, unsigned calls,
+	std::uint64_t next)
+{
+	Code code{bytes, address};
+	for (unsigned call = 0; call != calls; ++call)
+		code.call(far_base);
+	if (next != 0)
+		code.jmp(next);
+	else
+		code.system_call();
+}
+
+/* What a change of code and a space that goes take out of the pool leaves no
+ * trace: no lookup finds it and no branch goes into it, also while units that
+ * stay branch into the same function. The long programs that follow move the
+ * pool to its next segments, where a checked build looks at all of it. */
+void what_goes_from_the_pool_leaves_no_trace()
+{
+	constexpr unsigned blocks = 1000;
+	auto options = pool(128 * 1024);
+	options.awake_spaces = 2;
+	options.maximum_spaces = 2;
+	Guest callers{0x20000};
+	Guest second{0x20000};
+	Guest third{0x20000};
+	write_calls(callers.code, code_base, 50, code_base + 0x1000);
+	write_calls(callers.code + 0x1000, code_base + 0x1000, 50, 0);
+	Code{callers.far, far_base}.add_eax(1).ret();
+	write_chain(second, blocks, true);
+	write_chain(third, blocks, true);
+	Machine machine{options};
+	/* The programs add to what eax holds, which starts at zero. */
+	auto result = machine.run(callers.memory, 1);
+	expect(result.finished && result.eax == 100,
+		"the calls of both pages: " + std::to_string(result.eax));
+	write_calls(callers.code + 0x1000, code_base + 0x1000, 40, 0);
+	machine.changed(1, code_base + 0x1000, 0x1000);
+	result = machine.run(second.memory, 2);
+	expect(result.finished && result.eax == blocks, "the second program");
+	result = machine.run(callers.memory, 1);
+	expect(result.finished && result.eax == 90,
+		"the calls after a change: " + std::to_string(result.eax));
+	/* The third space takes the place of the second, whose units are still
+	 * in the pool. */
+	result = machine.run(third.memory, 3);
+	expect(result.finished && result.eax == blocks, "the third program");
+	expect(machine.engine.space_count() == 2, "a space was not released");
+}
+
+/* Another vCPU registers code pages of an address space, and so retires the
+ * write translations of every engine's copy of it, while this engine's copy
+ * rests and wakes. */
+void spaces_rest_while_another_vcpu_registers_code()
+{
+	constexpr unsigned rounds = 100;
+	auto options = pool(512 * 1024);
+	options.awake_spaces = 1;
+	Guest mine;
+	Guest other;
+	Guest theirs;
+	write_loop(mine, 1);
+	write_loop(other, 2);
+	write_loop(theirs, 1);
+	std::atomic<bool> stop{};
+	std::atomic<unsigned> theirs_failed{};
+	std::thread vcpu([&] {
+		Machine machine{pool(512 * 1024)};
+		for (unsigned round = 0; round < rounds || !stop.load(); ++round) {
+			machine.changed(1, code_base, 0x1000);
+			machine.changed(1, far_base, 0x1000);
+			const auto result = machine.run(theirs.memory, 1);
+			if (!result.finished || result.eax != 100)
+				++theirs_failed;
+		}
+	});
+	{
+		Machine machine{options};
+		for (unsigned round = 0; round != rounds; ++round) {
+			const auto one = machine.run(mine.memory, 1);
+			const auto two = machine.run(other.memory, 2);
+			expect(one.finished && one.eax == 100 && two.finished && two.eax == 200,
+				"round " + std::to_string(round) + " beside another vCPU: " +
+					std::to_string(one.eax) + " " + std::to_string(two.eax));
+			expect(machine.engine.awake_space_count() == 1,
+				"a space did not rest");
+		}
+	}
+	stop.store(true);
+	vcpu.join();
+	expect(theirs_failed.load() == 0, "the other vCPU's runs failed");
+}
+
 /* One instruction at a time: a unit of one instruction is run once and then
  * abandoned, and no branch is linked into it. */
 void a_step_at_a_time_runs_the_same_program()
@@ -493,6 +591,8 @@ int main()
 	a_program_longer_than_the_pool_runs_as_a_whole_one(128 * 1024, false);
 	a_return_to_a_unit_that_went_translates_it_again();
 	a_return_into_rewritten_code_runs_the_new_code();
+	what_goes_from_the_pool_leaves_no_trace();
+	spaces_rest_while_another_vcpu_registers_code();
 	a_step_at_a_time_runs_the_same_program();
 	a_unit_at_the_top_of_the_compat32_space_goes_with_its_page();
 	the_pool_grows_only_while_it_fills_quickly();
