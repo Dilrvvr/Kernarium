@@ -121,6 +121,7 @@ using uml::testing::require;
 constexpr unsigned long page = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr int rw = PROT_READ | PROT_WRITE;
 constexpr int rx = PROT_READ | PROT_EXEC;
+constexpr int rwx = rw | PROT_EXEC;
 
 [[nodiscard]] bool generation_live(unsigned long generation) noexcept
 {
@@ -188,6 +189,9 @@ private:
  * execution context entered, the engine handed what changed, then the run. */
 class Space final {
 public:
+	/* Whether the space keeps x86's order between its stores. */
+	bool orders_stores{};
+
 	/* `owner` is false for a second vCPU of a generation another Space made
 	 * and will destroy. */
 	explicit Space(unsigned long generation, bool owner = true, jit::TranslatedCodeStore *store = nullptr)
@@ -235,7 +239,7 @@ public:
 			[[nodiscard]] void *context() const noexcept { return execution; }
 		};
 		uml::runtime::sync_x86_jit_engine(engine_, Scope{context_},
-			generation_, mode, sequences, false);
+			generation_, mode, sequences, orders_stores);
 	}
 
 	/* Publishes more changes at `address` than the history names ranges for,
@@ -269,7 +273,7 @@ public:
 			.instruction_budget = budget,
 			.execution_context = context_,
 			.interrupt = &interrupt,
-			.orders_stores = false,
+			.orders_stores = orders_stores,
 			.single_instruction = single,
 		});
 		require(darwin_uml_static_vm_execution_context_end(context_) == 0);
@@ -1648,6 +1652,161 @@ void test_helper_stores_reach_the_next_instruction()
 		"the instruction after a helper-shaped store ran its old bytes");
 }
 
+/* The rows of an ordered space's store across a 16-byte granule, which
+ * completes on the page's write entry while the page has one. */
+
+/* One that leaves a page whose write entry stands takes the path of two
+ * pages: nothing lands when the second page refuses it, and code in the
+ * second page hears of it. */
+void test_ordered_split_stores_at_a_page_end()
+{
+	const Clean clean;
+	constexpr std::uint64_t first = 0x4100'0000, second = first + page;
+	constexpr std::uint64_t program = 0x4200'0000;
+	/* The half past the page end makes `mov eax, 2` of `mov eax, 1`. */
+	constexpr std::uint64_t value = 0x0000'02b8'1122'3344ULL;
+	enum class Second { data, code, absent, read_only };
+	unsigned long generation = 9400;
+	for (const auto view :
+		{Second::data, Second::code, Second::absent, Second::read_only}) {
+		ScratchBacking code{"uml-x86-jit-split-end-code-XXXXXX", page};
+		ScratchBacking low{"uml-x86-jit-split-end-low-XXXXXX", page};
+		ScratchBacking high{"uml-x86-jit-split-end-high-XXXXXX", page};
+		/* mov [rsi], rax ; mov [rdi], rax ; syscall */
+		put(code, 0, {0x48, 0x89, 0x06, 0x48, 0x89, 0x07, 0x0f, 0x05});
+		load_return(high, 1);
+		Space space{generation++};
+		space.orders_stores = true;
+		space.map(program, code, 0, rx, 1);
+		space.map(first, low, 0, rw, 0);
+		if (view == Second::data)
+			space.map(second, high, 0, rw, 0);
+		else if (view == Second::code)
+			space.map(second, high, 0, rwx, 1);
+		else if (view == Second::read_only)
+			space.map(second, high, 0, PROT_READ, 0);
+		if (view == Second::code)
+			require(space.to_system_call(second) == 1);
+		auto cpu = Space::cpu_at(program);
+		cpu.gpr(x86_64::Register::rsi) = first + 0x10c;
+		cpu.gpr(x86_64::Register::rdi) = second - 4;
+		cpu.gpr(x86_64::Register::rax) = value;
+		const auto result = space.run(cpu).execution;
+		std::uint64_t within = 0;
+		std::uint32_t before_end = 0, after_end = 0;
+		low.get(0x10c, std::as_writable_bytes(std::span{&within, 1}));
+		low.get(page - 4, std::as_writable_bytes(std::span{&before_end, 1}));
+		high.get(0, std::as_writable_bytes(std::span{&after_end, 1}));
+		require(within == value, "the store within the page did not land");
+		if (view == Second::absent || view == Second::read_only) {
+			require(result.reason == uml::cpu::ExitReason::memory_fault &&
+					result.fault.address == second &&
+					result.fault.access == uml::memory::MemoryAccess::write,
+				"the refused page's fault");
+			require(cpu.rip == program + 3, "the unit's end");
+			require(before_end == 0 && after_end == 0x0000'01b8U,
+				"a refused store wrote bytes");
+			continue;
+		}
+		require(result.reason == uml::cpu::ExitReason::system_call);
+		require(before_end == 0x1122'3344U && after_end == 0x0000'02b8U,
+			"the store across the page end did not land");
+		if (view == Second::code)
+			require(space.to_system_call(second) == 2,
+				"code past the page end ran its old bytes");
+	}
+}
+
+/* A page that holds code has no write entry: the running unit leaves before a
+ * store into itself, and a unit compiled earlier runs the new bytes. */
+void test_ordered_split_stores_into_code()
+{
+	const Clean clean;
+	constexpr std::uint64_t code = 0x4300'0000;
+	/* The immediate of the `mov eax` at 0x3d lies across offset 0x40. */
+	constexpr std::uint64_t returns = code + 0x3d, immediate = code + 0x3e;
+	ScratchBacking frame{"uml-x86-jit-split-code-XXXXXX", page};
+	const std::vector<std::byte> nops(0x3d, std::byte{0x90});
+	frame.put(0, nops);
+	/* mov [rdx], ebx, at the head of the unit that returns and on its own */
+	put(frame, 0, {0x89, 0x1a});
+	put(frame, 0x100, {0x89, 0x1a, 0x0f, 0x05});
+	put(frame, 0x3d, {0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	Space space{9410};
+	space.orders_stores = true;
+	space.map(code, frame, 0, rwx, 1);
+	for (const std::uint64_t value : {2U, 3U})
+		require(space.to_system_call(code, value, immediate) == value,
+			"the running unit ran its old bytes");
+	for (const std::uint64_t value : {4U, 5U}) {
+		(void)space.to_system_call(code + 0x100, value, immediate);
+		require(space.to_system_call(returns) == value,
+			"a unit compiled earlier ran its old bytes");
+	}
+}
+
+/* The same through another address of the code's frame, whether the code was
+ * compiled before the first such store or after one had filled the writer's
+ * entry. */
+void test_ordered_split_stores_through_an_alias()
+{
+	const Clean clean;
+	constexpr std::uint64_t executable = 0x4400'0000, alias = 0x4500'0000;
+	constexpr std::uint64_t writer = 0x4600'0000;
+	unsigned long generation = 9420;
+	for (const bool compiled_first : {true, false}) {
+		ScratchBacking frame{"uml-x86-jit-split-alias-XXXXXX", page};
+		ScratchBacking code{"uml-x86-jit-split-writer-XXXXXX", page};
+		put(frame, 0x3d, {0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05});
+		/* mov [rdx], ebx ; syscall */
+		put(code, 0, {0x89, 0x1a, 0x0f, 0x05});
+		Space space{generation++};
+		space.orders_stores = true;
+		space.map(writer, code, 0, rx, 1);
+		space.map(executable, frame, 0, rx, 1);
+		space.map(alias, frame, 0, rw, 0);
+		if (compiled_first)
+			require(space.to_system_call(executable + 0x3d) == 1);
+		else
+			(void)space.to_system_call(writer, 1, alias + 0x3e);
+		for (const std::uint64_t value : {2U, 3U}) {
+			(void)space.to_system_call(writer, value, alias + 0x3e);
+			require(space.to_system_call(executable + 0x3d) == value,
+				"a store through another address did not reach the code");
+		}
+	}
+}
+
+/* A data page another vCPU compiles from loses its write entry. */
+void test_ordered_split_stores_into_a_page_that_becomes_code()
+{
+	const Clean clean;
+	constexpr std::uint64_t data = 0x4700'0000, writer = 0x4800'0000;
+	ScratchBacking frame{"uml-x86-jit-split-becomes-XXXXXX", page};
+	ScratchBacking code{"uml-x86-jit-split-becomes-writer-XXXXXX", page};
+	put(frame, 0x3d, {0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	put(code, 0, {0x89, 0x1a, 0x0f, 0x05});
+	Space first{9430};
+	Space second{9430, false};
+	first.orders_stores = true;
+	second.orders_stores = true;
+	first.map(data, frame, 0, rwx, 1);
+	first.map(writer, code, 0, rx, 1);
+	for (const std::uint64_t value : {2U, 3U}) {
+		(void)first.to_system_call(writer, value, data + 0x3e);
+		require(second.to_system_call(data + 0x3d) == value,
+			"a store into a page another vCPU compiled did not reach it");
+	}
+}
+
+void test_ordered_split_stores()
+{
+	test_ordered_split_stores_at_a_page_end();
+	test_ordered_split_stores_into_code();
+	test_ordered_split_stores_through_an_alias();
+	test_ordered_split_stores_into_a_page_that_becomes_code();
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 3 && std::strcmp(argv[1], "translated-code-handover") == 0) {
@@ -1713,6 +1872,11 @@ int main(int argc, char **argv)
 		std::puts("remote write after a remap ok");
 		return EXIT_SUCCESS;
 	}
+	if (argc > 1 && std::strcmp(argv[1], "split") == 0) {
+		test_ordered_split_stores();
+		std::puts("ordered split stores ok");
+		return EXIT_SUCCESS;
+	}
 	const auto start = FrameAccounting::diagnostics();
 	test_store();
 	std::puts("store ok");
@@ -1746,6 +1910,8 @@ int main(int argc, char **argv)
 	std::puts("lost history ok");
 	test_helper_stores_reach_the_next_instruction();
 	std::puts("helper stores ok");
+	test_ordered_split_stores();
+	std::puts("ordered split stores ok");
 	test_a_remote_kernel_write_reaches_the_compiled_code();
 	std::puts("remote kernel write ok");
 	test_a_remote_write_after_the_target_remapped();

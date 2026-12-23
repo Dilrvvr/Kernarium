@@ -356,8 +356,13 @@ void installHooks()
             ^(id engine, AVAudioNode* from, AVAudioNode* to,
                 AVAudioFormat* format) {
               noteConnection(from, to);
-              connectOriginal(
-                  engine, @selector(connect:to:format:), from, to, format);
+              // An iOS 26 Simulator raises here for the format given above:
+              // no input hardware stands behind the node.
+              @try {
+                  connectOriginal(
+                      engine, @selector(connect:to:format:), from, to, format);
+              } @catch (NSException*) {
+              }
             }));
     }
     Method receiver = class_getInstanceMethod(
@@ -764,7 +769,15 @@ void aSessionChangedBehindItsBackIsSetAgain()
     setsOnceAfter("a media-services reset is set again once",
         AVAudioSessionCategorySoloAmbient, AVAudioSessionModeDefault, 0);
     setsOnceAfter("another mode is set again once",
-        AVAudioSessionCategoryPlayback, AVAudioSessionModeMoviePlayback, 0);
+        AVAudioSessionCategoryPlayback, AVAudioSessionModeSpokenAudio, 0);
+    // The picture-in-picture window's mode is one the output plays in.
+    changeSession(AVAudioSessionCategoryPlayback,
+        AVAudioSessionModeMoviePlayback, 0);
+    const int beforeMovie = categoryCalls.load();
+    (void)uml::audio::session::acquire(Client::playback);
+    check(categoryCalls.load() == beforeMovie,
+        "the window's movie mode is kept",
+        "calls " + std::to_string(categoryCalls.load() - beforeMovie));
     setsOnceAfter("other options are set again once",
         AVAudioSessionCategoryPlayback, AVAudioSessionModeDefault,
         AVAudioSessionCategoryOptionMixWithOthers);
