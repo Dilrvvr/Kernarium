@@ -126,10 +126,27 @@ nonisolated enum MetalShaderCache {
         guard let root = userCacheDirectory,
               let bundleIdentifier = Bundle.main.bundleIdentifier
         else { return }
-        let cache = directory(
-            userCacheDirectory: root,
-            bundleIdentifier: bundleIdentifier
+        prepareBeforeFirstUse(
+            at: directory(
+                userCacheDirectory: root,
+                bundleIdentifier: bundleIdentifier
+            ),
+            environment: ProcessInfo.processInfo.environment
         )
+    }
+
+    /// What `removeIfBloatedBeforeFirstUse` does to the application's cache at
+    /// `cache`, for a launch with `environment`.
+    static func prepareBeforeFirstUse(
+        at cache: URL,
+        environment: [String: String]
+    ) {
+        #if DEBUG || COLD_METAL_CACHE
+        if environment[coldLaunchSetting] == "1" {
+            removeForColdLaunch(at: cache)
+            return
+        }
+        #endif
         let clock = ContinuousClock()
         let start = clock.now
         let limit = megabytes(indexLimit)
@@ -163,6 +180,32 @@ nonisolated enum MetalShaderCache {
             print("Kernarium: cannot remove the Metal shader cache: \(error)")
         }
     }
+
+    #if DEBUG || COLD_METAL_CACHE
+    /// The launch setting that makes a launch's first compiles cold, for a
+    /// measurement: with it at "1" the launch removes the application's cache
+    /// whatever it holds, so that Metal compiles every pipeline anew, and
+    /// writes a new cache as it does. Only a Debug build or one built with
+    /// `COLD_METAL_CACHE` reads it (`Kernarium/README.md`).
+    static let coldLaunchSetting = "KERNARIUM_COLD_METAL_CACHE"
+
+    private static func removeForColdLaunch(at cache: URL) {
+        guard let size = size(at: cache) else {
+            print("Kernarium: cold Metal shader cache: none at \(cache.path)")
+            return
+        }
+        do {
+            try FileManager.default.removeItem(at: cache)
+            print(String(
+                format: "Kernarium: cold Metal shader cache: removed index %.3f MB, data %.1f MB",
+                megabytes(size.index),
+                megabytes(size.data)
+            ))
+        } catch {
+            print("Kernarium: cold Metal shader cache: cannot remove it: \(error)")
+        }
+    }
+    #endif
 
     private static func megabytes(_ bytes: UInt64) -> Double {
         Double(bytes) / 1e6
