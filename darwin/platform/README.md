@@ -121,7 +121,10 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   the frame's limits, and unlocks to automatic with that bias. A camera without
   leaves the bias to the device, and its lock settles once the readings have
   moved by it, or have stayed short of it for a second. A region alone under a
-  lock is no write.
+  lock is no write. A lock written before the camera states an exposure is
+  written once it does, and a camera opened again takes its lock anew. A stream
+  whose exposure is not manual runs at its own frame, also after a long manual
+  exposure.
   One tracker (`exposure_control.hpp`) states the exposure of the frames and
   the photos: frames before a changed exposure applies are searching at any
   age, a manual exposure is the one asked from the frame it applies at, a lock
