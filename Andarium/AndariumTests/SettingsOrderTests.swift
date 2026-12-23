@@ -202,6 +202,25 @@ struct SettingsOrderTests {
         #expect(!has(off, "In an app on this device, run:"))
     }
 
+    /// Start with Android is drawn while ADB over network is off and a press
+    /// changes it, whichever way it stands.
+    @Test func startWithAndroidCanBeChangedWhileAdbOverNetworkIsOff() async throws {
+        for keep in [false, true] {
+            let model = model()
+            model.guest?.keepAdbOverNetwork = keep
+            model.session.usbDebugging = true
+            try await hosted(model) { view in
+                let drawn = try await settledElements(of: view)
+                let toggle = try #require(
+                    drawn.first { $0.label == "Start with Android" && $0.element }, "\(drawn.map(\.label))")
+                #expect(!toggle.node.accessibilityTraits.contains(.notEnabled))
+                #expect(toggle.node.accessibilityActivate(), "the press did nothing")
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(model.keepsAdbOverNetwork == !keep && !model.session.adb)
+            }
+        }
+    }
+
     /// Each command row has its own copy button: pressing one shows Copied on
     /// that row alone, and the other still offers Copy command. The buttons
     /// are told apart by the command each carries as its value.

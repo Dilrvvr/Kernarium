@@ -861,7 +861,10 @@ authorized via `android_adb_public_key`.
   reports). Imports write to hidden `.andarium-*.part` files, atomically rename
   and trigger MediaStore indexing, with `PartialFileSweep` cleaning interrupted
   partials on later boots; transfers stop on backgrounding.
-- **ADB over network.** Off on every launch, never persisted, requires guest
+- **ADB over network.** Off on every launch unless the guest's stored Start
+  with Android choice (`keepAdbOverNetwork`, off by default) turns it on at a
+  normal boot, which an alert reports. Switching ADB over network off, USB
+  debugging going off and a factory reset clear the choice. Requires guest
   USB debugging or Recovery; it neither requests nor checks the iOS Local
   Network permission (its listener is a plain socket). `AdbNetworkBridge`
   relays up to 8 IPv4 TCP 5555 connections (including `127.0.0.1`, not `::1`)

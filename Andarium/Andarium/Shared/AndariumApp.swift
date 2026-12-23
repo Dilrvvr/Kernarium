@@ -254,6 +254,12 @@ private struct RootAlert: ViewModifier {
                 isPresented: Binding(get: { model.alert != nil && !model.alertOfferWaits && !withdrawn }, set: { _ in }),
                 presenting: model.alert
             ) { shown in
+                if shown.opensAdbSettings {
+                    Button("Open Settings") {
+                        model.answerAlert(shown.id)
+                        model.openAdbSettings()
+                    }
+                }
                 Button("OK", role: .cancel) { model.answerAlert(shown.id) }
             } message: { alert in
                 Text(alert.message.keepingTogether)
