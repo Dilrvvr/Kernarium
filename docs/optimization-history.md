@@ -1136,6 +1136,20 @@ it lost to the store at equal memory charge. A shared tier pays only with
 full-size private buffers and linked code. The store already removes the
 repeated translation work.
 
+## x86-64 JIT code pool
+
+Each address space had a code buffer of its own on every vCPU, thrown away
+whole when full, and an engine kept few spaces. One pool per vCPU that all its
+spaces share, in the same memory, should translate far less again.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| One pool per vCPU for all its spaces, with more spaces kept than hold lookup tables | Accepted. The few spaces, not only the code size, cost a program of many processes much of its speed, and a pool keeps more of them without code memory. |
+| Drop the whole pool when it is full | Rejected. It translates nearly as little, but all of the running code comes back at once, and a game-like loop kept its long frames. |
+| Give up one segment at a time, the oldest | Accepted, with another segment while most new units are ones just given up: a loop a little longer than the pool otherwise translates all of itself on every round. Random alone is worse where the pool nearly holds the program. |
+| Start the pool small and double it while it refills within a second of the thread's CPU time | Accepted. A program that never fills it keeps its footprint. |
+| Push the guest's return address with a linked branch and return through it | Accepted. Calls of units with one entry pushed zeros, so no return found its entry and every one was mispredicted by the host. |
+
 ## Guest user-memory synchronization
 
 Cache single-slot direct verdicts by mapping epoch and reuse the native space
