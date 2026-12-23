@@ -73,6 +73,8 @@ struct Parsed final {
 	Query query;
 };
 
+/* A question for one of link_service_name's names is answered NXDOMAIN, with
+ * no look up. */
 [[nodiscard]] Parsed parse_query(std::span<const std::uint8_t> message);
 
 struct Record final {
@@ -107,6 +109,16 @@ struct Record final {
 /* ASCII case-insensitive comparison of two uncompressed wire names. */
 [[nodiscard]] bool same_name(std::span<const std::uint8_t> left,
 			     std::span<const std::uint8_t> right) noexcept;
+
+/*
+ * A name of the link's service discovery: under `.local`, with a label that
+ * begins with an underscore (a service type, the type list, an instance). The
+ * system resolver would ask the local network about it, which is the guest's
+ * only through the discovery switch (mdns_bridge.hpp), so the name server has no
+ * such name. A host name under `.local` is looked up as any other.
+ */
+[[nodiscard]] bool link_service_name(
+	std::span<const std::uint8_t> wire) noexcept;
 
 /* The target of a CNAME record's RDATA, which dns_sd passes uncompressed. */
 [[nodiscard]] std::optional<std::vector<std::uint8_t>> cname_target(
