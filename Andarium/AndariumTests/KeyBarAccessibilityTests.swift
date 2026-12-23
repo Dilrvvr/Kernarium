@@ -358,9 +358,11 @@ struct KeyBarAccessibilityTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = running(reader: .off, voiceOver: true)
+        // The key bar's sentence has been spoken; what comes before the change is being spoken.
+        model.runStartAnnouncer = { _, finished in finished(true) }
         model.followVoiceOver()
-        let said = Said()
-        model.announcer = { said.lines.append(.init(words: $0, high: $2)) }
+        var said: [String] = []
+        model.handOverAnnouncer = { text, _ in said.append(text) }
         let keys = Keys()
         let controller = await openKeys(keys, model: model, in: lease)
         let name = ScreenReaderWords.actionName(turningOn: true)
@@ -376,7 +378,8 @@ struct KeyBarAccessibilityTests {
         #expect(model.session.reader.changing == true)
         #expect(!keys.open, "the keys stayed open")
         // What VoiceOver says of the place it goes to as the keys close does not cut this off.
-        #expect(said.lines == [.init(words: ScreenReaderWords.turningOn, high: true)])
+        #expect(await ScreenTree.eventuallyTrue { !said.isEmpty })
+        #expect(said == [ScreenReaderWords.turningOn])
     }
 
     /// What VoiceOver was told, and whether at high priority.

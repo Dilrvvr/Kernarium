@@ -1988,6 +1988,32 @@ std::size_t fake_ring_source(
 	return count;
 }
 
+std::uint32_t fake_ending_source() noexcept
+{
+	return 2;
+}
+
+/* A record says how many destroyed Vulkan contexts still wait for a command of
+ * theirs, and says nothing when none do. */
+void a_record_counts_the_contexts_still_ending()
+{
+	const auto record_text = [](bool ending) {
+		Scene scene;
+		if (ending)
+			scene.figures.setEndingContextsSource(&fake_ending_source);
+		scene.post();
+		require(!scene.look());
+		require(scene.after(first_record_ns), "no record at 3 s");
+		return scene.text();
+	};
+	require(record_text(true).find(
+			"; destroyed contexts still ending: 2\n") !=
+			std::string::npos,
+		"the ending contexts are not in the record");
+	require(record_text(false).find("still ending") == std::string::npos,
+		"a record names ending contexts when there are none");
+}
+
 void the_ring_figures_come_from_the_source_that_is_set()
 {
 	GraphicsWaitFigures figures;
@@ -2073,6 +2099,7 @@ int main(int argc, char **argv)
 		a_walk_says_whether_a_ring_thread_is_in_a_command();
 		a_walk_says_whether_it_is_a_metal_compile();
 		the_ring_figures_come_from_the_source_that_is_set();
+		a_record_counts_the_contexts_still_ending();
 		require(argc == 2, "the golden slot file is not given");
 		the_slot_matches_the_golden_file(argv[1]);
 	} catch (const std::exception &error) {
