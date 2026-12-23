@@ -66,7 +66,9 @@ struct SessionNoticesOverlay: View {
 
     var body: some View {
         let denial = model.networkDenialShowing
-        let opening = model.androidApps.open.pending.flatMap { $0.stage == .opening || $0.stage == .launching ? $0.request : nil }
+        let opening = model.androidApps.open.pending.flatMap {
+            $0.stage == .opening || $0.stage == .launching ? $0.request : nil
+        }
         let failure = model.androidApps.open.banner
         let showing = model.noticesShowing
         VStack(spacing: StatsPlacement.noticeGap) {
@@ -111,9 +113,11 @@ struct SessionNoticesOverlay: View {
         // The thermal notice's words ask before the frame rate limit goes. The
         // alert is the overlay's, not the notice's, so a notice that changes
         // its layout does not take it down.
-        .alert(HeatLimitAlert.title, isPresented: Binding(
-            get: { model.askingToTurnOffHeatLimit },
-            set: { if !$0 { model.cancelTurnOffHeatLimit() } })
+        .alert(
+            HeatLimitAlert.title,
+            isPresented: Binding(
+                get: { model.askingToTurnOffHeatLimit },
+                set: { if !$0 { model.cancelTurnOffHeatLimit() } })
         ) {
             Button(HeatLimitAlert.turnOff, role: .destructive) { model.confirmTurnOffHeatLimit() }
             Button("Cancel", role: .cancel) { model.cancelTurnOffHeatLimit() }
@@ -143,8 +147,9 @@ struct SessionNoticesOverlay: View {
             if let failure {
                 AppOpenFailureBanner(
                     banner: failure, retry: { model.retryAndroidAppOpen() },
-                    dismiss: { model.dismissAndroidAppBanner() })
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    dismiss: { model.dismissAndroidAppBanner() }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
             if let denial {
                 NetworkNoticeBanner(
@@ -203,7 +208,9 @@ struct SessionNoticesOverlay: View {
 enum HeatLimitAlert {
     static let title = String(localized: "Turn off the frame rate limit?")
     static let message = String(
-        localized: "This device gets hotter, the battery drains faster, and iOS may close Andarium. You can turn it back on in Settings › Performance.")
+        localized:
+            "This device gets hotter, the battery drains faster, and iOS may close Andarium. You can turn it back on in Settings › Performance."
+    )
     static let turnOff = String(localized: "Turn Off")
 }
 
