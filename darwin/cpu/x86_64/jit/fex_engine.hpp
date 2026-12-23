@@ -224,6 +224,8 @@ public:
 	};
 	/* Failed or refused registrations in a row after which a space gives up. */
 	static constexpr std::uint64_t registration_failure_limit = 64;
+	/* Pages a space whose history is too short drops one by one at most. */
+	static constexpr std::size_t selective_page_limit = 1024;
 	[[nodiscard]] Diagnostics diagnostics() const noexcept;
 
 	/* Retires the software-TLB entries the mapping changes cover and the

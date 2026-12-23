@@ -36,6 +36,8 @@
 #include "memory/guest_address_space.hpp"
 #include "platform/apple/host_features.hpp"
 
+#include "jit_flat_memory.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -486,6 +488,71 @@ void test_history_too_short(unsigned long generation)
 			static_cast<unsigned long long>(counted.selective_pages_kept));
 }
 
+/* Past its limit a drop takes everything, however small a part of the held
+ * pages is marked. */
+void test_drop_page_limit(unsigned long generation)
+{
+	constexpr std::string_view name = "history-limit";
+	constexpr auto limit = x86_64::jit::FexEngine::selective_page_limit;
+	constexpr std::size_t pages = 2 * limit + 8;
+	constexpr std::uint64_t base = 0x100'0000;
+	const auto failed_before = failures;
+	/* One block a page, "jmp" to the next, and a system call after all. */
+	uml::testing::FlatMemory memory;
+	std::byte *const code = memory.add_region(base, pages * page_size, true);
+	const std::uint8_t jump[] = {0xe9, 0xfb, 0x0f, 0x00, 0x00};
+	for (std::size_t page = 0; page + 1 < pages; ++page)
+		std::memcpy(code + page * page_size, jump, sizeof(jump));
+	const std::uint8_t end[] = {0x0f, 0x05};
+	std::memcpy(code + (pages - 1) * page_size, end, sizeof(end));
+	x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities()};
+	std::uint64_t sequence = 1;
+	engine.apply_changes(generation, x86_64::ExecutionMode::long64,
+		{.mapping_sequence = 1, .code_sequence = sequence}, false);
+	/* Translates the chain, which holds every page again after a drop. */
+	const auto run = [&] {
+		x86_64::CpuState cpu{};
+		cpu.rip = base;
+		cpu.rflags = 0x202;
+		uml::cpu::InterruptToken interrupt{};
+		auto reason = uml::cpu::ExitReason::instruction_budget;
+		for (int runs = 0; runs < 16 &&
+		     reason == uml::cpu::ExitReason::instruction_budget; ++runs)
+			reason = engine.run(cpu, memory, {
+				.generation = generation,
+				.instruction_budget = 3 * pages,
+				.execution_context = nullptr,
+				.interrupt = &interrupt,
+				.orders_stores = false,
+			}).execution.reason;
+		expect(reason == uml::cpu::ExitReason::system_call, name,
+			"the chain of pages did not end");
+	};
+	const auto mark = [&](std::size_t count) {
+		Marked marked;
+		for (std::size_t page = 0; page != count; ++page)
+			marked.marked.push_back(base + page * page_size);
+		engine.apply_changes(generation, x86_64::ExecutionMode::long64,
+			{.mapping_sequence = 1, .code_sequence = sequence += 9000,
+				.code_history_lost = true, .changed_pages = &Marked::ask,
+				.changed_pages_context = &marked},
+			false);
+	};
+	run();
+	mark(limit);
+	auto counted = engine.diagnostics();
+	expect(counted.selective_drops == 1 && counted.selective_pages_dropped == limit &&
+		counted.whole_drops_broad == 0, name, "the limit's pages were not dropped singly");
+	run();
+	mark(limit + 1);
+	counted = engine.diagnostics();
+	expect(counted.selective_drops == 1 && counted.whole_drops_broad == 1, name,
+		"more pages than the limit did not take everything");
+	if (failures == failed_before)
+		std::printf("ok history-limit: %zu of %zu pages singly, one more takes all\n",
+			limit, pages);
+}
+
 /* One vCPU running a program from the code page's first byte to its system
  * call, as often as asked, with the pages it holds code for dropped one by
  * one as a history that is too short has it. */
@@ -728,6 +795,7 @@ int main()
 		0x05});
 	test_stuck_participant(7);
 	test_history_too_short(1000);
+	test_drop_page_limit(1005);
 	test_drop_of_a_block_on_two_pages(1001);
 	test_drop_of_a_linked_target(1002);
 	test_drop_of_a_looked_up_target(1003);

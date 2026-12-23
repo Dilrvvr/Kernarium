@@ -2532,7 +2532,8 @@ void FexEngine::Impl::apply_code_changes(
  * pages this space holds code for did: those go, and every other translation
  * stays. False when the whole translation has to go: the pages cannot be told
  * apart, or so many changed that starting the code buffer over, which the
- * dropped pages' blocks otherwise fill, is the cheaper way. */
+ * dropped pages' blocks otherwise fill, is the cheaper way. The count is
+ * bounded too, as each page costs a pass of its own over the thread's caches. */
 bool FexEngine::Impl::drop_changed_pages(
 	Space &space, const AddressSpaceChanges &changes) noexcept
 {
@@ -2555,7 +2556,7 @@ bool FexEngine::Impl::drop_changed_pages(
 		return false;
 	}
 	const auto marked = static_cast<std::size_t>(count);
-	if (2 * marked > asked_pages.size()) {
+	if (2 * marked > asked_pages.size() || marked > selective_page_limit) {
 		++diagnostics.whole_drops_broad;
 		return false;
 	}
