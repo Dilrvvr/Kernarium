@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:11:50 +0900
+Subject: [PATCH] Embedding: a call of a unit with one entry pushes nothing
+
+An embedded context compiles units with one entry, so the address a call
+returns to begins a unit of its own and the call-return stack never
+holds host code for it. Each call pushed two zeros there and each return
+popped and compared them for nothing, and the RET that ended a return
+was wrong for the host's return predictor. Call with a plain branch and
+return with an indirect one. Nothing is pushed then, so the stack is no
+longer cleared with the code.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Context/Context.h      |  8 ++++++++
+ FEXCore/Source/Interface/Core/Core.cpp          |  6 ++++--
+ FEXCore/Source/Interface/Core/JIT/BranchOps.cpp | 12 ++++++++----
+ 3 files changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 61e2168e5806a4fb610f66954b3e0074193d51aa..47724f1a7ff29dbcb8e65125a4bb0f1c4cf187c3 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -456,6 +456,14 @@ public:
+ 
+   // Set by EnableEmbedding(): guest memory is behind the host's software TLB.
+   bool Embedded {false};
++  // Without multiblock the address a call returns to begins a unit of its own,
++  // so no return finds host code for it on the call-return stack. A call of an
++  // embedded unit then pushes nothing there, and a return is an indirect
++  // branch like any other: pushed zeros only let the host's return predictor
++  // be wrong on every return.
++  bool CallsPushNothing() const {
++    return Embedded && !Config.Multiblock();
++  }
+   // Set by SetEmbedderFPMode(): Core::EMBEDDER_FP_MODE_* bits.
+   uint32_t EmbedderFPMode {};
+   // During ExecuteEmbedded(): the mode its single instruction is translated
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 4b8c4e3dae44b3e824e162774efb89e06fef5ddc..3bb67cd7c6def8252bc76e5e13cdaded3c990ce5 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -563,7 +563,9 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo
+   if (Embedded) {
+     Thread->CurrentFrame->State.InlineJITBlockHeader = 0;
+   }
+-  Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++  if (!CallsPushNothing()) {
++    Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++  }
+ }
+ 
+ static void IRDumper(FEXCore::Core::InternalThreadState* Thread, IR::IREmitter* IREmitter, uint64_t GuestRIP) {
+@@ -1380,7 +1382,7 @@ void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadS
+   // Accessing FrontendDecoder is safe as the thread's code invalidation mutex must be locked here.
+   Thread->FrontendDecoder->ResetExecutableRangeCache();
+ 
+-  if (Thread->LookupCache->InvalidateCacheRange(Start, Length)) {
++  if (Thread->LookupCache->InvalidateCacheRange(Start, Length) && !CallsPushNothing()) {
+     FEXCORE_PROFILE_SCOPED("InvalidateCallRet");
+ 
+     // This may cause access violations in the thread on Windows as zeroing is not atomic, this is handled by the frontend
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index eddd57922cd5a46de960773e5608795081acdfa6..e1ea6eb80d6aa7c16957b59c294476bcdeda061e 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -171,7 +171,8 @@ DEF_OP(ExitFunction) {
+ 
+       ARMEmitter::ForwardLabel l_BranchHost;
+       ARMEmitter::ForwardLabel l_CallReturn;
+-      if (Op->Hint == IR::BranchHint::Call) {
++      const bool Pushes = Op->Hint == IR::BranchHint::Call && !CTX->CallsPushNothing();
++      if (Pushes) {
+         if (!Op->CallReturnBlock.IsInvalid()) {
+           auto CallReturnAddressReg = GetReg(Op->CallReturnAddress).X();
+           PendingCallReturnTargetLabel = &CallReturnTargets.try_emplace(Op->CallReturnBlock.ID()).first->second;
+@@ -192,7 +193,7 @@ DEF_OP(ExitFunction) {
+         (void)Bind(&TFUnset);
+       }
+ 
+-      EmitLinkedBranch(NewRIP, Op->Hint == IR::BranchHint::Call, Op->PatchSiteAddress, Op->PatchSiteSize);
++      EmitLinkedBranch(NewRIP, Pushes, Op->PatchSiteAddress, Op->PatchSiteSize);
+       (void)Bind(&l_CallReturn);
+ #ifdef ARCHITECTURE_arm64ec
+     }
+@@ -200,8 +201,9 @@ DEF_OP(ExitFunction) {
+   } else {
+     ARMEmitter::ForwardLabel SkipFullLookup;
+     auto RipReg = GetReg(Op->NewRIP);
++    const bool Plain = CTX->CallsPushNothing();
+ 
+-    if (Op->Hint == IR::BranchHint::Return) {
++    if (Op->Hint == IR::BranchHint::Return && !Plain) {
+       // First try to pop from the call-ret stack, otherwise follow the normal path (but ending in a ret)
+       ldp<ARMEmitter::IndexType::POST>(TMP1, TMP2, REG_CALLRET_SP, 0x10);
+       sub(TMP1, TMP1, RipReg.X());
+@@ -236,7 +238,9 @@ DEF_OP(ExitFunction) {
+     str(RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+ 
+     (void)Bind(&SkipFullLookup);
+-    if (Op->Hint == IR::BranchHint::Call) {
++    if (Plain) {
++      br(TMP2);
++    } else if (Op->Hint == IR::BranchHint::Call) {
+       ARMEmitter::ForwardLabel l_CallReturn;
+       if (!Op->CallReturnBlock.IsInvalid()) {
+         auto CallReturnAddressReg = GetReg(Op->CallReturnAddress).X();
