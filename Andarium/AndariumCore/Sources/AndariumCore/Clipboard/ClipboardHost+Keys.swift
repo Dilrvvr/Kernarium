@@ -200,6 +200,10 @@ extension ClipboardHost {
     /// is offered then, also when it is older than the run, since a copy that is never offered is the worse mistake.
     public func lookedAtPasteboard(count: Int?) {
         turn {
+            if startCountOwed {
+                takeBaseCount()
+                startCountOwed = baseCount.count == nil
+            }
             guard capability, !firstLookOver, !Self.offersACopyFromBeforeTheRun else { return }
             firstLookOver = true
             offerBaseline = count

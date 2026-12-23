@@ -263,6 +263,8 @@ public final class ClipboardHost {
 
     // Pasteboard.
     var baseCount = BaseCount.unknown
+    /// The run's start found no count, as no look had been told yet: the first look that lands gives it.
+    var startCountOwed = false
     var iosMark: Int?
     var ownWriteCount: Int?
     var lastWriteSensitive = false
@@ -544,6 +546,7 @@ public final class ClipboardHost {
             // S = On and baseCount is not a count.
             guard capability, baseCount.count == nil else { return }
             takeBaseCount()
+            startCountOwed = receivesAndroidCopies && baseCount.count == nil
             trace("H0a", Int64(baseCount.count ?? 0))
         }
     }
@@ -941,6 +944,7 @@ public final class ClipboardHost {
         pending = nil
         changedAway = false
         baseCount = .none
+        startCountOwed = false
         phase = .live
         flush()
         startTap()
@@ -969,6 +973,8 @@ public final class ClipboardHost {
         settling {
             guard phase != .away else { return }
             trace("H16")
+            // A count from after the absence would take what was copied in it for older than Android's copy.
+            startCountOwed = false
             automaticRead?.resigned = true
             // iOS may ask again about a copy it asked about before the application left, so a slow one is not read
             // again: the card has it.

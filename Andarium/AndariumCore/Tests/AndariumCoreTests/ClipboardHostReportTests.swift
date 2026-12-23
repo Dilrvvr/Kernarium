@@ -595,4 +595,26 @@ struct ClipboardHostReportTests {
         #expect(kit.host.androidSeq == 1)
         #expect(kit.host.deferred == nil)
     }
+
+    /// The run's start has no count where no look has been told yet. The first look that lands gives the one that
+    /// Android's copy from before the connection is written over, unless the application left before it.
+    @Test(arguments: [false, true]) func theStartsCountComesWithTheFirstLook(leftBeforeIt: Bool) {
+        let rig = ClipboardRig()
+        rig.env.noCount = true
+        rig.host.guestWillStart()
+        rig.env.noCount = false
+        // The runtime says that the application is in front right after the start.
+        rig.host.didBecomeActive()
+        if leftBeforeIt {
+            rig.host.willResignActive()
+            rig.host.didBecomeActive()
+        }
+        rig.host.lookedAtPasteboard(count: rig.env.pasteboardCount)
+        rig.host.guestDidBoot()
+        rig.guest.copy("before the link")
+        rig.activate()
+        rig.connect()
+        rig.wait(600)
+        #expect(rig.env.writes.map(\.body.plain) == (leftBeforeIt ? [] : ["before the link"]))
+    }
 }
