@@ -3173,7 +3173,9 @@ class Overlay(unittest.TestCase):
         """A core limit above zero in a session leaves a dump behind: the pattern alone does not prevent it."""
         for unit in (SESSION_UNIT, "etc/systemd/system/kernarium-desktop.service"):
             with self.subTest(unit):
-                service = (OVERLAY / unit).read_text().split("\n[Service]\n", 1)[1].split("\n[", 1)[0]
+                service = (
+                    (OVERLAY / unit).read_text().split("\n[Service]\n", 1)[1].split("\n[", 1)[0]
+                )
                 self.assertEqual(
                     [line for line in service.splitlines() if line.startswith("LimitCORE")],
                     ["LimitCORE=0"],
@@ -3721,9 +3723,13 @@ class FontCacheRule(unittest.TestCase):
             (cachedir.tag, cachedir.get("prefix"), cachedir.text), ("cachedir", "xdg", "fontconfig")
         )
 
-    def test_the_launcher_knows_it_for_the_images_own_and_looks_where_the_image_has_it(self) -> None:
+    def test_the_launcher_knows_it_for_the_images_own_and_looks_where_the_image_has_it(
+        self,
+    ) -> None:
         self.assertIn(session_launcher.FONT_RULE_MARK, self.RULE.read_text())
-        self.assertEqual(session_launcher.FONT_CACHE_RULE, Path("/") / self.RULE.relative_to(OVERLAY))
+        self.assertEqual(
+            session_launcher.FONT_CACHE_RULE, Path("/") / self.RULE.relative_to(OVERLAY)
+        )
 
     def test_it_is_no_rule_of_the_images_own_configuration(self) -> None:
         # fc-cache of the image would otherwise write the system's list into the home of whoever runs it.

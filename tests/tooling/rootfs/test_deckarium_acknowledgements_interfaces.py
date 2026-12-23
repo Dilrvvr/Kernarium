@@ -10,12 +10,13 @@ change that would break it fails here as well.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+
+# Importing from the tree leaves no bytecode caches beside the sources.
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -58,12 +59,17 @@ READER = (
     "read_inventory",
     "x86_notice_text",
 )
-SHARED = ("GENERATED_FROM", "Problem", "SHARED_GENERATOR", "SOURCE_DIGESTS", "Texts",
-          "generator_digest", "render")
+SHARED = (
+    "GENERATED_FROM",
+    "Problem",
+    "SHARED_GENERATOR",
+    "SOURCE_DIGESTS",
+    "Texts",
+    "generator_digest",
+    "render",
+)
 INVENTORY = (
-    "package\tversion\tlicences\n"
-    "bash\t5.2\tGPL-3+\n"
-    "deckarium-image-files\t-\tGPL-2.0-or-later\n"
+    "package\tversion\tlicences\nbash\t5.2\tGPL-3+\ndeckarium-image-files\t-\tGPL-2.0-or-later\n"
 )
 
 
