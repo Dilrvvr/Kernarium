@@ -1850,6 +1850,42 @@ void aStartInFrontPlaysOnceTheInterruptionIsOver()
     otherAudioPlaying = false;
 }
 
+// The guest's second stream gets its output when the guest first sets it up,
+// which may be after the end of an interruption that the first output still
+// waits out. In front, its start plays.
+void aSecondOutputMadeAfterTheEndPlaysInFront()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    background->setMode(uml::audio::BackgroundMode::front);
+    Stream first(background);
+    check(first.open(), "the first output opens");
+    (void)first.window(300ms, 300ms);
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    auto seen = first.window(400ms, 1000ms);
+    check(seen.muted(), "the other app mutes the first output", seen.text());
+    postInterruptionEnded(false);
+    seen = first.window(400ms, 1000ms);
+    check(seen.muted(), "the first output stays muted", seen.text());
+    first.close();
+
+    const auto mark = activations.load();
+    Stream second(background, uml::audio::PlaybackOutput::second);
+    check(second.open(), "the second output opens");
+    const auto taken = second.untilPlayed(recoveryLimit);
+    check(taken < recoveryLimit && activations.load() == mark + 1,
+        "an output made after the end plays in front, by one activation",
+        std::to_string(taken.count()) + " ms, " +
+            std::to_string(activations.load() - mark) + " activation(s)");
+    seen = second.window(300ms, 1500ms);
+    check(seen.playing() && seen.nominal() && second.healthy(), "and plays on",
+        seen.text());
+    second.close();
+    otherAudioPlaying = false;
+}
+
 // The stream goes on running while the interruption ends with no advice and an
 // app plays on. Coming to front takes the session, whether the end or the front
 // came first. An application that stayed in front, and media the host holds,
@@ -6143,6 +6179,7 @@ int main(int argc, char** argv)
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},
         {"aStartInFrontPlaysOnceTheInterruptionIsOver", aStartInFrontPlaysOnceTheInterruptionIsOver},
         {"aMutedRunningStreamPlaysWhenItsAppComesToFront", aMutedRunningStreamPlaysWhenItsAppComesToFront},
+        {"aSecondOutputMadeAfterTheEndPlaysInFront", aSecondOutputMadeAfterTheEndPlaysInFront},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
         {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},
         {"aMediaClaimDoesNotOutliveAnOutputThatFailed", aMediaClaimDoesNotOutliveAnOutputThatFailed},

@@ -828,7 +828,7 @@ public:
             // that still plays is not the one that interrupted: it may play
             // silence for as long as it lives. In front, a start then takes
             // the session as any other start does.
-            if (!(interruptionOver_ && shownInFront()) &&
+            if (!(interrupted_.over() && shownInFront()) &&
                 session::otherAudioPlaying()) {
                 faulted_ = false;
                 enterMute();
@@ -1592,12 +1592,11 @@ private:
                 interrupted_.began(event.number);
                 ++interruptions_;
                 endPending_ = false;
-                interruptionOver_ = false;
                 cameToFront_ = false;
                 continue;
             }
             endPending_ = true;
-            interruptionOver_ = true;
+            interrupted_.ended();
             endAdvice_ = event.resumeRecommended;
         }
         return began;
@@ -1612,7 +1611,7 @@ private:
     void takeBackInFront(bool modeSet, bool mayStart)
     {
         cameToFront_ = cameToFront_ || (modeSet && shownInFront());
-        if (!cameToFront_ || !mayStart || !interrupted_ || !interruptionOver_ ||
+        if (!cameToFront_ || !mayStart || !interrupted_ || !interrupted_.over() ||
             !muted_ || !running_ || held_ || resumption_ != nullptr ||
             !shownInFront())
             return;
@@ -3644,10 +3643,7 @@ private:
     // and the system's advice with it.
     bool endPending_ {};
     bool endAdvice_ {};
-    // The system said that the last interruption is over. The output may still
-    // wait, because an app plays (endInterruption).
-    bool interruptionOver_ {};
-    // The application came to front since that interruption began.
+    // The application came to front since the last interruption began.
     bool cameToFront_ {};
     // The stream runs but plays nothing: the mute clock completes its periods.
     bool muted_ {};

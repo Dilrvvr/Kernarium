@@ -22,7 +22,8 @@ namespace uml::audio::session {
  * looked at it. An output settles the interruptions it has dealt with (the
  * system gave the session back, or nobody plays any more). A client has an
  * interruption open while it has counted more than its output has settled.
- * For any thread. */
+ * An open one may already be over by the system's word, which an output may
+ * wait out (an app plays on). For any thread. */
 class InterruptionRecord final {
 public:
     static constexpr std::size_t clients = 3;
@@ -43,12 +44,20 @@ public:
     /* The client's output has dealt with the interruptions up to `through`. */
     void settled(Client client, std::uint64_t through) noexcept
     {
-        auto& done = settled_[slot(client)];
-        auto seen = done.load(std::memory_order_acquire);
-        while (seen < through &&
-            !done.compare_exchange_weak(
-                seen, through, std::memory_order_acq_rel)) {
-        }
+        raise(settled_[slot(client)], through);
+    }
+
+    /* The system said that the interruptions up to `through` are over. */
+    void ended(Client client, std::uint64_t through) noexcept
+    {
+        raise(ended_[slot(client)], through);
+    }
+
+    /* Whether it said so of every interruption the client has counted. */
+    [[nodiscard]] bool over(Client client) const noexcept
+    {
+        return ended_[slot(client)].load(std::memory_order_acquire) >=
+            count(client);
     }
 
     /* Whether the client has counted an interruption its output has not
@@ -65,8 +74,19 @@ private:
         return static_cast<std::size_t>(client);
     }
 
+    static void raise(
+        std::atomic<std::uint64_t>& value, std::uint64_t through) noexcept
+    {
+        auto seen = value.load(std::memory_order_acquire);
+        while (seen < through &&
+            !value.compare_exchange_weak(
+                seen, through, std::memory_order_acq_rel)) {
+        }
+    }
+
     std::array<std::atomic<std::uint64_t>, clients> posted_ {};
     std::array<std::atomic<std::uint64_t>, clients> settled_ {};
+    std::array<std::atomic<std::uint64_t>, clients> ended_ {};
 };
 
 /* The process's record. */
@@ -82,8 +102,9 @@ private:
  * An output made while the output of `reference` is interrupted joins that
  * interruption, as one that was there when it began would have: it asks for
  * no session until the system, or the end of the other app's audio, says it
- * is over. An output with no reference joins nothing, and what began before
- * it was made is not its own. */
+ * is over, and it knows that the system has already said so. An output with no
+ * reference joins nothing, and what began before it was made is not its
+ * own. */
 class Interrupted final {
 public:
     Interrupted(InterruptionRecord& record, Client client,
@@ -94,16 +115,28 @@ public:
     {
         record_.settled(client_, through_);
         value_ = reference && record_.open(*reference);
+        over_ = value_ && record_.over(*reference);
     }
 
     [[nodiscard]] bool value() const noexcept { return value_; }
     operator bool() const noexcept { return value_; }
 
+    /* Whether the system has said that the last interruption is over. */
+    [[nodiscard]] bool over() const noexcept { return over_; }
+
     /* An interruption begins: the number its notification was given. */
     void began(std::uint64_t number) noexcept
     {
         value_ = true;
+        over_ = false;
         through_ = std::max(through_, number);
+    }
+
+    /* The system says the interruption is over. */
+    void ended() noexcept
+    {
+        over_ = true;
+        record_.ended(client_, through_);
     }
 
     /* The session is the output's again, or the output ends its wait for it:
@@ -121,6 +154,7 @@ private:
     Client client_;
     std::uint64_t through_;
     bool value_ {};
+    bool over_ {};
 };
 
 } // namespace uml::audio::session

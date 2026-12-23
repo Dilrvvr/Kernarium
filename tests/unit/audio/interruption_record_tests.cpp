@@ -36,6 +36,29 @@ void anOutputMadeDuringAnInterruptionJoinsIt()
         "an output made during the interruption knows it");
 }
 
+// The system's word that an interruption is over reaches an output made after
+// that word, which joins the interruption the first output has not dealt with.
+// A newer interruption is not over.
+void anOutputMadeAfterTheEndJoinsAnInterruptionThatIsOver()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    first.began(systemTakesTheSession(record));
+    require(!first.over(), "no end has come");
+    first.ended();
+    require(first.value() && first.over(),
+        "the first output is interrupted, and the interruption is over");
+    const Interrupted second(record, Client::playbackSecond, Client::playback);
+    require(second.value() && second.over(),
+        "an output made after the end joins it and knows that it is over");
+
+    const auto newer = systemTakesTheSession(record);
+    const Interrupted third(record, Client::playbackSecond, Client::playback);
+    require(third.value() && !third.over(), "a newer interruption is not over");
+    first.began(newer);
+    require(!first.over(), "and not for the first output");
+}
+
 // The notification is counted when it is posted, not when the first output
 // looks at it: an output made in between still finds the interruption.
 void anInterruptionNotYetAbsorbedIsJoinedToo()
@@ -120,6 +143,7 @@ void anOutputSettlesOnlyWhatItHasAbsorbed()
 int main()
 {
     anOutputMadeDuringAnInterruptionJoinsIt();
+    anOutputMadeAfterTheEndJoinsAnInterruptionThatIsOver();
     anInterruptionNotYetAbsorbedIsJoinedToo();
     anOutputMadeAfterTheInterruptionEndedJoinsNothing();
     aNewerInterruptionStaysOpenWhenAnOlderOneIsSettled();
