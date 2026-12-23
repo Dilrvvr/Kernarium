@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "platform/audio_figures.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -115,6 +117,7 @@ struct RunFigures final {
 	static constexpr std::uint32_t x86_jit = 1U << 11;
 	/* Its engines' requests to the translated code store are timed. */
 	static constexpr std::uint32_t x86_jit_time = 1U << 12;
+	static constexpr std::uint32_t sound = 1U << 13;
 	std::uint32_t sources{};
 
 	/* Scanout flushes since the process began (platform/frame_figures.hpp),
@@ -174,6 +177,9 @@ struct RunFigures final {
 	std::uint32_t jit_buffer_kib{};
 	std::uint32_t jit_store_kib{};
 	std::uint32_t jit_region_mib{};
+	/* The last of what the host's sound output and audio session did
+	 * (platform/audio_figures.hpp); its bit says there is something. */
+	::uml::platform::SoundFigures sound_figures{};
 };
 
 /* The figures now; any thread, and it never waits on the guest. `session_begins`
