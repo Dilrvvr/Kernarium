@@ -41,10 +41,15 @@
  * times, unordered, ordered, unordered and ordered, as the guest kernel's
  * mark comes and goes with a sharer: each run must show what its ordering
  * promises, so the engine runs relaxed code again once a space it ran
- * ordered stops being shared. */
+ * ordered stops being shared.
+ *
+ * mp-store runs MP on fresh engines that share one translated code store:
+ * unordered, unordered again, which places what the first run stored, and
+ * ordered, which must be served none of it. */
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "memory/guest_address_space.hpp"
 #include "platform/apple/host_features.hpp"
 #include "watchdog.hpp"
@@ -175,6 +180,16 @@ public:
 		return true;
 	}
 
+	[[nodiscard]] bool extended_code_page_stamp(std::uint64_t address,
+		void *context,
+		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
+	{
+		if (!code_page_stamp(address, context, stamp.stamp))
+			return false;
+		stamp.epoch = 1;
+		return true;
+	}
+
 	[[nodiscard]] std::uint64_t result() const noexcept
 	{
 		std::uint64_t value{};
@@ -211,11 +226,16 @@ private:
 /* One agent's program on its own engine, as one vCPU thread runs it; the
  * engine keeps its spaces from one run to the next. */
 struct Agent final {
-	explicit Agent(std::uint64_t program) : entry{program} {}
+	explicit Agent(std::uint64_t program,
+		x86_64::jit::TranslatedCodeStore *store = nullptr)
+		: entry{program},
+		  engine{uml::platform::apple::probed_host_capabilities(),
+			  {.translated_store = store}}
+	{
+	}
 
 	std::uint64_t entry{};
-	x86_64::jit::FexEngine engine{
-		uml::platform::apple::probed_host_capabilities()};
+	x86_64::jit::FexEngine engine;
 	bool synced{};
 	bool finished{};
 	bool stores_ordered{};
@@ -298,16 +318,21 @@ int judge(const Case &test, const LitmusMemory &memory, const Agent &reader,
 	return passed ? 0 : 1;
 }
 
+/* What a case asks of the units its engines take from the store. */
+enum class Placed { unchecked, none, some };
+
 /* Runs the case once per ordering in `orders` on one address space, each
  * program on its own engine and host thread for every run, as a vCPU thread
  * keeps its engine. */
 int run_case(const Case &test, std::initializer_list<bool> orders,
-	unsigned long generation)
+	unsigned long generation,
+	x86_64::jit::TranslatedCodeStore *store = nullptr,
+	Placed placed = Placed::unchecked)
 {
 	uml::testing::Watchdog watchdog{test.name, time_limit};
 	LitmusMemory memory;
-	Agent reader{test.reader_entry};
-	Agent writer{test.writer_entry};
+	Agent reader{test.reader_entry, store};
+	Agent writer{test.writer_entry, store};
 	std::barrier phase{2};
 	std::thread writer_thread{[&] {
 		for (const bool ordered : orders) {
@@ -325,6 +350,16 @@ int run_case(const Case &test, std::initializer_list<bool> orders,
 		failures += judge(test, memory, reader, writer, ordered);
 	}
 	writer_thread.join();
+	for (const auto *agent : {&reader, &writer}) {
+		const auto count =
+			agent->engine.diagnostics().translated_code_placements;
+		if (placed == Placed::unchecked ||
+			(count == 0) == (placed == Placed::none))
+			continue;
+		std::printf("FAIL %s: %llu unit(s) placed from the store\n",
+			test.name, static_cast<unsigned long long>(count));
+		++failures;
+	}
 	return failures;
 }
 
@@ -345,5 +380,12 @@ int main()
 	}
 	failures += run_case({"mp-cycle", reader_plain_entry, writer_plain_entry},
 		{false, true, false, true}, ++generation);
+	x86_64::jit::TranslatedCodeStore store;
+	const Case stored{"mp-store", reader_plain_entry, writer_plain_entry};
+	failures += run_case(stored, {false}, ++generation, &store);
+	failures += run_case(stored, {false}, ++generation, &store,
+		Placed::some);
+	failures += run_case(stored, {true}, ++generation, &store,
+		Placed::none);
 	return failures == 0 ? 0 : 1;
 }

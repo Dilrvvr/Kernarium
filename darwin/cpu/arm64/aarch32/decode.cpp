@@ -459,7 +459,10 @@ Instruction decode_row(Isa isa, std::uint32_t word, const Row *row, ItState it,
 			return result;
 		}
 	}
-	Instruction result;
+	/* Start with the complete operand image so the compiler can clear it
+	 * in wide stores, including the gaps between members. */
+	static constexpr Operands empty{};
+	Instruction result{.operands = empty};
 	result.isa = isa;
 	result.length = isa == Isa::t16 ? 2 : 4;
 	result.word = word;

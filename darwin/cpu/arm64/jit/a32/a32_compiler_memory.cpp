@@ -4,17 +4,21 @@
 // shared TLB fast path, and the cold edges to the slow helper.
 //
 // An address is a W value zero-extended into x8, which the translation
-// replaces in place by the host pointer. A page crossing, a misalignment the
-// architecture faults on, an access whose page cannot be translated (a fault)
-// and every exclusive take the cold path to uml_arm64_jit_a32_execute, which
-// runs the whole instruction and reports the fault; the hot path therefore
-// changes no architectural state before it knows the access completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
+// replaces in place by the host pointer. A load across two pages that both
+// translate is served by the shared cold routine (jit_a32_cold.S), and an
+// Advanced SIMD one by a path of its own in a translation that does not share.
+// Any other page crossing, a misalignment the architecture faults on, an
+// access whose page cannot be translated (a fault) and every exclusive take
+// the cold path to uml_arm64_jit_a32_execute, which runs the whole instruction
+// and reports the fault; the hot path therefore changes no architectural state
+// before it knows the access completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
 // other scratch register, so a register the access needs afterwards is read
 // again from its resident host or CpuState (a writeback recomputes its
 // value for that reason).
 
 #include "a32_compiler.hpp"
 
+#include "a32_cold_record.h"
 #include "a32_encoders.hpp"
 #include "a32_helpers.hpp"
 #include "a32_operations.hpp"
@@ -77,6 +81,10 @@ void A32Compiler::emit_translate(unsigned address, Access access,
     tag_checks_crossing = true;
   }
   const bool has_crossing = crossing && bytes > 1 && aligned < bytes;
+  auto edge = TranslationColdPath::no_edge;
+  if (fault == fallback)
+    if (const auto *slow_edge = cold_edge(fallback))
+      edge = static_cast<std::uint16_t>(slow_edge - cold_.data());
   if (!probing_) {
     // The slow label belongs to this instruction (every caller makes it with
     // cold_exit just before). A fused exclusive can have a separate fault and
@@ -125,6 +133,7 @@ void A32Compiler::emit_translate(unsigned address, Access access,
       .bytes = tag_checks_crossing ? bytes : 0U,
       .crossing = crossing_target,
       .fold = fold,
+      .edge = edge,
   });
   if (has_crossing)
     crossing_cold_.push_back({
@@ -190,6 +199,89 @@ void A32Compiler::emit_crossing_cold(const CrossingColdPath &path) {
     emitter_.move_x(path.address, 31);
   }
   emitter_.branch(path.continuation);
+}
+
+bool A32Compiler::shares_cold_path(const ColdPath &cold) const noexcept {
+  return shared_cold_paths_ && cold.kind == ColdPath::Kind::slow &&
+         !cold.scratch_window && cold.pending_count == 0U &&
+         gprs_in_kept_hosts(cold.dirty_gprs) &&
+         cold.index < (std::size_t{1} << (UML_A32_COLD_PACKED_BITS - 8));
+}
+
+std::uint32_t A32Compiler::cold_record_flags(const ColdPath &cold) const {
+  return (thumb_ ? 1U << UML_A32_COLD_THUMB : 0U) |
+         (cold.flags == GuestFlagsState::host_dirty ? 1U << UML_A32_COLD_NZCV
+                                                    : 0U) |
+         (bound_vector_slots(cold.dirty_vectors) != 0U
+              ? 1U << UML_A32_COLD_VECTORS
+              : 0U) |
+         static_cast<std::uint32_t>(cold.index) << 8U |
+         block_[cold.index].it;
+}
+
+std::uint32_t
+A32Compiler::bound_vector_slots(std::uint32_t mask) const noexcept {
+  for (auto rest = mask; rest != 0U; rest &= rest - 1U) {
+    const auto slot = static_cast<unsigned>(std::countr_zero(rest));
+    if (vector_slots_[slot].guest == unbound_guest)
+      mask &= ~(std::uint32_t{1} << slot);
+  }
+  return mask;
+}
+
+void A32Compiler::emit_cold_record_vectors(std::uint32_t mask) {
+  static_assert(resident_vector_hosts.size() <
+                (std::size_t{1} << UML_A32_COLD_VECTOR_SLOT_BITS));
+  mask = bound_vector_slots(mask);
+  while (mask != 0U) {
+    std::uint32_t word = 0;
+    for (unsigned entry = 0;
+         entry < UML_A32_COLD_VECTOR_ENTRIES && mask != 0U; ++entry) {
+      const auto slot = static_cast<unsigned>(std::countr_zero(mask));
+      mask &= mask - 1U;
+      word |= ((slot + 1U) | vector_slots_[slot].guest
+                                 << UML_A32_COLD_VECTOR_SLOT_BITS)
+              << (entry * UML_A32_COLD_VECTOR_ENTRY_BITS);
+    }
+    emit(word | (mask != 0U ? 1U << 31U : 0U));
+  }
+}
+
+bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
+  if (path.edge == TranslationColdPath::no_edge)
+    return false;
+  auto &cold = cold_[path.edge];
+  if (cold.emitted || path.address != address_register ||
+      path.bytes >= (std::size_t{1} << UML_A32_COLD_SPAN_BITS) ||
+      !shares_cold_path(cold))
+    return false;
+  /* The routine serves a load across two pages itself; only a vector load,
+   * which has a crossing path of its own where it is not shared, may be
+   * staged through V0-V3. (The routine's probes are not counted.) */
+  const bool staged = path.bytes != 0U && path.crossing != path.fault;
+  if (emitter_.referenced(cold.label)) {
+    /* An edge that goes to the helper without a try of the access. The hot
+     * path's miss comes to the call with a tag difference in x2. */
+    bind(cold.label);
+    emit(enc::movz(2, 0U));
+  }
+  cold.emitted = true;
+  emitter_.bind(path.label);
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, tlb_refills));
+#endif
+  call_shared_cold_path();
+  emitter_.branch(path.continuation);
+  emit(cold_record_flags(cold) |
+       (path.access == Access::write ? 1U << UML_A32_COLD_WRITE : 0U) |
+       (path.fold ? 1U << UML_A32_COLD_FOLD : 0U) |
+       (staged ? 1U << UML_A32_COLD_STAGED : 0U) |
+       static_cast<std::uint32_t>(path.bytes == 0U ? 0U : path.bytes - 1U)
+           << UML_A32_COLD_SPAN);
+  emit(block_[cold.index].pc);
+  emit(block_[cold.index].inst.word);
+  emit_cold_record_vectors(cold.dirty_vectors);
+  return true;
 }
 
 void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {

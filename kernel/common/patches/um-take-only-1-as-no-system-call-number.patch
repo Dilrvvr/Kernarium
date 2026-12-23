@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:32:18 +0900
+Subject: [PATCH] um: take only -1 as no system call number
+
+As in x86 and arm64 Linux, a system call number is an int and -1 is the
+one value that means the task is in no system call.
+
+handle_signal() and do_signal() tested the long for >= 0, so a call
+whose number has bit 63 set, which is dispatched by its low half, gave
+the program -ERESTARTSYS or one of its relatives instead of restarting
+or returning -EINTR.  Read the number with syscall_get_nr().
+
+handle_syscall() reported -ENOSYS for a negative number only on a port
+that asked for it.  The x86 ports did not, so a tracer that set a number
+below -1 and wrote the return register kept what it wrote, where x86
+Linux returns -ENOSYS for every number but -1.  Report it on every port
+and drop UPT_SYSCALL_REPORT_ENOSYS.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/um/shared/sysdep/ptrace.h | 4 +---
+ arch/um/kernel/signal.c              | 5 +++--
+ arch/um/kernel/skas/syscall.c        | 9 ++-------
+ 3 files changed, 6 insertions(+), 12 deletions(-)
+
+diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
+index 962e0799006f9cd6472aef27483a0f000df068a3..1c82f4b349cbf7426bb944f8903b8667085a3f35 100644
+--- a/arch/arm64/um/shared/sysdep/ptrace.h
++++ b/arch/arm64/um/shared/sysdep/ptrace.h
+@@ -56,11 +56,9 @@
+ /*
+  * As in el0_svc_common(), the system call number is an int and -1
+  * (NO_SYSCALL) is the one number handle_syscall() presets x0 for.  A tracer
+- * or seccomp that sets it skips the call and leaves x0 as it wrote it; any
+- * other number the kernel has no call for returns -ENOSYS.
++ * or seccomp that sets it skips the call and leaves x0 as it wrote it.
+  */
+ #define UPT_SYSCALL_PRESET_ENOSYS(regs) ((int)UPT_SYSCALL_NR(regs) == -1)
+-#define UPT_SYSCALL_REPORT_ENOSYS(regs, nr) ((nr) != -1)
+ 
+ struct uml_pt_regs {
+ 	unsigned long gp[MAX_REG_NR];
+diff --git a/arch/um/kernel/signal.c b/arch/um/kernel/signal.c
+index 9d1318d20ff616ceeb019e5d3b03541c54854fa0..9eea174f85692bca5b51b113cf7ad80785a9b6af 100644
+--- a/arch/um/kernel/signal.c
++++ b/arch/um/kernel/signal.c
+@@ -9,6 +9,7 @@
+ #include <linux/ftrace.h>
+ #include <asm/siginfo.h>
+ #include <asm/signal.h>
++#include <asm/syscall.h>
+ #include <asm/unistd.h>
+ #include <frame_kern.h>
+ #include <kern_util.h>
+@@ -77,7 +78,7 @@ static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
+ 		singlestep = 1;
+ 
+ 	/* Did we come from a system call? */
+-	if (PT_REGS_SYSCALL_NR(regs) >= 0) {
++	if (syscall_get_nr(current, regs) != -1) {
+ 		/* If so, check system call restarting.. */
+ 		switch (PT_REGS_SYSCALL_RET(regs)) {
+ 		case -ERESTART_RESTARTBLOCK:
+@@ -124,7 +125,7 @@ void do_signal(struct pt_regs *regs)
+ 	}
+ 
+ 	/* Did we come from a system call? */
+-	if (!handled_sig && (PT_REGS_SYSCALL_NR(regs) >= 0)) {
++	if (!handled_sig && (syscall_get_nr(current, regs) != -1)) {
+ 		/* Restart the system call - no handlers present */
+ 		switch (PT_REGS_SYSCALL_RET(regs)) {
+ 		case -ERESTARTNOHAND:
+diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
+index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..3941dc07303df9bd5a12ac580edaf32359fe3351 100644
+--- a/arch/um/kernel/skas/syscall.c
++++ b/arch/um/kernel/skas/syscall.c
+@@ -47,19 +47,14 @@
+  *   UPT_SYSCALL_PRESET_ENOSYS(r)	whether the return register holds
+  *					-ENOSYS until the call sets it, as it
+  *					does on x86 (the default)
+- *   UPT_SYSCALL_REPORT_ENOSYS(r, nr)	whether a number the kernel has no
+- *					call for returns -ENOSYS here, because
+- *					nothing preset it (the default is no)
+  *
+  * The number -1 is the one a tracer or seccomp sets to skip a call and leave
+  * the return register as it is, so such a port presets it for -1 alone.
++ * Every other number the kernel has no call for returns -ENOSYS.
+  */
+ #ifndef UPT_SYSCALL_PRESET_ENOSYS
+ #define UPT_SYSCALL_PRESET_ENOSYS(r) 1
+ #endif
+-#ifndef UPT_SYSCALL_REPORT_ENOSYS
+-#define UPT_SYSCALL_REPORT_ENOSYS(r, nr) 0
+-#endif
+ 
+ void handle_syscall(struct uml_pt_regs *r)
+ {
+@@ -120,7 +115,7 @@ void handle_syscall(struct uml_pt_regs *r)
+ 			um_udelay(1);
+ 			schedule();
+ 		}
+-	} else if (UPT_SYSCALL_REPORT_ENOSYS(r, syscall)) {
++	} else if (syscall != -1) {
+ 		PT_REGS_SET_SYSCALL_RETURN(regs, -ENOSYS);
+ 	}
+ 

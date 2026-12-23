@@ -49,8 +49,9 @@ Rules every test follows:
   tracked.
 
 `repository-environment-portability` scans tracked and new unignored files for
-private host/account values, private addresses, `Claude-Session:` trailers, and
-Apple signing identifiers. Add site tokens to `UML_PORTABILITY_DENYLIST` (or
+private host/account values, private addresses, `Claude-Session:` trailers, Apple
+signing identifiers, and Xcode builds outside the validated list. Add site
+tokens to `UML_PORTABILITY_DENYLIST` (or
 `${XDG_CONFIG_HOME:-$HOME/.config}/linux-um-darwin/portability-denylist`);
 reviewed exceptions live in
 `tests/tooling/cmake/environment-portability-allow.tsv` (unused entries fail).
@@ -426,7 +427,10 @@ Only a device revokes the GPU, freezes the process and reclaims it. Whenever
 the lifecycle handlers, the GPU hold or the quiesce change, background the
 application on an iPad for a KDE and an Android guest (about 20 s and two
 minutes) and read its console (`xcrun devicectl device process launch
---console`). Each cycle must show the GPU requests held and the guest's
+--console`). A Release build of Andarium discards standard output and error that
+are pipes, so set one of its diagnostic variables for such a launch
+([Andarium](../Andarium/README.md)). Each cycle must show the GPU requests held
+and the guest's
 `PM: suspend entry`, then on return the release, `PM: suspend exit`, the display
 rendering, and no `virtio_gpu` response errors, Metal errors, RCU stalls or
 watchdog lines; on a device it must also show guest RAM hibernated and

@@ -8164,6 +8164,95 @@
         }
       }
     },
+    "ADB over network is on" : {
+      "comment" : "Title of the alert after ADB over network turned on at a start of Android.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏ADB عبر الشبكة قيد التشغيل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB über Netzwerk ist aktiviert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB por red está activado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB via le réseau est activé"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワーク経由のADBがオンです"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네트워크를 통한 ADB가 켜져 있음"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB przez sieć jest włączone"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB pela rede está ativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB по сети включен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağ üzerinden ADB açık"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB через мережу ввімкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB qua mạng đang bật"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“通过网络使用ADB”已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「透過網路使用ADB」已開啟"
+          }
+        }
+      }
+    },
     "ADB over network turns off when Recovery restarts or stops." : {
       "localizations" : {
         "ar" : {
@@ -8248,6 +8337,102 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "復原模式重新啟動或停止時，「透過網路使用ADB」會自動關閉。"
+          }
+        }
+      }
+    },
+    "adbAlert.openSettings" : {
+      "comment" : "Button of the alert titled ADB over network is on. It opens Andarium's own Settings, not the iOS Settings app.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فتح الإعدادات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einstellungen öffnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Open Settings"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir Configuración"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir les réglages"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定を開く"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "설정 열기"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz ustawienia"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir Ajustes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открыть настройки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ayarlar’ı Aç"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкрити параметри"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở Cài đặt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開設定"
           }
         }
       }
@@ -12126,6 +12311,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新的電腦或應用程式連線時，Android會要求允許。Android停止或USB偵錯關閉後，此功能會關閉。"
+          }
+        }
+      }
+    },
+    "Android asks before a new computer or app connects. ADB over network turns on each time Android starts until USB debugging or Start with Android is turned off." : {
+      "comment" : "Under ADB over network while it is on and Start with Android is on. ADB over network and Start with Android are the switches above; USB debugging is Android's setting.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يطلب Android الإذن قبل اتصال كمبيوتر أو تطبيق جديد. يتم تشغيل ADB عبر الشبكة في كل مرة يبدأ فيها Android إلى أن يتم إيقاف تصحيح أخطاء USB أو «البدء مع Android»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android fragt nach, bevor sich ein neuer Computer oder eine neue App verbindet. ADB über Netzwerk wird bei jedem Start von Android aktiviert, bis USB-Debugging oder „Mit Android starten“ deaktiviert wird."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pide autorización cuando se conecta un ordenador o una app nuevos. ADB por red se activa cada vez que se inicia Android, hasta que se desactive la depuración por USB o «Iniciar con Android»."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android demande confirmation avant la connexion d’un nouvel ordinateur ou d’une nouvelle app. ADB via le réseau s’active à chaque démarrage d’Android, jusqu’à la désactivation du débogage USB ou de « Démarrer avec Android »."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいコンピュータやアプリが接続するときは、Androidが許可を求めます。USBデバッグまたは“Androidと同時に開始”をオフにするまで、Androidが起動するたびにネットワーク経由のADBがオンになります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새로운 컴퓨터나 앱이 연결되기 전에 Android에서 확인을 요청합니다. USB 디버깅이나 ‘Android와 함께 시작’을 끌 때까지 Android가 시작될 때마다 네트워크를 통한 ADB가 켜집니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pyta o zgodę, gdy łączy się nowy komputer lub nowa aplikacja. ADB przez sieć włącza się przy każdym uruchomieniu Androida do czasu wyłączenia debugowania USB lub opcji „Uruchamiaj z Androidem”."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android pede confirmação antes que um novo computador ou app se conecte. O ADB pela rede é ativado sempre que o Android é iniciado, até que a depuração USB ou a opção “Iniciar com o Android” seja desativada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android спрашивает разрешение, когда подключается новый компьютер или приложение. ADB по сети включается при каждом запуске Android, пока Вы не выключите отладку по USB или параметр «Запускать вместе с Android»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni bir bilgisayar veya uygulama bağlanmadan önce Android sorar. USB hata ayıklaması veya “Android ile başlat” kapatılana kadar Android her başladığında ağ üzerinden ADB açılır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android просить дозволу, коли підʼєднується новий компʼютер або програма. ADB через мережу вмикається щоразу, коли запускається Android, доки не буде вимкнено налагодження USB або параметр «Запускати разом з Android»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android sẽ hỏi trước khi một máy tính hoặc ứng dụng mới kết nối. ADB qua mạng sẽ bật mỗi khi Android khởi động cho đến khi tắt gỡ lỗi qua USB hoặc “Khởi động cùng Android”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的电脑或应用连接时，Android会请求允许。每次Android启动时都会开启“通过网络使用ADB”，直到关闭USB调试或“随Android启动”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的電腦或應用程式連線時，Android會要求允許。每次Android啟動時都會開啟「透過網路使用ADB」，直到關閉USB偵錯或「隨Android啟動」。"
           }
         }
       }
@@ -35527,6 +35801,95 @@
         }
       }
     },
+    "Lets a computer on your network, or an app on this device, connect with adb. ADB over network turns on each time Android starts until USB debugging or Start with Android is turned off." : {
+      "comment" : "Under ADB over network while it is off and Start with Android is on.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يسمح لكمبيوتر على شبكتك، أو لتطبيق على هذا الجهاز، بالاتصال عبر adb. يتم تشغيل ADB عبر الشبكة في كل مرة يبدأ فيها Android إلى أن يتم إيقاف تصحيح أخطاء USB أو «البدء مع Android»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Computer in deinem Netzwerk oder eine App auf diesem Gerät kann sich mit adb verbinden. ADB über Netzwerk wird bei jedem Start von Android aktiviert, bis USB-Debugging oder „Mit Android starten“ deaktiviert wird."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permite que un ordenador de tu red, o una aplicación de este dispositivo, se conecte con adb. ADB por red se activa cada vez que se inicia Android, hasta que se desactive la depuración por USB o «Iniciar con Android»."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permet à un ordinateur de votre réseau, ou à une app de cet appareil, de se connecter avec adb. ADB via le réseau s’active à chaque démarrage d’Android, jusqu’à la désactivation du débogage USB ou de « Démarrer avec Android »."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じネットワーク上のコンピュータや、このデバイス上のアプリからadbで接続できます。USBデバッグまたは“Androidと同時に開始”をオフにするまで、Androidが起動するたびにネットワーク経由のADBがオンになります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네트워크의 컴퓨터 또는 이 기기의 앱에서 adb로 연결할 수 있게 합니다. USB 디버깅이나 ‘Android와 함께 시작’을 끌 때까지 Android가 시작될 때마다 네트워크를 통한 ADB가 켜집니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pozwala komputerowi w Twojej sieci lub aplikacji na tym urządzeniu połączyć się przez adb. ADB przez sieć włącza się przy każdym uruchomieniu Androida do czasu wyłączenia debugowania USB lub opcji „Uruchamiaj z Androidem”."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permite que um computador na sua rede, ou um app neste dispositivo, se conecte com o adb. O ADB pela rede é ativado sempre que o Android é iniciado, até que a depuração USB ou a opção “Iniciar com o Android” seja desativada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Позволяет компьютеру в Вашей сети или приложению на этом устройстве подключаться через adb. ADB по сети включается при каждом запуске Android, пока Вы не выключите отладку по USB или параметр «Запускать вместе с Android»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağınızdaki bir bilgisayarın veya bu aygıttaki bir uygulamanın adb ile bağlanmasını sağlar. USB hata ayıklaması veya “Android ile başlat” kapatılana kadar Android her başladığında ağ üzerinden ADB açılır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дає змогу компʼютеру у вашій мережі або програмі на цьому пристрої підʼєднуватися через adb. ADB через мережу вмикається щоразу, коли запускається Android, доки не буде вимкнено налагодження USB або параметр «Запускати разом з Android»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cho phép máy tính trên mạng của bạn hoặc ứng dụng trên thiết bị này kết nối bằng adb. ADB qua mạng sẽ bật mỗi khi Android khởi động cho đến khi tắt gỡ lỗi qua USB hoặc “Khởi động cùng Android”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许同一网络上的电脑或此设备上的应用通过adb连接。每次Android启动时都会开启“通过网络使用ADB”，直到关闭USB调试或“随Android启动”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許同一網路上的電腦或此裝置上的應用程式透過adb連線。每次Android啟動時都會開啟「透過網路使用ADB」，直到關閉USB偵錯或「隨Android啟動」。"
+          }
+        }
+      }
+    },
     "Lets this device cool down" : {
       "comment" : "The line under the choice Limit frame rate in the When hot menu.",
       "localizations" : {
@@ -58560,6 +58923,184 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "啟動已停止"
+          }
+        }
+      }
+    },
+    "Start with Android" : {
+      "comment" : "The switch under ADB over network: turn ADB over network on each time Android starts.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "البدء مع Android"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit Android starten"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciar con Android"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Démarrer avec Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidと同時に開始"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android와 함께 시작"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uruchamiaj z Androidem"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciar com o Android"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запускать вместе с Android"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ile başlat"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запускати разом з Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khởi động cùng Android"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "随Android启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隨Android啟動"
+          }
+        }
+      }
+    },
+    "Start with Android turned it on. Android asks before a new computer or app connects." : {
+      "comment" : "Text of the alert titled ADB over network is on. Start with Android is the switch in Settings.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "شغّله خيار «البدء مع Android». يطلب Android الإذن قبل اتصال كمبيوتر أو تطبيق جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„Mit Android starten“ hat ADB über Netzwerk aktiviert. Android fragt nach, bevor sich ein neuer Computer oder eine neue App verbindet."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«Iniciar con Android» lo activó. Android pide autorización cuando se conecta un ordenador o una app nuevos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« Démarrer avec Android » l’a activé. Android demande confirmation avant la connexion d’un nouvel ordinateur ou d’une nouvelle app."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Androidと同時に開始”によりオンになりました。新しいコンピュータやアプリが接続するときは、Androidが許可を求めます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘Android와 함께 시작’ 설정으로 켜졌습니다. 새로운 컴퓨터나 앱이 연결되기 전에 Android에서 확인을 요청합니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Włączyła to opcja „Uruchamiaj z Androidem”. Android pyta o zgodę, gdy łączy się nowy komputer lub nowa aplikacja."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foi ativado por “Iniciar com o Android”. O Android pede confirmação antes que um novo computador ou app se conecte."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включен параметром «Запускать вместе с Android». Android спрашивает разрешение, когда подключается новый компьютер или приложение."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Android ile başlat” seçeneğiyle açıldı. Yeni bir bilgisayar veya uygulama bağlanmadan önce Android sorar."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увімкнено параметром «Запускати разом з Android». Android просить дозволу, коли підʼєднується новий компʼютер або програма."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Khởi động cùng Android” đã bật mục này. Android sẽ hỏi trước khi một máy tính hoặc ứng dụng mới kết nối."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“随Android启动”已将其开启。新的电脑或应用连接时，Android会请求允许。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「隨Android啟動」已將其開啟。新的電腦或應用程式連線時，Android會要求允許。"
           }
         }
       }

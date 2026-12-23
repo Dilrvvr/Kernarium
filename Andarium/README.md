@@ -223,8 +223,10 @@ reports, and copy-mode document picking (`Shared/CopyDocumentPicker.swift`,
 enforced by the "Check document pickers" build phase running
 [`scripts/check-document-pickers.py`](scripts/check-document-pickers.py),
 staging copies under `tmp/PickedFiles/` and sweeping stale temporary folders on
-startup). JIT policy and UI live in the app target (`Shared/Jit.swift`,
-`Live/JitDebugger.swift`), not `AndariumCore`.
+startup). A Release build on a device discards standard output and error that
+are pipes, unless a harness or diagnostic variable asks for them
+(`StandardStreams`). JIT policy and UI live in the app target
+(`Shared/Jit.swift`, `Live/JitDebugger.swift`), not `AndariumCore`.
 
 Release is used by Archive (`xcodebuild -project Andarium/Andarium.xcodeproj
 -scheme Andarium archive`, app icon `DuskJade`).
@@ -259,10 +261,12 @@ Android's background audio hardening off at each boot (`AudioHardeningOff`,
 which runs in every background setting).
 
 AltStore PAL reads the source `sideload/altstore-pal.json`, served from `main`.
-A version gets its entry, first in `versions`, after its alternative
-distribution package is released, every file unchanged, in the public
-`Kernarium-AltStore-PAL` repository; `assetURLs` names each file. A Kernarium
-release holds no package.
+The AltStore archive's alternative distribution package is released, every file
+unchanged, as `andarium-<version>-<build>` of the public
+`Kernarium-AltStore-PAL` repository; a Kernarium release holds no package. Only
+once that release is live does the version get its entry, first in `versions`,
+with each file in `assetURLs` and that build's `appPermissions`
+(`andarium-altstore-pal-source`).
 
 On Release and AltStore install/archive actions, two gates run:
 
@@ -890,16 +894,21 @@ authorized via `android_adb_public_key`.
   reports). Imports write to hidden `.andarium-*.part` files, atomically rename
   and trigger MediaStore indexing, with `PartialFileSweep` cleaning interrupted
   partials on later boots; transfers stop on backgrounding.
-- **ADB over network.** Off on every launch, never persisted, requires guest
-  USB debugging or Recovery; it neither requests nor checks the iOS Local
-  Network permission (its listener is a plain socket). `AdbNetworkBridge`
-  relays up to 8 IPv4 TCP 5555 connections (including `127.0.0.1`, not `::1`)
-  to fresh vsock streams while foregrounded. In a normal session the bytes are
-  relayed raw and guest `adbd` handles authentication; in Recovery, which shows
-  no prompt, the listener is on the loopback address (USB through a proxy, or
-  an app on the device) unless Local network is chosen, and the bridge
-  authenticates to the guest with the app's key, so it serves any client that
-  reaches it; Settings says so under the access chosen.
+- **ADB over network.** Off on every launch unless the guest's stored Start
+  with Android choice (`keepAdbOverNetwork`, off by default) turns it on at a
+  normal boot, which an alert reports, with a button to the switch, for as long
+  as the listener is open. Switching ADB over network off in a normal run, USB
+  debugging going off and a factory reset clear the choice; Recovery neither
+  offers nor clears it. Requires guest USB debugging or Recovery; it neither
+  requests nor checks the iOS Local Network permission (its listener is a plain
+  socket). `AdbNetworkBridge` relays up to 8 IPv4 TCP 5555 connections
+  (including `127.0.0.1`, not `::1`) to fresh vsock streams while foregrounded.
+  In a normal session the bytes are relayed raw and guest `adbd` handles
+  authentication; in Recovery, which shows no prompt, the listener is on the
+  loopback address (USB through a proxy, or an app on the device) unless Local
+  network is chosen, and the bridge authenticates to the guest with the app's
+  key, so it serves any client that reaches it; Settings says so under the
+  access chosen.
 - **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
   forwards from a TCP, UDP or TCP and UDP port on this device to a port in
   Android, each optionally open to other devices. The guest record's

@@ -29,6 +29,8 @@ struct StubEngine final {
 	std::uint64_t code_seen{};
 	std::size_t code_ranges{};
 	bool all_code{};
+	bool history_lost{};
+	Changes changed{};
 
 	void settle_stuck_participants(unsigned long, ExecutionMode) noexcept
 	{
@@ -47,6 +49,9 @@ struct StubEngine final {
 		calls += 'a';
 		code_ranges = changes.code_ranges.size();
 		all_code = changes.all_code;
+		history_lost = changes.code_history_lost;
+		changed = changes;
+		code_seen = changes.code_sequence;
 	}
 };
 
@@ -112,12 +117,22 @@ void test_replay_limit_matches_the_ring()
 			darwin_uml_static_vm_execution_context_sequences(scope.context()), true);
 	};
 	sync();
-	require(engine.code_ranges == capacity && !engine.all_code,
+	require(engine.code_ranges == capacity && !engine.history_lost,
 		"the JIT could not replay a full ring");
-	publish();
+	/* Past the ring the engine is told so, and is given the question which
+	 * of its pages changed: the published one, and not another. */
+	const auto cursor = engine.code_seen;
+	for (std::size_t change = 0; change <= capacity; ++change)
+		publish();
 	sync();
-	require(engine.code_ranges == 0 && engine.all_code,
-		"the JIT did not retire all code after an overflow");
+	require(engine.code_ranges == 0 && !engine.all_code &&
+		engine.history_lost && engine.changed.changed_pages != nullptr,
+		"the JIT was not told that the history is too short");
+	const std::uint64_t pages[] = {address, address + 0x100000};
+	std::uint8_t changed[2] = {};
+	require(engine.changed.changed_pages(engine.changed.changed_pages_context,
+		cursor, pages, 2, changed) == 1 && changed[0] == 1 && changed[1] == 0,
+		"the JIT was not told which of its pages changed");
 	require(darwin_uml_static_vm_execution_context_end(scope.context()) == 0);
 	darwin_uml_static_vm_execution_context_destroy(scope.context());
 	require(darwin_uml_static_vm_destroy(generation) == 0);
