@@ -30,6 +30,7 @@
 #include "playback_sink.hpp"
 #include "protocol.hpp"
 #include "release_deferral.hpp"
+#include "silent_output.hpp"
 #include "virtio_sound_device.hpp"
 
 #import <AVFAudio/AVFAudio.h>
@@ -613,6 +614,7 @@ void installObserverHooks()
 
 void installHooks()
 {
+    silenceAudioOutput();
     installRouteHooks();
     installObserverHooks();
     installPlayerHooks();
@@ -5888,6 +5890,67 @@ void theFiguresSayMutedWhenARestartIsInterrupted()
     heldPauseEnd();
 }
 
+// Nothing these programs play is heard, and the render path runs all the same:
+// the player renders what the hook left of the guest's periods, which is
+// silence, into a mixer whose output gain is zero (silent_output.hpp).
+void theOutputRendersAndSendsOutSilence()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the output opens");
+    (void)stream.window(300ms, 300ms);
+    AVAudioEngine* engine = nil;
+    {
+        const std::lock_guard guard(enginesLock);
+        for (AVAudioEngine* each in engines.allObjects) {
+            if (each.isRunning)
+                engine = each;
+        }
+    }
+    AVAudioPlayerNode* player = nil;
+    for (AVAudioNode* node in engine.attachedNodes) {
+        if ([node isKindOfClass:[AVAudioPlayerNode class]])
+            player = static_cast<AVAudioPlayerNode*>(node);
+    }
+    check(player != nil, "the running engine has the stream's player");
+    if (player == nil) {
+        stream.close();
+        return;
+    }
+    static std::atomic<std::uint64_t> rendered {};
+    static std::atomic<bool> soundSeen {};
+    rendered = 0;
+    soundSeen = false;
+    // iOS 27 deprecates this call; the floor has no other.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [player installTapOnBus:0
+                 bufferSize:1024
+                     format:nil
+                      block:^(AVAudioPCMBuffer* buffer, AVAudioTime*) {
+                        rendered += buffer.frameLength;
+                        const AudioBufferList* const list = buffer.audioBufferList;
+                        for (UInt32 index = 0; index < list->mNumberBuffers;
+                             ++index) {
+                            const auto* const bytes = static_cast<const std::uint8_t*>(
+                                list->mBuffers[index].mData);
+                            if (std::any_of(bytes,
+                                    bytes + list->mBuffers[index].mDataByteSize,
+                                    [](std::uint8_t byte) { return byte != 0; }))
+                                soundSeen = true;
+                        }
+                      }];
+#pragma clang diagnostic pop
+    (void)stream.window(600ms, 300ms);
+    [player removeTapOnBus:0];
+    check(rendered.load() > 0, "the player renders",
+        std::to_string(rendered.load()) + " frames");
+    check(!soundSeen.load() && engine.mainMixerNode.outputVolume == 0.0F,
+        "and nothing audible leaves it: silent periods into a silent mixer");
+    stream.close();
+}
+
 // The device's stream over the sink: the host's buffer is kept through the
 // guest's STOP and RELEASE, and the next stream goes on behind it.
 void aGuestThatReleasesBehindItsPausedCardPlaysOnAtPlay()
@@ -6593,6 +6656,7 @@ int main(int argc, char** argv)
         {"anAppThatLeftBeforeTheActivationTakesNothing", anAppThatLeftBeforeTheActivationTakesNothing},
         {"anAppThatLeftIsAskedNothingBeforeTheActivation", anAppThatLeftIsAskedNothingBeforeTheActivation},
         {"theFiguresSayMutedWhenARestartIsInterrupted", theFiguresSayMutedWhenARestartIsInterrupted},
+        {"theOutputRendersAndSendsOutSilence", theOutputRendersAndSendsOutSilence},
         {"theSoundFiguresSayWhatHappened", theSoundFiguresSayWhatHappened},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
         {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},
