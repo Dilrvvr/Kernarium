@@ -1834,7 +1834,7 @@ class ToolBoundaryTests(Scratch):
             "run_ios_device_workload.py": (workload, "build_payload"),
             "run_ios_device_discard_bench.py": (discard_bench.ios_device, "install_app"),
             "run_ios_device_vk_cts.py": (vk_cts, "stage_payload"),
-            "ios_jit_debugger.py": (debugger, "application_pids"),
+            "ios_jit_debugger.py": (debugger, "installed_application"),
         }
         for name, (module, attribute) in stops.items():
             function = self.tools()[name]

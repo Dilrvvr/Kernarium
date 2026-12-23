@@ -148,8 +148,10 @@ Mesa llvmpipe's LLVM JIT, under Mesa's OpenGL and its lavapipe Vulkan driver,
 in the iOS Simulator product (rejected in macOS and iOS device packaging). On macOS, JIT memory allocates from a near-image window.
 
 The [x86-64 JIT cache class](../darwin/cpu/x86_64/jit/README.md)
-funds its process store and per-carrier scratch. The iOS device reserves
-that charge before deriving the prepared native geometry.
+funds its process store and per-carrier scratch. The iOS device and the macOS
+x86-64 product reserve that charge before deriving the native geometry. On
+macOS that product takes an iOS device's sizes, the iPad mini 8's unless
+`--jit-device=` names another.
 
 On physical iOS devices (`UML_IOS_DEBUGGER_JIT`), where `MAP_JIT` is
 unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`
@@ -310,7 +312,11 @@ The x86-only product publishes mapping changes to translated code when the
 departing frame may have a code holder. Map replacement, unmap and loss of
 execute still advance the backing stamp and retire cached address translations.
 Code histories use host pages made resident by publication. The x86 JIT
-runtime keeps a deeper history for its replay buffer.
+runtime keeps a deeper history for its replay buffer and marks changed pages
+for a vCPU that has fallen further behind than it reaches. There the writers
+of one history take turns and count a change after writing its record, so a
+reader never finds a counted change it cannot read; other builds publish
+without waiting.
 
 ### Ahead-of-time code
 

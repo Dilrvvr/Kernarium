@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:29:47 +0900
+Subject: [PATCH] um: end a system call for signals as Linux does
+
+PTRACE_SYSCALL's exit stop set TIF_SIGPENDING, so do_signal() ran with
+no signal pending and started again any call that had -ERESTART* in its
+return register, whether a tracer had put it there or a seccomp filter
+with SECCOMP_RET_ERRNO | 512, which then looped.  Signals, single steps
+and task work set the flag themselves.
+
+On arm64, forget the number of a call once nothing can start it again,
+as native arm64 does.  NT_ARM_SYSTEM_CALL then reads -1 at a signal
+stop after a call that does not restart, at a second signal stop and
+after execve(), and a second signal no longer starts a restarted call
+again.  A call that may still restart keeps its number at the first
+signal stop.  x86 Linux keeps the number there, so x86 is unchanged.
+
+rt_sigreturn also clears the restart block, as the AArch32 one does.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/um/asm/ptrace.h |  2 ++
+ arch/arm64/um/signal.c     |  3 +++
+ arch/um/kernel/ptrace.c    |  4 ----
+ arch/um/kernel/signal.c    | 32 ++++++++++++++++++++++++++++++++
+ 4 files changed, 37 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/um/asm/ptrace.h b/arch/arm64/um/asm/ptrace.h
+index 68f9293d262b686cf11b2d4a006c2f894f541773..6ece134adc7f0eaef00ebb2904824dd08bf0661c 100644
+--- a/arch/arm64/um/asm/ptrace.h
++++ b/arch/arm64/um/asm/ptrace.h
+@@ -40,6 +40,8 @@ enum {
+  * call at the next entry stop.
+  */
+ #define PT_REGS_RESTORE_SYSCALL_NR(state) ((void)0)
++/* As forget_syscall() of native arm64. */
++#define PT_REGS_FORGET_SYSCALL(state) (PT_REGS_SYSCALL_NR(state) = -1)
+ #define PT_REGS_SYSCALL_RET(state) PT_REGS_X(state, 0)
+ 
+ #define PT_REGS_SET_SYSCALL_RETURN(state, result) \
+diff --git a/arch/arm64/um/signal.c b/arch/arm64/um/signal.c
+index 446a558b37797739112838c80c93b3928f8c700f..c7e71b3e3c7a689420a29ed9897248f7d0b3e46a 100644
+--- a/arch/arm64/um/signal.c
++++ b/arch/arm64/um/signal.c
+@@ -237,6 +237,9 @@ SYSCALL_DEFINE0(rt_sigreturn)
+ 	struct uml_arm64_rt_sigframe __user *frame;
+ 	sigset_t set;
+ 
++	/* The handler's own calls are not for restart_syscall to continue. */
++	current->restart_block.fn = do_no_restart_syscall;
++
+ 	if (PT_REGS_SP(regs) & 15)
+ 		goto bad_frame;
+ 	frame = (void __user *)PT_REGS_SP(regs);
+diff --git a/arch/um/kernel/ptrace.c b/arch/um/kernel/ptrace.c
+index 79a25e436086aed18bd760f68efb87a77e18586e..0a64dd952de14600f5861413fd8ccd20223168d2 100644
+--- a/arch/um/kernel/ptrace.c
++++ b/arch/um/kernel/ptrace.c
+@@ -164,7 +164,6 @@ int syscall_trace_enter(struct pt_regs *regs)
+ 
+ void syscall_trace_leave(struct pt_regs *regs)
+ {
+-	int ptraced = current->ptrace;
+ 	unsigned long saved;
+ 
+ 	audit_syscall_exit(regs);
+@@ -182,7 +181,4 @@ void syscall_trace_leave(struct pt_regs *regs)
+ 	saved = UPT_SYSCALL_STOP_BEGIN(&regs->regs, 1);
+ 	ptrace_report_syscall_exit(regs, 0);
+ 	UPT_SYSCALL_STOP_END(&regs->regs, saved);
+-	/* force do_signal() --> is_syscall() */
+-	if (ptraced & PT_PTRACED)
+-		set_thread_flag(TIF_SIGPENDING);
+ }
+diff --git a/arch/um/kernel/signal.c b/arch/um/kernel/signal.c
+index 9eea174f85692bca5b51b113cf7ad80785a9b6af..85dd8d37625cf2513d0454c9cd01e4d3f092f138 100644
+--- a/arch/um/kernel/signal.c
++++ b/arch/um/kernel/signal.c
+@@ -35,6 +35,15 @@
+ 	(PT_REGS_ORIG_SYSCALL(regs) = PT_REGS_SYSCALL_NR(regs))
+ #endif
+ 
++/*
++ * Forgets the number of a call that nothing can start again any more.  A port
++ * whose tracers read the number by itself (arm64's NT_ARM_SYSTEM_CALL), which
++ * is -1 natively once signals are handled, defines the macro.
++ */
++#ifndef PT_REGS_FORGET_SYSCALL
++#define PT_REGS_FORGET_SYSCALL(regs) do { } while (0)
++#endif
++
+ EXPORT_SYMBOL(block_signals);
+ EXPORT_SYMBOL(unblock_signals);
+ 
+@@ -64,6 +73,19 @@ void um_trace_signals_off(void)
+ 		trace_hardirqs_off();
+ }
+ 
++static bool syscall_may_restart(struct pt_regs *regs)
++{
++	switch (PT_REGS_SYSCALL_RET(regs)) {
++	case -ERESTART_RESTARTBLOCK:
++	case -ERESTARTNOHAND:
++	case -ERESTARTSYS:
++	case -ERESTARTNOINTR:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ /*
+  * OK, we're invoking a handler
+  */
+@@ -97,6 +119,11 @@ static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
+ 			PT_REGS_RESTORE_SYSCALL_NR(regs);
+ 			break;
+ 		}
++		/*
++		 * Once is all: a second signal, or the SIGSEGV for a frame
++		 * that cannot be written, finds no call.
++		 */
++		PT_REGS_FORGET_SYSCALL(regs);
+ 	}
+ 
+ 	sp = user_stack_pointer(regs);
+@@ -118,6 +145,10 @@ void do_signal(struct pt_regs *regs)
+ 	struct ksignal ksig;
+ 	int handled_sig = 0;
+ 
++	/* A call that will not start again is over before a tracer looks. */
++	if (!syscall_may_restart(regs))
++		PT_REGS_FORGET_SYSCALL(regs);
++
+ 	while (get_signal(&ksig)) {
+ 		handled_sig = 1;
+ 		/* Whee!  Actually deliver the signal.  */
+@@ -140,6 +171,7 @@ void do_signal(struct pt_regs *regs)
+ 			PT_REGS_RESTART_SYSCALL(regs);
+ 			break;
+ 		}
++		PT_REGS_FORGET_SYSCALL(regs);
+ 	}
+ 
+ 	/*

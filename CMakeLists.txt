@@ -226,6 +226,11 @@ if(UML_BUILD_X86_64_JIT AND NOT _uml_x86_64_jit_scope)
         "${UML_MAINLINE_KERNEL_SLICE} kernel slice cannot build it"
     )
 endif()
+option(
+    UML_X86_JIT_MACOS_REGION
+    "The macOS x86-64 product writes its JIT memory through a region it prepares itself, as an iOS device does, not through its MAP_JIT window"
+    OFF
+)
 # The device runtime of the x86_64 slice carries the JIT, and its packaging
 # requires it. A tree configured before the runtime built it caches the option
 # off, which a rebuild keeps, so that tree stops here and not at packaging.

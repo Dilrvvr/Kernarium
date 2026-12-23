@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:23:27 +0900
+Subject: [PATCH] Embedding: name the running unit only on the way into the
+ host
+
+Each block entry wrote its header's address to the thread's state. Only
+the TLB miss call, the string helper and the shared budget exit read it,
+so the first two store it just before the call and the budget exit takes
+it as an argument. The address comes from the PC: ADR where it reaches,
+else the ADR's own address less the distance, never the long ADR, which
+is relative to the page of the buffer the unit is written in.
+
+The stored address is cleared when the dispatcher returns and with the
+code cache, so that no query reads it for a unit that is gone.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/Core.cpp        |  6 +++
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 38 +++++++++++++++++--
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 10 +++--
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  |  6 ++-
+ .../Source/Interface/Core/JIT/MemoryOps.cpp   |  1 +
+ FEXCore/include/FEXCore/Core/Context.h        |  5 +++
+ 6 files changed, 58 insertions(+), 8 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 765974f343cf56e3033b96bb419f1718ed4f28b8..4b8c4e3dae44b3e824e162774efb89e06fef5ddc 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -400,6 +400,8 @@ void ContextImpl::ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bo
+   EmbedderSingleInstFPMode = SingleInstFPMode;
+   Dispatcher->ExecuteDispatch(Thread->CurrentFrame, SingleInst);
+   EmbedderSingleInstFPMode = 0;
++  // No unit runs now, and the one the frame names may be gone by the next query.
++  Thread->CurrentFrame->State.InlineJITBlockHeader = 0;
+ }
+ 
+ void ContextImpl::ExecuteThread(FEXCore::Core::InternalThreadState* Thread) {
+@@ -557,6 +559,10 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo
+     // that tracks which pages hold code has dropped that page with the code.
+     Thread->FrontendDecoder->ResetExecutableRangeCache();
+   }
++  // The unit the frame names is dropped with the rest.
++  if (Embedded) {
++    Thread->CurrentFrame->State.InlineJITBlockHeader = 0;
++  }
+   Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
+ }
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index 56ef370d47176629d08aad20207ba4a4a4200f68..0af5ea4d073b40fd50fcc01f7de343bf5dfe333f 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -259,10 +259,9 @@ void Arm64JITCore::InstallEmbedderStubs() {
+   br(TMP4);
+   LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubMissOffset + EmbedderStubMissBytes, "The miss trampoline grew");
+ 
+-  // The exit of a unit whose entry the budget cannot cover: RIP is the unit's,
+-  // which its tail names, and the unit's entry stored its header's address.
+-  // No NZCV writes: guest flags are live.
+-  ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.InlineJITBlockHeader));
++  // The exit of a unit whose entry the budget cannot cover: TMP1 is the
++  // unit's header, whose tail names the unit's RIP. No NZCV writes: guest
++  // flags are live.
+   static_assert(offsetof(JITCodeHeader, OffsetToBlockTail) == 0);
+   ldr(TMP2.W(), TMP1, 0);
+   add(ARMEmitter::Size::i64Bit, TMP1, TMP1, TMP2);
+@@ -297,6 +296,34 @@ void Arm64JITCore::EmitEmbedderStubBranch(uint32_t Target) {
+   brk(0);
+ }
+ 
++// The unit's header, from the PC so that it holds wherever the unit is put: ADR where it reaches, else the
++// ADR's own address less the distance in immediates.
++void Arm64JITCore::EmbedderHeaderAddress(ARMEmitter::Register Dst) {
++  auto Distance = static_cast<uint64_t>(GetCursorAddress<uint8_t*>() - EmbedderHeaderLabel->Location);
++  // ADR's immediate is 21 bits. Not adr_OrRestart: its long form is relative
++  // to the page of the buffer the unit is written in.
++  if (Distance <= (uint64_t {1} << 20)) {
++    (void)adr(Dst, EmbedderHeaderLabel);
++    return;
++  }
++  adr(Dst, 0U);
++  for (auto Pages = Distance >> 12; Pages != 0;) {
++    const auto Step = std::min<uint64_t>(Pages, 0xFFF);
++    sub(ARMEmitter::Size::i64Bit, Dst, Dst, static_cast<uint32_t>(Step), true);
++    Pages -= Step;
++  }
++  sub(ARMEmitter::Size::i64Bit, Dst, Dst, static_cast<uint32_t>(Distance & 0xFFF));
++}
++
++// Embedded code does not name its unit at entry. Every way into the host that
++// reads the name back stores it first: the TLB miss call, whose helper finds
++// the faulting instruction and whether a store hits the unit running now, and
++// the string helper, which asks the latter.
++void Arm64JITCore::EmbedderStoreHeader(ARMEmitter::Register Tmp) {
++  EmbedderHeaderAddress(Tmp);
++  str(Tmp.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.InlineJITBlockHeader));
++}
++
+ void Arm64JITCore::EmbedderEnterMiss() {
+   if (EmbedderUseStubs) {
+     EmitEmbedderStubBranch(EmbedderStubMissOffset);
+@@ -358,6 +385,8 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     if (Site->Address != TMP1) {
+       mov(ARMEmitter::Size::i64Bit, TMP1, Site->Address);
+     }
++    // Stands for the commit call of a split operand below, too.
++    EmbedderStoreHeader(TMP2);
+     LoadConstant(ARMEmitter::Size::i64Bit, TMP2, Site->Info);
+     ARMEmitter::ForwardLabel SplitCheck;
+     if (Site->SplitOp) {
+@@ -415,6 +444,7 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     if (EmbedderUseStubs && Site->ExitReason == Core::EMBEDDER_EXIT_BUDGET && !Site->FaultData && !Site->Unretired &&
+         !Site->RIPInState && Site->GuestRIP == Entry) {
+       // The buffer's routine reads the same RIP from this unit's tail.
++      EmbedderHeaderAddress(TMP1);
+       EmitEmbedderStubBranch(EmbedderStubBudgetOffset);
+       continue;
+     }
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index b7416a4d3c22a52c727954310b805fac2388831d..f104df9c4755d5ac377e41fa9a8c115a3dce1bd3 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -873,9 +873,12 @@ void Arm64JITCore::EmitSuspendInterruptCheck() {
+ 
+ void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF) {
+   // Get the address of the JITCodeHeader and store in to the core state.
+-  // Two instruction cost, each 1 cycle.
+-  adr_OrRestart(TMP1, &HeaderLabel);
+-  str(TMP1, STATE, offsetof(FEXCore::Core::CPUState, InlineJITBlockHeader));
++  // Two instruction cost, each 1 cycle. Embedded code stores it only on its
++  // way into the host, where it is read back: EmbedderStoreHeader.
++  if (!Embedded()) {
++    adr_OrRestart(TMP1, &HeaderLabel);
++    str(TMP1, STATE, offsetof(FEXCore::Core::CPUState, InlineJITBlockHeader));
++  }
+ 
+   // The trap of the previous instruction comes before the decision whether
+   // to start this one.
+@@ -1047,6 +1050,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   // Put the code header at the start of the data block.
+   ARMEmitter::BackwardLabel JITCodeHeaderLabel {};
+   (void)Bind(&JITCodeHeaderLabel);
++  EmbedderHeaderLabel = &JITCodeHeaderLabel;
+   JITCodeHeader* CodeHeader = GetCursorAddress<JITCodeHeader*>();
+   CursorIncrement(sizeof(JITCodeHeader));
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index a9b30434198fefb3b570a9197b2666d95111d9ef..8627bb346efda0240627097f42eb8f863bf08d34 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -350,7 +350,7 @@ private:
+   static constexpr uint32_t EmbedderStubMissOffset = sizeof(JITCodeHeader);
+   static constexpr uint32_t EmbedderStubMissBytes = 4 * 4;
+   static constexpr uint32_t EmbedderStubBudgetOffset = EmbedderStubMissOffset + EmbedderStubMissBytes;
+-  static constexpr uint32_t EmbedderStubBudgetBytes = 9 * 4;
++  static constexpr uint32_t EmbedderStubBudgetBytes = 8 * 4;
+   static constexpr uint32_t EmbedderStubTailOffset = (EmbedderStubBudgetOffset + EmbedderStubBudgetBytes + 7) & ~7U;
+   static constexpr uint32_t EmbedderStubBytes = (EmbedderStubTailOffset + sizeof(JITCodeTail) + 15) & ~15U;
+ 
+@@ -385,6 +385,10 @@ private:
+   bool EmbedderUseStubs {};
+   void EmitEmbedderStubBranch(uint32_t Target);
+   void EmbedderEnterMiss();
++  // The header of the unit being emitted: see EmbedderStoreHeader.
++  ARMEmitter::BackwardLabel* EmbedderHeaderLabel {};
++  void EmbedderHeaderAddress(ARMEmitter::Register Dst);
++  void EmbedderStoreHeader(ARMEmitter::Register Tmp);
+   void EmbedderAddRIPEntry(uint64_t GuestRIP);
+   void InstallEmbedderStubs();
+   void EmitEmbedderString(bool IsCopy, uint32_t ElementSize, ARMEmitter::Register Dest, std::optional<ARMEmitter::Register> Src,
+diff --git a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+index 1c77486411d15c5c5149c8e05da068d5fcfd8527..02978af18db365131758ec477706ba9a9d93983e 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+@@ -2152,6 +2152,7 @@ void Arm64JITCore::EmitEmbedderString(bool IsCopy, uint32_t ElementSize, ARMEmit
+   str(TMP1, ARMEmitter::Reg::rsp, offsetof(Core::EmbedderStringOp, ElementSize));
+   LoadEmbedderRIP(TMP1, EmbedderCurrentRIP);
+   str(TMP1, ARMEmitter::Reg::rsp, offsetof(Core::EmbedderStringOp, GuestRIP));
++  EmbedderStoreHeader(TMP1);
+ 
+   // As the TLB-miss path: the state spill keeps only the low halves of the
+   // PF and AF registers, which may hold any value inside an op.
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index cce2572e593b32da2db393697b266c952c230a7a..1f7309a5a8ae1f22005326c29dcf99ed44e70142 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -141,6 +141,11 @@ public:
+    * @param SingleInst compiles the first block as one instruction, uncached
+    * @param SingleInstFPMode the Core::EMBEDDER_FP_MODE_* bits that one
+    * instruction is translated for, or zero for the context's own
++   *
++   * An embedded unit names itself only on its way into the host, so
++   * IsAddressInCurrentBlock, IsCurrentBlockSingleInst, GetGuestBlockEntry and
++   * RestoreRIPFromHostPC answer about it only from a call that it made. No unit
++   * is named once this returns.
+    */
+   FEX_DEFAULT_VISIBILITY virtual void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst,
+                                                       uint32_t SingleInstFPMode) = 0;

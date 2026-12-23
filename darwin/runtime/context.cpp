@@ -572,6 +572,17 @@ bool set_translation_cache_budget(std::size_t total_bytes,
 #endif
 }
 
+void set_translated_code_files(std::string_view directory,
+	std::span<const std::uint8_t, 32> key) noexcept
+{
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	x86_jit_set_code_files(directory, key);
+#else
+	static_cast<void>(directory);
+	static_cast<void>(key);
+#endif
+}
+
 bool aot_in_build() noexcept
 {
 	return ::uml::cpu::aot_in_build();

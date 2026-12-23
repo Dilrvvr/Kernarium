@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:06:46 +0900
+Subject: [PATCH] Embedding: keep the instruction budget in a register
+
+Each block entry loaded, decremented and stored the budget. Keep it in
+x24, which leaves the allocator five GPRs for 64-bit code and thirteen
+for 32-bit code. The state spill stores it and the fill loads it, so
+every call into the host sees it and the string helper's charge is
+picked up. An exit that refuses a block gives back what the entry took.
+
+The widest op of 64-bit code needs four allocated GPRs, so taking
+another register from the allocator needs those ops looked at again.
+ARM64EC keeps AF in x24 and never embeds.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../Core/ArchHelpers/Arm64Emitter.cpp         | 34 +++++++++++++++++++
+ .../Interface/Core/ArchHelpers/Arm64Emitter.h |  5 +++
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 20 ++++++-----
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  |  2 ++
+ 4 files changed, 52 insertions(+), 9 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+index cccdd3ab238d28babb07fbd2060dd75924939e15..2ab733e008a71fce0add3d84b002f9c6f0d4911b 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -79,12 +79,20 @@ namespace x64 {
+     // All these callee saved
+     ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23, ARMEmitter::Reg::r24, ARMEmitter::Reg::r30,
+   };
++  // Embedded code keeps its instruction budget in REG_EMBEDDER_BUDGET.
++  constexpr std::array<ARMEmitter::Register, 5> EmbeddedRA = {
++    ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23, ARMEmitter::Reg::r30,
++  };
+ #else
+   constexpr std::array<ARMEmitter::Register, 7> RA = {
+     // All these callee saved
+     ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23,
+     ARMEmitter::Reg::r24, ARMEmitter::Reg::r30, ARMEmitter::Reg::r18,
+   };
++  // Embedded code keeps its instruction budget in REG_EMBEDDER_BUDGET.
++  constexpr std::array<ARMEmitter::Register, 6> EmbeddedRA = {
++    ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23, ARMEmitter::Reg::r30, ARMEmitter::Reg::r18,
++  };
+ #endif
+ 
+   constexpr unsigned RAPairs = 4;
+@@ -280,6 +288,12 @@ namespace x32 {
+     ARMEmitter::Reg::r24,
+     ARMEmitter::Reg::r19,
+   };
++  // Embedded code keeps its instruction budget in REG_EMBEDDER_BUDGET.
++  constexpr std::array<ARMEmitter::Register, 13> EmbeddedRA = {
++    ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23, ARMEmitter::Reg::r12,
++    ARMEmitter::Reg::r13, ARMEmitter::Reg::r14, ARMEmitter::Reg::r15, ARMEmitter::Reg::r16, ARMEmitter::Reg::r17,
++    ARMEmitter::Reg::r29, ARMEmitter::Reg::r30, ARMEmitter::Reg::r19,
++  };
+ 
+   constexpr std::array<ARMEmitter::Register, 7> NotPreserved_Dynamic = {
+     ARMEmitter::Reg::r12, ARMEmitter::Reg::r13, ARMEmitter::Reg::r14, ARMEmitter::Reg::r15,
+@@ -416,6 +430,16 @@ Arm64Emitter::Arm64Emitter(FEXCore::Context::ContextImpl* ctx, void* EmissionPtr
+     StaticFPRegisters = x32::SRAFPR;
+     GeneralFPRegisters = x32::RAFPR;
+   }
++
++#ifndef ARCHITECTURE_arm64ec
++  if (EmitterCTX->Embedded) {
++    if (EmitterCTX->Config.Is64BitMode()) {
++      GeneralRegisters = x64::EmbeddedRA;
++    } else {
++      GeneralRegisters = x32::EmbeddedRA;
++    }
++  }
++#endif
+ }
+ 
+ FEXCore::X86State::X86Reg Arm64Emitter::GetX86RegRelationToARMReg(ARMEmitter::Register Reg) {
+@@ -729,6 +753,11 @@ void Arm64Emitter::SpillStaticRegs(ARMEmitter::Register TmpReg, SpillStaticRegOp
+   Options.GPRSpillMask &= ~PFAFSpillMask;
+ 
+   str(REG_CALLRET_SP, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, State.callret_sp));
++#ifndef ARCHITECTURE_arm64ec
++  if (EmitterCTX->Embedded) {
++    str(REG_EMBEDDER_BUDGET, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
++  }
++#endif
+ 
+   for (size_t i = 0; i < StaticRegisters.size(); i += 2) {
+     auto Reg1 = StaticRegisters[i];
+@@ -826,6 +855,11 @@ void Arm64Emitter::FillStaticRegs(FillStaticRegOptions Options) {
+ #endif
+ 
+   ldr(REG_CALLRET_SP, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, State.callret_sp));
++#ifndef ARCHITECTURE_arm64ec
++  if (EmitterCTX->Embedded) {
++    ldr(REG_EMBEDDER_BUDGET, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
++  }
++#endif
+ 
+   if (Options.NZCV) {
+     // Regardless of what GPRs/FPRs we're filling, we need to fill NZCV since it
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+index 5ad6e7b195d26e0b7bb18cf4a5b69bc9b332248f..ec7650ec4527b65a011221f6688df752c237c906 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+@@ -32,6 +32,11 @@ namespace FEXCore::CPU {
+ // Contains the address to the currently available CPU state
+ constexpr auto STATE = ARMEmitter::XReg::x28;
+ 
++// Embedded (never ARM64EC, which uses this register for AF): the instruction
++// budget left, CpuStateFrame's Embedder.Budget, which SpillStaticRegs stores
++// and FillStaticRegs loads. No register set holds it.
++constexpr auto REG_EMBEDDER_BUDGET = ARMEmitter::XReg::x24;
++
+ #ifndef ARCHITECTURE_arm64ec
+ // GPR temporaries. Only x3 can be used across spill boundaries
+ // so if these ever need to change, be very careful about that.
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index f1d0d115000195b36116b20248226e6069227c30..56ef370d47176629d08aad20207ba4a4a4200f68 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -409,6 +409,9 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     // A block too large for a short branch to reach its cold code is
+     // compiled again with far branches.
+     BindOrRestart(&Site->Entry);
++    if (Site->Refund) {
++      add(ARMEmitter::Size::i64Bit, REG_EMBEDDER_BUDGET, REG_EMBEDDER_BUDGET, Site->Refund);
++    }
+     if (EmbedderUseStubs && Site->ExitReason == Core::EMBEDDER_EXIT_BUDGET && !Site->FaultData && !Site->Unretired &&
+         !Site->RIPInState && Site->GuestRIP == Entry) {
+       // The buffer's routine reads the same RIP from this unit's tail.
+@@ -439,15 +442,15 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     BindOrRestart(&Site->Entry);
+     ARMEmitter::ForwardLabel Exhausted;
+     const bool Internal = Site->ExitReason == Core::EMBEDDER_EXIT_YIELD;
+-    ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
+-    sub(ARMEmitter::Size::i64Bit, TMP1, TMP1, Internal ? 1 : EmbedderBlockInstructions);
+-    (void)tbnz(TMP1, 63, &Exhausted);
+-    str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
++    const uint32_t Spent = Internal ? 1 : EmbedderBlockInstructions;
++    sub(ARMEmitter::Size::i64Bit, REG_EMBEDDER_BUDGET, REG_EMBEDDER_BUDGET, Spent);
++    (void)tbnz(REG_EMBEDDER_BUDGET, 63, &Exhausted);
+     if (Internal) {
+       EmitEmbedderUnretired(1);
+     }
+     b_OrRestart(Site->Target);
+     (void)Bind(&Exhausted);
++    add(ARMEmitter::Size::i64Bit, REG_EMBEDDER_BUDGET, REG_EMBEDDER_BUDGET, Spent);
+     EmitEmbedderUnretired(Site->Unretired);
+     LoadEmbedderRIP(TMP1, Site->GuestRIP);
+     str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+@@ -488,15 +491,14 @@ void Arm64JITCore::EmitEmbedderBudgetCheck(uint64_t GuestRIP) {
+   auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = GuestRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_BUDGET;
+-  ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
+-  sub(ARMEmitter::Size::i64Bit, TMP1, TMP1, EmbedderBlockInstructions);
++  Site->Refund = EmbedderBlockInstructions;
++  sub(ARMEmitter::Size::i64Bit, REG_EMBEDDER_BUDGET, REG_EMBEDDER_BUDGET, EmbedderBlockInstructions);
+   if (RequiresFarARM64Jumps) {
+-    lsr(ARMEmitter::Size::i64Bit, TMP2, TMP1, 63);
++    lsr(ARMEmitter::Size::i64Bit, TMP2, REG_EMBEDDER_BUDGET, 63);
+     cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP2, &Site->Entry);
+-  } else if (tbnz(TMP1, 63, &Site->Entry) != ARMEmitter::BranchEncodeSucceeded::Success) {
++  } else if (tbnz(REG_EMBEDDER_BUDGET, 63, &Site->Entry) != ARMEmitter::BranchEncodeSucceeded::Success) {
+     FEXCore::UncheckedLongJump::LongJump(ThreadState->RestartJump, FEXCore::ToUnderlying(RestartOptions::Control::EnableFarARM64Jumps));
+   }
+-  str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
+ }
+ 
+ void Arm64JITCore::EmitEmbedderDivide(bool Signed, IR::OpSize OpSize, ARMEmitter::Register Lower, std::optional<ARMEmitter::Register> Upper,
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 20f9bc1018f6a82e927c30fa46b06c1f5dadcb2f..a9b30434198fefb3b570a9197b2666d95111d9ef 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -218,6 +218,8 @@ private:
+     uint64_t FaultData {};
+     // Instructions of the unit the exit leaves unretired.
+     uint32_t Unretired {};
++    // The budget the block the exit refuses to start has already spent.
++    uint32_t Refund {};
+     // The instruction stored the RIP to report: GuestRIP is unused.
+     bool RIPInState {};
+   };
