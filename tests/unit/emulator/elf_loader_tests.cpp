@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * A kernel image the loader refuses says why. The reason is kept for the
- * record of the run that the refusal ends (`end failed`, status 126), whose
- * reader has nothing else to say why the kernel never ran: each refusal is
- * the loader's own, said in the real entry, and a later refusal replaces an
- * earlier reason.
+ * record of the run that the refusal ends (`end failed`), whose reader has
+ * nothing else to say why the kernel never ran: each refusal is the loader's
+ * own, said in the real entry, and a later refusal replaces an earlier
+ * reason. The status tells a damaged image (126) from a host that would not
+ * give what the load needs.
  */
 #include "elf_loader.h"
 #include "require.hpp"
 #include "session_record.hpp"
+#include "uml/emulator.h"
 #include "uml_elf64.h"
+
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +28,7 @@ namespace {
 using uml::testing::require;
 
 constexpr int refused = 126;
+constexpr int host_refused = -UML_EMULATOR_RUNTIME_ERROR;
 
 int run(const void *image, std::size_t size)
 {
@@ -88,6 +94,52 @@ void test_a_load_segment_that_cannot_be_loaded_is_refused_and_says_so()
 		"the reason of a segment the loader refused was not kept");
 }
 
+/* An image of one executable segment of `size` bytes at `address`, entered at
+ * its start: everything about it can be loaded. */
+struct alignas(16) OneSegment {
+	uml_elf64_ehdr header;
+	uml_elf64_phdr program;
+};
+
+OneSegment one_segment(std::uint64_t address, std::uint64_t size)
+{
+	OneSegment image{};
+	fill_header(image.header, 1);
+	image.header.entry = address;
+	image.program.type = UML_PT_LOAD;
+	image.program.flags = UML_PF_R | UML_PF_X;
+	image.program.vaddr = address;
+	image.program.memsz = size;
+	return image;
+}
+
+void test_memory_the_host_will_not_give_is_not_a_refusal_of_the_image()
+{
+	const auto image = one_segment(1ULL << 32, 1ULL << 62);
+	require(run(&image, sizeof(image)) == host_refused,
+		"a mapping the host refused reads as a damaged image");
+	require(::uml::runtime::loader_failure_message().starts_with(
+			"UML ELF mmap: "),
+		"the reason of a mapping the host refused was not kept");
+}
+
+void test_an_address_the_host_holds_is_not_a_refusal_of_the_image()
+{
+	const auto page = static_cast<std::size_t>(getpagesize());
+	void *const taken = mmap(nullptr, page, PROT_NONE,
+		MAP_PRIVATE | MAP_ANON, -1, 0);
+	require(taken != MAP_FAILED);
+	const auto image = one_segment(
+		reinterpret_cast<std::uint64_t>(taken), page);
+	const int result = run(&image, sizeof(image));
+	require(munmap(taken, page) == 0);
+	require(result == host_refused,
+		"an address the host holds reads as a damaged image");
+	require(::uml::runtime::loader_failure_message().starts_with(
+			"UML ELF: preferred kernel address unavailable"),
+		"the reason of an address the host holds was not kept");
+}
+
 } // namespace
 
 int main()
@@ -96,6 +148,8 @@ int main()
 		test_an_image_with_no_header_is_refused_and_says_so();
 		test_an_image_that_is_not_an_elf_is_refused_and_says_so();
 		test_a_load_segment_that_cannot_be_loaded_is_refused_and_says_so();
+		test_memory_the_host_will_not_give_is_not_a_refusal_of_the_image();
+		test_an_address_the_host_holds_is_not_a_refusal_of_the_image();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "elf loader test failed: %s\n", error.what());
 		return EXIT_FAILURE;

@@ -83,6 +83,26 @@ struct GuestRunEndTests {
         )
     }
 
+    /// A start whose result names what it met says so and what to do, not a
+    /// bare status; a stop the application asked for stays a shutdown.
+    @Test(arguments: [
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), "no room"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE), "data disk couldn\u{2019}t be prepared"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY), "cameras"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE), "root boot image"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED), "missing or damaged"),
+    ])
+    func theNoticeNamesWhatAStartMet(status: Int32, cause: String) {
+        let failed = GuestRunEnd(result: status)
+        #expect(failed.title == "The virtual machine can\u{2019}t start")
+        #expect(failed.message.contains(cause))
+        #expect(!failed.message.contains("returned"))
+        #expect(failed.message.localizedCaseInsensitiveContains("relaunch"))
+        let stopped = GuestRunEnd(result: status, requested: true)
+        #expect(stopped.title == "Guest shut down")
+        #expect(stopped.message == "Relaunch Kernarium to start it again.")
+    }
+
     /// A guest that restarted itself again and again is not an error of the
     /// runtime, and the notice does not print the status the runtime used to
     /// say so.

@@ -167,7 +167,6 @@ x87_remainder fprem1
 .purgem x87_remainder
 .purgem x87_two_input
 .purgem x87_unary
-.purgem x87_initialize_state
 .purgem x87_push_fault_check
 .purgem x87_bulk_store
 .purgem x87_bulk_load

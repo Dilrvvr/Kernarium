@@ -12304,6 +12304,94 @@
         }
       }
     },
+    "Android couldn’t get ready to start. Close Andarium in the App Switcher and open it again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر تجهيز Android للبدء. يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android konnte nicht für den Start vorbereitet werden. Schließe Andarium im App-Umschalter und öffne es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo preparar Android para el inicio. Cierra Andarium desde el selector de apps y vuelve a abrirlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android n’a pas pu se préparer au démarrage. Fermez Andarium dans le sélecteur d’app, puis rouvrez l’app."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidを起動する準備ができませんでした。AppスイッチャーでAndariumを終了してから、もう一度開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android를 시작할 준비를 완료할 수 없습니다. 앱 전환기에서 Andarium을 종료한 다음 다시 여십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można było przygotować Androida do uruchomienia. Zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível preparar o Android para iniciar. Feche o Andarium no Seletor de Apps e abra-o de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось подготовить Android к запуску. Закройте Andarium в переключателе приложений и откройте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android başlatma için hazırlanamadı. Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося підготувати Android до запуску. Закрийте Andarium у перемикачі програм і відкрийте знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể chuẩn bị Android để khởi động. Hãy đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android未能做好启动准备。请在App切换器中关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android未能做好啟動準備。請在App切換器中關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
     "Android did not power off." : {
       "localizations" : {
         "ar" : {
@@ -18571,6 +18659,94 @@
         }
       }
     },
+    "Camera and the virtual machine need more graphics memory than this device allows. Close Andarium in the App Switcher, reopen it and turn off Camera in Capabilities or lower memory with Edit under Virtual machine." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تحتاج الكاميرا والجهاز الافتراضي إلى ذاكرة رسومات أكثر مما يسمح به هذا الجهاز. يلزم إغلاق Andarium من مُبدِّل التطبيقات وفتحه من جديد، ثم إيقاف تشغيل «الكاميرا» ضمن «الإمكانيات» أو خفض الذاكرة من «تعديل» ضمن «الجهاز الافتراضي»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kamera und virtuelle Maschine benötigen mehr Grafikspeicher, als dieses Gerät zulässt. Schließe Andarium im App-Umschalter und öffne es erneut. Deaktiviere dann „Kamera“ unter „Gerätefunktionen“ oder verringere den Arbeitsspeicher mit „Bearbeiten“ unter „Virtuelle Maschine“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La cámara y la máquina virtual necesitan más memoria gráfica de la que permite este dispositivo. Cierra Andarium desde el selector de apps y vuelve a abrirlo. Luego desactiva Cámara en Funciones o reduce la memoria en Máquina virtual › Editar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La caméra et la machine virtuelle ont besoin de plus de mémoire graphique que cet appareil ne le permet. Fermez Andarium dans le sélecteur d’app et rouvrez l’app, puis désactivez Caméra dans Fonctionnalités ou réduisez la mémoire avec Modifier sous Machine virtuelle."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カメラと仮想マシンに必要なグラフィックスメモリが、このデバイスで使える量を超えています。AppスイッチャーでAndariumを終了してから開き直し、“デバイス機能”の“カメラ”をオフにするか、“仮想マシン”の“編集”でメモリを下げてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "카메라와 가상 머신에 필요한 그래픽 메모리가 이 기기에서 허용하는 양을 초과합니다. 앱 전환기에서 Andarium을 종료하고 다시 연 다음, 기기 기능에서 카메라를 끄거나 ‘가상 머신’ 아래의 ‘편집’에서 메모리를 줄이십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aparat i maszyna wirtualna potrzebują więcej pamięci graficznej, niż dopuszcza to urządzenie. Zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie, a następnie wyłącz Aparat w sekcji Funkcje lub zmniejsz pamięć przyciskiem Edytuj w sekcji Maszyna wirtualna."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A câmera e a máquina virtual precisam de mais memória gráfica do que este dispositivo permite. Feche o Andarium no Seletor de Apps e abra-o de novo; depois desative Câmera em Recursos ou diminua a memória com Editar em Máquina virtual."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Камере и виртуальной машине нужно больше графической памяти, чем позволяет это устройство. Закройте Andarium в переключателе приложений, откройте снова и выключите камеру в разделе «Возможности» или уменьшите память кнопкой «Изменить» в разделе «Виртуальная машина»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kamera ve sanal makine, bu aygıtın izin verdiğinden daha fazla grafik belleği gerektiriyor. Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın, sonra Yetenekler’de Kamera’yı kapatın veya Sanal makine bölümündeki “Düzenle” ile belleği azaltın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Камері та віртуальній машині потрібно більше графічної памʼяті, ніж дозволяє цей пристрій. Закрийте Andarium у перемикачі програм, відкрийте знову й вимкніть камеру в розділі «Можливості» або зменште памʼять кнопкою «Редагувати» в розділі «Віртуальна машина»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera và máy ảo cần nhiều bộ nhớ đồ họa hơn mức thiết bị này cho phép. Hãy đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại, sau đó tắt Camera trong mục Tính năng hoặc giảm bộ nhớ bằng nút Sửa trong mục Máy ảo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机和虚拟机所需的显存超出了此设备允许的上限。请在App切换器中关闭Andarium后重新打开，然后在“设备功能”中关闭“相机”，或使用“虚拟机”下的“编辑”降低内存。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相機和虛擬機器所需的繪圖記憶體超出了此裝置允許的上限。請在App切換器中關閉Andarium後重新打開，然後在「裝置功能」中關閉「相機」，或使用「虛擬機器」下的「編輯」降低記憶體。"
+          }
+        }
+      }
+    },
     "Camera is off" : {
       "localizations" : {
         "ar" : {
@@ -21215,6 +21391,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請關閉並重新打開Andarium後再試一次。"
+          }
+        }
+      }
+    },
+    "Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد. إذا تكرر ذلك، يمكن استعادة لقطة أو مسح الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe Andarium im App-Umschalter und öffne es erneut. Wenn das Problem wieder auftritt, stelle einen Snapshot wieder her oder lösche die virtuelle Maschine."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra Andarium desde el selector de apps y vuelve a abrirlo. Si vuelve a ocurrir, restaura una instantánea o borra la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermez Andarium dans le sélecteur d’app, puis rouvrez l’app. Si le problème se reproduit, restaurez un instantané ou effacez la machine virtuelle."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AppスイッチャーでAndariumを終了してから、もう一度開いてください。問題が再発する場合は、スナップショットを復元するか、仮想マシンを消去してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱 전환기에서 Andarium을 종료한 다음 다시 여십시오. 문제가 다시 발생하면 스냅샷을 복원하거나 가상 머신을 지우십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie. Jeśli to się powtórzy, przywróć migawkę lub wymaż maszynę wirtualną."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feche o Andarium no Seletor de Apps e abra-o de novo. Se isso acontecer novamente, restaure um snapshot ou apague a máquina virtual."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте Andarium в переключателе приложений и откройте снова. Если это повторится, восстановите снимок или сотрите виртуальную машину."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın. Sorun yinelenirse bir anlık görüntüyü geri yükleyin veya sanal makineyi silin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрийте Andarium у перемикачі програм і відкрийте знову. Якщо це повториться, відновіть знімок або зітріть віртуальну машину."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại. Nếu sự cố lại xảy ra, hãy khôi phục một ảnh chụp nhanh hoặc xóa máy ảo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在App切换器中关闭Andarium后重新打开。如果再次出现此问题，请恢复快照或抹掉虚拟机。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在App切換器中關閉Andarium後重新打開。如果再次發生此問題，請回復快照或清除虛擬機器。"
           }
         }
       }
@@ -28902,6 +29166,94 @@
         }
       }
     },
+    "Free up space in Settings › General › %@ Storage, then close Andarium in the App Switcher and open it again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم تحرير مساحة من الإعدادات › عام › مساحة تخزين ⁨%@⁩، ثم إغلاق Andarium من مُبدِّل التطبيقات وفتحه من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gib Speicherplatz unter Einstellungen › Allgemein › %@-Speicher frei. Schließe dann Andarium im App-Umschalter und öffne es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Libera espacio en Ajustes › General › Almacenamiento del %@. Luego cierra Andarium desde el selector de apps y vuelve a abrirlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Libérez de l’espace sur votre %@ dans Réglages › Général › Stockage, puis fermez Andarium dans le sélecteur d’app et rouvrez l’app."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”＞“一般”＞“%@ストレージ”で容量を空けてから、AppスイッチャーでAndariumを終了し、もう一度開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "설정 › 일반 › %@ 저장 공간에서 공간을 확보한 다음, 앱 전환기에서 Andarium을 종료하고 다시 여십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwolnij miejsce w: Ustawienia › Ogólne › Miejsce (%@), a następnie zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Libere espaço em Ajustes › Geral › Armazenamento do %@. Depois, feche o Andarium no Seletor de Apps e abra-o de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Освободите место: «Настройки» › «Основные» › «Хранилище %@». Затем закройте Andarium в переключателе приложений и откройте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ayarlar › Genel › %@ Saklama Alanı bölümünde yer açın, sonra Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Звільніть місце: Параметри › Загальні › Сховище %@. Потім закрийте Andarium у перемикачі програм і відкрийте знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy giải phóng dung lượng trong Cài đặt › Cài đặt chung › Dung lượng %@, sau đó đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”>“通用”>“%@储存空间”中释放空间，然后在App切换器中关闭Andarium并重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」>「一般」>「%@儲存空間」中釋出空間，然後在App切換器中關閉Andarium並重新打開。"
+          }
+        }
+      }
+    },
     "Free up space on this %@, then tap Start." : {
       "localizations" : {
         "ar" : {
@@ -32085,6 +32437,94 @@
         }
       }
     },
+    "Install Andarium again to start a virtual machine. Your virtual machine is erased if you delete Andarium first." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لبدء جهاز افتراضي، يلزم تثبيت Andarium مرة أخرى. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installiere Andarium erneut, um eine virtuelle Maschine zu starten. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para iniciar una máquina virtual, vuelve a instalar Andarium. Si antes eliminas Andarium, se borrará la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installez de nouveau Andarium pour démarrer une machine virtuelle. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを起動するには、Andariumをもう一度インストールしてください。先にAndariumを削除すると、仮想マシンも消去されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신을 시작하려면 Andarium을 다시 설치하십시오. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aby uruchomić maszynę wirtualną, zainstaluj Andarium ponownie. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instale o Andarium novamente para iniciar uma máquina virtual. Se você apagar o Andarium antes, a máquina virtual também será apagada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы запустить виртуальную машину, установите Andarium еще раз. Если сначала удалить Andarium, виртуальная машина будет стерта."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine başlatmak için Andarium’u yeniden yükleyin. Önce Andarium’u silerseniz sanal makine de silinir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Щоб запустити віртуальну машину, інсталюйте Andarium знову. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy cài đặt lại Andarium để khởi động máy ảo. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要启动虚拟机，请再次安装Andarium。如果先删除Andarium，虚拟机也会被抹掉。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要啟動虛擬機器，請再次安裝Andarium。如果先刪除Andarium，虛擬機器也會被清除。"
+          }
+        }
+      }
+    },
     "Install anyway" : {
       "localizations" : {
         "ar" : {
@@ -33758,6 +34198,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次打開時將不使用舊版應用程式相容性。"
+          }
+        }
+      }
+    },
+    "Its files couldn’t be prepared. Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر تجهيز ملفات الجهاز الافتراضي. يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد. إذا تكرر ذلك، يمكن استعادة لقطة أو مسح الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Dateien der virtuellen Maschine konnten nicht vorbereitet werden. Schließe Andarium im App-Umschalter und öffne es erneut. Wenn das Problem wieder auftritt, stelle einen Snapshot wieder her oder lösche die virtuelle Maschine."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron preparar los archivos de la máquina virtual. Cierra Andarium desde el selector de apps y vuelve a abrirlo. Si vuelve a ocurrir, restaura una instantánea o borra la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ses fichiers n’ont pas pu être préparés. Fermez Andarium dans le sélecteur d’app, puis rouvrez l’app. Si le problème se reproduit, restaurez un instantané ou effacez la machine virtuelle."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンのファイルを準備できませんでした。AppスイッチャーでAndariumを終了してから、もう一度開いてください。問題が再発する場合は、スナップショットを復元するか、仮想マシンを消去してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신의 파일을 준비할 수 없습니다. 앱 전환기에서 Andarium을 종료한 다음 다시 여십시오. 문제가 다시 발생하면 스냅샷을 복원하거나 가상 머신을 지우십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można było przygotować jej plików. Zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie. Jeśli to się powtórzy, przywróć migawkę lub wymaż maszynę wirtualną."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível preparar os arquivos da máquina virtual. Feche o Andarium no Seletor de Apps e abra-o de novo. Se isso acontecer novamente, restaure um snapshot ou apague a máquina virtual."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось подготовить ее файлы. Закройте Andarium в переключателе приложений и откройте снова. Если это повторится, восстановите снимок или сотрите виртуальную машину."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makinenin dosyaları hazırlanamadı. Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın. Sorun yinelenirse bir anlık görüntüyü geri yükleyin veya sanal makineyi silin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося підготувати її файли. Закрийте Andarium у перемикачі програм і відкрийте знову. Якщо це повториться, відновіть знімок або зітріть віртуальну машину."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể chuẩn bị các tệp của máy ảo. Hãy đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại. Nếu sự cố lại xảy ra, hãy khôi phục một ảnh chụp nhanh hoặc xóa máy ảo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备虚拟机的文件。请在App切换器中关闭Andarium后重新打开。如果再次出现此问题，请恢复快照或抹掉虚拟机。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法準備虛擬機器的檔案。請在App切換器中關閉Andarium後重新打開。如果再次發生此問題，請回復快照或清除虛擬機器。"
           }
         }
       }
@@ -51160,6 +51688,94 @@
         }
       }
     },
+    "Root has been paused for the next start. Close Andarium in the App Switcher and open it again to choose how to start." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم إيقاف صلاحيات Root مؤقتًا للبدء التالي. يلزم إغلاق Andarium من مُبدِّل التطبيقات وفتحه من جديد لاختيار طريقة البدء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root wurde für den nächsten Start pausiert. Schließe Andarium im App-Umschalter und öffne es erneut, um auszuwählen, wie gestartet werden soll."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El acceso root quedó en pausa para el próximo inicio. Cierra Andarium desde el selector de apps y vuelve a abrirlo para elegir cómo iniciar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le root a été mis en pause pour le prochain démarrage. Fermez Andarium dans le sélecteur d’app, puis rouvrez l’app pour choisir comment démarrer."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動に備えて、rootを一時停止しました。AppスイッチャーでAndariumを終了してからもう一度開き、起動方法を選択してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다음 시작을 위해 Root가 일시 정지되었습니다. 앱 전환기에서 Andarium을 종료하고 다시 열어 시작 방법을 선택하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dostęp root został wstrzymany na czas następnego uruchomienia. Zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie, aby wybrać sposób uruchomienia."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O root foi pausado para a próxima inicialização. Feche o Andarium no Seletor de Apps e abra-o de novo para escolher como iniciar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root‑доступ приостановлен для следующего запуска. Закройте Andarium в переключателе приложений и откройте снова, чтобы выбрать способ запуска."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root, sonraki başlatma için duraklatıldı. Nasıl başlatılacağını seçmek için Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root поставлено на паузу для наступного запуску. Закрийте Andarium у перемикачі програм і відкрийте знову, щоб вибрати спосіб запуску."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root đã tạm dừng cho lần khởi động tiếp theo. Hãy đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại để chọn cách khởi động."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已为下次启动暂停Root。请在App切换器中关闭Andarium后重新打开，然后选择启动方式。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已為下次啟動暫停Root。請在App切換器中關閉Andarium後重新打開，然後選擇啟動方式。"
+          }
+        }
+      }
+    },
     "Root is on" : {
       "comment" : "Title of Home's card under System image updated, for a virtual machine that starts with root.",
       "localizations" : {
@@ -58210,94 +58826,6 @@
         }
       }
     },
-    "Starting needs %@ free. This %@ has %@." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يحتاج البدء إلى ⁨%@⁩ من المساحة المتوفرة. المتوفر على هذا الـ ⁨%@⁩ هو ⁨%@⁩."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zum Starten werden %@ freier Speicherplatz benötigt. Auf diesem Gerät (%@) sind %@ frei."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Para iniciar se necesitan %@ libres. Este %@ tiene %@ disponibles."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le démarrage nécessite %@ d’espace libre. Votre %@ dispose de %@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "起動には%1$@の空き容量が必要です。この%2$@の空きは%3$@です。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "시작하려면 %1$@의 여유 공간이 필요합니다. 이 %2$@의 여유 공간은 %3$@입니다."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Uruchomienie wymaga %@ wolnego miejsca. Na tym urządzeniu (%@) jest %@."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A inicialização precisa de %@ livres. Este %@ tem %@."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для запуска нужно %@ свободного места. На этом %@ свободно %@."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Başlatmak için %1$@ boş alan gerekiyor. Bu %2$@ aygıtında %3$@ var."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для запуску потрібно %@ вільного місця. На цьому %@ є %@."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cần %@ trống để khởi động. %@ này còn %@."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "启动需要%1$@可用空间。此%2$@目前有%3$@可用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "啟動需要%1$@可用空間。此%2$@目前有%3$@可用。"
-          }
-        }
-      }
-    },
     "Starting recovery" : {
       "localizations" : {
         "ar" : {
@@ -64130,6 +64658,94 @@
         }
       }
     },
+    "The screen wasn’t ready in time. Close Andarium in the App Switcher and open it again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تكن الشاشة جاهزة في الوقت المحدد. يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Bildschirm war nicht rechtzeitig bereit. Schließe Andarium im App-Umschalter und öffne es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La pantalla no estuvo lista a tiempo. Cierra Andarium desde el selector de apps y vuelve a abrirlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’écran n’était pas prêt à temps. Fermez Andarium dans le sélecteur d’app, puis rouvrez l’app."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面の準備が間に合いませんでした。AppスイッチャーでAndariumを終了してから、もう一度開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면이 제시간에 준비되지 않았습니다. 앱 전환기에서 Andarium을 종료한 다음 다시 여십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran nie był gotowy na czas. Zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A tela não ficou pronta a tempo. Feche o Andarium no Seletor de Apps e abra-o de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Экран не был готов вовремя. Закройте Andarium в переключателе приложений и откройте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran zamanında hazır olmadı. Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Екран не був готовий вчасно. Закрийте Andarium у перемикачі програм і відкрийте знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Màn hình không kịp sẵn sàng. Hãy đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕未能及时准备就绪。请在App切换器中关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕未能及時準備就緒。請在App切換器中關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
     "The size beside a snapshot is what deleting it frees. Shared old data makes the total larger than the sum." : {
       "localizations" : {
         "ar" : {
@@ -66421,6 +67037,94 @@
         }
       }
     },
+    "The virtual machine kept restarting" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استمر الجهاز الافتراضي في إعادة التشغيل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die virtuelle Maschine startete immer wieder neu"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La máquina virtual no dejaba de reiniciarse"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La machine virtuelle redémarrait sans cesse"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンが再起動を繰り返しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신이 계속 재시동됨"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maszyna wirtualna ciągle uruchamiała się ponownie"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A máquina virtual não parava de reiniciar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина постоянно перезагружалась"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine sürekli yeniden başladı"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Віртуальна машина постійно перезапускалася"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo liên tục khởi động lại"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机一直在重新启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬機器一直在重新啟動"
+          }
+        }
+      }
+    },
     "The virtual machine refused to install the app." : {
       "localizations" : {
         "ar" : {
@@ -67209,94 +67913,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法讀取虛擬機器的記錄。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s settings could not be read: %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذرت قراءة إعدادات الجهاز الافتراضي: ⁨%@⁩"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Einstellungen der virtuellen Maschine konnten nicht gelesen werden: %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se pudo leer la configuración de la máquina virtual: %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de lire les réglages de la machine virtuelle : %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの設定を読み取れませんでした: %@"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "가상 머신의 설정을 읽을 수 없음: %@"
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nie można odczytać ustawień maszyny wirtualnej: %@"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Não foi possível ler as configurações da máquina virtual: %@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не удалось прочитать настройки виртуальной машины: %@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sanal makinenin ayarları okunamadı: %@"
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не вдалося прочитати налаштування віртуальної машини: %@"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Không thể đọc cài đặt của máy ảo: %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取虚拟机的设置：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法讀取虛擬機器的設定：%@"
           }
         }
       }
@@ -68621,178 +69237,178 @@
         }
       }
     },
-    "This copy of Andarium does not carry a system." : {
+    "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لا تتضمن هذه النسخة من Andarium صورة نظام."
+            "value" : "تعذر على هذه النسخة من Andarium تحميل ما تحتاج إليه. قد يساعد تثبيت Andarium مرة أخرى في حل المشكلة. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Kopie von Andarium enthält kein System."
+            "value" : "Diese Kopie von Andarium konnte benötigte Komponenten nicht laden. Es kann helfen, Andarium erneut zu installieren. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esta copia de Andarium no incluye una imagen del sistema."
+            "value" : "Esta copia de Andarium no pudo cargar lo que necesita. Volver a instalar Andarium puede solucionarlo. Si antes eliminas Andarium, se borrará la máquina virtual."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cette copie d’Andarium ne contient pas de système."
+            "value" : "Cette copie d’Andarium n’a pas pu charger ce dont elle a besoin. Installer de nouveau Andarium peut résoudre le problème. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このAndariumにはシステムが含まれていません。"
+            "value" : "このAndariumは、必要なデータを読み込めませんでした。Andariumをもう一度インストールすると解決することがあります。先にAndariumを削除すると、仮想マシンも消去されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 Andarium에는 시스템이 포함되어 있지 않습니다."
+            "value" : "이 Andarium에서 필요한 구성요소를 로드할 수 없습니다. Andarium을 다시 설치하면 해결될 수 있습니다. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ta kopia Andarium nie zawiera systemu."
+            "value" : "Ta kopia Andarium nie mogła wczytać potrzebnych składników. Może pomóc ponowne zainstalowanie Andarium. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esta cópia do Andarium não contém um sistema."
+            "value" : "Esta cópia do Andarium não conseguiu carregar os componentes necessários. Instalar o Andarium novamente pode ajudar. Se você apagar o Andarium antes, a máquina virtual também será apagada."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В этой копии Andarium нет системы."
+            "value" : "Этой копии Andarium не удалось загрузить нужные компоненты. Возможно, поможет повторная установка Andarium. Если сначала удалить Andarium, виртуальная машина будет стерта."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andarium’un bu kopyasında sistem yok."
+            "value" : "Andarium’un bu kopyası gereken bileşenleri yükleyemedi. Andarium’u yeniden yüklemek işe yarayabilir. Önce Andarium’u silerseniz sanal makine de silinir."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ця копія Andarium не містить системи."
+            "value" : "Ця копія Andarium не змогла завантажити потрібні компоненти. Можливо, допоможе повторне інсталювання Andarium. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bản Andarium này không kèm theo hệ thống."
+            "value" : "Bản Andarium này không thể nạp các thành phần cần thiết. Cài đặt lại Andarium có thể giúp khắc phục. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此Andarium副本不含系统。"
+            "value" : "此Andarium副本无法载入所需的内容。再次安装Andarium可能会有帮助。如果先删除Andarium，虚拟机也会被抹掉。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此Andarium拷貝不含系統。"
+            "value" : "此Andarium拷貝無法載入所需的內容。再次安裝Andarium可能會有幫助。如果先刪除Andarium，虛擬機器也會被清除。"
           }
         }
       }
     },
-    "This copy of Andarium does not carry a usable system: %@" : {
+    "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لا تتضمن نسخة Andarium هذه صورة نظام صالحة للاستخدام: ⁨%@⁩"
+            "value" : "تفتقر هذه النسخة من Andarium إلى ملفات تحتاج إليها للبدء. يلزم تثبيت Andarium مرة أخرى لإصلاح ذلك. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Kopie von Andarium enthält kein verwendbares System: %@"
+            "value" : "Dieser Kopie von Andarium fehlen Dateien, die zum Starten benötigt werden. Installiere Andarium erneut, um das Problem zu beheben. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esta copia de Andarium no incluye una imagen del sistema utilizable: %@"
+            "value" : "A esta copia de Andarium le faltan archivos necesarios para iniciarse. Vuelve a instalar Andarium para solucionarlo. Si antes eliminas Andarium, se borrará la máquina virtual."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cette copie d’Andarium ne contient pas de système utilisable : %@"
+            "value" : "Il manque à cette copie d’Andarium des fichiers nécessaires au démarrage. Installez de nouveau Andarium pour résoudre le problème. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このAndariumには使用可能なシステムが含まれていません: %@"
+            "value" : "このAndariumには、起動に必要なファイルが不足しています。解決するには、Andariumをもう一度インストールしてください。先にAndariumを削除すると、仮想マシンも消去されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 Andarium에는 사용할 수 있는 시스템이 포함되어 있지 않습니다: %@"
+            "value" : "이 Andarium에는 시작하는 데 필요한 파일이 누락되어 있습니다. 문제를 해결하려면 Andarium을 다시 설치하십시오. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ta kopia Andarium nie zawiera systemu, którego można użyć: %@"
+            "value" : "W tej kopii Andarium brakuje plików potrzebnych do uruchomienia. Zainstaluj Andarium ponownie, aby to naprawić. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esta cópia do Andarium não contém um sistema utilizável: %@"
+            "value" : "Nesta cópia do Andarium, faltam arquivos necessários para iniciar. Instale o Andarium novamente para resolver o problema. Se você apagar o Andarium antes, a máquina virtual também será apagada."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В этой копии Andarium нет пригодной для работы системы: %@"
+            "value" : "В этой копии Andarium не хватает файлов, нужных для запуска. Чтобы исправить это, установите Andarium еще раз. Если сначала удалить Andarium, виртуальная машина будет стерта."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andarium’un bu kopyasında kullanılabilir bir sistem yok: %@"
+            "value" : "Andarium’un bu kopyasında başlatma için gereken dosyalar eksik. Sorunu gidermek için Andarium’u yeniden yükleyin. Önce Andarium’u silerseniz sanal makine de silinir."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ця копія Andarium не містить придатної системи: %@"
+            "value" : "У цій копії Andarium бракує файлів, потрібних для запуску. Щоб виправити це, інсталюйте Andarium знову. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bản Andarium này không kèm theo hệ thống dùng được: %@"
+            "value" : "Bản Andarium này thiếu các tệp cần thiết để khởi động. Hãy cài đặt lại Andarium để khắc phục. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此Andarium副本不含可用的系统：%@"
+            "value" : "此Andarium副本缺少启动所需的文件。请再次安装Andarium以解决此问题。如果先删除Andarium，虚拟机也会被抹掉。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此Andarium拷貝不含可用的系統：%@"
+            "value" : "此Andarium拷貝缺少啟動所需的檔案。請再次安裝Andarium以解決此問題。如果先刪除Andarium，虛擬機器也會被清除。"
           }
         }
       }
@@ -68881,6 +69497,182 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置無法提供%@記憶體。請在App切換器中關閉Andarium後重新打開，然後使用「虛擬機器」下的「編輯」降低記憶體。"
+          }
+        }
+      }
+    },
+    "This device couldn’t give it enough memory. Closing other apps, or reopening Andarium and choosing fewer processors or turning off Camera, may help." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر على هذا الجهاز تخصيص ذاكرة كافية للجهاز الافتراضي. قد يفيد إغلاق التطبيقات الأخرى، أو فتح Andarium من جديد واختيار عدد أقل من المعالجات أو إيقاف تشغيل «الكاميرا»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Gerät konnte für die virtuelle Maschine nicht genug Arbeitsspeicher bereitstellen. Es kann helfen, andere Apps zu schließen oder Andarium erneut zu öffnen und weniger Prozessoren auszuwählen oder „Kamera“ zu deaktivieren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo no pudo asignar memoria suficiente a la máquina virtual. Intenta cerrar otras apps, o vuelve a abrir Andarium y elige menos procesadores o desactiva Cámara."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil n’a pas pu lui fournir assez de mémoire. Essayez de fermer d’autres apps, ou rouvrez Andarium et choisissez moins de processeurs ou désactivez Caméra."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスは十分なメモリを割り当てられませんでした。ほかのアプリを終了するか、Andariumを開き直してからプロセッサの数を減らす、または“カメラ”をオフにすると、解決することがあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 기기에서 충분한 메모리를 제공할 수 없습니다. 다른 앱을 종료하거나, Andarium을 다시 열고 프로세서 수를 줄이거나 카메라를 끄면 해결될 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To urządzenie nie mogło przydzielić jej dość pamięci. Może pomóc zamknięcie innych aplikacji albo ponowne otwarcie Andarium i wybranie mniejszej liczby procesorów lub wyłączenie opcji Aparat."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo não conseguiu fornecer memória suficiente à máquina virtual. Talvez ajude fechar outros apps, ou abrir o Andarium de novo e escolher menos processadores ou desativar Câmera."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это устройство не смогло выделить ей достаточно памяти. Попробуйте закрыть другие приложения или снова открыть Andarium и выбрать меньше процессоров либо выключить камеру."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıt sanal makineye yeterli bellek veremedi. Diğer uygulamaları kapatmak ya da Andarium’u yeniden açıp daha az işlemci seçmek veya Kamera’yı kapatmak işe yarayabilir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цей пристрій не зміг надати їй достатньо памʼяті. Спробуйте закрити інші програми або знову відкрити Andarium і вибрати менше процесорів чи вимкнути камеру."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiết bị này không thể cấp đủ bộ nhớ cho máy ảo. Bạn có thể thử đóng các ứng dụng khác, hoặc mở lại Andarium rồi chọn ít bộ xử lý hơn hoặc tắt Camera."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备无法提供足够的内存。关闭其他App，或者重新打开Andarium，减少处理器数量或关闭“相机”，可能会有帮助。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置無法提供足夠的記憶體。關閉其他App，或者重新打開Andarium，減少處理器數量或關閉「相機」，可能會有幫助。"
+          }
+        }
+      }
+    },
+    "This device couldn’t make enough memory room for the virtual machine. Closing other apps or installing Andarium again with its memory capabilities may help. Your virtual machine is erased if you delete Andarium first." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر على هذا الجهاز توفير مساحة ذاكرة كافية للجهاز الافتراضي. قد يفيد إغلاق التطبيقات الأخرى أو تثبيت Andarium مرة أخرى مع إمكانيات الذاكرة الخاصة به. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Gerät konnte im Arbeitsspeicher nicht genug Platz für die virtuelle Maschine schaffen. Es kann helfen, andere Apps zu schließen oder Andarium mit den Berechtigungen für mehr Arbeitsspeicher erneut zu installieren. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo no pudo reservar suficiente espacio de memoria para la máquina virtual. Intenta cerrar otras apps o volver a instalar Andarium con sus funciones de memoria. Si antes eliminas Andarium, se borrará la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil n’a pas pu libérer assez d’espace mémoire pour la machine virtuelle. Essayez de fermer d’autres apps ou d’installer de nouveau Andarium avec ses fonctionnalités de mémoire. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスは、仮想マシンに十分なメモリ領域を確保できませんでした。ほかのアプリを終了するか、メモリ関連の機能を含めてAndariumをもう一度インストールすると、解決することがあります。先にAndariumを削除すると、仮想マシンも消去されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 기기에서 가상 머신을 위한 메모리 공간을 충분히 확보할 수 없습니다. 다른 앱을 종료하거나 메모리 관련 기능을 포함하여 Andarium을 다시 설치하면 해결될 수 있습니다. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To urządzenie nie mogło zwolnić dość miejsca w pamięci na maszynę wirtualną. Może pomóc zamknięcie innych aplikacji lub ponowne zainstalowanie Andarium z uprawnieniami dotyczącymi pamięci. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo não conseguiu liberar espaço de memória suficiente para a máquina virtual. Fechar outros apps ou instalar o Andarium novamente com os recursos de memória pode ajudar. Se você apagar o Andarium antes, a máquina virtual também será apagada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это устройство не смогло выделить достаточно места в памяти для виртуальной машины. Попробуйте закрыть другие приложения или еще раз установить Andarium с функциями для работы с памятью. Если сначала удалить Andarium, виртуальная машина будет стерта."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıt sanal makine için yeterli bellek alanı açamadı. Diğer uygulamaları kapatmak veya Andarium’u bellek özellikleriyle yeniden yüklemek işe yarayabilir. Önce Andarium’u silerseniz sanal makine de silinir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цей пристрій не зміг звільнити достатньо місця в памʼяті для віртуальної машини. Спробуйте закрити інші програми або повторно інсталювати Andarium із можливостями для роботи з памʼяттю. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiết bị này không thể tạo đủ chỗ trong bộ nhớ cho máy ảo. Bạn có thể thử đóng các ứng dụng khác hoặc cài đặt lại Andarium với các tính năng về bộ nhớ. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备无法为虚拟机腾出足够的内存空间。关闭其他App，或再次安装Andarium并保留其内存相关功能，可能会有帮助。如果先删除Andarium，虚拟机也会被抹掉。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置無法為虛擬機器騰出足夠的記憶體空間。關閉其他App，或再次安裝Andarium並保留其記憶體相關功能，可能會有幫助。如果先刪除Andarium，虛擬機器也會被清除。"
           }
         }
       }
@@ -69505,6 +70297,94 @@
         }
       }
     },
+    "This device ran out of memory while starting. Close other apps, then close Andarium in the App Switcher and open it again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نفدت ذاكرة هذا الجهاز أثناء بدء الجهاز الافتراضي. يلزم إغلاق التطبيقات الأخرى، ثم إغلاق Andarium من مُبدِّل التطبيقات وفتحه من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Starten der virtuellen Maschine ist diesem Gerät der Arbeitsspeicher ausgegangen. Schließe andere Apps. Schließe dann Andarium im App-Umschalter und öffne es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo se quedó sin memoria al iniciar la máquina virtual. Cierra otras apps. Luego cierra Andarium desde el selector de apps y vuelve a abrirlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil a manqué de mémoire pendant le démarrage de la machine virtuelle. Fermez les autres apps, puis fermez Andarium dans le sélecteur d’app et rouvrez l’app."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンの起動中に、このデバイスのメモリが不足しました。ほかのアプリを終了してから、AppスイッチャーでAndariumを終了し、もう一度開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신을 시작하는 중에 이 기기의 메모리가 부족해졌습니다. 다른 앱을 종료한 다음, 앱 전환기에서 Andarium을 종료하고 다시 여십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Podczas uruchamiania maszyny wirtualnej na tym urządzeniu zabrakło pamięci. Zamknij inne aplikacje, a następnie zamknij Andarium na ekranie zmiany aplikacji i otwórz je ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo ficou sem memória ao iniciar a máquina virtual. Feche outros apps; depois feche o Andarium no Seletor de Apps e abra-o de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Во время запуска виртуальной машины этому устройству не хватило памяти. Закройте другие приложения, затем закройте Andarium в переключателе приложений и откройте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine başlatılırken bu aygıtın belleği yetersiz kaldı. Diğer uygulamaları kapatın, sonra Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під час запуску віртуальної машини цьому пристрою забракло памʼяті. Закрийте інші програми, а тоді закрийте Andarium у перемикачі програм і відкрийте знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiết bị này đã hết bộ nhớ khi khởi động máy ảo. Hãy đóng các ứng dụng khác, sau đó đóng Andarium trong Bộ chuyển đổi ứng dụng rồi mở lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动虚拟机时，此设备内存不足。请先关闭其他App，然后在App切换器中关闭Andarium并重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動虛擬機器時，此裝置記憶體不足。請先關閉其他App，然後在App切換器中關閉Andarium並重新打開。"
+          }
+        }
+      }
+    },
     "This isn’t an Android app that Andarium can open." : {
       "localizations" : {
         "ar" : {
@@ -69854,6 +70734,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此系統映像檔中沒有供Android使用的螢幕閱讀器。"
+          }
+        }
+      }
+    },
+    "This version of Andarium can’t run the virtual machine with its current setup. Update Andarium, or install it again. Your virtual machine is erased if you delete Andarium first." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يمكن لهذا الإصدار من Andarium تشغيل الجهاز الافتراضي بإعداداته الحالية. يلزم تحديث Andarium أو تثبيته مرة أخرى. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Version von Andarium kann die virtuelle Maschine in ihrer aktuellen Konfiguration nicht ausführen. Aktualisiere Andarium oder installiere es erneut. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta versión de Andarium no puede ejecutar la máquina virtual con su configuración actual. Actualiza Andarium o vuelve a instalarlo. Si antes eliminas Andarium, se borrará la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette version d’Andarium ne peut pas exécuter la machine virtuelle avec sa configuration actuelle. Mettez à jour ou installez de nouveau Andarium. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このバージョンのAndariumでは、現在の構成で仮想マシンを実行できません。Andariumをアップデートするか、もう一度インストールしてください。先にAndariumを削除すると、仮想マシンも消去されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 버전의 Andarium에서는 현재 구성으로 가상 머신을 실행할 수 없습니다. Andarium을 업데이트하거나 다시 설치하십시오. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ta wersja Andarium nie może uruchomić maszyny wirtualnej w jej obecnej konfiguracji. Uaktualnij Andarium lub zainstaluj je ponownie. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta versão do Andarium não consegue executar a máquina virtual com a configuração atual. Atualize o Andarium ou instale-o novamente. Se você apagar o Andarium antes, a máquina virtual também será apagada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта версия Andarium не может запустить виртуальную машину с ее текущими настройками. Обновите Andarium или установите его еще раз. Если сначала удалить Andarium, виртуальная машина будет стерта."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’un bu sürümü sanal makineyi şu anki ayarlarıyla çalıştıramıyor. Andarium’u güncelleyin veya yeniden yükleyin. Önce Andarium’u silerseniz sanal makine de silinir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ця версія Andarium не може запустити віртуальну машину з її поточними налаштуваннями. Оновіть Andarium або інсталюйте знову. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phiên bản Andarium này không thể chạy máy ảo với cấu hình hiện tại. Hãy cập nhật hoặc cài đặt lại Andarium. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本的Andarium无法以当前配置运行虚拟机。请更新或再次安装Andarium。如果先删除Andarium，虚拟机也会被抹掉。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本的Andarium無法以目前的設定執行虛擬機器。請更新或再次安裝Andarium。如果先刪除Andarium，虛擬機器也會被清除。"
           }
         }
       }

@@ -3,8 +3,8 @@
 """Prepare and verify the Deckarium image's inputs. The producer's network stage.
 
 The lock (`sources.json`) pins one Arch Linux Archive day by the SHA-256 of its
-`core` and `extra` lists, the keyring package, the Debian host packages that run
-pacman, and the guest graphics Git sources. The lists come first: `--list-packages`
+`core`, `extra` and `multilib` lists, the keyring package, the Debian host packages
+that run pacman, and the guest graphics Git sources. The lists come first: `--list-packages`
 fetches only them and writes the exact package list with its sizes, and nothing
 else is downloaded until that list is what the lock and `packages/*.txt` name.
 Every package is checked against the SHA-256, size and signature its list row
@@ -492,7 +492,8 @@ def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int, *, fetc
     (root / "first.pkgs").write_text("".join(
         f"{item.package.filename}\n" for item in selection if item.package.name in first))
     environment = {**os.environ, "ARCH_VERIFY_TIME": str(lockfile.arch_verify_time(lock)),
-                   "ARCH_MASTER_KEYS": " ".join(lock["arch_keyring"]["master_keys"])}
+                   "ARCH_MASTER_KEYS": " ".join(lock["arch_keyring"]["master_keys"]),
+                   "ARCH_NOT_UNPACKED": " ".join(lockfile.NOT_UNPACKED)}
     # The root builder keeps the lock if this process exits before it does.
     subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy, *host_arguments(lock)], check=True,
                    pass_fds=(descriptor,), env=environment)
@@ -513,7 +514,7 @@ def main(argv: list[str] | None = None) -> None:
                         help="build the roots from a complete cache and fetch nothing")
     parser.add_argument("--validate-lock-only", action="store_true")
     parser.add_argument("--list-packages", type=Path, metavar="TSV",
-                        help="fetch only the two pinned lists (none with --offline), write the exact package "
+                        help="fetch only the pinned lists (none with --offline), write the exact package "
                              "list to TSV and stop")
     parser.add_argument("--list-graphics-directories", action="store_true",
                         help="print the directory of each graphics source the build reads, one per line")

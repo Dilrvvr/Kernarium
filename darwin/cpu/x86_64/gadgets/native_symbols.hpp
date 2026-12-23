@@ -10,6 +10,8 @@ void uml_x86_64_gadget_nop();
 void uml_x86_64_gadget_extended_state_save();
 void uml_x86_64_gadget_extended_state_fxrstor();
 void uml_x86_64_gadget_extended_state_xrstor();
+void uml_x86_64_gadget_extended_state_fxrstor_narrow();
+void uml_x86_64_gadget_extended_state_xrstor_narrow();
 void uml_x86_64_gadget_x87_emms();
 void uml_x86_64_gadget_x87_nop();
 void uml_x86_64_gadget_x87_load_register();
@@ -65,6 +67,14 @@ void uml_x86_64_gadget_x87_environment_save_env14();
 void uml_x86_64_gadget_x87_environment_save_env28();
 void uml_x86_64_gadget_x87_environment_save_state94();
 void uml_x86_64_gadget_x87_environment_save_state108();
+void uml_x86_64_gadget_x87_environment_restore_env14_narrow();
+void uml_x86_64_gadget_x87_environment_restore_env28_narrow();
+void uml_x86_64_gadget_x87_environment_restore_state94_narrow();
+void uml_x86_64_gadget_x87_environment_restore_state108_narrow();
+void uml_x86_64_gadget_x87_environment_save_env14_narrow();
+void uml_x86_64_gadget_x87_environment_save_env28_narrow();
+void uml_x86_64_gadget_x87_environment_save_state94_narrow();
+void uml_x86_64_gadget_x87_environment_save_state108_narrow();
 #define UML_X86_DECLARE_X87_REGISTER_ARITHMETIC(opcode) \
 	void uml_x86_64_gadget_x87_register_##opcode##_0(); \
 	void uml_x86_64_gadget_x87_register_##opcode##_1(); \
@@ -643,6 +653,7 @@ void uml_x86_64_gadget_vector_zero_upper();
 void uml_x86_64_gadget_vector_zero_all();
 void uml_x86_64_gadget_vector_mask_store_64();
 void uml_x86_64_gadget_vector_mask_store_128();
+void uml_x86_64_gadget_vector_mask_store_128_narrow();
 void uml_x86_64_gadget_vector_lane_merge_rr();
 void uml_x86_64_gadget_vector_lane_merge_rm();
 #define UML_X86_DECLARE_VECTOR_DUPLICATE(kind, width) \
@@ -1068,7 +1079,8 @@ UML_X86_DECLARE_VECTOR_MAP2_MASK(64, 256)
 #undef UML_X86_DECLARE_VECTOR_MAP2_MASK
 
 #define UML_X86_DECLARE_VECTOR_GATHER(data, index, width) \
-	void uml_x86_64_gadget_vector_gather_d##data##_i##index##_r##width();
+	void uml_x86_64_gadget_vector_gather_d##data##_i##index##_r##width(); \
+	void uml_x86_64_gadget_vector_gather_d##data##_i##index##_r##width##_narrow();
 #define UML_X86_DECLARE_VECTOR_GATHER_SIZES(data, index) \
 	UML_X86_DECLARE_VECTOR_GATHER(data, index, 16) \
 	UML_X86_DECLARE_VECTOR_GATHER(data, index, 32)
@@ -1258,6 +1270,46 @@ UML_X86_DECLARE_LOCKED_MEMORY(sbb)
 UML_X86_DECLARE_LOCKED_BIT(bts)
 UML_X86_DECLARE_LOCKED_BIT(btr)
 UML_X86_DECLARE_LOCKED_BIT(btc)
+
+/* Compatibility mode's 16-bit stack forms, which wrap ESP at 4 GiB. */
+void uml_x86_64_gadget_push_16_r_compat();
+void uml_x86_64_gadget_push_16_i_compat();
+void uml_x86_64_gadget_pop_16_r_compat();
+void uml_x86_64_gadget_push_flags_16_compat();
+void uml_x86_64_gadget_pop_flags_16_compat();
+void uml_x86_64_gadget_leave_16_compat();
+void uml_x86_64_gadget_push_16_m_compat();
+void uml_x86_64_gadget_pop_16_m_compat();
+void uml_x86_64_gadget_enter_16_compat();
+
+/* The 16-bit near branches of compatibility mode. */
+void uml_x86_64_gadget_call_16_positioned();
+void uml_x86_64_gadget_call_16_positioned_linked();
+void uml_x86_64_gadget_call_indirect_16_r();
+void uml_x86_64_gadget_call_indirect_16_r_cached();
+void uml_x86_64_gadget_call_indirect_16_m();
+void uml_x86_64_gadget_call_indirect_16_m_cached();
+void uml_x86_64_gadget_return_16();
+void uml_x86_64_gadget_return_16_cached();
+void uml_x86_64_gadget_jump_indirect_16_r();
+void uml_x86_64_gadget_jump_indirect_16_r_cached();
+void uml_x86_64_gadget_jump_indirect_16_m();
+void uml_x86_64_gadget_jump_indirect_16_m_cached();
+
+/* A register bit offset under a narrower address size than the mode's. */
+#define UML_X86_DECLARE_NARROW_BIT(operation, suffix) \
+	void uml_x86_64_gadget_##operation##_16_mr##suffix##_unit(); \
+	void uml_x86_64_gadget_##operation##_32_mr##suffix##_unit(); \
+	void uml_x86_64_gadget_##operation##_64_mr##suffix##_unit();
+
+UML_X86_DECLARE_NARROW_BIT(bt, )
+UML_X86_DECLARE_NARROW_BIT(bts, )
+UML_X86_DECLARE_NARROW_BIT(btr, )
+UML_X86_DECLARE_NARROW_BIT(btc, )
+UML_X86_DECLARE_NARROW_BIT(bts, _locked)
+UML_X86_DECLARE_NARROW_BIT(btr, _locked)
+UML_X86_DECLARE_NARROW_BIT(btc, _locked)
+#undef UML_X86_DECLARE_NARROW_BIT
 
 #define UML_X86_DECLARE_LOCKED_UNARY(operation) \
 	void uml_x86_64_gadget_##operation##_8_m_locked(); \

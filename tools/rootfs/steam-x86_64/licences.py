@@ -27,7 +27,13 @@ GRAPHICS = (
     ("mesa", "mesa", "mesa", "mesa", "docs/license.rst", "MIT"),
     ("vulkan_loader", "vulkan-loader", "vulkan-loader", "Vulkan-Loader", "LICENSE.txt", "Apache-2.0"),
 )
+# Where a component's notice file only describes its terms: the directory of its tree with their texts, which the
+# notice then carries after it.
+LICENCE_TEXTS = {"mesa": "licenses"}
+SOURCE_PIECE = "== source file "
 RUNTIME = "usr/share/uml-vulkan/guest-runtime.json"
+# The record of the i386 runtime the image carries beside it; its notices are those of the x86-64 one.
+RUNTIME_I386 = "usr/share/uml-vulkan/guest-runtime-i386.json"
 IMAGE_NOTICE = "usr/share/doc/deckarium-image/copyright"
 RELAY_NOTICE = "usr/share/doc/kernarium-gamepad/copyright"
 LOCAL_NOTICE_SOURCES = {IMAGE_NOTICE: "LICENSE", RELAY_NOTICE: "LICENSES/Apache-2.0.txt"}
@@ -192,13 +198,48 @@ def notice_record(data: bytes, identifier: str) -> dict[str, str]:
     return {"identifier": identifier, "text": data.decode("utf-8"), "sha256": digest(data)}
 
 
+def graphics_notice(relative: str, data: bytes, texts: dict[str, bytes]) -> bytes:
+    """A graphics component's notice: its notice file as it is, or that file and each licence text of the source
+    tree, each under its path there."""
+    if not texts:
+        return data
+    return b"".join(f"{SOURCE_PIECE}{name} ==\n".encode() + text + (b"" if text.endswith(b"\n") else b"\n")
+                    for name, text in ((relative, data), *sorted(texts.items())))
+
+
+def licence_texts(name: str, source: Path) -> dict[str, bytes]:
+    """The licence texts of the component's checkout, by path in it; none for a component whose notice has them."""
+    if name not in LICENCE_TEXTS:
+        return {}
+    directory = source / LICENCE_TEXTS[name]
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"{name}: missing source licence texts")
+    texts = {}
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(source).as_posix()
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"{name}: a licence text is no file: {relative}")
+        if path.is_file():
+            texts[relative] = path.read_bytes()
+    if not texts:
+        raise ValueError(f"{name}: missing source licence texts")
+    return texts
+
+
+def graphics_components(runtime: dict) -> list[tuple[str, ...]]:
+    """The rows of GRAPHICS whose component the runtime of this record builds."""
+    sections = {section for section, _ in steam_inputs.runtime_sections(runtime)}
+    return [row for row in GRAPHICS if row[0] in sections]
+
+
 def add_graphics_notices(receipt: Path, sources: Path) -> None:
     runtime = json.loads(receipt.read_text())
-    for key, _, name, directory, relative, identifier in GRAPHICS:
+    for key, _, name, directory, relative, identifier in graphics_components(runtime):
         path = sources / directory / relative
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"{name}: missing source notice {relative}")
-        runtime[key]["licence"] = notice_record(path.read_bytes(), identifier)
+        texts = licence_texts(name, sources / directory)
+        runtime[key]["licence"] = notice_record(graphics_notice(relative, path.read_bytes(), texts), identifier)
     staged = receipt.with_suffix(".new")
     with staged.open("x", encoding="utf-8") as output:
         json.dump(runtime, output, indent=2, sort_keys=True)
@@ -210,7 +251,7 @@ def add_graphics_notices(receipt: Path, sources: Path) -> None:
 def graphics_rows(runtime: dict, pins: dict | None = None) -> list[tuple[str, str, str, str, bytes]]:
     pins = steam_inputs.graphics_rows() if pins is None else pins
     rows = []
-    for key, pin, name, _, _, identifier in GRAPHICS:
+    for key, pin, name, _, _, identifier in graphics_components(runtime):
         component = runtime.get(key, {})
         version = pins[pin]["release_ref"]
         if (not isinstance(component, dict) or component.get("release_ref") != version
@@ -230,19 +271,34 @@ def verify_graphics_notices(receipt: Path, sources: Path) -> None:
     runtime = json.loads(receipt.read_text())
     pins = steam_inputs.graphics_rows()
     rows = graphics_rows(runtime, pins)
-    for (_, pin, name, directory, relative, _), (_, _, _, _, notice) in zip(GRAPHICS, rows, strict=True):
+    for (_, pin, name, directory, relative, _), (_, _, _, _, notice) in zip(
+            graphics_components(runtime), rows, strict=True):
         repository = (sources / directory).resolve(strict=True)
         # The prepared repository has already been checked against the lock.
         # Read from its pinned Git object, independent of the supplied receipt
         # and of the checkout. Deckarium's current series leaves these notices
         # intact. A change to a notice requires updating this contract.
-        result = subprocess.run(
-            ["git", "--no-replace-objects", "-c", f"safe.directory={repository}", "-C", str(repository),
-             "show", f"{pins[pin]['base_commit']}:{relative}"],
-            check=True, stdout=subprocess.PIPE, timeout=20,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
-        if result.stdout != notice:
+        if notice != pinned_notice(name, repository, pins[pin]["base_commit"], relative):
             raise ValueError(f"{name}: notice differs from the pinned source")
+
+
+def pinned_notice(name: str, repository: Path, commit: str, relative: str) -> bytes:
+    """The notice `add_graphics_notices` records, made from the objects of the pinned commit alone."""
+    def read(*command: str) -> bytes:
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-c", f"safe.directory={repository}", "-C", str(repository), *command],
+            check=True, stdout=subprocess.PIPE, timeout=20, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}).stdout
+
+    texts = {}
+    if name in LICENCE_TEXTS:
+        for entry in read("ls-tree", "-r", "-z", commit, "--", LICENCE_TEXTS[name]).split(b"\0")[:-1]:
+            status, path = entry.split(b"\t", 1)
+            if status.split()[0] not in (b"100644", b"100755"):
+                raise ValueError(f"{name}: a licence text is no file: {path.decode()}")
+            texts[path.decode()] = read("show", f"{commit}:{path.decode()}")
+        if not texts:
+            raise ValueError(f"{name}: missing source licence texts")
+    return graphics_notice(relative, read("show", f"{commit}:{relative}"), texts)
 
 
 @dataclass(frozen=True)
@@ -653,8 +709,22 @@ def local_rows(root: Path, *, tracked: bool = False) -> list[tuple[str, str, str
     return rows
 
 
+def require_shared_notices(rows: list[tuple[str, str, str, str, bytes]],
+                           i386: list[tuple[str, str, str, str, bytes]]) -> None:
+    """The i386 runtime is built from the same sources as the x86-64 one, whose rows stand for both: each of its
+    components has the same version, licence and notice."""
+    first = {row[0]: row for row in rows}
+    for row in i386:
+        if first.get(row[0]) != row:
+            raise ValueError(f"{row[0]}: the i386 runtime's notice differs from the x86-64 one's")
+
+
 def direct_rows(root: Path) -> list[tuple[str, str, str, str, bytes]]:
-    return graphics_rows(json.loads((root / RUNTIME).read_text())) + local_rows(root)
+    rows = graphics_rows(json.loads((root / RUNTIME).read_text()))
+    # The audit of the tree requires the record; an image of an earlier release has none.
+    if (root / RUNTIME_I386).is_file():
+        require_shared_notices(rows, graphics_rows(json.loads((root / RUNTIME_I386).read_text())))
+    return rows + local_rows(root)
 
 
 def direct_records(rows: list[tuple[str, str, str, str, bytes]]) -> dict[str, dict[str, str]]:
