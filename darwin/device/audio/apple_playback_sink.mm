@@ -582,6 +582,7 @@ public:
                           const bool advised = context.recommendation ==
                               AVAudioSessionResumptionRecommendationShouldResume;
                           platform::noteInterruptionEnded(advised);
+                          session::interruptions().ended();
                           flags->report({.resumeRecommended = advised});
                         }];
         } else {
@@ -616,6 +617,7 @@ public:
                           const bool advised = (options.unsignedIntegerValue &
                               AVAudioSessionInterruptionOptionShouldResume) != 0;
                           platform::noteInterruptionEnded(advised);
+                          session::interruptions().ended();
                           flags->report({.resumeRecommended = advised});
                         }];
 #pragma clang diagnostic pop
@@ -825,23 +827,24 @@ public:
         }
         running_ = true;
 #if TARGET_OS_IPHONE
+        // A start in front is the person's wish as coming to front is one.
+        if (shownInFront()) {
+            cameToFront_ = true;
+            frontTries_ = 0;
+        }
         // A mute that said so, and that this start ends, says that it ended.
         const bool mutedLogged = muted_ && muteLogged_;
         // Another app holds the session: the stream starts muted and the
         // sink takes the session when that app lets go, not before.
         bool sessionReady = false;
         if (interrupted_) {
-            // Once the system has said that the interruption is over, an app
-            // that still plays is not the one that interrupted: it may play
-            // silence for as long as it lives. In front, a start then takes
-            // the session as any other start does.
-            if (!(interrupted_.over() && shownInFront()) &&
-                session::otherAudioPlaying()) {
+            const bool claimed = frontClaim();
+            if (!claimed && session::otherAudioPlaying()) {
                 faulted_ = false;
                 enterMute();
                 return true;
             }
-            switch (takeNow(kept)) {
+            switch (takeNow(kept, claimed ? frontGuard() : session::Guard {})) {
             case Take::taken:
                 break;
             case Take::paused:
@@ -1577,6 +1580,10 @@ private:
     // The poll that asks whether another app let go of the session is also
     // the retry of a start that found no route or no session.
     static constexpr auto hintPollInterval = routeRetryInterval;
+    // The tries the front claim makes on its own: as long as a route is waited
+    // for.
+    static constexpr int maximumFrontTries =
+        static_cast<int>(routeWaitLimit / routeRetryInterval);
     // A mute that starts within this long of a recovery is not logged.
     static constexpr auto flapInterval = std::chrono::seconds(10);
 
@@ -1609,27 +1616,52 @@ private:
                 continue;
             }
             endPending_ = true;
-            interrupted_.ended();
             endAdvice_ = event.resumeRecommended;
         }
         return began;
     }
 
-    /* A stream that runs muted when the interruption is over, with an app that
-     * plays on, has no start to ask for the session. Once the application has
-     * come to front since the interruption began, it takes the session as a
-     * start in front does, whichever of the two came first. An application
-     * that stayed in front is left as it was, and so is media the host
-     * holds. */
-    void takeBackInFront(bool modeSet, bool mayStart)
+    /* The one reason an app's playing is no reason to wait: the system said
+     * the interruption is over, the application is in front, and it came to
+     * front (or the guest started there) since the interruption began. Then
+     * the app that plays is not the one that interrupted: it may play silence
+     * for as long as it lives. It holds until the output plays, another
+     * interruption begins or the application leaves. */
+    [[nodiscard]] bool frontClaim() const noexcept
     {
-        cameToFront_ = cameToFront_ || (modeSet && shownInFront());
-        if (!cameToFront_ || !mayStart || !interrupted_ || !interrupted_.over() ||
-            !muted_ || !running_ || held_ || resumption_ != nullptr ||
-            !shownInFront())
+        return cameToFront_ && interrupted_.over() && shownInFront();
+    }
+
+    /* What the last look read for the claim. A stream that runs muted has no
+     * start to ask for the session: its poll does, at once when the
+     * application comes to front or the end is heard there, then at its pace
+     * and only so often. */
+    void lookAtFront(bool modeSet, bool endHeard) noexcept
+    {
+        if (!shownInFront()) {
+            cameToFront_ = false;
             return;
-        cameToFront_ = false;
-        beginResume();
+        }
+        cameToFront_ = cameToFront_ || modeSet;
+        if ((modeSet || endHeard) && frontClaim()) {
+            frontTries_ = 0;
+            nextHintPoll_ = Clock::now();
+        }
+    }
+
+    /* The last question before an activation that only the claim excused from
+     * asking about other audio, on whichever thread activates: the
+     * application is still in front, or nobody else plays. */
+    [[nodiscard]] session::Guard frontGuard() const noexcept
+    {
+        return {[](const void* context) noexcept {
+                    const auto& hub =
+                        *static_cast<const AudioBackground*>(context);
+                    return (hub.mode() == BackgroundMode::front &&
+                               !hub.hold().on) ||
+                        !session::otherAudioPlaying();
+                },
+            background_.get()};
     }
 
     // Whether the host says that its app is in front. A host that never sets
@@ -1811,7 +1843,8 @@ private:
     // looks again whether another app plays, immediately before the session
     // is taken (mayActivate). `keepsQueue` starts the
     // engine only, for media the host held (beginHeldStart).
-    void beginResume(bool unadvised = false, bool keepsQueue = false)
+    void beginResume(bool unadvised = false, bool keepsQueue = false,
+        session::Guard also = {})
     {
         if (resumption_ != nullptr)
             return;
@@ -1861,7 +1894,7 @@ private:
               @try {
                   const Conditions conditions(
                       notifications->sessionEpoch, hub.get());
-                  const Claim::Decision decision {conditions, decided};
+                  const Claim::Decision decision {conditions, decided, also};
                   // An attempt from a wait looks for another app first, which
                   // spares the category change, and again in the guard.
                   const ActivationGuard activation {decision, unadvised};
@@ -2365,6 +2398,9 @@ private:
         }
         const bool inFlight = resumption_ != nullptr;
         const bool pollDue = !inFlight && now >= nextHintPoll_;
+        // Media the host holds is not taken back for the claim.
+        const bool claimed =
+            frontClaim() && !held_ && frontTries_ < maximumFrontTries;
         // An interruption ends a wait (refresh), so a wait that expires never
         // reports an interruption as a failure.
         const auto action = pollAction({.running = running_,
@@ -2373,7 +2409,8 @@ private:
             .interrupted = static_cast<bool>(interrupted_),
             .expired = routeWait_.expired(now),
             .pollDue = pollDue,
-            .otherAudioPlaying = pollDue && session::otherAudioPlaying()});
+            .otherAudioPlaying =
+                pollDue && !claimed && session::otherAudioPlaying()});
         if (action == PollAction::expire) {
             expireWait();
             return;
@@ -2424,6 +2461,7 @@ private:
                 // stream that waits with the cushion's sound, and for the
                 // wait that pays a debt, whatever the stream.
                 const bool otherAudio = outcome == Resumption::Outcome::ready &&
+                    !frontClaim() &&
                     guardsActivation(cushionStream(), routeWait_.retrying()) &&
                     routeWait_.waiting() && session::otherAudioPlaying();
                 switch (handback(
@@ -2472,8 +2510,13 @@ private:
             // The wait's attempt is made, or declined for another app that
             // plays: either way it is no longer owed.
             routeWait_.attempted();
-            if (action == PollAction::attempt)
-                beginResume(guardsActivation(cushionStream(), routeWait_.retrying()));
+            if (action == PollAction::attempt && claimed) {
+                ++frontTries_;
+                beginResume(false, false, frontGuard());
+            } else if (action == PollAction::attempt) {
+                beginResume(
+                    guardsActivation(cushionStream(), routeWait_.retrying()));
+            }
         }
         armMute();
     }
@@ -2889,8 +2932,10 @@ private:
         if (!running_)
             return platform::SoundOutput::stopped;
 #if TARGET_OS_IPHONE
-        // A restart from the rest is muted for a moment and says nothing.
-        if (muted_ && !restMute_)
+        // A restart from the rest is muted for a moment and says nothing; one
+        // that gave up, or that an interruption overtook, does.
+        if (muted_ &&
+            !(restMute_ && resumption_ != nullptr && !interrupted_))
             return platform::SoundOutput::muted;
 #endif
         if (faulted_)
@@ -2908,6 +2953,10 @@ private:
         ~StateNote()
         {
             const platform::SoundOutput state = sink.soundState();
+#if TARGET_OS_IPHONE
+            if (state == platform::SoundOutput::playing && !sink.muted_)
+                sink.interrupted_.played();
+#endif
             if (state == sink.noted_)
                 return;
             sink.noted_ = state;
@@ -3104,7 +3153,7 @@ private:
             Effects effects {*this, mayStart};
             const bool again = plan_.run(in, claim_, effects);
 #if TARGET_OS_IPHONE
-            takeBackInFront(in.modeSet, mayStart);
+            lookAtFront(in.modeSet, in.endPending);
 #endif
             if (!again)
                 return;
@@ -3188,13 +3237,14 @@ private:
      * or the hold arrived, since the decision was taken). A second
      * supersession counts as a refusal, so a session that keeps moving cannot
      * keep the device thread asking. */
-    [[nodiscard]] Take takeNow(bool keptByRelease = false)
+    [[nodiscard]] Take takeNow(
+        bool keptByRelease = false, session::Guard also = {})
     {
         for (int pass = 0; pass < 2; ++pass) {
             if (effective_ == BackgroundMode::paused)
                 return Take::paused;
-            const auto result =
-                claim_.useForStart(effective_, keptByRelease, decided_);
+            const auto result = claim_.useForStart(
+                effective_, keptByRelease, decided_, also);
             if (result == session::Acquired::activated)
                 return Take::taken;
             if (result == session::Acquired::refused)
@@ -3693,8 +3743,10 @@ private:
     // and the system's advice with it.
     bool endPending_ {};
     bool endAdvice_ {};
-    // The application came to front since the last interruption began.
+    // The application came to front, or the guest started there, since the
+    // last interruption began; and the tries the claim has made since.
     bool cameToFront_ {};
+    int frontTries_ {};
     // The stream runs but plays nothing: the mute clock completes its periods.
     bool muted_ {};
     MuteClock muteClock_;

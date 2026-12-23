@@ -52,18 +52,19 @@ device reset, so single-stream guests allocate only one audio-session client.
 - **iOS interruptions and recovery.** During system audio interruptions
   `ApplePlaybackSink` mutes and paces completions on `MuteClock` without
   stealing the session from an active app, sharing interruption state across
-  outputs via `interruption_record.hpp`; one made after the end joins an
-  interruption that is over. An interrupted output takes the session back when
-  iOS advises resuming or no other app plays. Once iOS has
-  said that the interruption is over, a start with the application in front
-  takes it as any other start does, whatever plays; a start behind the screen,
-  or in a host that never sets a mode, still waits. A stream that runs muted
-  when the interruption is over takes it too, once the application has come to
-  front since the interruption began; one that stayed in front, and media the
-  host holds, are left as they are. Stale engines from lost routes are replaced
-  and retried on a bounded schedule (`playback_output_recovery.hpp`). A guest
-  START that reaches an output in a restart wait requests an immediate retry
-  unless one is already in flight.
+  outputs via `interruption_record.hpp`. An interrupted output takes the
+  session back when iOS advises resuming or no other app plays. One rule lets
+  it take the session whatever plays: iOS has said that the interruption is
+  over, the application is in front, and it came to front, or the guest started
+  there, since that interruption began. It is asked at a start, at the muted
+  stream's poll and again right before the activation, until the output plays,
+  another interruption begins or the application leaves. A take that fails is
+  made again at the poll's pace a bounded number of times. A host that never
+  sets a mode has no such front, and media the host holds are left as they are.
+  Stale engines from lost routes are replaced and retried on a bounded
+  schedule (`playback_output_recovery.hpp`). A guest START that reaches an
+  output in a restart wait requests an immediate retry unless one is already
+  in flight.
 - **Back in front.** A wait that was behind the screen at some time while it
   lasted (it began there, or the app left the front during it) and ran out
   (the app was suspended past its deadline, or the session was refused to an

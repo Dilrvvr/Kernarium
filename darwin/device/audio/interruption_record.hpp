@@ -19,8 +19,10 @@ namespace uml::audio::session {
  *
  * Each client's observer counts the interruptions it saw begin, in the
  * notification itself, so a beginning is on record before any output has
- * looked at it. An output settles the interruptions it has dealt with (the
- * system gave the session back, or nobody plays any more). A client has an
+ * looked at it, and notes there that the system said one is over, so that the
+ * two are on record in the order the system said them. An output settles the
+ * interruptions it has dealt with (the system gave the session back, or nobody
+ * plays any more). A client has an
  * interruption open while it has counted more than its output has settled.
  * An open one may already be over by the system's word, which an output may
  * wait out (an app plays on). For any thread. */
@@ -47,10 +49,14 @@ public:
         raise(settled_[slot(client)], through);
     }
 
-    /* The system said that the interruptions up to `through` are over. */
-    void ended(Client client, std::uint64_t through) noexcept
+    /* The system said that an interruption is over: said by the observer in
+     * the notification itself, it covers every beginning counted so far, for
+     * every client, and none that is counted later. */
+    void ended() noexcept
     {
-        raise(ended_[slot(client)], through);
+        for (std::size_t index = 0; index < clients; ++index)
+            raise(ended_[index],
+                posted_[index].load(std::memory_order_acquire));
     }
 
     /* Whether it said so of every interruption the client has counted. */
@@ -102,9 +108,9 @@ private:
  * An output made while the output of `reference` is interrupted joins that
  * interruption, as one that was there when it began would have: it asks for
  * no session until the system, or the end of the other app's audio, says it
- * is over, and it knows that the system has already said so. An output with no
- * reference joins nothing, and what began before it was made is not its
- * own. */
+ * is over, and it reads the record for what the system said of it. An output
+ * with no reference joins nothing, and what began before it was made is not
+ * its own. */
 class Interrupted final {
 public:
     Interrupted(InterruptionRecord& record, Client client,
@@ -115,28 +121,34 @@ public:
     {
         record_.settled(client_, through_);
         value_ = reference && record_.open(*reference);
-        over_ = value_ && record_.over(*reference);
+        if (value_)
+            waitsOn_ = reference;
     }
 
     [[nodiscard]] bool value() const noexcept { return value_; }
     operator bool() const noexcept { return value_; }
 
-    /* Whether the system has said that the last interruption is over. */
-    [[nodiscard]] bool over() const noexcept { return over_; }
+    /* Whether the system has said that the last interruption this output knows
+     * of is over, and the output has not played since. It stays so while the
+     * output has the session and not yet its sound. */
+    [[nodiscard]] bool over() const noexcept
+    {
+        return waitsOn_ && record_.over(*waitsOn_);
+    }
+
+    /* The output plays: an end it could read is used up. */
+    void played() noexcept
+    {
+        if (over())
+            waitsOn_.reset();
+    }
 
     /* An interruption begins: the number its notification was given. */
     void began(std::uint64_t number) noexcept
     {
         value_ = true;
-        over_ = false;
+        waitsOn_ = client_;
         through_ = std::max(through_, number);
-    }
-
-    /* The system says the interruption is over. */
-    void ended() noexcept
-    {
-        over_ = true;
-        record_.ended(client_, through_);
     }
 
     /* The session is the output's again, or the output ends its wait for it:
@@ -154,7 +166,8 @@ private:
     Client client_;
     std::uint64_t through_;
     bool value_ {};
-    bool over_ {};
+    // Whose count of beginnings the output's last interruption is in.
+    std::optional<Client> waitsOn_;
 };
 
 } // namespace uml::audio::session

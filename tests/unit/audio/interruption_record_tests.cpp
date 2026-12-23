@@ -45,7 +45,7 @@ void anOutputMadeAfterTheEndJoinsAnInterruptionThatIsOver()
     Interrupted first(record, Client::playback);
     first.began(systemTakesTheSession(record));
     require(!first.over(), "no end has come");
-    first.ended();
+    record.ended();
     require(first.value() && first.over(),
         "the first output is interrupted, and the interruption is over");
     const Interrupted second(record, Client::playbackSecond, Client::playback);
@@ -57,6 +57,51 @@ void anOutputMadeAfterTheEndJoinsAnInterruptionThatIsOver()
     require(third.value() && !third.over(), "a newer interruption is not over");
     first.began(newer);
     require(!first.over(), "and not for the first output");
+}
+
+// The end is read where it is on record, not copied: an output made between the
+// beginning and the end learns of it.
+void anOutputMadeBeforeTheEndLearnsOfIt()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    first.began(systemTakesTheSession(record));
+    const Interrupted second(record, Client::playbackSecond, Client::playback);
+    require(second.value() && !second.over(), "no end has come");
+    record.ended();
+    require(second.over(), "the output made before the end knows of it");
+}
+
+// The knowledge that an interruption is over outlasts the settling, which only
+// says that the session was taken back, and is used up by sound.
+void theEndIsKeptUntilTheOutputPlays()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    first.began(systemTakesTheSession(record));
+    first.played();
+    record.ended();
+    require(first.over(), "sound during the interruption uses nothing up");
+    first.settle();
+    require(!first.value() && first.over(),
+        "the settled output still knows that it is over");
+    first.played();
+    require(!first.over(), "the output that plays has used it up");
+}
+
+// An end that came before any output looked ends what it says it ends, and
+// nothing that began after it.
+void anOldEndNeverEndsANewerBeginning()
+{
+    InterruptionRecord record;
+    Interrupted first(record, Client::playback);
+    const auto older = systemTakesTheSession(record);
+    record.ended();
+    const auto newer = systemTakesTheSession(record);
+    first.began(older);
+    require(!first.over(), "the newer interruption is not over");
+    first.began(newer);
+    require(!first.over(), "also once it has been looked at");
 }
 
 // The notification is counted when it is posted, not when the first output
@@ -144,6 +189,9 @@ int main()
 {
     anOutputMadeDuringAnInterruptionJoinsIt();
     anOutputMadeAfterTheEndJoinsAnInterruptionThatIsOver();
+    anOutputMadeBeforeTheEndLearnsOfIt();
+    theEndIsKeptUntilTheOutputPlays();
+    anOldEndNeverEndsANewerBeginning();
     anInterruptionNotYetAbsorbedIsJoinedToo();
     anOutputMadeAfterTheInterruptionEndedJoinsNothing();
     aNewerInterruptionStaysOpenWhenAnOlderOneIsSettled();
