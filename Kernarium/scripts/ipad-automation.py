@@ -73,8 +73,10 @@ the host looks that it is the one in front and that no system alert is up, and
 failure, its sender giving up, or the command's time. One command takes at most
 64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s, command+space,
 command+tab and command+h are not pressed, and a double tap waits at most 60 s
-for its element. XCTest does not say which of two visible applications has the
-keyboard, so in Split View or Stage Manager name the one that does.
+for its element. A switch made between that look and the press is not seen:
+XCTest brings the application back to the front, presses there, and `keys` goes
+on. XCTest does not say which of two visible applications has the keyboard, so
+in Split View or Stage Manager name the one that does.
 
 No command ends the host: a failed command reports its error, and the host
 prints it to its log. If every command starts taking about 60 s, a system
