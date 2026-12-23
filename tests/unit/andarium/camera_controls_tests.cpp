@@ -1894,6 +1894,13 @@ void check_the_precapture_ends_when_the_exposure_stops()
     require(still.next(reading(searching, false, 3)) == precapture && still.next(reading(searching, false, 4)) == precapture &&
                 still.next(reading(searching, false, 5)) == converged,
             "and does not end the run of the preview's records");
+    // Nor does a still's LOCKED, perhaps of a lock of before, end a sequence that waits for the host's.
+    AeRun held;
+    held.next(reading(searching, true, 1, start));
+    auto locked_shot = reading(locked, true, 2);
+    locked_shot.flags = abi::frame_flag::still;
+    require(held.next(locked_shot) == precapture, "a still's LOCKED is no answer");
+    require(held.next(reading(locked, true, 3)) == locked && held.legal, "the preview's is");
     // A still's CONVERGED is no answer, and its record takes no place among the preview's: the preview record that
     // was passed over before it is still passed over when another result carries it.
     AeRun answered;
@@ -2019,6 +2026,17 @@ void check_the_ae_states_follow_the_table()
                     States({converged, locked, locked, locked, locked, searching, searching, locked, searching, locked, locked, locked, locked}) &&
                     stale.legal,
                 "a LOCKED of before the change, even three, or a lone one between SEARCHING results, does not hold the lock again");
+        // Nor do stills' LOCKED, as many as confirm, after the host has searched.
+        AeRun shots;
+        auto shot = under_lock(locked, 3);
+        shot.flags = abi::frame_flag::still;
+        shots.run({{converged}, {locked, idle, true}, under_lock(searching, 3), shot, shot, shot});
+        require(shots.next(under_lock(searching, 3)) == searching && shots.legal, "a still's LOCKED confirms no compensation");
+        // They do not break a run of the preview's either.
+        AeRun between;
+        between.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(locked, 3), under_lock(locked, 3), shot,
+                     under_lock(locked, 3)});
+        require(between.next(under_lock(searching, 3)) == locked && between.legal, "three of the preview's confirm it, a still among them");
         AeRun flicker;
         require(flicker.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3),
                              under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3)}) ==

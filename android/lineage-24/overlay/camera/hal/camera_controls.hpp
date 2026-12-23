@@ -475,10 +475,12 @@ public:
     //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says, except after a
     //    request that changes the compensation: the device moves a locked exposure by it (CONTROL_AE_LOCK), and the results say
     //    the host's state until its exposure has settled again. That is the third LOCKED in a row after a SEARCHING: the
-    //    LOCKED of before the change (results of frames, or of a still, taken before the host had the change) is no
-    //    confirmation of it, and a single one between SEARCHING results is not either. A host that says nothing but LOCKED
-    //    has moved nothing, and the lock is held again after `compensation_limit_ns` (a time: the results are of frames) or
+    //    LOCKED of before the change (results of frames taken before the host had the change) is no confirmation of it,
+    //    and a single one between SEARCHING results is not either. A host that says nothing but LOCKED has moved nothing,
+    //    and the lock is held again after `compensation_limit_ns` (a time: the results are of frames) or
     //    `compensation_results_limit` results.
+    //  - A still's state ends neither this wait nor a precapture that waits for LOCKED: it may be taken with the lock of
+    //    before.
     //  - An AE mode that is off has no state: INACTIVE.
     // `meta` is the record the result is of: the host's state, its readings and the time of its frame (0 when unknown).
     [[nodiscard]] std::uint32_t ae_state_of(const Request& request, const abi::Meta& meta) noexcept
@@ -530,13 +532,15 @@ public:
             triggered = true;
         }
         const bool passed_over = steady_.note(meta);
+        // A still's state says nothing of a lock under way: it may be taken with the lock of before.
+        const bool still = (meta.flags & abi::frame_flag::still) != 0;
         if (precapture_) {
             if (triggered) return reported_ae_ = ae_state_precapture;
             precapture_ns_ += frame_ns;
             ++precapture_results_;
             // A request that holds the lock waits for the host's LOCKED: a CONVERGED of a frame from before the host had it is
             // no answer. Without a lock, the same holds of a record that is passed over.
-            const bool settled = request.ae_lock ? host_state == ae_state_locked
+            const bool settled = request.ae_lock ? !still && host_state == ae_state_locked
                                                  : !passed_over && (host_state == ae_state_converged ||
                                                                     host_state == ae_state_flash_required);
             // A lock has an answer of the host's own (LOCKED), which the readings do not stand for.
@@ -556,13 +560,15 @@ public:
         if (compensation_settling_) {
             compensation_ns_ += frame_ns;
             ++compensation_results_;
-            if (host_state == ae_state_searching) {
-                compensation_searched_ = true;
-                compensation_locked_run_ = 0;
-            } else if (host_state == ae_state_locked && compensation_searched_) {
-                ++compensation_locked_run_;
-            } else {
-                compensation_locked_run_ = 0;
+            if (!still) {
+                if (host_state == ae_state_searching) {
+                    compensation_searched_ = true;
+                    compensation_locked_run_ = 0;
+                } else if (host_state == ae_state_locked && compensation_searched_) {
+                    ++compensation_locked_run_;
+                } else {
+                    compensation_locked_run_ = 0;
+                }
             }
             if (compensation_locked_run_ >= compensation_confirming_results || compensation_ns_ >= compensation_limit_ns ||
                 compensation_results_ >= compensation_results_limit)
