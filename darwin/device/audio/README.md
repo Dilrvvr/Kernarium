@@ -79,9 +79,10 @@ device reset, so single-stream guests allocate only one audio-session client.
   asked for once more: a fresh wait with a full limit whose first poll is at
   once and declines while another app plays. On every stream, whatever its
   cushion, that wait's attempts check as late as the session layer allows that
-  no other app plays, and a change of the engine's configuration does not
-  prepare a kept engine while the wait holds no session (`FrontRetry`,
-  `guardsActivation`, `mayPrepareEngine`, `playback_output_recovery.hpp`).
+  no other app plays (`FrontRetry`, `guardsActivation`,
+  `playback_output_recovery.hpp`). On iOS a change of the engine's
+  configuration prepares a kept engine only while the output holds its
+  session, because preparing may activate it (`mayPrepareEngine`).
   Where the rule above for an ended interruption applies, that wait takes the
   session whatever plays. That wait owes nothing; a wait that was in front
   throughout, and every other failure, asks again only on a change of the route

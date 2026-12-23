@@ -96,10 +96,12 @@ namespace uml::runtime {
  * session has done something, the reader gives the slot's "sound" line too:
  * whether another app's audio wanted the session and whether one was heard,
  * the last interruption and whether its end advised resuming, what each of the
- * guest's playback streams does at the output and since when, and the last call
- * the audio session refused with its error code, category and mode; ages in
- * seconds, "-" for what never happened, and no name of an app or of a device
- * (platform/audio_figures.hpp).
+ * guest's playback streams does at the output (interrupted and waiting among
+ * the states) and since when, and the last call the audio session refused with
+ * its error code, category and mode; ages in seconds, "-" for what never
+ * happened, and no name of an app or of a device (platform/audio_figures.hpp).
+ * The line takes session_sound_line_bytes, padded with spaces, and a change of
+ * what it says rewrites it where it stands, without waiting for a checkpoint.
  *
  * With the x86-64 JIT, a row ends in what it made and lost: the units it
  * translated and the units it placed from its translated code store (memory
@@ -151,6 +153,9 @@ inline constexpr unsigned memory_checkpoint_interval_ms = 2000;
  * after it, of the network slot after that, of the storage slot, of the camera
  * slot, of the graphics slot, and where the session's state begins. */
 inline constexpr std::size_t session_memory_slot_bytes = 8192;
+/* The bytes the memory slot's "sound" line always takes, its newline
+ * included. */
+inline constexpr std::size_t session_sound_line_bytes = 224;
 inline constexpr std::size_t session_stall_slot_bytes = 4096;
 inline constexpr std::size_t session_network_slot_bytes = 512;
 inline constexpr std::size_t session_storage_slot_bytes = 256;

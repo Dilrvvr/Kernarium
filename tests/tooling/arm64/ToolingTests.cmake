@@ -387,6 +387,16 @@ uml_add_tooling_test(
     TIMEOUT 600
 )
 
+# How the oracle reads an llvm-mc's version (the freshness tests below skip
+# unless it is the pinned one).
+uml_add_tooling_test(
+    NAME arm64-llvm-oracle-version
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_a64_llvm_oracle.py
+    LABELS cpu
+    TIMEOUT 120
+)
+
 # The bounded generator runner's process-group rules (the generators below
 # run their commands through it).
 uml_add_tooling_test(
