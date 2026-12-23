@@ -329,6 +329,21 @@ class KeysSenderTests(unittest.TestCase):
             self.send(self.options("tap", "--id", "button"))
         self.assertEqual(self.published, [[".json", ".ready"]])
 
+    def test_every_command_says_how_long_its_sender_waits(self) -> None:
+        # The host answers within it, also while XCTest still holds the command.
+        bodies: list[dict] = []
+
+        def push(options, sources, destination, timeout=60, checked=True) -> None:
+            bodies.extend(
+                json.loads(source.read_text()) for source in sources if source.suffix == ".json"
+            )
+
+        self.answer = {"ok": True}
+        with mock.patch.object(automation, "push", push):
+            for command in (("tap", "--id", "button"), ("tree",), ("state",), ("keys", "a")):
+                self.send(self.options(*command))
+        self.assertEqual([body["within"] for body in bodies], [20, 20, 20, 120])
+
     def test_a_command_with_a_number_that_is_none_is_not_published(self) -> None:
         with self.assertRaises(ValueError):
             automation.send(

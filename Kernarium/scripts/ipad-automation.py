@@ -74,11 +74,21 @@ system is up. `keys` ends at the first thing that stops it: one of those, an
 XCTest failure, its sender giving up, or the command's time. One command takes
 at most 64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s,
 command+space, command+tab, command+h, command+option+d and command+shift+3 or 4
-are not pressed, and a double tap waits at most 60 s for its element. A switch
-made between that look and the press is not seen: XCTest brings the application
-back to the front, presses there, and `keys` goes on. XCTest does not say which
-of two visible applications has the keyboard, so in Split View or Stage Manager
-name the one that does.
+are not pressed, and a double tap waits at most 60 s for its element.
+`keys` and `key` type into the system, which hands a key to what is in front:
+XCTest never brings the application back for it. `keys` looks again after each
+press, and a press after which the application is not in front is not counted:
+the run ends there with `stopped after K of N keys`. A switch made between a
+look and its press can still send that one key elsewhere. `key` and `type`
+send only with the named application in front. XCTest does not say which of two
+visible applications has the keyboard, so in Split View or Stage Manager name
+the one that does.
+
+Every command is answered within its sender's `--timeout`. XCTest has no call
+with a time of its own, and it goes on for minutes asking an application that
+has left the front, so the host then answers that XCTest has not returned and
+takes the next command when it has. A command that waits behind such a one is
+answered `not run` when its own time passes, and `stop` is answered at once.
 
 No command ends the host: a failed command reports its error, and the host
 prints it to its log. If every command starts taking about 60 s, a system
@@ -2047,6 +2057,9 @@ def send(options, command, timeout, clock=None):
         require_command_approval(options)
     ident = f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}"
     command = dict(command, bundle=command.get("bundle") or options.bundle)
+    # How long this sender waits: the host answers within it, also while XCTest
+    # still holds the command, and `keys` presses nothing after it.
+    command.setdefault("within", timeout)
     deadline = clock.monotonic() + timeout + 30
 
     def remaining():

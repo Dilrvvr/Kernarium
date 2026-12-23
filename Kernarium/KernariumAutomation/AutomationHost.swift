@@ -67,34 +67,47 @@ final class AutomationHost: XCTestCase {
         heartbeat.schedule(deadline: .now(), repeating: Self.heartbeatInterval)
         heartbeat.setEventHandler { channel.writeState(state.snapshot()) }
         heartbeat.resume()
+        // What XCTest keeps the main thread from answering is answered here.
+        let answers = AutomationAnswers()
+        let watch = DispatchSource.makeTimerSource(
+            queue: DispatchQueue(label: "automation-host.answers"))
+        watch.schedule(deadline: .now(), repeating: Self.pollInterval)
+        watch.setEventHandler { Self.answerWhileBusy(channel, answers) }
+        watch.resume()
         defer {
+            watch.cancel()
             heartbeat.cancel()
             state.finish()
             // Queued after any beat in flight, so the last state says finished.
             heartbeatQueue.sync { channel.writeState(state.snapshot()) }
         }
 
-        var executor = Executor(issues: issues)
+        var executor = Executor(issues: issues, answers: answers)
         var lastPrune = Date.distantPast
         while Date() < state.deadline {
             for id in channel.readyCommands() {
-                let result: [String: Any]
-                var stop = false
                 switch channel.takeCommand(id) {
-                case .pending:
+                case .pending, .gone:
                     continue
                 case .unreadable:
-                    result = ["ok": false, "error": "the command is not a JSON object"]
+                    channel.forgetCancel(id)
+                    channel.writeResult(id, ["ok": false, "error": "the command is not a JSON object"])
                 case let .command(command):
+                    let op = command["op"] as? String ?? ""
+                    let answerBy = answers.begin(
+                        id: id, op: op, within: command["within"] as? Double, now: Date())
                     state.begin(id)
-                    result = executor.run(command, id: id, channel: channel)
+                    let result = executor.run(command, id: id, channel: channel, answerBy: answerBy)
                     state.end()
-                    stop = command["op"] as? String == "stop"
-                }
-                channel.forgetCancel(id)
-                channel.writeResult(id, result)
-                if stop {
-                    return
+                    channel.forgetCancel(id)
+                    if answers.end() {
+                        channel.writeResult(id, result)
+                    } else {
+                        print("AutomationHost: \(op) \(id) returned after it was answered")
+                    }
+                    if op == "stop" || answers.stopping {
+                        return
+                    }
                 }
             }
             if Date().timeIntervalSince(lastPrune) > 60 {
@@ -102,6 +115,27 @@ final class AutomationHost: XCTestCase {
                 lastPrune = Date()
             }
             RunLoop.current.run(until: Date().addingTimeInterval(Self.pollInterval))
+        }
+    }
+
+    /// Answers, from the background, the running command once it is past its
+    /// bound, and the commands that wait behind it.
+    private nonisolated static func answerWhileBusy(
+        _ channel: Channel, _ answers: AutomationAnswers
+    ) {
+        if let late = answers.overdue(now: Date()) {
+            channel.writeResult(late.id, late.result)
+            print("AutomationHost: \(late.id) answered past its bound; XCTest has not returned")
+        }
+        guard answers.busy else { return }
+        for id in channel.readyCommands() {
+            guard let command = channel.look(id),
+                let result = answers.waiting(
+                    id: id, op: command["op"] as? String ?? "",
+                    within: command["within"] as? Double, now: Date()),
+                channel.drop(id)
+            else { continue }
+            channel.writeResult(id, result)
         }
     }
 }
@@ -205,6 +239,8 @@ private final class Channel: @unchecked Sendable {
     private let files = FileManager.default
     /// When the host first saw the marker of a command that did not parse.
     private var firstSeen: [String: Date] = [:]
+    /// Held while a command is taken out of the inbox: two threads do that.
+    private let lock = NSLock()
 
     init(root: URL) throws {
         inbox = root.appendingPathComponent("inbox", isDirectory: true)
@@ -231,6 +267,7 @@ private final class Channel: @unchecked Sendable {
 
     enum Taken {
         case pending
+        case gone
         case unreadable
         case command([String: Any])
     }
@@ -238,11 +275,13 @@ private final class Channel: @unchecked Sendable {
     /// Takes a command out of the inbox. A command that does not parse yet
     /// may still be arriving; it is given ten seconds from its marker.
     func takeCommand(_ id: String) -> Taken {
+        lock.lock()
+        defer { lock.unlock() }
         let command = inbox.appendingPathComponent("\(id).json")
         let marker = inbox.appendingPathComponent("\(id).ready")
-        let parsed = (try? Data(contentsOf: command)).flatMap {
-            (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
-        }
+        // Answered and dropped since it was listed.
+        guard files.fileExists(atPath: marker.path) else { return .gone }
+        let parsed = look(id)
         if parsed == nil {
             let seen = firstSeen[id] ?? Date()
             firstSeen[id] = seen
@@ -254,6 +293,25 @@ private final class Channel: @unchecked Sendable {
         try? files.removeItem(at: command)
         try? files.removeItem(at: marker)
         return parsed.map { .command($0) } ?? .unreadable
+    }
+
+    /// The command as it is in the inbox, left there.
+    func look(_ id: String) -> [String: Any]? {
+        (try? Data(contentsOf: inbox.appendingPathComponent("\(id).json"))).flatMap {
+            (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+        }
+    }
+
+    /// Takes a command out of the inbox that is answered without being run.
+    /// False when it was taken already.
+    func drop(_ id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let marker = inbox.appendingPathComponent("\(id).ready")
+        guard files.fileExists(atPath: marker.path) else { return false }
+        try? files.removeItem(at: inbox.appendingPathComponent("\(id).json"))
+        try? files.removeItem(at: marker)
+        return true
     }
 
     /// Whether the sender gave up on a command: it left `<id>.cancel` in the inbox.
@@ -306,10 +364,19 @@ private final class Channel: @unchecked Sendable {
 @MainActor
 private struct Executor {
     let issues: IssueSink
+    let answers: AutomationAnswers
     private var applications: [String: XCUIApplication] = [:]
+    /// Keys are typed into the system, which sends them to what is in front.
+    /// XCTest never waits for one of our applications then, nor brings one back.
+    private let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    /// When the running command is to be answered.
+    private var answerBy = Date.distantFuture
+    /// How long after a press a change of front is waited for.
+    private static let settle: TimeInterval = 0.3
 
-    init(issues: IssueSink) {
+    init(issues: IssueSink, answers: AutomationAnswers) {
         self.issues = issues
+        self.answers = answers
     }
 
     private struct Failure: Error {
@@ -320,7 +387,10 @@ private struct Executor {
     /// error, an XCTest issue, and an Objective-C exception XCTest raises all
     /// become the command's error. An exception left to unwind the serve
     /// loop would end the test, and with it the host.
-    mutating func run(_ command: [String: Any], id: String, channel: Channel) -> [String: Any] {
+    mutating func run(
+        _ command: [String: Any], id: String, channel: Channel, answerBy: Date
+    ) -> [String: Any] {
+        self.answerBy = answerBy
         issues.begin()
         var result: [String: Any] = [:]
         let exception = KernariumAutomationCatchException {
@@ -388,18 +458,40 @@ private struct Executor {
         return value
     }
 
-    /// Why nothing may be pressed now: nil when one of our applications is in
-    /// front, shows no password field, and no alert, sheet or password field of
-    /// the system is up.
-    private static func reasonNotToPress(_ app: XCUIApplication, bundle: String) -> String? {
-        let automation = Bundle(for: AutomationHost.self).bundleIdentifier ?? ""
-        guard AutomationPolicy.isOurs(bundle, automation: automation) else {
-            return "\(bundle) is not one of our applications"
+    /// Waits on the run loop, where XCTest learns that an application's state
+    /// changed.
+    private static func wait(_ seconds: TimeInterval) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if !RunLoop.current.run(mode: .default, before: end) {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
         }
+    }
+
+    /// Why nothing sent now would reach `bundle`: nil when it is in front.
+    private static func notInFront(_ app: XCUIApplication, bundle: String) -> String? {
+        wait(0.05)
         let state = app.state
         guard state == .runningForeground else {
             return "\(bundle) is not in front (state \(state.rawValue))"
         }
+        return nil
+    }
+
+    /// `notInFront` for the commands that press only into our applications.
+    private static func notOursInFront(_ app: XCUIApplication, bundle: String) -> String? {
+        let automation = Bundle(for: AutomationHost.self).bundleIdentifier ?? ""
+        guard AutomationPolicy.isOurs(bundle, automation: automation) else {
+            return "\(bundle) is not one of our applications"
+        }
+        return notInFront(app, bundle: bundle)
+    }
+
+    /// What in the application or of the system would take a press or must not
+    /// be typed into. It queries the application, so it is asked only with that
+    /// in front.
+    private static func obstacle(_ app: XCUIApplication) -> String? {
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         return AutomationPolicy.obstacle(
             appSecureField: { app.secureTextFields.firstMatch.exists },
@@ -412,8 +504,27 @@ private struct Executor {
             systemSecureField: { system.secureTextFields.firstMatch.exists })
     }
 
+    /// Why the running command is over, whatever is in front.
+    private func over() -> String? {
+        if answers.stopping {
+            return "the host is stopping"
+        }
+        if Date() >= answerBy {
+            return "the command's time is up"
+        }
+        if issues.failed {
+            return "XCTest recorded a failure"
+        }
+        return nil
+    }
+
+    /// Why a double tap is not made now: nil when nothing says so.
     private func requireInFront(_ app: XCUIApplication, bundle: String) throws {
-        if let reason = Self.reasonNotToPress(app, bundle: bundle) {
+        let reason = AutomationPolicy.beforePress(
+            over: { self.over() },
+            front: { Self.notOursInFront(app, bundle: bundle) },
+            obstacle: { Self.obstacle(app) })
+        if let reason {
             throw Failure(message: "nothing was pressed: \(reason)")
         }
     }
@@ -551,8 +662,20 @@ private struct Executor {
             let target = try element(command, in: app)
             // Before the wait and after it, which can be long.
             try requireInFront(app, bundle: bundle(command))
-            guard target.waitForExistence(timeout: limit) else {
-                throw Failure(message: "no such element")
+            // Not waitForExistence: XCTest goes on for minutes asking an
+            // application that has left the front.
+            let until = Date().addingTimeInterval(limit)
+            while true {
+                if let reason = Self.notInFront(app, bundle: bundle(command)) {
+                    throw Failure(message: "nothing was pressed: \(reason)")
+                }
+                if target.exists {
+                    break
+                }
+                if Date() >= until || self.over() != nil {
+                    throw Failure(message: "no such element")
+                }
+                Self.wait(0.25)
             }
             try requireInFront(app, bundle: bundle(command))
             target.doubleTap()
@@ -615,13 +738,20 @@ private struct Executor {
 
         case "type":
             let text = command["text"] as? String ?? ""
-            application(command).typeText(text)
+            let app = application(command)
+            if let reason = Self.notInFront(app, bundle: bundle(command)) {
+                throw Failure(message: "nothing was typed: \(reason)")
+            }
+            app.typeText(text)
             return [:]
 
         case "key":
             let press = try keyPress(command)
             // The script resolves key names to characters XCTest delivers.
-            application(command).typeKey(press.key, modifierFlags: press.flags)
+            if let reason = Self.notInFront(application(command), bundle: bundle(command)) {
+                throw Failure(message: "nothing was pressed: \(reason)")
+            }
+            system.typeKey(press.key, modifierFlags: press.flags)
             return [:]
 
         case "keys":
@@ -646,22 +776,21 @@ private struct Executor {
             }
             let app = application(command)
             let name = bundle(command)
-            let issues = self.issues
-            let end = Date().addingTimeInterval(
+            let pressingEnds = Date().addingTimeInterval(
                 AutomationPolicy.pressingTime(within: command["within"] as? Double))
             // Asked before each press: the first failure ends the command.
             func stop() -> String? {
-                if channel.cancelled(id) {
-                    return "the sender gave up"
-                }
-                if Date() >= end {
-                    return "the command's time is up"
-                }
-                if issues.failed {
-                    return "XCTest recorded a failure"
-                }
-                return Self.reasonNotToPress(app, bundle: name)
+                AutomationPolicy.beforePress(
+                    over: {
+                        if channel.cancelled(id) {
+                            return "the sender gave up"
+                        }
+                        return Date() >= pressingEnds ? "the command's time is up" : self.over()
+                    },
+                    front: { Self.notOursInFront(app, bundle: name) },
+                    obstacle: { Self.obstacle(app) })
             }
+            answers.pressed(0, of: presses.count)
             if lead > 0 {
                 // Shift alone, so that an application that takes a keyboard
                 // only when a key goes down has it before the first of the
@@ -671,15 +800,23 @@ private struct Executor {
                 if let reason = stop() {
                     throw Failure(message: "no key was pressed: \(reason)")
                 }
-                app.typeKey(XCUIKeyboardKey.F19, modifierFlags: .shift)
-                Thread.sleep(forTimeInterval: lead)
+                system.typeKey(XCUIKeyboardKey.F19, modifierFlags: .shift)
+                Self.wait(lead)
             }
+            let system = self.system
             let done = AutomationPolicy.press(
                 presses,
                 gap: gap,
-                pause: { Thread.sleep(forTimeInterval: $0) },
+                pause: { Self.wait($0) },
                 stop: stop,
-                send: { app.typeKey($0.key, modifierFlags: $0.flags) }
+                send: { system.typeKey($0.key, modifierFlags: $0.flags) },
+                left: {
+                    Self.wait(Self.settle)
+                    return Self.notInFront(app, bundle: name).map {
+                        "\($0); the key on its way then is not counted"
+                    }
+                },
+                counted: { answers.pressed($0, of: presses.count) }
             )
             if let reason = done.stopped {
                 throw Failure(message: "stopped after \(done.count) of \(presses.count) keys: \(reason)")
