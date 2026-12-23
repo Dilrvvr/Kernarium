@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:18:46 +0900
+Subject: [PATCH] u_threaded_context: read replaced buffer ids before a draw
+
+A buffer whose storage another context replaced has a new id. A
+context that had it bound read the id again only when a batch was
+handed over, so a draw or dispatch recorded before that listed the old
+one. A write to the buffer then found it idle and went straight into
+storage that the queued draw still read.
+
+Read the ids again before a draw or dispatch is recorded. The call's own
+listing of the bindings then has the new id, also for a buffer that is
+unbound afterwards. Every draw now reads the epoch counter, so give that
+a cache line of its own.
+
+Read them before an invalidation too. It asks by id whether the buffer
+is bound for writing, and with an old id it emptied the valid range of a
+buffer that a later dispatch still wrote, so that a write after the
+dispatch was taken for one into unused memory and went ahead of it.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../auxiliary/util/u_threaded_context.c       | 30 ++++++++++++++-----
+ 1 file changed, 23 insertions(+), 7 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index dad51401e4a35ef3c3352adf60220ff5e402b557..5154f6a7771855e4929fbf6edba96e3c79e8e764 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -24,6 +24,8 @@
+  *
+  **************************************************************************/
+ 
++#include <stdalign.h>
++
+ #include "util/u_threaded_context.h"
+ #include "util/u_cpu_detect.h"
+ #include "util/format/u_format.h"
+@@ -1394,8 +1396,12 @@ struct tc_epoch_call {
+ };
+ 
+ static simple_mtx_t tc_epoch_lock = SIMPLE_MTX_INITIALIZER;
+-/* Changes whenever an epoch that stamped a resource ends. */
+-static uint32_t tc_epoch_gen;
++/* Changes whenever an epoch that stamped a resource ends. Every draw reads it,
++ * so it has a cache line to itself, apart from the lock.
++ */
++static struct {
++   alignas(128) uint32_t value;
++} tc_epoch_gen;
+ static uint32_t tc_epoch_owners;
+ 
+ static struct tc_epoch *
+@@ -1468,7 +1474,7 @@ tc_epoch_close(struct threaded_context *tc, bool flush_queued)
+    }
+    tc->epoch = next;
+    p_atomic_set(&e->closed, true);
+-   p_atomic_inc(&tc_epoch_gen);
++   p_atomic_inc(&tc_epoch_gen.value);
+    tc_epoch_unref(e);
+ }
+ 
+@@ -1763,7 +1769,7 @@ tc_refresh_buffer_ids(uint32_t *ids, struct pipe_resource **bound, unsigned coun
+ static void
+ tc_epoch_rescan(struct threaded_context *tc)
+ {
+-   tc->epoch_checked_gen = p_atomic_read(&tc_epoch_gen);
++   tc->epoch_checked_gen = p_atomic_read(&tc_epoch_gen.value);
+    tc_for_each_bound(tc, tc_touch);
+ 
+    tc_refresh_buffer_ids(tc->vertex_buffers, tc->bound_vertex_buffers, tc->num_vertex_buffers);
+@@ -1776,15 +1782,18 @@ tc_epoch_rescan(struct threaded_context *tc)
+    }
+    tc->add_all_gfx_bindings_to_buffer_list = true;
+    tc->add_all_compute_bindings_to_buffer_list = true;
++   tc->add_all_mesh_bindings_to_buffer_list = true;
+ }
+ 
+-/* Call for a batch that is about to be handed over, while the epoch its calls
+- * belong to is open: any of them may have the driver look at what is bound.
++/* Call before a draw or dispatch is recorded, so that it lists what it uses
++ * under the current ids, and for a batch that is about to be handed over. Both
++ * are while the epoch those calls belong to is open: any of them may have the
++ * driver look at what is bound.
+  */
+ static void
+ tc_epoch_check(struct threaded_context *tc)
+ {
+-   if (unlikely(tc->epoch_checked_gen != p_atomic_read(&tc_epoch_gen)))
++   if (unlikely(tc->epoch_checked_gen != p_atomic_read(&tc_epoch_gen.value)))
+       tc_epoch_rescan(tc);
+ }
+ 
+@@ -3501,6 +3510,8 @@ static bool
+ tc_invalidate_buffer(struct threaded_context *tc,
+                      struct threaded_resource *tbuf)
+ {
++   /* what is bound for writing is asked by id below */
++   tc_epoch_check(tc);
+    if (!tc_is_buffer_busy(tc, tbuf, PIPE_MAP_READ_WRITE)) {
+       /* It's idle, so invalidation would be a no-op, but we can still clear
+        * the valid range because we are technically doing invalidation, but
+@@ -5685,6 +5696,7 @@ tc_draw_vbo(struct pipe_context *_pipe, const struct pipe_draw_info *info,
+ 
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_epoch_check(tc);
+    tc_touch_draw_operands(tc, info, indirect);
+    if (tc->options.parse_renderpass_info)
+       tc_parse_draw(tc);
+@@ -5708,6 +5720,7 @@ tc_add_draw_single_call(struct pipe_context *_pipe,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_epoch_check(tc);
+    tc_touch(tc, index_bo);
+    if (tc->options.parse_renderpass_info)
+       tc_parse_draw(tc);
+@@ -5820,6 +5833,7 @@ tc_draw_vertex_state(struct pipe_context *_pipe,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_epoch_check(tc);
+    tc_touch(tc, state->input.vbuffer.buffer.resource);
+    tc_touch(tc, state->input.indexbuf);
+    if (tc->options.parse_renderpass_info)
+@@ -5916,6 +5930,7 @@ tc_launch_grid(struct pipe_context *_pipe,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_epoch_check(tc);
+    tc_touch(tc, info->indirect);
+    struct tc_launch_grid_call *p = tc_add_call(tc, TC_CALL_launch_grid,
+                                                tc_launch_grid_call);
+@@ -6774,6 +6789,7 @@ tc_draw_mesh_tasks(struct pipe_context *_pipe,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_epoch_check(tc);
+    tc_touch(tc, info->indirect);
+    tc_touch(tc, info->indirect_draw_count);
+    if (tc->options.parse_renderpass_info)
