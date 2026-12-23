@@ -51,6 +51,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1464,6 +1465,42 @@ void clean_power_off_releases_the_process(bool fresh_handle, Ending ending)
 	(void)close(world.control);
 }
 
+/* A released handle's next session brings its own code-cache key, which the
+ * handle reads and closes as it did the first. */
+void a_release_takes_the_next_sessions_code_cache_key()
+{
+	const HandBackHooks hooks;
+	auto emulator = make_emulator(boot);
+	begin_restarts(emulator.get(), 0, Ending::power_off);
+	constexpr int number = 201;
+	const std::string descriptor =
+		"--x86-code-cache-key-fd=" + std::to_string(number);
+	const auto run_with_key = [&] {
+		int ends[2]{-1, -1};
+		const std::array<char, 32> key{};
+		require(::pipe(ends) == 0 &&
+			::write(ends[1], key.data(), key.size()) ==
+				static_cast<ssize_t>(key.size()) &&
+			::dup2(ends[0], number) == number, "could not pass a key");
+		(void)::close(ends[0]);
+		(void)::close(ends[1]);
+		const char *arguments[]{"uml-code-cache-key",
+			"--x86-code-cache=/nonexistent/code", descriptor.c_str()};
+		require(uml_emulator_run(emulator.get(), 3, arguments, nullptr) ==
+			kernel_booted, "the guest did not boot");
+		return ::fcntl(number, F_GETFD) == -1 && errno == EBADF;
+	};
+	require(run_with_key(), "a session left its key's descriptor open");
+	require(uml_emulator_release_guest(emulator.get()) == 0,
+		"the first guest was not released");
+	require(run_with_key(),
+		"a released handle did not take the next session's key");
+	require(uml_emulator_release_guest(emulator.get()) == 0,
+		"the second guest was not released");
+	require_hand_backs(2);
+	(void)close(world.control);
+}
+
 void a_clean_release_waits_for_resources(bool leave_thread)
 {
 	const HandBackHooks hooks;
@@ -1765,6 +1802,8 @@ int main(int argc, char **argv)
 			clean_power_off_releases_the_process(true, Ending::power_off);
 		else if (mode == "release-halt")
 			clean_power_off_releases_the_process(true, Ending::halt);
+		else if (mode == "release-code-cache-key")
+			a_release_takes_the_next_sessions_code_cache_key();
 		else if (mode == "refused-start-no-cache-budget")
 			a_refused_start_leaves_no_cache_budget();
 		else if (mode == "waiting-start-memory-limit")

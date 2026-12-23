@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:50:47 +0900
+Subject: [PATCH] Embedding: address a plain access with one instruction
+
+A plain load or store added the TLB's difference to the address and then
+accessed the sum. Use it as the access's index register; a miss returns
+the host address, from which the cold site makes the difference.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 29 +++++++++++++++++--
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  |  9 ++++++
+ .../Source/Interface/Core/JIT/MemoryOps.cpp   | 17 +++++------
+ 3 files changed, 43 insertions(+), 12 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index 3cdda3c93af5f385a335dde9e5a1593a072deeed..f1d0d115000195b36116b20248226e6069227c30 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -41,8 +41,8 @@ void Arm64JITCore::EmitEmbedderUnretired(uint32_t Count) {
+   str(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.Unretired));
+ }
+ 
+-ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
+-                                                     EmbedderAccessEmitter PreStore) {
++Arm64JITCore::EmbedderColdSite* Arm64JITCore::EmbedderLookup(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
++                                                             EmbedderAccessEmitter PreStore) {
+   LOGMAN_THROW_A_FMT(Address != TMP1 && Address != TMP2 && Address != TMP3, "Translation temporaries would clobber the address");
+   LOGMAN_THROW_A_FMT(Size > 0 && Size <= 64, "Unexpected access size {}", Size);
+ 
+@@ -95,12 +95,25 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Addres
+   }
+   eon(ARMEmitter::Size::i64Bit, TMP2, TMP2, Last, ARMEmitter::ShiftType::LSR, PageBits);
+   cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP2, &Site->Entry);
++  return Site;
++}
++
++ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
++                                                     EmbedderAccessEmitter PreStore) {
++  auto* Site = EmbedderLookup(Address, Size, Flags, PreStore);
+   add(ARMEmitter::Size::i64Bit, TMP1, Address, TMP3);
+   (void)Bind(&Site->Resume);
+-
+   return TMP1;
+ }
+ 
++ARMEmitter::ExtendedMemOperand Arm64JITCore::EmbedderPlainOperand(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
++                                                                  EmbedderAccessEmitter PreStore) {
++  auto* Site = EmbedderLookup(Address, Size, Flags, PreStore);
++  Site->Delta = true;
++  (void)Bind(&Site->Resume);
++  return ARMEmitter::ExtendedMemOperand(Address.X(), TMP3, ARMEmitter::ExtendedType::LSL_64, 0);
++}
++
+ void Arm64JITCore::EmbedderAlignmentCheck(ARMEmitter::Register Address, uint32_t Alignment) {
+   if ((CTX->EmbedderFPMode & Core::EMBEDDER_FP_MODE_ALIGNMENT) == 0 || EmbedderAlignmentExemptRIP == EmbedderCurrentRIP ||
+       (Alignment != 2 && Alignment != 4 && Alignment != 8)) {
+@@ -351,6 +364,16 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+       adr_OrRestart(TMP3, &SplitCheck);
+       EmbedderAddRIPEntry(Site->GuestRIP);
+       EmbedderEnterMiss();
++    } else if (Site->Delta) {
++      // The access adds TMP3 to its address, so the host address the miss
++      // returns is made that difference here.
++      ARMEmitter::ForwardLabel Back;
++      adr_OrRestart(TMP3, &Back);
++      EmbedderAddRIPEntry(Site->GuestRIP);
++      EmbedderEnterMiss();
++      (void)Bind(&Back);
++      sub(ARMEmitter::Size::i64Bit, TMP3, TMP1, Site->Address);
++      b_OrRestart(&Site->Resume);
+     } else {
+       EmbedderCallMiss(&Site->Resume, Site->GuestRIP);
+     }
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index b720794a3974719fadff73584e347ca5c736e783..20f9bc1018f6a82e927c30fa46b06c1f5dadcb2f 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -192,6 +192,8 @@ private:
+     ARMEmitter::ForwardLabel Entry;
+     ARMEmitter::BackwardLabel Resume;
+     ARMEmitter::Register Address {ARMEmitter::Reg::r0};
++    // The access at Resume adds TMP3 to Address (EmbedderPlainOperand).
++    bool Delta {};
+     uint64_t Info {};
+     uint64_t GuestRIP {};
+     // Emits the op's store with the given base register, so a store that
+@@ -308,6 +310,13 @@ private:
+   // Translates the guest address in Address (any register but TMP1-TMP3) for
+   // an access of Size bytes and returns TMP1 holding the host address.
+   // Clobbers TMP1-TMP3. Flags is a mask of Core::EMBEDDER_ACCESS_*.
++  // The lookup of an access, up to the branch to its cold site, which the
++  // caller completes: it binds the site's Resume.
++  EmbedderColdSite* EmbedderLookup(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags, EmbedderAccessEmitter PreStore);
++  // For a plain access, one instruction addresses the guest address plus the
++  // host's difference: the operand to emit the access with.
++  ARMEmitter::ExtendedMemOperand EmbedderPlainOperand(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
++                                                      EmbedderAccessEmitter PreStore = {});
+   ARMEmitter::Register EmbedderTranslate(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
+                                          EmbedderAccessEmitter PreStore = {});
+   // As above for Base + Offset, the address formed in TMP4 when needed.
+diff --git a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+index 56a894c87817431a5ae838ccb6fc4637dbf1a6ae..1c77486411d15c5c5149c8e05da068d5fcfd8527 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+@@ -707,11 +707,9 @@ DEF_OP(LoadMem) {
+ 
+   const auto MemReg = GetReg(Op->Addr);
+   const auto MemSrc =
+-    Embedded() ?
+-      ARMEmitter::ExtendedMemOperand(
+-        EmbedderTranslate(MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, IR::OpSizeToSize(OpSize), EmbedderLoadFlags(Node)).X(),
+-        ARMEmitter::IndexType::OFFSET, 0) :
+-      GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
++    Embedded() ? EmbedderPlainOperand(ApplyMemOperand(OpSize, MemReg, TMP4, Op->Offset, Op->OffsetType, Op->OffsetScale),
++                                      IR::OpSizeToSize(OpSize), EmbedderLoadFlags(Node)) :
++                 GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
+ 
+   if (Op->Class == IR::RegClass::GPR) {
+     const auto Dst = GetReg(Node);
+@@ -1822,8 +1820,7 @@ DEF_OP(StoreMem) {
+   const auto MemReg = GetReg(Op->Addr);
+   if (Embedded()) {
+     LOGMAN_THROW_A_FMT(OpSize != IR::OpSize::i256Bit, "256-bit stores need SVE256");
+-    auto EmitStore = [this, Op, OpSize](ARMEmitter::Register Host) {
+-      const auto MemSrc = ARMEmitter::ExtendedMemOperand(Host.X(), ARMEmitter::IndexType::OFFSET, 0);
++    auto EmitStore = [this, Op, OpSize](const ARMEmitter::ExtendedMemOperand& MemSrc) {
+       if (Op->Class == IR::RegClass::GPR) {
+         const auto Src = GetZeroableReg(Op->Value);
+         switch (OpSize) {
+@@ -1845,8 +1842,10 @@ DEF_OP(StoreMem) {
+         }
+       }
+     };
+-    EmitStore(EmbedderTranslate(MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, IR::OpSizeToSize(OpSize),
+-                                Core::EMBEDDER_ACCESS_WRITE, EmitStore));
++    EmitStore(EmbedderPlainOperand(ApplyMemOperand(OpSize, MemReg, TMP4, Op->Offset, Op->OffsetType, Op->OffsetScale),
++                                   IR::OpSizeToSize(OpSize), Core::EMBEDDER_ACCESS_WRITE, [EmitStore](ARMEmitter::Register Host) {
++                                     EmitStore(ARMEmitter::ExtendedMemOperand(Host.X(), ARMEmitter::IndexType::OFFSET, 0));
++                                   }));
+     return;
+   }
+   const auto MemSrc = GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);

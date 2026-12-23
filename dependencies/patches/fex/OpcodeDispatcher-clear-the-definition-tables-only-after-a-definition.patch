@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:32:19 +0900
+Subject: [PATCH] OpcodeDispatcher: clear the definition tables only after a
+ definition
+
+FlushRegisterCache runs at every block boundary and before most
+non-trivial instructions, and it cleared the last and previous
+definition arrays each time, although most flushes find them clear.
+Keep one flag that the single writer sets.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../Source/Interface/Core/OpcodeDispatcher.h  | 31 ++++++++++++-------
+ 1 file changed, 20 insertions(+), 11 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index 577916ebe23e0a94701d64375d2a657e55bea602..fb0cc4320d540293b56517dd80187d9cde171ee3 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1264,17 +1264,21 @@ public:
+       RectifyCarryInvert(CFInvertedABI);
+ 
+       // Also we can't trust the LastDef or PrevDef arrays accross block boundaries, so clear them as well.
+-      for (auto& Def : RegCache.LastDef) {
+-        Def = nullptr;
+-      }
+-      for (auto& Def : RegCache.PrevDef) {
+-        Def = nullptr;
+-      }
+-      for (auto& DefIndex : RegCache.LastDefIndex) {
+-        DefIndex = 0;
+-      }
+-      for (auto& DefIndex : RegCache.PrevDefIndex) {
+-        DefIndex = 0;
++      // Most flushes find them already clear.
++      if (RegCache.Defined) {
++        RegCache.Defined = false;
++        for (auto& Def : RegCache.LastDef) {
++          Def = nullptr;
++        }
++        for (auto& Def : RegCache.PrevDef) {
++          Def = nullptr;
++        }
++        for (auto& DefIndex : RegCache.LastDefIndex) {
++          DefIndex = 0;
++        }
++        for (auto& DefIndex : RegCache.PrevDefIndex) {
++          DefIndex = 0;
++        }
+       }
+       RegCache.Index = 0;
+     }
+@@ -2236,6 +2240,10 @@ private:
+ 
+     // The index of the current instruction in the current block.
+     uint32_t Index;
++
++    // Whether a definition was recorded in the arrays above since they were
++    // last cleared.
++    bool Defined;
+   } RegCache {};
+ 
+   void InvalidateReg(uint8_t Index) {
+@@ -2364,6 +2372,7 @@ private:
+     RegCache.Value[Index] = Value;
+     RegCache.Cached |= Bit;
+     RegCache.Written |= Bit;
++    RegCache.Defined = true;
+     RegCache.PrevDef[Index] = RegCache.LastDef[Index];
+     RegCache.PrevDefIndex[Index] = RegCache.LastDefIndex[Index];
+     RegCache.LastDef[Index] = Value;

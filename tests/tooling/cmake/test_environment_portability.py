@@ -67,7 +67,7 @@ def findings(output: str) -> set[tuple[str, int, str]]:
     parsed: set[tuple[str, int, str]] = set()
     for line in output.splitlines():
         parts = line.split(": ", 2)
-        if len(parts) == 3 and parts[1] in ("R1", "R2", "R3", "R4", "R5", "R6", "R7"):
+        if len(parts) == 3 and parts[1] in ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8"):
             path, _, number = parts[0].rpartition(":")
             parsed.add((path, int(number), parts[1]))
     return parsed
@@ -561,7 +561,7 @@ def run_fixture(checker: Checker, directory: Path) -> None:
     rules = checker.run("--list-rules")
     require(
         rules.returncode == 0
-        and all(rule in rules.stdout for rule in ("R1", "R2", "R3", "R4", "R5")),
+        and all(rule in rules.stdout for rule in ("R1", "R2", "R3", "R4", "R5", "R8")),
         f"--list-rules must describe every rule:\n{rules.stdout}",
     )
 
@@ -672,6 +672,46 @@ def run_patch_addresses(checker: Checker, directory: Path) -> None:
     )
 
 
+def run_xcode_builds(checker: Checker, directory: Path, source_root: Path) -> None:
+    """R8: a listed build anywhere, and any build on a line that names Xcode."""
+    from runpy import run_path
+
+    formatting = run_path(str(source_root / "scripts/check-formatting.py"))
+    listed = min(build for _, build in formatting["XCODE_BUILDS"])
+    root = directory / "xcode-repo"
+    root.mkdir()
+    write(
+        root,
+        "notes.txt",
+        "\n".join(
+            [
+                f"validated with {listed}",  # 1 R8
+                "Xcode 99.0 (99Z1)",  # 2 R8
+                'VERSION = "Build version 98Y2a"',  # 3 R8
+                "image: macos-xcode-99Z1",  # 4 R8
+                "iOS 99.2 Simulator (99B8117) on macOS 99 (99A1)",  # 5 pass
+                "Xcode 27 or later writes this format",  # 6 pass
+                f"Xcode object 7A{listed}9 0x{listed}",  # 7 pass
+            ]
+        )
+        + "\n",
+    )
+    write(
+        root,
+        "carried.patch",
+        "Subject: x\n\ndiff --git a/f b/f\n Xcode 99.0 (99Z1)\n+Xcode 99.0 (99Z1)\n",
+    )
+    empty = directory / "xcode-allow.tsv"
+    empty.write_text("# no entries\n", encoding="utf-8")
+    result = checker.run("--source-root", str(root), "--allowlist", str(empty), "--no-denylist")
+    expected = {("notes.txt", line, "R8") for line in (1, 2, 3, 4)}
+    expected.add(("carried.patch", 5, "R8"))  # the added line, not the context
+    require(
+        result.returncode == 1 and findings(result.stdout) == expected,
+        f"R8 findings differ:\n{result.stdout}",
+    )
+
+
 def run_tree(checker: Checker, root: Path) -> None:
     for extra in ((), ("--no-denylist",)):
         result = checker.run("--source-root", str(root), *extra)
@@ -694,6 +734,7 @@ def main() -> int:
         checker = Checker(arguments.checker, directory / "home")
         run_fixture(checker, directory)
         run_patch_addresses(checker, directory)
+        run_xcode_builds(checker, directory, arguments.source_root.resolve())
     # The tree runs use the invoking environment, as a developer's would.
     run_tree(Checker(arguments.checker, None), arguments.source_root)
     print("environment portability checker passed")
