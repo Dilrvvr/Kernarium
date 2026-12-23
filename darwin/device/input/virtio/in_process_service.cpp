@@ -9,8 +9,7 @@ namespace uml::input::virtio {
 
 namespace {
 
-const char* threadName(DeviceKind kind) noexcept
-{
+const char* threadName(DeviceKind kind) noexcept {
     switch (kind) {
     case DeviceKind::touchscreen:
         return "uml-touch";
@@ -32,15 +31,10 @@ const char* threadName(DeviceKind kind) noexcept
 
 InProcessInputService::InProcessInputService(DeviceKind kind)
     : events_(std::make_shared<EventQueue>(
-          pluggable(kind) ? EventQueue::Attachment::pluggable :
-                            EventQueue::Attachment::fixed))
-    , service_(std::make_unique<uml::gpu::InProcessVhostUserService>(
-          "virtio-input",
+          pluggable(kind) ? EventQueue::Attachment::pluggable : EventQueue::Attachment::fixed)),
+      service_(std::make_unique<uml::gpu::InProcessVhostUserService>("virtio-input",
           threadName(kind),
-          [kind, events = events_] {
-              return std::make_unique<VirtioInputDevice>(kind, events);
-          }))
-{
+          [kind, events = events_] { return std::make_unique<VirtioInputDevice>(kind, events); })) {
     /* The stylus's guest first reads the report that leaves it idle, as it
      * does again after every reset. */
     if (kind == DeviceKind::stylus)
@@ -49,35 +43,27 @@ InProcessInputService::InProcessInputService(DeviceKind kind)
 
 InProcessInputService::~InProcessInputService() = default;
 
-uml::platform::UniqueDescriptor InProcessInputService::takeConnectionDescriptor()
-{
+uml::platform::UniqueDescriptor InProcessInputService::takeConnectionDescriptor() {
     return service_->takeConnectionDescriptor();
 }
 
-std::string InProcessInputService::takeConnectionName()
-{
+std::string InProcessInputService::takeConnectionName() {
     return service_->takeConnectionName();
 }
 
-void InProcessInputService::send(
-    std::span<const protocol::InputEvent> events) noexcept
-{
+void InProcessInputService::send(std::span<const protocol::InputEvent> events) noexcept {
     events_->enqueue(events);
 }
 
-void InProcessInputService::stop() noexcept
-{
+void InProcessInputService::stop() noexcept {
     service_->stop();
 }
 
-void InProcessInputService::requestStop() noexcept
-{
+void InProcessInputService::requestStop() noexcept {
     service_->requestStop();
 }
 
-bool InProcessInputService::joinBefore(
-    std::chrono::steady_clock::time_point deadline) noexcept
-{
+bool InProcessInputService::joinBefore(std::chrono::steady_clock::time_point deadline) noexcept {
     return service_->joinBefore(deadline);
 }
 

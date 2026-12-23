@@ -33,10 +33,9 @@ enum class DeviceKind {
 };
 
 /* Whether the host plugs and unplugs a device of this kind. */
-[[nodiscard]] constexpr bool pluggable(DeviceKind kind) noexcept
-{
-    return kind == DeviceKind::hardwareKeyboard ||
-        kind == DeviceKind::mouse || kind == DeviceKind::pointer;
+[[nodiscard]] constexpr bool pluggable(DeviceKind kind) noexcept {
+    return kind == DeviceKind::hardwareKeyboard || kind == DeviceKind::mouse ||
+        kind == DeviceKind::pointer;
 }
 
 /* What the guest tells the host on the status queue, as the host sees it. */
@@ -50,9 +49,9 @@ struct StatusEvent final {
         registration,
     };
 
-    Kind kind {Kind::led};
-    std::uint16_t led {};
-    bool on {};
+    Kind kind{Kind::led};
+    std::uint16_t led{};
+    bool on{};
 };
 
 /* The host's side of one device: the events it sends the guest, whether the
@@ -122,8 +121,8 @@ public:
      * a fixed device holds one switch, set before the guest probes, and a
      * second call replaces the first. */
     struct Switch final {
-        std::uint16_t code {};
-        bool on {};
+        std::uint16_t code{};
+        bool on{};
     };
     void setSwitch(Switch state) noexcept;
     [[nodiscard]] std::optional<Switch> switchState() const noexcept;
@@ -144,8 +143,7 @@ public:
     /* Sends `finalEvents` and unplugs as one step, so nothing sent by another
      * thread comes between: the releases a host owes the guest before the
      * device goes. */
-    void disconnect(
-        std::span<const protocol::InputEvent> finalEvents) noexcept;
+    void disconnect(std::span<const protocol::InputEvent> finalEvents) noexcept;
     /* Receives what the guest writes to the status queue, on the transport
      * thread; it must return promptly. Replaces any earlier sink, and a null
      * sink clears it; once this returns no call to the old one is running. */
@@ -182,8 +180,7 @@ private:
     /* What a fixed device starts with and after each reset: its switch and
      * its reset report. */
     void queueInitialLocked() noexcept;
-    [[nodiscard]] bool holdLocked(
-        std::span<const protocol::InputEvent> events) noexcept;
+    [[nodiscard]] bool holdLocked(std::span<const protocol::InputEvent> events) noexcept;
     bool setConnectedLocked(bool connected) noexcept;
 
     uml::platform::WakeSocket wake_;
@@ -195,19 +192,19 @@ private:
     /* A report was dropped since the guest was last released: it may hold
      * something the host has let go. Cleared, with the release queued, by
      * whichever of enqueue() and take() comes first. */
-    bool dropped_ {};
-    bool reportedOverflow_ {};
-    bool reportedHoldOverflow_ {};
+    bool dropped_{};
+    bool reportedOverflow_{};
+    bool reportedHoldOverflow_{};
     const bool pluggable_;
     bool connected_;
     bool probed_;
     bool registered_;
-    bool heldLost_ {};
+    bool heldLost_{};
     std::optional<Switch> switch_;
     std::vector<protocol::InputEvent> resetReport_;
-    std::uint64_t configGeneration_ {};
-    std::uint64_t configClaimed_ {};
-    std::uint64_t configDelivered_ {};
+    std::uint64_t configGeneration_{};
+    std::uint64_t configClaimed_{};
+    std::uint64_t configDelivered_{};
     /* The sink runs with sinkMutex_ held, which is what makes replacing it
      * wait for a call in progress. */
     std::mutex sinkMutex_;
@@ -223,13 +220,9 @@ public:
     [[nodiscard]] std::size_t queueCount() const noexcept override;
     [[nodiscard]] std::vector<std::uint8_t> configuration() const override;
     void writeConfiguration(
-        std::uint32_t offset,
-        std::uint32_t flags,
-        std::span<const std::uint8_t> bytes) override;
-    [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(
-        std::uint32_t index,
-        std::uint64_t requestId,
-        std::span<const std::uint8_t> request,
+        std::uint32_t offset, std::uint32_t flags, std::span<const std::uint8_t> bytes) override;
+    [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(std::uint32_t index,
+        std::uint64_t requestId, std::span<const std::uint8_t> request,
         std::size_t responseCapacity) override;
     void reset() noexcept override;
     void ringEnabledAgain(std::uint32_t queueIndex) noexcept override;
@@ -244,9 +237,9 @@ private:
 
     DeviceKind kind_;
     std::shared_ptr<EventQueue> events_;
-    std::uint8_t select_ {};
-    std::uint8_t subselect_ {};
-    bool reportedDelivery_ {};
+    std::uint8_t select_{};
+    std::uint8_t subselect_{};
+    bool reportedDelivery_{};
 };
 
 } // namespace uml::input::virtio
