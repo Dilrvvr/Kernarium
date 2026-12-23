@@ -33,8 +33,8 @@ keeps the phone silent by stating ANDARIUM_HAPTICS=0; `launch --haptics` leaves
 that out for a run that tests haptics. `activate` of an Andarium that is not
 running is refused, since the host starts it with no environment: use `launch`
 (`activate --ordinary-vm --haptics` starts the ordinary virtual machine for a
-run that tests haptics). The same goes for tap, wait, exists, drag, type, key
-and tree while it is not running; `terminate`, `screenshot`, `orientation`,
+run that tests haptics). The same goes for tap, double-tap, wait, exists, drag,
+type, key, keys and tree while it is not running; `terminate`, `screenshot`, `orientation`,
 `siri` and every other application go through as they were. `state` reads the
 device's process list, which starts and resumes nothing, and prints whether the
 main executable of the application installed as the bundle runs, and its pids;
@@ -57,6 +57,40 @@ application's frame, which `tree` prints; springboard's frame is the whole
 screen. A drag presses its start for the given seconds before moving, which is
 what picks up a window's resize handle. `orientation` rotates the device and
 reports the orientation it reached; without a name it only reports.
+
+`double-tap` touches one point or element twice in one XCTest gesture: two
+`tap` commands lie seconds apart, which no double tap survives. `keys` presses
+several hardware-keyboard keys in one command (`keys tab tab command+a`), for an
+application that takes a keyboard away some seconds after its last key. It
+first presses Shift alone and waits `--lead` seconds, so that a new keyboard is
+ready before the first key named; then it pauses `--gap` seconds between keys,
+and reports `longestGap`, the longest time it took from one press to the next.
+Both need a host built from a checkout that has them; an older one answers that
+it does not know the operation.
+Both press only with one of our own applications (`--bundle`). Before each press
+and before and after each wait the host looks that it is the one in front, that
+it shows no password field, and that no alert, sheet or password field of the
+system is up. `keys` ends at the first thing that stops it: one of those, an
+XCTest failure, its sender giving up, or the command's time. One command takes
+at most 64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s,
+command+space, command+tab, command+h, command+option+d and command+shift+3 or 4
+are not pressed, and a double tap waits at most 60 s for its element.
+`keys` and `key` type into the system, which hands a key to what is in front:
+XCTest never brings the application back for it. `keys` looks again after each
+press, and a press after which the application is not in front is not counted:
+the run ends there with `stopped after K of N keys` and says that the key on
+its way may have reached the other application. A switch made between a look
+and its press, within about a second, does send that one key elsewhere: never
+put anything into `keys`, `type` or `key` that must not appear in another
+application. `key` and `type` send only with the named application in front.
+XCTest does not say which of two visible applications has the keyboard, so in
+Split View or Stage Manager name the one that does.
+
+Every command is answered within its sender's `--timeout`. XCTest has no call
+with a time of its own, and it goes on for minutes asking an application that
+has left the front, so the host then answers that XCTest has not returned and
+takes the next command when it has. A command that waits behind such a one is
+answered `not run` when its own time passes, and `stop` is answered at once.
 
 No command ends the host: a failed command reports its error, and the host
 prints it to its log. If every command starts taking about 60 s, a system
@@ -274,6 +308,7 @@ import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 import pathlib
 import plistlib
@@ -567,8 +602,34 @@ STARTING_COMMANDS = ("launch", "activate")
 # starts an application that is not running before the first of them, with no
 # launch environment. `screenshot`, `orientation` and `siri` use the screen
 # or the device and never touch it.
-ACTING_COMMANDS = ("tap", "wait", "exists", "drag", "type", "key", "tree")
-APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap")
+ACTING_COMMANDS = (
+    "tap",
+    "double-tap",
+    "wait",
+    "exists",
+    "drag",
+    "type",
+    "key",
+    "keys",
+    "tree",
+)
+APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap", "double-tap", "keys")
+# The operations that press into whatever takes them: only with one of our own
+# applications in front, which the host checks before each press. `keys` can be
+# told to stop. The host holds the same limits (AutomationPolicy.swift).
+PRESSING_COMMANDS = ("double-tap", "keys")
+MAXIMUM_KEYS = 64
+MAXIMUM_KEY_PAUSE = 2
+MAXIMUM_PLANNED_PAUSES = 30
+MAXIMUM_DOUBLE_TAP_WAIT = 60
+# The shortcuts that are the system's. With command held, space, tab and h hand
+# it the keyboard, and what followed would be typed into something that is not
+# the application; with command and option, d shows the Dock over it; with
+# command and shift, 3 and 4 take a picture of the screen.
+SYSTEM_SHORTCUT_KEYS = (" ", "\t", "h")
+SYSTEM_SHORTCUT_PAIRS = {"option": ("d",), "shift": ("3", "4", "#", "$")}
+# The modifiers a key press can hold.
+KEY_MODIFIERS = ("shift", "control", "option", "command")
 
 # XCTest types a key from the character it produces. On a device it delivers
 # nothing for the characters of XCUIKeyboardKey.return ("\r"), .delete
@@ -667,9 +728,11 @@ def require_before_command():
         )
 
 
-def devicectl(args, device, timeout):
-    """Runs one devicectl device subcommand; returns (status, output)."""
-    require_before_command()
+def devicectl(args, device, timeout, checked=True):
+    """Runs one devicectl device subcommand; returns (status, output). The
+    caller's command before it is left out only where `checked` is false."""
+    if checked:
+        require_before_command()
     command = ["xcrun", "devicectl", "device", *args, "--device", device]
     try:
         done = subprocess.run(
@@ -708,12 +771,15 @@ def pull(options, source, destination, timeout=60):
     return status == 0 and pathlib.Path(destination).exists()
 
 
-def push(options, sources, destination, timeout=60):
+def push(options, sources, destination, timeout=60, checked=True):
     args = ["copy", "to"]
     for source in sources:
         args += ["--source", str(source)]
     status, output = devicectl(
-        [*args, "--destination", destination, *container_args(options)], options.device, timeout
+        [*args, "--destination", destination, *container_args(options)],
+        options.device,
+        timeout,
+        checked,
     )
     if status != 0:
         raise NoHost(f"cannot copy into the runner's container: {output.strip()[-400:]}")
@@ -1934,6 +2000,47 @@ def inflight_limit(options, command):
     return limit if instance is not None and instance[0] == entry["start"] else 0
 
 
+@contextlib.contextmanager
+def telling_the_host_to_stop(options, op, ident, scratch):
+    """Around the sending of a command that presses on and on: when this process
+    leaves it without a result, by an error, its time, or a SIGINT, SIGTERM or
+    SIGHUP, the host is told to press nothing more. A SIGKILL says nothing: the
+    host then stops at the command's own time. The sender puts something in the
+    list this gives just before it publishes: before that there is nothing to
+    stop."""
+    published = []
+    if op != "keys":
+        yield published
+        return
+
+    def leave(number, _frame):
+        signal.signal(number, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        previous = {
+            number: signal.signal(number, leave) for number in (signal.SIGTERM, signal.SIGHUP)
+        }
+    try:
+        yield published
+    except BaseException:
+        if not published:
+            raise
+        cancel = scratch / f"{ident}.cancel"
+        try:
+            cancel.write_text("")
+            # It only ends this process's own command, so nothing the caller
+            # holds, a lease since lost included, stands in its way.
+            push(options, [cancel], f"{CHANNEL}/inbox", 10, checked=False)
+        except Exception as error:  # noqa: BLE001 - what ended the sending is raised
+            log(f"the host could not be told to stop: {error}")
+        raise
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
 def send(options, command, timeout, clock=None):
     """Sends one command and waits at most `timeout` s for its result.
 
@@ -1952,6 +2059,9 @@ def send(options, command, timeout, clock=None):
         require_command_approval(options)
     ident = f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}"
     command = dict(command, bundle=command.get("bundle") or options.bundle)
+    # How long this sender waits: the host answers within it, also while XCTest
+    # still holds the command, and `keys` presses nothing after it.
+    command.setdefault("within", timeout)
     deadline = clock.monotonic() + timeout + 30
 
     def remaining():
@@ -1965,66 +2075,69 @@ def send(options, command, timeout, clock=None):
         scratch = pathlib.Path(scratch)
         body = scratch / f"{ident}.json"
         marker = scratch / f"{ident}.ready"
-        body.write_text(json.dumps(command))
+        body.write_text(json.dumps(command, allow_nan=False))
         marker.write_text("")
-        if guarded:
-            # Serialize publication with a watch replacement or an owner start.
-            try:
-                with LaunchLock(options, lambda: clock.monotonic() >= deadline):
-                    require_command_approval(options)
-                    if clock.monotonic() >= deadline:
-                        raise NoHost("the command's deadline passed before publication")
-                    record = local_record(options)
-                    watch = read_watch_record(options)
-                    if record.get("nonce") not in (None, host) and not serving_adopted_host(
-                        record, watch, sent_to
-                    ):
-                        raise ApprovalRequired("the recorded host has yet to serve")
-                    pending = watch.get("pending")
-                    if isinstance(pending, dict) and pending.get("nonce") == host:
+        with telling_the_host_to_stop(options, command["op"], ident, scratch) as published:
+            if guarded:
+                # Serialize publication with a watch replacement or an owner start.
+                try:
+                    with LaunchLock(options, lambda: clock.monotonic() >= deadline):
+                        require_command_approval(options)
+                        if clock.monotonic() >= deadline:
+                            raise NoHost("the command's deadline passed before publication")
+                        record = local_record(options)
+                        watch = read_watch_record(options)
+                        if record.get("nonce") not in (None, host) and not serving_adopted_host(
+                            record, watch, sent_to
+                        ):
+                            raise ApprovalRequired("the recorded host has yet to serve")
+                        pending = watch.get("pending")
+                        if isinstance(pending, dict) and pending.get("nonce") == host:
+                            raise NoHost(
+                                "the watch has not confirmed its replacement serves; nothing was sent"
+                            )
+                        published.append(ident)
+                        push(options, [body, marker], f"{CHANNEL}/inbox", remaining())
+                except LaunchRefused as error:
+                    raise NoHost(str(error)) from error
+            else:
+                published.append(ident)
+                push(options, [body, marker], f"{CHANNEL}/inbox")
+            result = scratch / "result.json"
+            next_check = clock.monotonic() + SEND_LIVENESS_EVERY
+            while clock.monotonic() < deadline:
+                if pull(options, f"{CHANNEL}/outbox/{ident}.json", result, remaining()):
+                    reply = json.loads(result.read_text())
+                    record_answer(options, host, clock.time(), clock.monotonic())
+                    if "file" in reply:
+                        attachment = scratch / reply["file"]
+                        if not pull(options, f"{CHANNEL}/outbox/{reply['file']}", attachment, 120):
+                            raise NoHost("the host wrote an attachment that cannot be copied")
+                        reply["data"] = attachment.read_bytes()
+                    return reply
+                if clock.monotonic() >= next_check:
+                    state = host_state(options, remaining())
+                    reason = liveness(state)
+                    if reason is not None:
                         raise NoHost(
-                            "the watch has not confirmed its replacement serves; nothing was sent"
+                            f"the host is not running: {reason}"
+                            + (
+                                "; its watch replaces it, but this command is not "
+                                "repeated because it may have run"
+                                if watcher_pid(options) is not None
+                                else ""
+                            )
                         )
-                    push(options, [body, marker], f"{CHANNEL}/inbox", remaining())
-            except LaunchRefused as error:
-                raise NoHost(str(error)) from error
-        else:
-            push(options, [body, marker], f"{CHANNEL}/inbox")
-        result = scratch / "result.json"
-        next_check = clock.monotonic() + SEND_LIVENESS_EVERY
-        while clock.monotonic() < deadline:
-            if pull(options, f"{CHANNEL}/outbox/{ident}.json", result, remaining()):
-                reply = json.loads(result.read_text())
-                record_answer(options, host, clock.time(), clock.monotonic())
-                if "file" in reply:
-                    attachment = scratch / reply["file"]
-                    if not pull(options, f"{CHANNEL}/outbox/{reply['file']}", attachment, 120):
-                        raise NoHost("the host wrote an attachment that cannot be copied")
-                    reply["data"] = attachment.read_bytes()
-                return reply
-            if clock.monotonic() >= next_check:
-                state = host_state(options, remaining())
-                reason = liveness(state)
-                if reason is not None:
-                    raise NoHost(
-                        f"the host is not running: {reason}"
-                        + (
-                            "; its watch replaces it, but this command is not "
-                            "repeated because it may have run"
-                            if watcher_pid(options) is not None
-                            else ""
+                    if host and state.get("nonce") != host:
+                        raise NoHost(
+                            "the host this command was sent to has been "
+                            "replaced, and the replacement started with an "
+                            "empty inbox; the command is not repeated "
+                            "because it may have run"
                         )
-                    )
-                if host and state.get("nonce") != host:
-                    raise NoHost(
-                        "the host this command was sent to has been "
-                        "replaced, and the replacement started with an "
-                        "empty inbox; the command is not repeated "
-                        "because it may have run"
-                    )
-                next_check = clock.monotonic() + SEND_LIVENESS_EVERY
-            clock.sleep(0.5)
-    raise NoHost(f"no result for {command['op']} within {timeout} s")
+                    next_check = clock.monotonic() + SEND_LIVENESS_EVERY
+                clock.sleep(0.5)
+            raise NoHost(f"no result for {command['op']} within {timeout} s")
 
 
 def command_status(options):
@@ -2157,6 +2270,12 @@ def recording_problems(xctestrun):
             if target.get(key) != wanted:
                 problems.add(f"{key} is {target.get(key)!r}, not {wanted!r}")
     return sorted(problems)
+
+
+def run_file_order(path):
+    """A run file's SDK by its numbers: by letters 27.2 would come after 27.10."""
+    found = re.search(r"_iphoneos(\d+(?:\.\d+)*)-", path.name)
+    return (tuple(map(int, found[1].split("."))) if found else ()), path.name
 
 
 def refuse_recording(xctestrun):
@@ -2473,7 +2592,10 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False, 
     nonce. `quiet()` gives the context that tells a caller whose loop must
     turn that the report preflight, which takes as long as it takes, is
     bounded."""
-    runs = sorted(derived_data(options).glob("Build/Products/KernariumAutomation_*.xctestrun"))
+    runs = sorted(
+        derived_data(options).glob("Build/Products/KernariumAutomation_*.xctestrun"),
+        key=run_file_order,
+    )
     if not runs:
         raise LaunchRefused(
             f"no built host under {derived_data(options)}; run `build` first", permanent=True
@@ -5442,9 +5564,78 @@ def key_character(key):
     return key
 
 
+def key_press(spec):
+    """The host's key and modifiers for one `keys` argument: a key name or one
+    character, after any modifiers joined with "+" (shift+tab, command+a)."""
+    modifiers = []
+    while True:
+        name, plus, rest = spec.partition("+")
+        if not plus or not rest or name not in KEY_MODIFIERS:
+            break
+        modifiers.append(name)
+        spec = rest
+    return {"key": key_character(spec), "modifiers": modifiers}
+
+
+def own_application(bundle, runner):
+    """Whether `bundle` is one of our applications: under the identifier prefix
+    the automation itself is built with, and not the automation."""
+    automation = runner.removesuffix(".xctrunner")
+    namespace = automation.rpartition(".")[0]
+    return (
+        bool(namespace)
+        and ios_jit_debugger.BUNDLE_IDENTIFIER.fullmatch(bundle) is not None
+        and bundle.startswith(namespace + ".")
+        and not bundle.endswith(".")
+        and bundle != automation
+        and not bundle.endswith(".xctrunner")
+    )
+
+
+def system_shortcut(press):
+    """Whether one press of `keys` is the system's and not the application's."""
+    modifiers, key = press["modifiers"], press["key"].lower()
+    return "command" in modifiers and (
+        key in SYSTEM_SHORTCUT_KEYS
+        or any(other in modifiers and key in keys for other, keys in SYSTEM_SHORTCUT_PAIRS.items())
+    )
+
+
+def keys_fields(options):
+    """The host's fields for `keys`, within the limits of one command."""
+    count = len(options.keys)
+    if count > MAXIMUM_KEYS:
+        raise ValueError(f"one command presses at most {MAXIMUM_KEYS} keys, not {count}")
+    # An application that unplugs an unused keyboard does so within a few
+    # seconds: longer pauses would lose what one command is for.
+    gap, lead = options.gap, options.lead
+    if not (0 <= gap <= MAXIMUM_KEY_PAUSE and 0 <= lead <= MAXIMUM_KEY_PAUSE):
+        raise ValueError(f"--gap and --lead are 0 to {MAXIMUM_KEY_PAUSE} seconds")
+    pauses = lead + gap * (count - 1)
+    most = min(MAXIMUM_PLANNED_PAUSES, options.timeout)
+    if pauses > most:
+        raise ValueError(f"the pauses add up to {pauses:g} s; one command takes at most {most} s")
+    keys = [key_press(spec) for spec in options.keys]
+    if any(system_shortcut(press) for press in keys):
+        raise ValueError(
+            "command+space, command+tab, command+h, command+option+d and command+shift+3 or 4 "
+            "are the system's: `keys` does not press them"
+        )
+    # `within` is how long this sender waits: the host presses nothing after it.
+    return {"keys": keys, "gap": gap, "lead": lead, "within": options.timeout}
+
+
 def build_command(options):
     """The host command for an application operation."""
     op = options.command
+    # Under the built-in identifier too: a --runner of the caller's choosing does
+    # not widen what is ours.
+    if op in PRESSING_COMMANDS and not (
+        own_application(options.bundle, options.runner) and own_application(options.bundle, RUNNER)
+    ):
+        raise ValueError(
+            f"{op} presses only with one of our own applications: {options.bundle!r} is not one"
+        )
     command = {"op": op}
     if op == "launch":
         environment = dict(item.split("=", 1) for item in options.env)
@@ -5453,18 +5644,26 @@ def build_command(options):
             environment[andarium.HAPTICS_SETTING] = andarium.HAPTICS_OFF
         command["environment"] = environment
         command["arguments"] = options.arg
-    elif op in ("tap", "wait", "exists"):
+    elif op in ("tap", "double-tap", "wait", "exists"):
         command.update(element_fields(options))
-        if op == "tap" and options.x is not None:
+        if op in ("tap", "double-tap") and options.x is not None:
+            if not (math.isfinite(options.x) and math.isfinite(options.y)):
+                raise ValueError("--x and --y are numbers of points")
             command.update(x=options.x, y=options.y)
         if op == "wait":
             command["gone"] = options.gone
+        if not (math.isfinite(options.element_timeout) and options.element_timeout >= 0):
+            raise ValueError("--element-timeout is a number of seconds, not below 0")
+        if op == "double-tap" and options.element_timeout > MAXIMUM_DOUBLE_TAP_WAIT:
+            raise ValueError(f"a double tap waits at most {MAXIMUM_DOUBLE_TAP_WAIT} s")
         command["timeout"] = options.element_timeout
     elif op in ("type", "siri"):
         command["text"] = options.text
     elif op == "key":
         command["key"] = key_character(options.key)
         command["modifiers"] = [item for item in options.modifiers.split(",") if item]
+    elif op == "keys":
+        command.update(keys_fields(options))
     elif op == "orientation":
         if options.orientation is not None:
             command["orientation"] = options.orientation
@@ -5823,6 +6022,7 @@ def parse(argv):
             ios_device_reports.add_arguments(sub)
     for name, text in (
         ("tap", "tap an element or a point in the application"),
+        ("double-tap", "tap an element or a point twice, as one gesture"),
         ("wait", "wait for an element to appear or disappear"),
         ("exists", "report whether an element exists"),
     ):
@@ -5830,7 +6030,7 @@ def parse(argv):
         sub.add_argument("--id", help="accessibility identifier")
         sub.add_argument("--label", help="accessibility label")
         sub.add_argument("--element-timeout", type=float, default=10)
-        if name == "tap":
+        if name in ("tap", "double-tap"):
             sub.add_argument("--x", type=float, help="point offset from the application's origin")
             sub.add_argument("--y", type=float)
         if name == "wait":
@@ -5876,6 +6076,23 @@ def parse(argv):
     key.add_argument(
         "--modifiers", default="", help="comma list of shift, control, option, command"
     )
+    keys = commands.add_parser("keys", help="press several hardware-keyboard keys in one command")
+    keys.add_argument(
+        "keys",
+        nargs="+",
+        metavar="KEY",
+        help="a key as for `key`, after any modifiers joined with + (shift+tab, command+a)",
+    )
+    keys.add_argument(
+        "--gap", type=float, default=0.1, help="seconds to pause between keys (default: 0.1)"
+    )
+    keys.add_argument(
+        "--lead",
+        type=float,
+        default=1.0,
+        help="seconds to wait after a first press of Shift alone, before the first key "
+        "(default: 1; 0 presses no Shift)",
+    )
     shot = commands.add_parser("screenshot", help="save a screenshot of the device")
     shot.add_argument("-o", "--output", required=True)
 
@@ -5886,8 +6103,8 @@ def parse(argv):
     options.argv = list(argv)
     if not options.device:
         parser.error("name the device with --device or $KERNARIUM_AUTOMATION_DEVICE")
-    if options.command == "tap" and (options.x is None) != (options.y is None):
-        parser.error("tap needs both --x and --y")
+    if options.command in ("tap", "double-tap") and (options.x is None) != (options.y is None):
+        parser.error(f"{options.command} needs both --x and --y")
     if options.command == "launch" and any(
         item.partition("=")[0] == andarium.HAPTICS_SETTING for item in options.env
     ):

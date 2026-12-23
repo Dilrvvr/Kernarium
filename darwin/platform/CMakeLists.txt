@@ -25,7 +25,7 @@ target_include_directories(uml_descriptor INTERFACE ${PROJECT_SOURCE_DIR}/darwin
 # Header-only: what the platform publishes for the runtime's session record to
 # read (frame_figures.hpp, host_state_figures.hpp, gpu_memory_figures.hpp,
 # audio_figures.hpp, background_figures.hpp, jit_link_figures.hpp,
-# graphics_wait_figures.hpp).
+# x86_jit_figures.hpp, graphics_wait_figures.hpp).
 add_library(uml_published_figures INTERFACE)
 add_library(UML::PublishedFigures ALIAS uml_published_figures)
 uml_declare_architecture_target(uml_published_figures platform)

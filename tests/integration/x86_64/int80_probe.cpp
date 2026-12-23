@@ -9,9 +9,14 @@
  * handler changes, and of one that only raises a signal), from a tracer at the
  * entry, exit and signal stops, which changes arguments and the number, from
  * /proc/<pid>/syscall and from seccomp filters. It also maps memory with INT
- * 0x80, below 4 GiB, and has seccomp trap a number a tracer set. The i386
- * build executes SYSCALL, which an Intel CPU has not in 32-bit code. Prints
- * one line per case and exits with the number of failures. */
+ * 0x80, below 4 GiB, and has seccomp trap a number a tracer set. Numbers are
+ * ints: a tracer's number below -1 fails with ENOSYS whatever RAX it left,
+ * and a SYSCALL read numbered with bit 63 set starts again after a signal as
+ * any read does, as an fstat so numbered writes x86's struct stat. A tracer
+ * still reads a call's number at a second signal stop, and after a handler
+ * returned, restart_syscall fails with EINTR. The i386 build executes SYSCALL,
+ * which an Intel CPU has not in 32-bit code. Prints one line per case and exits
+ * with the number of failures. */
 
 #if defined(__x86_64__)
 
@@ -29,6 +34,7 @@ constexpr long nr_read = 0;
 constexpr long nr_write = 1;
 constexpr long nr_open = 2;
 constexpr long nr_close = 3;
+constexpr long nr_fstat = 5;
 constexpr long nr_mmap = 9;
 constexpr long nr_rt_sigaction = 13;
 constexpr long nr_pipe = 22;
@@ -43,6 +49,7 @@ constexpr long nr_kill = 62;
 constexpr long nr_ptrace = 101;
 constexpr long nr_prctl = 157;
 constexpr long nr_mount = 165;
+constexpr long nr_restart_syscall = 219;
 constexpr long nr_seccomp = 317;
 
 /* The i386 numbers INT 0x80 takes. */
@@ -62,6 +69,7 @@ constexpr u64 arch_get_cpuid = 0x1011;
 
 constexpr long sigkill = 9;
 constexpr long sigusr1 = 10;
+constexpr long sigusr2 = 12;
 constexpr long sigalrm = 14;
 constexpr long sigstop = 19;
 constexpr long sigsys = 31;
@@ -141,6 +149,9 @@ extern "C" {
 void probe_int80(Registers* registers);
 extern const u8 probe_int80_insn[];
 void probe_restore();
+/* SYSCALL with three arguments, at probe_syscall_insn. */
+long probe_syscall(long number, long a0, long a1, long a2);
+extern const u8 probe_syscall_insn[];
 }
 
 __asm__(".text\n"
@@ -174,7 +185,16 @@ __asm__(".text\n"
         "	ret\n"
         "probe_restore:\n"
         "	mov $15, %eax\n"
-        "	syscall\n");
+        "	syscall\n"
+        "probe_syscall:\n"
+        "	mov %rdi, %rax\n"
+        "	mov %rsi, %rdi\n"
+        "	mov %rdx, %rsi\n"
+        "	mov %rcx, %rdx\n"
+        ".global probe_syscall_insn\n"
+        "probe_syscall_insn:\n"
+        "	syscall\n"
+        "	ret\n");
 
 namespace {
 
@@ -404,6 +424,94 @@ void arm_timer() {
     syscall6(nr_setitimer, 0, address(interval), 0);
 }
 
+void disarm_timer() {
+    const long off[4] = {};
+    syscall6(nr_setitimer, 0, address(off), 0);
+}
+
+/* A number that runs as read, since x86 takes a call number as an int. */
+constexpr u64 odd_read = (1UL << 63) | nr_read;
+int moved_to;
+
+/* The interrupted call's frame points at SYSCALL again, with its whole number
+ * in RAX; the handler moves it to another file. */
+void on_alarm_odd(int, void*, u64* frame) {
+    if (frame[frame_rip] != reinterpret_cast<u64>(probe_syscall_insn) ||
+        frame[frame_rax] != odd_read) {
+        if (++alarms == 200)
+            syscall6(nr_write, spare_end, address("?"), 1);
+        return;
+    }
+    frame[frame_rdi] = static_cast<u64>(moved_to);
+    ++handled;
+    disarm_timer();
+}
+
+/* Without SA_RESTART it is past SYSCALL, with -EINTR in RAX. */
+void on_alarm_odd_eintr(int, void*, u64* frame) {
+    if (frame[frame_rip] != reinterpret_cast<u64>(probe_syscall_insn) + 2 ||
+        frame[frame_rax] != eintr) {
+        if (++alarms == 200)
+            syscall6(nr_write, spare_end, address("?"), 1);
+        return;
+    }
+    ++handled;
+    disarm_timer();
+}
+
+void odd_numbers() {
+    const Pipe empty = make_pipe();
+    const Pipe full = make_pipe();
+    syscall6(nr_write, full.write_end, address("more"), 4);
+    spare_end = empty.write_end;
+    moved_to = full.read_end;
+
+    handle(sigalrm, on_alarm_odd, sa_restart);
+    handled = 0;
+    alarms = 0;
+    arm_timer();
+    long result = probe_syscall(static_cast<long>(odd_read), empty.read_end, address(input), 4);
+    disarm_timer();
+    check("odd-numbered read", ": handled", handled, 1);
+    check("odd-numbered read", ": result from the handler's file", static_cast<u64>(result), 4);
+
+    handle(sigalrm, on_alarm_odd_eintr, 0);
+    handled = 0;
+    alarms = 0;
+    arm_timer();
+    result = probe_syscall(static_cast<long>(odd_read), empty.read_end, address(input), 4);
+    disarm_timer();
+    check("odd-numbered read without SA_RESTART", ": handled", handled, 1);
+    check("odd-numbered read without SA_RESTART", ": result", static_cast<u64>(result), eintr);
+
+    /* fstat is answered outside the table, whose arm64 struct stat has the
+     * mode elsewhere. */
+    u64 stat[18]{};
+    result =
+        probe_syscall(static_cast<long>((1UL << 63) | nr_fstat), full.read_end, address(stat), 0);
+    check("odd-numbered fstat", ": result", static_cast<u64>(result), 0);
+    check("odd-numbered fstat", ": a pipe's mode at x86's offset", stat[3] & 0170000, 0010000);
+}
+
+void on_count(int, void*, u64*) {
+    ++handled;
+}
+
+/* The handler's return clears what restart_syscall would run. */
+void restart_block() {
+    handle(sigalrm, on_count, 0);
+    handled = 0;
+    const long once[4] = {0, 0, 0, 200000};
+    const long request[2] = {3, 0};
+    long left[2];
+    syscall6(nr_setitimer, 0, address(once), 0);
+    long result = syscall6(nr_nanosleep, address(request), address(left));
+    check("interrupted nanosleep", ": result", static_cast<u64>(result), eintr);
+    check("interrupted nanosleep", ": handled", handled, 1);
+    result = syscall6(nr_restart_syscall);
+    check("restart_syscall after the handler", ": result", static_cast<u64>(result), eintr);
+}
+
 void signals() {
     handle(sigusr1, on_usr1, 0);
     Registers regs =
@@ -518,6 +626,10 @@ void traced_child() {
     /* 4: the tracer makes it a write through PTRACE_SET_SYSCALL_INFO. */
     Registers set = registers(ia32_nr_getpid, 1, 2, 3, 4, 5, 6);
     probe_int80(&set);
+    /* 5 and 6: the tracer sets a number below -1 and writes RAX. */
+    Registers below = registers(ia32_nr_getpid, 1, 2, 3, 4, 5, 6);
+    probe_int80(&below);
+    const long below_syscall = syscall6(nr_getpid);
 
     failures = 0;
     check("traced write", ": result", write.rax, 2);
@@ -531,6 +643,8 @@ void traced_child() {
     check("call set through SYSCALL_INFO", ": result", set.rax, 4);
     check_arguments("call set through SYSCALL_INFO", set,
         registers(ia32_nr_getpid, static_cast<u64>(traced_out.write_end), text, 4, 4, 5, 6, 6));
+    check("number below -1", ": result", below.rax, enosys);
+    check("number below -1, SYSCALL", ": result", static_cast<u64>(below_syscall), enosys);
     syscall6(nr_exit_group, static_cast<long>(failures));
 }
 
@@ -663,11 +777,67 @@ void tracing() {
             check("set call's exit", ": data", take(traced_out, "abcd"), 1);
         }
     }
+
+    /* 5 and 6: x86 Linux fails every number it has no call for but -1,
+     * whatever the tracer left in RAX. */
+    const char* below_names[] = {"number below -1's stops", "number below -1's stops, SYSCALL"};
+    for (unsigned index = 0; index < 2; ++index) {
+        ok = ok && call_stop(pid, below_names[index]);
+        if (ok) {
+            user[user_orig_rax] = static_cast<u64>(-2);
+            user[user_rax] = 0x1234;
+            trace(ptrace_setregs, pid, 0, address(user));
+            ok = call_stop(pid, below_names[index]);
+        }
+        if (ok)
+            check(below_names[index], ": RAX at exit", user[user_rax], enosys);
+    }
     if (!ok)
         syscall6(nr_kill, pid, sigkill);
     else
         trace(ptrace_cont, pid);
     check("tracee", ": status", static_cast<u64>(wait_status(pid)), 0);
+}
+
+/* x86-64 Linux keeps a call's number for the tracer while it delivers
+ * signals. */
+void second_signal() {
+    const Pipe empty = make_pipe();
+    const long pid = syscall6(nr_fork);
+    if (pid == 0) {
+        handle(sigusr1, on_count, 0);
+        handle(sigusr2, on_count, 0);
+        trace(ptrace_traceme, 0);
+        syscall6(nr_kill, syscall6(nr_getpid), sigstop);
+        const long result = probe_syscall(nr_read, empty.read_end, address(input), 1);
+        syscall6(nr_exit_group, static_cast<u64>(result) == eintr ? 0 : 1);
+    }
+    if (!stop(pid, sigstop, "second signal tracee")) {
+        syscall6(nr_kill, pid, sigkill);
+        return;
+    }
+    trace(ptrace_setoptions, pid, 0, ptrace_o_tracesysgood);
+    bool ok = call_stop(pid, "two signals' read, entry");
+    if (ok) {
+        syscall6(nr_kill, pid, sigusr1);
+        ok = call_stop(pid, "two signals' read, exit");
+    }
+    if (ok) {
+        trace(ptrace_cont, pid);
+        ok = stop(pid, sigusr1, "first signal stop");
+    }
+    if (ok) {
+        syscall6(nr_kill, pid, sigusr2);
+        trace(ptrace_cont, pid, 0, sigusr1);
+        ok = stop(pid, sigusr2, "second signal stop");
+    }
+    if (!ok) {
+        syscall6(nr_kill, pid, sigkill);
+    } else {
+        check("second signal stop", ": orig_rax", user[user_orig_rax], nr_read);
+        trace(ptrace_cont, pid, 0, sigusr2);
+    }
+    check("second signal tracee", ": status", static_cast<u64>(wait_status(pid)), 0);
 }
 
 /* The hexadecimal number at `text`, which starts with "0x". */
@@ -868,7 +1038,10 @@ void rolling_back() {
 int probe_main(long*) {
     calls();
     signals();
+    odd_numbers();
+    restart_block();
     tracing();
+    second_signal();
     proc_view();
     filtering();
     rolling_back();

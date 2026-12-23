@@ -19,6 +19,7 @@ if(UML_BUILD_NETWORK_PROVIDER)
         uml_slirp_host_isolation_tests
         uml_slirp_guest_mac_tests
         uml_slirp_address_reset_tests
+        uml_slirp_mdns_tests
     )
     set(_uml_slirp_probe_sources
         slirp_arp_probe.cpp
@@ -37,6 +38,7 @@ if(UML_BUILD_NETWORK_PROVIDER)
         slirp_host_isolation_probe.cpp
         slirp_guest_mac_probe.cpp
         slirp_address_reset_probe.cpp
+        slirp_mdns_probe.cpp
     )
     set(_uml_slirp_probe_tests
         slirp-network-arp
@@ -55,12 +57,13 @@ if(UML_BUILD_NETWORK_PROVIDER)
         slirp-network-host-isolation
         slirp-network-guest-mac
         slirp-network-address-reset
+        slirp-network-mdns
     )
     # The dead-peer probe runs five connections one after the other. The
     # full-buffer probe runs nine scenarios, each under its own 20 s alarm
     # that names a stalled one, so its limit exceeds 9 x 20 s. The address
     # reset probe waits out an 8 s hold on the system's clock up to four
-    # times.
+    # times. The mDNS probe bounds itself with a 60 s alarm.
     set(_uml_slirp_probe_timeouts
         30
         30
@@ -78,6 +81,7 @@ if(UML_BUILD_NETWORK_PROVIDER)
         60
         60
         120
+        90
     )
     foreach(
         _uml_slirp_target

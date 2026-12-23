@@ -198,11 +198,13 @@ void aRequestThatEndsBeforeTheFieldNeverStatesIt()
     require(requestedTag(boot, log.file()).empty() && log.text().empty(), "not read");
 }
 
-void theFieldIsTheLastOfTheRequestAndTheApiIsTheOneThatAddedIt()
+void theFieldIsPlacedAndTheApiIsTheOneThatAddedIt()
 {
     require(bootSizeBeforeLanguage >= offsetof(kernarium_runtime_boot, data_layout) + sizeof(std::uint32_t),
         "the field follows the data layout");
-    require(bootSizeBeforeLanguage + sizeof(const char*) == sizeof(kernarium_runtime_boot), "it ends the request");
+    require(bootSizeBeforeLanguage + sizeof(const char*) ==
+            offsetof(kernarium_runtime_boot, x86_translation_directory),
+        "the next fields of the request follow it");
     require(KERNARIUM_RUNTIME_API_VERSION >= 68U, "the API that added it");
 }
 
@@ -226,8 +228,8 @@ int main(int argc, char* argv[])
         {"a-string-with-no-end-is-read-no-further-than-one-byte-over-the-limit",
          aStringWithNoEndIsReadNoFurtherThanOneByteOverTheLimit},
         {"a-request-that-ends-before-the-field-never-states-it", aRequestThatEndsBeforeTheFieldNeverStatesIt},
-        {"the-field-is-the-last-of-the-request-and-the-api-is-the-one-that-added-it",
-         theFieldIsTheLastOfTheRequestAndTheApiIsTheOneThatAddedIt},
+        {"the-field-is-placed-and-the-api-is-the-one-that-added-it",
+         theFieldIsPlacedAndTheApiIsTheOneThatAddedIt},
     };
     return uml::testing::runNamedTests(tests);
 }

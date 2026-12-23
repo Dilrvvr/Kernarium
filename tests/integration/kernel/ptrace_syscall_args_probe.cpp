@@ -32,7 +32,23 @@
 //                       stop shows it again
 //
 // the probe checks the entry stop's registers, PTRACE_GET_SYSCALL_INFO, the
-// exit stop, the data and the value the child itself sees. On arm64 the same
+// exit stop, the data and the value the child itself sees. A second child
+// calls read() with the top bit of the number set: the kernel takes the low
+// half, so a signal restarts it, or fails it with EINTR, like any read. Its
+// getppid() the tracer then changes to number -2, which returns ENOSYS, as
+// every number that no call has does except -1.
+//
+// On arm64 it also checks what a signal leaves of a call. The number is
+// forgotten: NT_ARM_SYSTEM_CALL reads -1 at a signal stop after a call, at a
+// second signal stop and after execve (whose exit stop still has it), a
+// -ERESTART* value a tracer then leaves in x0 restarts nothing, and a second
+// signal does not restart a restarted call again. rt_sigreturn clears the
+// restart block, so restart_syscall after it returns EINTR. A call that
+// seccomp refuses with -ERESTARTSYS, or whose exit stop a tracer gives it,
+// returns it when no signal is pending. A call numbered 0xffffffff is
+// numbered -1, and one numbered -2 shows its argument at its entry stop.
+//
+// The same
 // goes for an AArch32 child (a program of about 250 bytes the probe writes as
 // an ELF file), which also makes the ARM-private cacheflush and set_tls calls,
 // whose arguments are the registers at the stop.
@@ -45,6 +61,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,14 +71,41 @@
 #include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/sched.h>
+#include <linux/seccomp.h>
 
 #include <string>
+
+#if defined(__aarch64__)
+// wait4(pid) with the stack pointer at stack, where no signal frame can be
+// written, and the address of its svc.
+extern "C" long wait4_on_stack(long pid, void *stack);
+extern "C" char wait4_on_stack_svc[];
+asm(".text\n"
+    ".global wait4_on_stack\n"
+    "wait4_on_stack:\n"
+    "	mov x9, sp\n"
+    "	mov sp, x1\n"
+    "	mov x1, #0\n"
+    "	mov x2, #0\n"
+    "	mov x3, #0\n"
+    "	mov x8, #260\n"
+    ".global wait4_on_stack_svc\n"
+    "wait4_on_stack_svc:\n"
+    "	svc #0\n"
+    "	mov sp, x9\n"
+    "	ret\n");
+#endif
 
 #if defined(__aarch64__)
 #include <asm/ptrace.h>
@@ -833,6 +877,727 @@ void check_native()
 	      "%ld %d", shared_state->read_result, shared_state->read_byte);
 }
 
+// A number as a task may write it, of which the kernel reads the low half:
+// for the call and for what a signal does to it.
+constexpr long odd_read = (long)(1UL << 63) | SYS_read;
+// A number no call has, which the tracer sets. Only -1 skips a call.
+constexpr int negative_number = -2;
+
+// -1 as a task that zero-extends an int passes it.
+constexpr long extended_minus_one = 0xffffffffL;
+
+struct OddShared {
+	long read_results[3];
+	long negative_result;
+	long passed_negative_result;
+	long extended_result;
+	char bytes[3];
+};
+
+OddShared *odd_state;
+int odd_pipe[2];
+
+[[noreturn]] void odd_child()
+{
+	struct sigaction action{};
+
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
+	action.sa_handler = on_signal;
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGUSR1, &action, nullptr);
+	action.sa_flags = 0;
+	sigaction(SIGUSR2, &action, nullptr);
+	close(odd_pipe[1]);
+	ptrace(PTRACE_TRACEME, 0, nullptr, nullptr);
+	raise(SIGSTOP);
+	for (int call = 0; call < 3; call++)
+		odd_state->read_results[call] = raw_syscall(
+			odd_read, odd_pipe[0], (long)&odd_state->bytes[call], 1);
+	odd_state->negative_result = raw_syscall(SYS_getppid);
+#if defined(__aarch64__)
+	odd_state->passed_negative_result = raw_syscall(negative_number, 7);
+	odd_state->extended_result = raw_syscall(extended_minus_one, 7);
+#endif
+	raw_syscall(SYS_exit_group, 0);
+	for (;;)
+		;
+}
+
+// One read numbered odd_read, which the signal interrupts before it can
+// return. deliver has the child's handler run; otherwise the tracer suppresses
+// the signal. restarts says that the call starts again, and then reads the
+// byte the tracer writes; otherwise it fails with EINTR.
+bool check_odd_read(const char *prefix, pid_t pid, int call, int signal,
+		    bool deliver, bool restarts)
+{
+	char name[128];
+	Stop stop;
+	int wait_status = 0;
+	int delivered = deliver ? signal : 0;
+	const uint64_t buffer = (uint64_t)&odd_state->bytes[call];
+
+	auto label = [&](const char *text) {
+		snprintf(name, sizeof(name), "%s %s", prefix, text);
+		return name;
+	};
+
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.args[1] != buffer) {
+		check(label("entry stop"), false, "%s", describe(stop).c_str());
+		return false;
+	}
+	check(label("entry stop shows the number the task wrote"),
+	      stop.nr == (uint64_t)odd_read, "%s", describe(stop).c_str());
+	check(label("PTRACE_GET_SYSCALL_INFO names read"),
+	      stop.info.entry.nr == SYS_read, "%#llx",
+	      (unsigned long long)stop.info.entry.nr);
+	kill(pid, signal);
+	if (!resume(pid, Abi::native, stop) || stop.entry) {
+		check(label("exit stop"), false, "%s", describe(stop).c_str());
+		return false;
+	}
+	check(label("the interrupted exit stop shows -ERESTARTSYS"),
+	      stop.ret == minus_erestartsys, "%s", describe(stop).c_str());
+	if (resume(pid, Abi::native, stop, 0, &wait_status) ||
+	    !WIFSTOPPED(wait_status) || WSTOPSIG(wait_status) != signal) {
+		check(label("the signal stops the child"), false, "status %#x",
+		      wait_status);
+		return false;
+	}
+	// A delivered signal's handler returns through rt_sigreturn, whose exit
+	// stop shows what the interrupted call was left with.
+	if (deliver) {
+		if (!resume(pid, Abi::native, stop, delivered) || !stop.entry ||
+		    stop.nr != SYS_rt_sigreturn ||
+		    !resume(pid, Abi::native, stop) || stop.entry) {
+			check(label("the handler returns"), false, "%s",
+			      describe(stop).c_str());
+			return false;
+		}
+		if (!restarts) {
+			check(label("the handler's return leaves -EINTR"),
+			      stop.ret == (uint64_t)-EINTR, "%s",
+			      describe(stop).c_str());
+			return true;
+		}
+		check(label("the handler's return leaves the call to run again"),
+		      stop.ret == (first_argument_is_return ?
+				   (uint64_t)odd_pipe[0] : (uint64_t)odd_read),
+		      "%s", describe(stop).c_str());
+	}
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.nr != (uint64_t)odd_read || stop.args[1] != buffer) {
+		check(label("the interrupted read starts again"), false, "%s",
+		      describe(stop).c_str());
+		return false;
+	}
+	check(label("the interrupted read starts again"), true);
+	{
+		char byte = 'R';
+
+		if (write(odd_pipe[1], &byte, 1) != 1)
+			check(label("feed the restarted read"), false);
+	}
+	if (!resume(pid, Abi::native, stop) || stop.entry) {
+		check(label("restarted exit stop"), false, "%s",
+		      describe(stop).c_str());
+		return false;
+	}
+	check(label("the restarted exit stop shows its result"), stop.ret == 1,
+	      "%s", describe(stop).c_str());
+	return true;
+}
+
+#if defined(__aarch64__)
+// The calls numbered -2 and 0xffffffff that the task itself makes.
+bool check_passed_numbers(const char *prefix, pid_t pid)
+{
+	char name[128];
+	Stop stop;
+	int status = 0;
+
+	auto label = [&](const char *text) {
+		snprintf(name, sizeof(name), "%s %s", prefix, text);
+		return name;
+	};
+
+	if (!resume(pid, Abi::native, stop) ||
+	    !expect(label("-2 entry"), stop, true, (uint64_t)negative_number))
+		return false;
+	check(label("-2 entry stop shows the argument"), stop.args[0] == 7, "%s",
+	      describe(stop).c_str());
+	if (!resume(pid, Abi::native, stop) ||
+	    !expect(label("-2 exit"), stop, false, (uint64_t)negative_number))
+		return false;
+	check(label("-2 returns ENOSYS"), stop.ret == minus_enosys, "%s",
+	      describe(stop).c_str());
+
+	// A tracer leaves -ERESTARTSYS and a signal comes: no call to restart.
+	if (!resume(pid, Abi::native, stop) ||
+	    !expect(label("0xffffffff entry"), stop, true, extended_minus_one) ||
+	    !resume(pid, Abi::native, stop) ||
+	    !expect(label("0xffffffff exit"), stop, false, extended_minus_one))
+		return false;
+	check(label("a tracer leaves -ERESTARTSYS in x0"),
+	      set_first_argument(pid, Abi::native, minus_erestartsys), "%s",
+	      strerror(errno));
+	kill(pid, SIGUSR1);
+	if (resume(pid, Abi::native, stop, 0, &status) || !WIFSTOPPED(status) ||
+	    WSTOPSIG(status) != SIGUSR1) {
+		check(label("0xffffffff: the signal stops the child"), false,
+		      "status %#x", status);
+		return false;
+	}
+	if (!resume(pid, Abi::native, stop, SIGUSR1) || !stop.entry ||
+	    stop.nr != SYS_rt_sigreturn || !resume(pid, Abi::native, stop)) {
+		check(label("0xffffffff: the handler returns"), false, "%s",
+		      describe(stop).c_str());
+		return false;
+	}
+	check(label("a signal restarts no call numbered 0xffffffff"),
+	      stop.ret == minus_erestartsys, "%s", describe(stop).c_str());
+	return stop.ret == minus_erestartsys;
+}
+#endif
+
+// Numbers that are not what a C library would pass.
+void check_odd_numbers()
+{
+	const char *abi = "A64";
+#if defined(__x86_64__)
+	abi = "x86-64";
+#endif
+	char name[96];
+	char handler[64];
+	char suppressed[64];
+	char interrupted[64];
+	Stop stop;
+	int status = 0;
+	pid_t pid;
+
+	auto label = [&](const char *text) {
+		snprintf(name, sizeof(name), "%s %s", abi, text);
+		return name;
+	};
+
+	snprintf(handler, sizeof(handler), "%s odd number, handler", abi);
+	snprintf(suppressed, sizeof(suppressed), "%s odd number, suppressed",
+		 abi);
+	snprintf(interrupted, sizeof(interrupted), "%s odd number, no restart",
+		 abi);
+	odd_state = (OddShared *)mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+				      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (odd_state == MAP_FAILED || pipe(odd_pipe)) {
+		check(label("odd numbers: set up"), false, "%s",
+		      strerror(errno));
+		return;
+	}
+	memset(odd_state, 0, sizeof(*odd_state));
+	pid = fork();
+	if (pid == 0)
+		odd_child();
+	waitpid(pid, &status, __WALL);
+	if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+		check(label("odd numbers: the child stops itself"), false,
+		      "status %#x", status);
+		return;
+	}
+	ptrace(PTRACE_SETOPTIONS, pid, nullptr,
+	       (void *)(long)(PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL));
+	if (!check_odd_read(handler, pid, 0, SIGUSR1, true, true) ||
+	    !check_odd_read(suppressed, pid, 1, SIGUSR1, false, true) ||
+	    !check_odd_read(interrupted, pid, 2, SIGUSR2, true, false))
+		return kill_child(pid);
+
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.nr != SYS_getppid) {
+		check(label("number -2: entry stop"), false, "%s",
+		      describe(stop).c_str());
+		return kill_child(pid);
+	}
+#if defined(__aarch64__)
+	check(label("number -2: the tracer sets the number"),
+	      set_system_call(pid, negative_number), "%s", strerror(errno));
+#else
+	{
+		NativeRegs regs;
+		bool set = get_native(pid, regs);
+
+		// A return value the tracer leaves is not what the call returns.
+		regs.orig_rax = (uint64_t)negative_number;
+		regs.rax = 0x1234;
+		check(label("number -2: the tracer sets the number"),
+		      set && set_native(pid, regs), "%s", strerror(errno));
+	}
+#endif
+	if (!resume(pid, Abi::native, stop) || stop.entry) {
+		check(label("number -2: exit stop"), false, "%s",
+		      describe(stop).c_str());
+		return kill_child(pid);
+	}
+	check(label("number -2: the exit stop shows -ENOSYS"),
+	      stop.ret == minus_enosys, "%s", describe(stop).c_str());
+#if defined(__aarch64__)
+	if (!check_passed_numbers("A64 passed number", pid))
+		return kill_child(pid);
+#endif
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.nr != SYS_exit_group) {
+		check(label("odd numbers: exit_group entry"), false, "%s",
+		      describe(stop).c_str());
+		return kill_child(pid);
+	}
+	ptrace(PTRACE_CONT, pid, nullptr, nullptr);
+	waitpid(pid, &status, __WALL);
+	check(label("odd numbers: the child exits"),
+	      WIFEXITED(status) && WEXITSTATUS(status) == 0, "status %#x",
+	      status);
+	check(label("odd number, handler: the child got the byte"),
+	      odd_state->read_results[0] == 1 && odd_state->bytes[0] == 'R',
+	      "%ld", odd_state->read_results[0]);
+	check(label("odd number, suppressed: the child got the byte"),
+	      odd_state->read_results[1] == 1 && odd_state->bytes[1] == 'R',
+	      "%ld", odd_state->read_results[1]);
+	check(label("odd number, no restart: the child got -EINTR"),
+	      odd_state->read_results[2] == -EINTR, "%ld",
+	      odd_state->read_results[2]);
+	check(label("number -2: the child got -ENOSYS"),
+	      odd_state->negative_result == -ENOSYS, "%ld",
+	      odd_state->negative_result);
+#if defined(__aarch64__)
+	check(label("passed number -2: the child got -ENOSYS"),
+	      odd_state->passed_negative_result == -ENOSYS, "%ld",
+	      odd_state->passed_negative_result);
+	check(label("number 0xffffffff: the child got the tracer's value"),
+	      odd_state->extended_result == -512, "%ld",
+	      odd_state->extended_result);
+#endif
+}
+
+#if defined(__aarch64__)
+// What the children of the signal rows leave for the tracer.
+struct SignalShared {
+	long suppressed_result;
+	long written_result;
+	long seccomp_result;
+	long sleep_result;
+	long restart_result;
+	long segv_pc;
+	long segv_x0;
+	int segv_count;
+	int member;
+	int member_error;
+};
+
+SignalShared *signal_state;
+int idle_pipe[2];
+
+// The child stops itself for the tracer and goes on with the row.
+void stop_for_the_tracer()
+{
+	ptrace(PTRACE_TRACEME, 0, nullptr, nullptr);
+	raise(SIGSTOP);
+}
+
+void catch_signal(int signal, int flags)
+{
+	struct sigaction action{};
+
+	action.sa_handler = on_signal;
+	action.sa_flags = flags;
+	sigaction(signal, &action, nullptr);
+}
+
+[[noreturn]] void exec_child()
+{
+	stop_for_the_tracer();
+	execl("/proc/self/exe", "ptrace_syscall_args_probe", "exec-child",
+	      (char *)nullptr);
+	_exit(3);
+}
+
+[[noreturn]] void second_signal_child()
+{
+	char byte;
+
+	catch_signal(SIGUSR1, 0);
+	catch_signal(SIGUSR2, 0);
+	stop_for_the_tracer();
+	_exit(raw_syscall(SYS_read, idle_pipe[0], (long)&byte, 1) == -EINTR ?
+		      0 : 1);
+}
+
+[[noreturn]] void suppressed_child()
+{
+	stop_for_the_tracer();
+	signal_state->suppressed_result = raw_syscall(SYS_getppid);
+	_exit(0);
+}
+
+[[noreturn]] void written_child()
+{
+	stop_for_the_tracer();
+	signal_state->written_result = raw_syscall(SYS_getppid);
+	raw_syscall(SYS_exit_group, 0);
+	_exit(3);
+}
+
+// sched_yield() is refused with -ERESTARTSYS, as a filter may.
+[[noreturn]] void refused_child()
+{
+	struct sock_filter filter[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sched_yield, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | 512),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog program = {
+		(unsigned short)(sizeof(filter) / sizeof(filter[0])), filter,
+	};
+
+	stop_for_the_tracer();
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
+	    prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program))
+		_exit(3);
+	signal_state->seccomp_result = raw_syscall(SYS_sched_yield);
+	raw_syscall(SYS_exit_group, 0);
+	_exit(3);
+}
+
+// A nanosleep() a handled signal ends, then restart_syscall(), which has
+// nothing to restart once the handler returned.
+[[noreturn]] void restart_block_child()
+{
+	struct itimerval timer{};
+	struct timespec request = {3, 0};
+	struct timespec left{};
+
+	catch_signal(SIGALRM, 0);
+	timer.it_value.tv_usec = 200000;
+	setitimer(ITIMER_REAL, &timer, nullptr);
+	signal_state->sleep_result = raw_syscall(SYS_nanosleep, (long)&request,
+						 (long)&left);
+	signal_state->restart_result = raw_syscall(SYS_restart_syscall);
+	_exit(0);
+}
+
+void on_segv(int, siginfo_t *, void *context)
+{
+	auto *interrupted = (ucontext_t *)context;
+
+	if (signal_state->segv_count++)
+		_exit(3);
+	signal_state->segv_pc = interrupted->uc_mcontext.pc;
+	signal_state->segv_x0 = interrupted->uc_mcontext.regs[0];
+	interrupted->uc_mcontext.pc = (uintptr_t)wait4_on_stack_svc + 4;
+	interrupted->uc_mcontext.regs[0] = 7;
+}
+
+// wait4() of a process group whose negative is a restart code, interrupted by
+// an SA_RESTART signal whose frame cannot be written: the SIGSEGV that follows
+// finds the call rewound once, not restarted a second time.
+[[noreturn]] void rewound_child()
+{
+	static char alternate[65536];
+	struct sigaction action{};
+	struct itimerval timer{};
+	stack_t stack{};
+	pid_t member = -1;
+
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
+	// 512, 513, 514 and 516, negated, are the four restart codes.
+	for (pid_t number : {512, 513, 514, 516}) {
+		struct clone_args arguments{};
+		long result;
+
+		arguments.exit_signal = SIGCHLD;
+		arguments.set_tid = (uintptr_t)&number;
+		arguments.set_tid_size = 1;
+		result = syscall(SYS_clone3, &arguments, sizeof(arguments));
+		if (result == 0) {
+			prctl(PR_SET_PDEATHSIG, SIGKILL);
+			setpgid(0, 0);
+			for (;;)
+				pause();
+		}
+		if (result > 0) {
+			member = result;
+			break;
+		}
+		signal_state->member_error = errno;
+	}
+	if (member < 0 || setpgid(member, member))
+		_exit(0);
+	signal_state->member = member;
+
+	stack.ss_sp = alternate;
+	stack.ss_size = sizeof(alternate);
+	sigaltstack(&stack, nullptr);
+	action.sa_sigaction = on_segv;
+	action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigaction(SIGSEGV, &action, nullptr);
+	catch_signal(SIGALRM, SA_RESTART);
+	char *unwritable = (char *)mmap(nullptr, 65536, PROT_NONE,
+					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	// Repeating: the call must be the one a signal interrupts.
+	timer.it_value.tv_usec = 200000;
+	timer.it_interval = timer.it_value;
+	setitimer(ITIMER_REAL, &timer, nullptr);
+	wait4_on_stack(-member, unwritable + 32768);
+	timer = {};
+	setitimer(ITIMER_REAL, &timer, nullptr);
+	kill(member, SIGKILL);
+	_exit(0);
+}
+
+// A child stopped by its own SIGSTOP, or -1.
+pid_t traced_child(const char *name, void (*body)())
+{
+	int status = 0;
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		prctl(PR_SET_PDEATHSIG, SIGKILL);
+		body();
+		_exit(3);
+	}
+	if (pid < 0 || waitpid(pid, &status, __WALL) != pid ||
+	    !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+		check(name, false, "the child did not stop itself: %#x", status);
+		return -1;
+	}
+	ptrace(PTRACE_SETOPTIONS, pid, nullptr,
+	       (void *)(long)(PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL));
+	return pid;
+}
+
+// The next entry stop of the call, past the stops of other calls.
+bool resume_to_entry(pid_t pid, uint64_t nr, Stop &stop)
+{
+	for (int stops = 0; stops < 64; stops++) {
+		if (!resume(pid, Abi::native, stop))
+			return false;
+		if (stop.entry && stop.nr == nr)
+			return true;
+	}
+	return false;
+}
+
+// PTRACE_CONT with deliver, up to the stop for signal.
+bool continue_to_signal(pid_t pid, int deliver, int signal)
+{
+	int status = 0;
+
+	return ptrace(PTRACE_CONT, pid, nullptr, (void *)(long)deliver) == 0 &&
+	       waitpid(pid, &status, __WALL) == pid && WIFSTOPPED(status) &&
+	       WSTOPSIG(status) == signal;
+}
+
+// Lets the child run to its end: whether it exited with 0.
+bool runs_to_exit(pid_t pid, int deliver)
+{
+	int status = 0;
+
+	if (ptrace(PTRACE_CONT, pid, nullptr, (void *)(long)deliver) != 0 ||
+	    waitpid(pid, &status, __WALL) != pid || !WIFEXITED(status)) {
+		kill_child(pid);
+		return false;
+	}
+	return WEXITSTATUS(status) == 0;
+}
+
+// NT_ARM_SYSTEM_CALL reads wanted.
+void check_number(const char *name, pid_t pid, int wanted)
+{
+	int number = 0;
+	bool read = get_system_call(pid, number);
+
+	check(name, read && number == wanted, "%d, wanted %d", number, wanted);
+}
+
+// The number is gone after execve, and a tracer's -ERESTARTSYS at the SIGTRAP
+// that follows restarts nothing.
+void check_exec_number()
+{
+	const char *setup = "after execve: set up";
+	Stop stop;
+	NativeRegs regs;
+	int status = 0;
+	pid_t pid = traced_child(setup, exec_child);
+
+	if (pid < 0)
+		return;
+	if (!resume_to_entry(pid, SYS_execve, stop) ||
+	    !resume(pid, Abi::native, stop) || stop.entry) {
+		check(setup, false, "%s", describe(stop).c_str());
+		return kill_child(pid);
+	}
+	check_number("execve's exit stop has its number", pid, SYS_execve);
+	if (resume(pid, Abi::native, stop, 0, &status) || !WIFSTOPPED(status) ||
+	    WSTOPSIG(status) != SIGTRAP || !get_native(pid, regs)) {
+		check(setup, false, "status %#x", status);
+		return kill_child(pid);
+	}
+	check_number("the number reads -1 at the SIGTRAP after execve", pid, -1);
+	// An svc before the program's first instruction, which a restart runs.
+	errno = 0;
+	long word = ptrace(PTRACE_PEEKTEXT, pid, (void *)(regs.pc - 4), nullptr);
+
+	word = (long)(((uint64_t)word & ~UINT64_C(0xffffffff)) | 0xd4000001);
+	if (errno ||
+	    ptrace(PTRACE_POKETEXT, pid, (void *)(regs.pc - 4), (void *)word) ||
+	    !set_first_argument(pid, Abi::native, minus_erestartsys) ||
+	    !resume(pid, Abi::native, stop)) {
+		check(setup, false, "%s", strerror(errno));
+		return kill_child(pid);
+	}
+	check("a tracer's -ERESTARTSYS after execve restarts nothing",
+	      stop.entry && stop.info.instruction_pointer != regs.pc, "%s",
+	      describe(stop).c_str());
+	kill_child(pid);
+}
+
+// Two signals interrupt a read: the second signal stop reads -1.
+void check_second_signal_number()
+{
+	const char *setup = "second signal stop: set up";
+	Stop stop;
+	pid_t pid = pipe(idle_pipe) ? -1 :
+		    traced_child(setup, second_signal_child);
+
+	if (pid < 0)
+		return;
+	if (!resume_to_entry(pid, SYS_read, stop) || kill(pid, SIGUSR1) ||
+	    !resume(pid, Abi::native, stop) || stop.entry ||
+	    !continue_to_signal(pid, 0, SIGUSR1) || kill(pid, SIGUSR2) ||
+	    !continue_to_signal(pid, SIGUSR1, SIGUSR2)) {
+		check(setup, false, "%s", describe(stop).c_str());
+		return kill_child(pid);
+	}
+	check_number("the number reads -1 at a second signal stop", pid, -1);
+	check("the read two signals interrupt fails with EINTR",
+	      runs_to_exit(pid, SIGUSR2));
+}
+
+// A signal pending when a call returns: the number is -1 at its stop, and the
+// -ERESTARTSYS a tracer leaves there is what the call returns.
+void check_suppressed_signal()
+{
+	const char *setup = "signal stop after a call: set up";
+	Stop stop;
+	pid_t pid = traced_child(setup, suppressed_child);
+
+	if (pid < 0)
+		return;
+	if (!resume_to_entry(pid, SYS_getppid, stop) || kill(pid, SIGUSR1) ||
+	    !resume(pid, Abi::native, stop) || stop.entry ||
+	    !continue_to_signal(pid, 0, SIGUSR1)) {
+		check(setup, false, "%s", describe(stop).c_str());
+		return kill_child(pid);
+	}
+	check_number("the number reads -1 at a signal stop after a call", pid,
+		     -1);
+	if (!set_first_argument(pid, Abi::native, minus_erestartsys) ||
+	    !runs_to_exit(pid, 0))
+		return check(setup, false, "%s", strerror(errno));
+	check("a suppressed signal restarts no call that returned",
+	      signal_state->suppressed_result == -512, "%ld",
+	      signal_state->suppressed_result);
+}
+
+// -ERESTARTSYS at an exit stop with no signal pending, from the tracer or from
+// a seccomp filter: the call returns it.
+void check_unrestarted(const char *name, void (*body)(), long number,
+		       bool write_it, const long &result)
+{
+	Stop stop;
+	pid_t pid = traced_child(name, body);
+
+	if (pid < 0)
+		return;
+	if (!resume_to_entry(pid, number, stop) ||
+	    !resume(pid, Abi::native, stop) || stop.entry ||
+	    (write_it && !set_first_argument(pid, Abi::native,
+					     minus_erestartsys)) ||
+	    (!write_it && stop.ret != minus_erestartsys) ||
+	    !resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.nr != SYS_exit_group) {
+		check(name, false, "%s", describe(stop).c_str());
+		return kill_child(pid);
+	}
+	check(name, runs_to_exit(pid, 0) && result == -512, "%ld", result);
+}
+
+// Runs a row that needs no tracer to its end.
+bool run_child(const char *name, void (*body)())
+{
+	int status = 0;
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		prctl(PR_SET_PDEATHSIG, SIGKILL);
+		body();
+		_exit(3);
+	}
+	if (pid < 0 || waitpid(pid, &status, __WALL) != pid ||
+	    !WIFEXITED(status) || WEXITSTATUS(status)) {
+		check(name, false, "status %#x", status);
+		return false;
+	}
+	return true;
+}
+
+void check_forgotten_numbers()
+{
+	const char *rewound = "a second signal does not restart a restarted wait4";
+	const char *cleared = "rt_sigreturn leaves restart_syscall nothing to restart";
+
+	signal_state = (SignalShared *)mmap(nullptr, 4096,
+					    PROT_READ | PROT_WRITE,
+					    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (signal_state == MAP_FAILED)
+		return check("signal rows: set up", false, "%s",
+			     strerror(errno));
+	memset(signal_state, 0, sizeof(*signal_state));
+	check_exec_number();
+	check_second_signal_number();
+	check_suppressed_signal();
+	check_unrestarted("a tracer's -ERESTARTSYS with no signal is returned",
+			  written_child, SYS_getppid, true,
+			  signal_state->written_result);
+	check_unrestarted("seccomp's -ERESTARTSYS is returned under a tracer",
+			  refused_child, SYS_sched_yield, false,
+			  signal_state->seccomp_result);
+	if (run_child(cleared, restart_block_child))
+		check(cleared,
+		      signal_state->sleep_result == -EINTR &&
+			      signal_state->restart_result == -EINTR,
+		      "nanosleep %ld, restart_syscall %ld",
+		      signal_state->sleep_result, signal_state->restart_result);
+	if (!run_child(rewound, rewound_child))
+		return;
+	if (!signal_state->member) {
+		// set_tid is for a privileged task.
+		if (signal_state->member_error == EPERM)
+			printf("SKIP %s: no process group of that number\n",
+			       rewound);
+		else
+			check(rewound, false, "clone3: %s",
+			      strerror(signal_state->member_error));
+		return;
+	}
+	check(rewound,
+	      signal_state->segv_count == 1 &&
+		      signal_state->segv_pc == (long)wait4_on_stack_svc &&
+		      signal_state->segv_x0 == -signal_state->member,
+	      "pc %#lx, svc %#lx, x0 %ld, wanted %d", signal_state->segv_pc,
+	      (long)wait4_on_stack_svc, signal_state->segv_x0,
+	      -signal_state->member);
+}
+#endif
+
 #if defined(__aarch64__)
 
 // The AArch32 child: a static ARM EABI program with one segment, the
@@ -947,6 +1712,12 @@ void check_aarch32()
 	ptrace(PTRACE_SETOPTIONS, pid, nullptr,
 	       (void *)(long)(PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL));
 	const uint64_t pipe_write = data_pipe[1];
+	{
+		int number = 0;
+
+		check(label("the number reads -1 after execve"),
+		      get_system_call(pid, number) && number == -1, "%d", number);
+	}
 
 	if (!resume(pid, Abi::aarch32, stop) ||
 	    !expect(label("write entry"), stop, true, 4))
@@ -1090,11 +1861,16 @@ void check_aarch32()
 
 }  // namespace
 
-int main()
+int main(int argc, char **)
 {
+	// The program the execve row runs.
+	if (argc > 1)
+		return 0;
 	alarm(200);
 	check_native();
+	check_odd_numbers();
 #if defined(__aarch64__)
+	check_forgotten_numbers();
 	check_aarch32();
 	check("x7 (r12) is 0 at an entry stop and 1 at an exit stop",
 	      markers_seen > 0 && markers_wrong == 0, "%d of %d stops",

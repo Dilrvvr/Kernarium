@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:06:46 +0900
+Subject: [PATCH] OpcodeDispatcher: give ops with many operands static
+ registers
+
+CMPXCHG8B and CMPXCHG16B make an IR op with five to seven GPR operands.
+Write the cached guest registers back first when embedded, so that the
+operands holding guest registers are the static registers themselves and
+take none of the allocator's. CPUID and a repeated MOVS or STOS need
+nothing: embedded code drops its static registers at every instruction,
+so theirs are static already.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp | 1 +
+ FEXCore/Source/Interface/Core/OpcodeDispatcher.h   | 9 +++++++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 6bfd4ee8a0c7aedffb96680f6cd01552734d7523..c345f2883b2ef7cfbd80f1c8289fdb4c4f8fbec6 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -4713,6 +4713,7 @@ void OpDispatchBuilder::CMPXCHGPairOp(OpcodeArgs) {
+ 
+   // Load the full 64-bit registers, all the users ignore the upper 32-bits for
+   // 32-bit only cmpxchg. This saves some zero extension.
++  EmbedderStaticOperands();
+   Ref Expected_Lower = LoadGPRRegister(X86State::REG_RAX);
+   Ref Expected_Upper = LoadGPRRegister(X86State::REG_RDX);
+   Ref Desired_Lower = LoadGPRRegister(X86State::REG_RBX);
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index fb0cc4320d540293b56517dd80187d9cde171ee3..7e6bf5d11d49540e5b765e525cdb5c31a2bb033b 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1364,6 +1364,15 @@ public:
+     RegCache.WrittenBack &= ~Drop;
+   }
+ 
++  // Embedded code has one GPR less for the register allocator
++  // (REG_EMBEDDER_BUDGET). Called before an op with more than four GPR
++  // operands, so that those holding guest registers need none.
++  void EmbedderStaticOperands() {
++    if (CTX->Embedded) {
++      FlushRegisterCache(RegisterCacheFlush::SRAOnly);
++    }
++  }
++
+   IR::OpSize GetGPROpSize() const {
+     return Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
+   }

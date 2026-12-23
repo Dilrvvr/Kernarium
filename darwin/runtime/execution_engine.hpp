@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace uml::runtime {
@@ -104,6 +105,13 @@ void set_process_memory_limit(std::size_t bytes) noexcept;
  */
 std::size_t set_gadget_cache_budget(std::size_t guest_memory_bytes,
 	std::size_t bytes, unsigned executors) noexcept;
+
+/* The x86-64 JIT's translations kept across app starts, for a JIT run whose
+ * cache budget funds its translated store (cpu/x86_64/jit/README.md): a
+ * folder of this process's own and the key that tags what it holds, both
+ * before the run's first executor. Elsewhere nothing happens. */
+void set_translated_code_files(std::string_view directory,
+	std::span<const std::uint8_t, 32> key) noexcept;
 
 /* JIT on an iOS device, where a debugger the user attached prepares the
  * executable memory once per process (cpu/jit_memory/executable_memory.hpp).

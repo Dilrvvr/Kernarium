@@ -259,10 +259,12 @@ Android's background audio hardening off at each boot (`AudioHardeningOff`,
 which runs in every background setting).
 
 AltStore PAL reads the source `sideload/altstore-pal.json`, served from `main`.
-A version gets its entry, first in `versions`, after its alternative
-distribution package is released, every file unchanged, in the public
-`Kernarium-AltStore-PAL` repository; `assetURLs` names each file. A Kernarium
-release holds no package.
+The AltStore archive's alternative distribution package is released, every file
+unchanged, as `andarium-<version>-<build>` of the public
+`Kernarium-AltStore-PAL` repository; a Kernarium release holds no package. Only
+once that release is live does the version get its entry, first in `versions`,
+with each file in `assetURLs` and that build's `appPermissions`
+(`andarium-altstore-pal-source`).
 
 On Release and AltStore install/archive actions, two gates run:
 

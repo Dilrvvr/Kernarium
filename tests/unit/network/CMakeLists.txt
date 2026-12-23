@@ -59,3 +59,18 @@ if(TARGET uml_network_dns_rules)
         LABELS network;slirp
     )
 endif()
+
+# What the guest's multicast DNS is told from the host's DNS service discovery:
+# the bridge over a scripted discovery and a clock the test moves.
+if(TARGET uml_network_dns_rules)
+    add_executable(uml_mdns_bridge_tests mdns_bridge_tests.cpp)
+    target_include_directories(
+        uml_mdns_bridge_tests
+        PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/network/slirp
+    )
+    target_link_libraries(uml_mdns_bridge_tests PRIVATE UML::NetworkDnsRules)
+    uml_add_unit_test(NAME network-mdns-bridge
+        COMMAND uml_mdns_bridge_tests
+        LABELS network;slirp
+    )
+endif()

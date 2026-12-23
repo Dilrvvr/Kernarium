@@ -937,7 +937,7 @@ PreparedArguments prepare_host_arguments(
 			prepared.kernel, configuration.default_guest_memory));
 	append_default_kernel_argument(prepared.kernel, "ncpus=",
 		"ncpus=" + std::to_string(
-			uml::emulator::default_application_guest_cpu_count()));
+			uml::emulator::launch_guest_cpu_count(prepared.kernel)));
 	if (configuration.top_byte_ignore)
 		prepared.kernel.emplace_back("--guest-top-byte-ignore");
 	return prepared;
