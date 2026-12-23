@@ -57,7 +57,10 @@ struct SideKeysBar: View {
     private func focusSettingsKey() {
         focusedKey = nil
         DispatchQueue.main.async {
-            if model?.session.reader.focusReturn.asking == true { focusedKey = .settings }
+            if model?.session.reader.focusReturn.asking == true {
+                focusedKey = .settings
+                model?.settingsKeyAsked()
+            }
         }
     }
 

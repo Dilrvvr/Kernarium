@@ -717,6 +717,48 @@ final class EdgesBootStartTests {
         await finish(rig)
     }
 
+    /// What a shut-down held belongs to the boot that ran: a restart in place leaves none of it.
+    @Test func aRestartDropsTheCompletionAShutDownHeld() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        runtime.wakeGuestOverride = {
+            runtime.reached([.ready], bootCompleted: true, recoveryStarted: false)
+            runtime.guestRestarted(.began(restart: 1))
+        }
+        await #expect(throws: (any Error).self) { try await runtime.shutDownAfterSpacePause() }
+        #expect(!runtime.shuttingDown)
+        #expect(!runtime.reachedBootCompleted, "the new boot has completed nothing")
+        #expect(!rig.model.bootTracker.isReady, "and its boot screen waits for its own end")
+        await finish(rig)
+    }
+
+    /// The person's Stop and Android's own power-off outlast a shut-down that reports failure: a completion it
+    /// held would read as a guest that runs.
+    @Test(arguments: [true, false])
+    func aGuestThatIsGoingDownTakesNoHeldCompletionUp(stopped: Bool) async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        runtime.wakeGuestOverride = {
+            runtime.reached([.ready], bootCompleted: false, recoveryStarted: false)
+            if stopped {
+                runtime.userStopped = true
+            } else {
+                runtime.androidGoingDown()
+            }
+        }
+        await #expect(throws: (any Error).self) { try await runtime.shutDownAfterSpacePause() }
+        #expect(!runtime.shuttingDown)
+        #expect(!rig.model.bootTracker.isReady, "the boot screen does not go on to its end")
+        #expect(runtime.androidIsGoingDown == !stopped, "and Android that is going down stays so")
+        await finish(rig)
+    }
+
     @Test func theMarkIsThereWhileTheBootRunsAndAndroidsCompletionClearsIt() async throws {
         let rig = try runtimeRig()
         try await startAndRun(rig)
