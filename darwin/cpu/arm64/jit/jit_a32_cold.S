@@ -14,7 +14,8 @@
  * On entry x30 is the record, x15 the CpuState, x14 the TLB, x19 the chain
  * state, and the fifteen core registers are in the hosts of
  * uml_arm64_jit_a32_enter_kept. A memory access has its guest address in x8
- * and x2 is zero where the access must not be tried (a misaligned one).
+ * and x2 is zero where the access must not be tried (a misaligned one). An
+ * indirect exit has its key in x8 and its site in x11.
  * An access that is served returns behind the call with the host pointer in
  * place; it changes no flag and only x0-x2, x8-x11 and x16. The other paths
  * leave through the chain frame, which sp is at.
@@ -49,13 +50,11 @@ _uml_arm64_jit_a32_cold:
 	tbnz	w10, #UML_A32_COLD_NO_SITE, Lno_site
 	ldr	w11, [x30, #4]
 	cbz	x2, Lsite_slow
-	ubfx	w9, w11, #UML_A32_COLD_BYTES, #UML_A32_COLD_BYTES_BITS
-	cbz	w9, 1f
+	/* A span of zero crosses no page. */
+	ubfx	w9, w11, #UML_A32_COLD_SPAN, #UML_A32_COLD_SPAN_BITS
 	and	w10, w8, #((1 << UML_GADGET_GUEST_PAGE_SHIFT) - 1)
 	add	w10, w10, w9
-	sub	w10, w10, #1
 	tbnz	w10, #UML_GADGET_GUEST_PAGE_SHIFT, Lcrossing
-1:
 	/* The displaced read translation, as in
 	 * uml_arm64_jit_tlb_translate_preserving. */
 	tbnz	w11, #UML_A32_COLD_WRITE, Lwalk
@@ -67,12 +66,11 @@ _uml_arm64_jit_a32_cold:
 	sub	w10, w10, #1
 	strb	w10, [x9, #UML_TLB_VICTIM_BUDGET]
 	cbz	w10, Lwalk
-	add	x0, x16, x8
+	add	x8, x16, x8
 Lresolved:
 	tbnz	w11, #UML_A32_COLD_FOLD, 2f
-	mov	x8, x0
 	ret
-2:	mov	x9, x0
+2:	mov	x9, x8
 	mov	x8, xzr
 	ret
 
@@ -83,7 +81,9 @@ Lwalk:
 	ubfx	w2, w11, #UML_A32_COLD_WRITE, #1
 	bl	_uml_arm64_jit_tlb_walk_preserving
 	ldp	x30, x11, [sp], #16
-	cbnz	x0, Lresolved
+	cbz	x0, Lsite_slow
+	mov	x8, x0
+	b	Lresolved
 Lsite_slow:
 	add	x9, x30, #4
 	/* x9 is the record's flags and w11 their value. The return address on the

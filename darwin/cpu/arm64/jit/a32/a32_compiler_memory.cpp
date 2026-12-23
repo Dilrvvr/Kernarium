@@ -218,7 +218,7 @@ bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
     return false;
   auto &cold = cold_[path.edge];
   if (cold.emitted || path.address != address_register ||
-      path.bytes >= (std::size_t{1} << UML_A32_COLD_BYTES_BITS) ||
+      path.bytes >= (std::size_t{1} << UML_A32_COLD_SPAN_BITS) ||
       !shares_cold_path(cold))
     return false;
   const bool crosses = path.bytes != 0U && path.crossing != path.fault;
@@ -239,7 +239,8 @@ bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
        (path.access == Access::write ? 1U << UML_A32_COLD_WRITE : 0U) |
        (path.fold ? 1U << UML_A32_COLD_FOLD : 0U) |
        (crosses ? 1U << UML_A32_COLD_CROSSING : 0U) |
-       static_cast<std::uint32_t>(path.bytes) << UML_A32_COLD_BYTES);
+       static_cast<std::uint32_t>(path.bytes == 0U ? 0U : path.bytes - 1U)
+           << UML_A32_COLD_SPAN);
   emit(block_[cold.index].pc);
   emit(block_[cold.index].inst.word);
   if (crosses)

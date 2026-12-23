@@ -25,8 +25,9 @@
 #define UML_A32_COLD_INDIRECT 27  /* a linked exit: the key is in x8 */
 #define UML_A32_COLD_MISS 26      /* and its site, in x11, missed */
 #define UML_A32_COLD_CROSSING 25  /* the crossing word is there */
-#define UML_A32_COLD_BYTES 14     /* the access's size where it can cross */
-#define UML_A32_COLD_BYTES_BITS 8
+/* The offset of the access's last byte where it can cross a page, or zero. */
+#define UML_A32_COLD_SPAN 14
+#define UML_A32_COLD_SPAN_BITS 8
 /* ITSTATE and the instructions retired before this one, as
  * uml_arm64_jit_a32_execute_in_block takes them; a linked exit's count. */
 #define UML_A32_COLD_PACKED_BITS 14
