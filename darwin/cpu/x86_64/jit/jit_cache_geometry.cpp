@@ -12,6 +12,10 @@
 #include <limits>
 #include <mutex>
 
+#ifndef UML_X86_JIT_DEVICE_SIZES
+#define UML_X86_JIT_DEVICE_SIZES 0
+#endif
+
 namespace uml::cpu::x86_64::jit {
 
 static_assert(executable_granule_bytes == ::uml::cpu::jit_memory::host_page_bytes);
@@ -237,7 +241,7 @@ bool JitCacheRegistry::publish(std::size_t total_bytes, unsigned executors,
 #endif
 		return true;
 	}
-	if (region_route_ && !plan.geometry.valid())
+	if (!plan.geometry.valid())
 		return false;
 	if (budget_ && !matches_budget(*budget_, total_bytes, executors, per_executor_bytes))
 		return false;
@@ -259,7 +263,7 @@ bool JitCacheRegistry::publishable(std::size_t total_bytes, unsigned executors,
 		return true;
 	const auto plan = process_jit_cache_plan(total_bytes, executors, per_executor_bytes);
 	std::lock_guard lock{mutex_};
-	return (!region_route_ || plan.geometry.valid()) &&
+	return plan.geometry.valid() &&
 		(!budget_ || matches_budget(*budget_, total_bytes, executors, per_executor_bytes));
 }
 
@@ -351,14 +355,22 @@ TranslatedCodeStore *JitCacheRegistry::store() noexcept
 	return store_.get();
 }
 
+/* Whether a launch on a write window takes the plan of its budget as its
+ * geometry, as a prepared region does. */
+static bool window_takes_plan() noexcept
+{
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	if (UmlX86CodeStoreMeasurementBounded())
+		return true;
+#endif
+	return UML_X86_JIT_DEVICE_SIZES != 0;
+}
+
 JitCacheRegistry &process_jit_cache_registry() noexcept
 {
 	[[clang::no_destroy]] static JitCacheRegistry value{
-		::uml::cpu::jit_memory::debugger_route()
-#if UML_X86_TRANSLATED_CODE_MEASUREMENT
-		, !::uml::cpu::jit_memory::debugger_route() && UmlX86CodeStoreMeasurementBounded()
-#endif
-	};
+		::uml::cpu::jit_memory::debugger_route(),
+		!::uml::cpu::jit_memory::debugger_route() && window_takes_plan()};
 	return value;
 }
 

@@ -22,9 +22,9 @@
 /* Which route this object takes to JIT memory.
  *
  * UML_JIT_MEMORY_REGION_ROUTE selects the debugger-prepared region of an iOS
- * device. The build defines it for the iOS device product, for the macOS
- * x86-64 product (with UML_JIT_MEMORY_REGION_SELF) and for the unit test
- * variant that exercises the region without a debugger
+ * device. The build defines it for the iOS device product, for a macOS x86-64
+ * build that takes the device's route (with UML_JIT_MEMORY_REGION_SELF) and
+ * for the unit test variant that exercises the region without a debugger
  * (UML_JIT_MEMORY_REGION_TEST).
  *
  * UML_JIT_MEMORY_REGION_SELF is the same region with no debugger in it: a Mac

@@ -313,6 +313,41 @@ void a_mac_told_to_be_a_device_plans_its_figures()
 	std::printf("default device: %s\n", line.data());
 }
 
+/* The macOS x86-64 product's registry: its window takes the plan of its budget
+ * as the engines' geometry, as a prepared region does, for one run at a
+ * time. */
+void a_window_that_takes_the_plan_runs_by_the_devices_rules()
+{
+	const auto &device = uml::runtime::x86_jit_device::default_device;
+	const auto total = uml::runtime::x86_jit_device::cache_budget(
+		std::size_t{8192} * mib, &device, 0, device.vcpus);
+	const auto per = jit::default_cache_budget_per_executor;
+	const auto plan = jit::plan_jit_cache(total, device.vcpus, per);
+	jit::JitCacheRegistry registry{false, true};
+	expect(!registry.publish(2 * mib, 8, per) &&
+			!registry.publishable(2 * mib, 8, per) && !registry.committed(),
+		"a budget with no plan was published");
+	expect(registry.publishable(total, device.vcpus, per) &&
+			registry.publish(total, device.vcpus, per),
+		"the device's budget was not published");
+	const auto committed = registry.committed();
+	expect(committed && committed->geometry == plan.geometry &&
+			committed->store_bytes == plan.store_bytes &&
+			committed->region_bytes == 0,
+		"the window's geometry is not the device's plan");
+	expect(!registry.publish(total - mib, device.vcpus, per),
+		"a second budget replaced the first within a run");
+	unsigned admitted = 0;
+	for (unsigned engine = 0; engine < device.vcpus + 1; ++engine)
+		admitted += registry.acquire();
+	expect(admitted == device.vcpus, "the window admitted past the plan's executors");
+	for (unsigned engine = 0; engine < admitted; ++engine)
+		registry.release();
+	registry.end_run();
+	expect(!registry.committed() && registry.publish(total - mib, device.vcpus, per),
+		"the next run could not take a budget of its own");
+}
+
 void application_planning_budgets_stay_below_the_ceiling()
 {
 	/* A shape reaching the ceiling means the memory budget must count its
@@ -512,6 +547,7 @@ int main()
 	the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget();
 	every_device_class_has_a_geometry_inside_its_budget();
 	a_mac_told_to_be_a_device_plans_its_figures();
+	a_window_that_takes_the_plan_runs_by_the_devices_rules();
 	application_planning_budgets_stay_below_the_ceiling();
 	explicit_vcpus_fit_the_ceiling_at_its_edges();
 	the_published_options_are_the_geometrys();

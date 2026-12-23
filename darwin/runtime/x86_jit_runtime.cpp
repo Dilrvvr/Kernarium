@@ -117,23 +117,22 @@ bool x86_jit_memory_prepared_for_on(
 bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept
 {
-	if (::uml::cpu::jit_memory::self_prepared_route()) {
-		/* No debugger prepares this region, so the run that sets the
-		 * budget does; a second run with the same budget finds it. */
-		if (x86_64::jit::prepare_jit_memory(total_bytes, executors,
-			    per_executor_bytes) != ::uml::cpu::JitMemoryStatus::ready) {
-			std::fprintf(stderr,
-				"Darwin x86 JIT: no executable memory for a %zu MiB cache "
-				"over %u vCPUs\n",
-				total_bytes >> 20U, executors);
-			return false;
-		}
-	} else if (!x86_64::jit::set_jit_cache_budget(
-			   total_bytes, executors, per_executor_bytes)) {
+	/* No debugger prepares a self-prepared region, so the run that sets the
+	 * budget does; a second run with the same budget finds it. */
+	const bool set = ::uml::cpu::jit_memory::self_prepared_route() ?
+		x86_64::jit::prepare_jit_memory(total_bytes, executors,
+			per_executor_bytes) == ::uml::cpu::JitMemoryStatus::ready :
+		x86_64::jit::set_jit_cache_budget(
+			total_bytes, executors, per_executor_bytes);
+	if (!set) {
+		std::fprintf(stderr,
+			"Darwin x86 JIT: no executable memory for a %zu MiB cache "
+			"over %u vCPUs\n",
+			total_bytes >> 20U, executors);
 		return false;
 	}
 	/* The figures a run starts with, the same line on every system that
-	 * takes the region. A macOS window keeps FEXCore's own sizes. */
+	 * takes a plan. A window that does not keeps FEXCore's own sizes. */
 	if (const auto committed =
 		    x86_64::jit::process_jit_cache_registry().committed())
 		std::fprintf(stderr, "Darwin x86 JIT: %s\n",

@@ -14,7 +14,7 @@
  * There are two routes to JIT memory. On macOS a mapping made for JIT is written
  * inside the calling thread's write window. On the region route one region is
  * prepared for the process once (by a debugger on an iOS device; by the process
- * itself in the macOS x86-64 product, whose figures then match a device's), and
+ * itself in a macOS x86-64 build that takes the device's route), and
  * the memory is written through a second, writable mapping of the same pages
  * (writable_alias) with no write window. The process holds the region once in
  * its memory footprint: the owner gives the alias's page-table entries back
@@ -112,7 +112,7 @@ enum class RegionStatus : std::uint8_t {
 	 * It stays so for the life of the process. */
 	ready,
 	/* This build has no region route: the Simulator, or a macOS build that
-	 * keeps its MAP_JIT window. */
+	 * keeps its write window. */
 	unsupported,
 	/* No debugger is attached, or it left without preparing usable pages.
 	 * Preparation can be retried. */
@@ -126,13 +126,13 @@ enum class RegionStatus : std::uint8_t {
 };
 
 /* Whether this build has the region route (RegionStatus::unsupported
- * otherwise): an iOS device's, or the macOS x86-64 product's, which prepares
- * the region without a debugger (self_prepared_route). */
+ * otherwise): an iOS device's, or a macOS x86-64 build's that prepares the
+ * region without a debugger (self_prepared_route). */
 [[nodiscard]] bool debugger_route() noexcept;
 
-/* Whether the region route needs no debugger: the macOS x86-64 product, which
- * makes its own pages executable. Its JIT is available before a region exists,
- * and the run that sets its budget prepares it. */
+/* Whether the region route needs no debugger: a macOS x86-64 build that takes
+ * it makes its own pages executable. Its JIT is available before a region
+ * exists, and the run that sets its budget prepares it. */
 [[nodiscard]] bool self_prepared_route() noexcept;
 
 /* Whether a debugger is attached to this process (P_TRACED). */

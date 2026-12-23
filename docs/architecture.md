@@ -145,13 +145,11 @@ publish RW-to-RX pages, toggle JIT write protection or flush instruction
 caches; arm64 JIT and FEXCore reach executable memory solely through it,
 enforced by target engine kinds and `architecture-audit`. The sole exception is
 Mesa llvmpipe's LLVM JIT, under Mesa's OpenGL and its lavapipe Vulkan driver,
-in the iOS Simulator product (rejected in macOS and iOS device packaging). On macOS, JIT memory allocates from a near-image window, except in the x86-64
-product, which prepares a region as an iOS device does, without a debugger.
+in the iOS Simulator product (rejected in macOS and iOS device packaging). On macOS, JIT memory allocates from a near-image window.
 
 The [x86-64 JIT cache class](../darwin/cpu/x86_64/jit/README.md)
 funds its process store and per-carrier scratch. The iOS device and the macOS
-x86-64 product reserve that charge before deriving the prepared native
-geometry.
+x86-64 product reserve that charge before deriving the native geometry.
 
 On physical iOS devices (`UML_IOS_DEBUGGER_JIT`), where `MAP_JIT` is
 unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`

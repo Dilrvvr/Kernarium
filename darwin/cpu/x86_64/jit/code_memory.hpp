@@ -28,7 +28,7 @@
  * and so is every thread that runs it: an engine belongs to one vCPU thread.
  *
  * Only a process with the region route uses any of this: the hooks of an
- * engine on a MAP_JIT window are the owner's. */
+ * engine on a write window are the owner's. */
 
 #include "jit_cache_geometry.hpp"
 
@@ -161,7 +161,7 @@ private:
  * reach the engine's CodeMemory through it. A scope covers every call into
  * FEXCore that may allocate, write or free executable memory, and the end of
  * the outermost one gives written pages back. A null memory makes a scope that
- * does nothing, as on the MAP_JIT route. */
+ * does nothing, as on the window route. */
 class CodeMemoryScope final {
 public:
 	explicit CodeMemoryScope(CodeMemory *memory) noexcept;

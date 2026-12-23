@@ -26,7 +26,7 @@ capped (`fex_engine.cpp`) so unbalanced calls cannot leave the call-return stack
 
 On the macOS x86-64 product, `--execution-engine jit` selects the JIT (gadgets
 are default) and fails if the host lacks `FEAT_LSE` or `FEAT_LSE2` or the
-region below cannot be prepared. On an iOS device the JIT memory is the
+budget below has no plan. On an iOS device the JIT memory is the
 debugger-prepared region, so the JIT is available only once a debugger has
 prepared it. The arm64 product builds the engine only for unit tests.
 
@@ -34,10 +34,9 @@ prepared it. The arm64 product builds the engine only for unit tests.
 
 The macOS x86-64 product runs the JIT by an iOS device's rules: the budget of
 the device's process limit and vCPU count, the same plan and translated store,
-the same region (one mapping that stays read-execute, written through its
-alias, wired) and the same dropping and starting over. The cache's figures are
-therefore a device's; speed is not. A run states its plan at start on both
-systems.
+and the same dropping and starting over. It writes its code through a `MAP_JIT`
+window, not the device's region. The cache's figures are therefore a device's;
+speed is not. A run states its plan at start on both systems.
 
 `--jit-device=<name>` chooses the device
 ([`x86_jit_device.hpp`](../../../runtime/x86_jit_device.hpp)); `ipad-mini-8` is
@@ -48,12 +47,9 @@ A launch without `ncpus=` takes the device's count, at most the host's.
 It differs from a device in these ways, none of which changes a figure for a
 guest of 2 GiB or more:
 
-- No debugger takes part: the process prepares the region itself, which costs
-  some tens of milliseconds once at start.
-- Code written through the alias and then run takes page faults on a Mac, so a
-  workload that translates or links much code runs several times slower than it
-  would through a `MAP_JIT` window. What a device pays for the same step has not
-  been measured.
+- The code is written through a window, so there is no region, no debugger and
+  no cost per page of retiring written pages. Writing a block through an alias
+  and running it takes page faults on a Mac and none on a device.
 - The guest's RAM, the GPU budget and the gadget cache are the Mac's unless
   `--memory-limit=` states a limit.
 - The host is a Mac: its cores and caches, and no jetsam.
@@ -103,8 +99,10 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
 - Without guard-page signal handlers, FEXCore code buffers check bounds and
   restart compilation at twice the size on overrun.
 - FEXCore writes executable memory only through the owner's `writable_alias`,
-  so the engine runs on the owner's region route, where one region stays
-  read-execute for good. The `-region` variant of every `x86-64-jit-*` and
+  which is the code's own address on a `MAP_JIT` window and the second mapping
+  on a region, where the region stays read-execute for good.
+  `UML_X86_JIT_MACOS_REGION=ON` gives the macOS product the region, prepared
+  without a debugger, so that a Mac runs the device's route. The `-region` variant of every `x86-64-jit-*` and
   `x86-64-tier-switch-*` test prepares one region before `main` on the macOS
   product's own owner; the tests that prepare it themselves take the owner's
   region test hooks.
@@ -127,7 +125,7 @@ the ordinary mapping and code invalidation paths.
 
 Funding starts at 272 MiB and requires at least 70% of the class's
 executable capacity to remain. The iOS device and the macOS product charge the
-store and per-carrier scratch before sizing the prepared region. Code-map
+store and per-carrier scratch before sizing the engines' code buffers. Code-map
 recording compiles each destination directly so every page digest is
 represented.
 
