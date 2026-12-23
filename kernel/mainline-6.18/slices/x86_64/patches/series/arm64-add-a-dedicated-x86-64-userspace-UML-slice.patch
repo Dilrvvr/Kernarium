@@ -41,10 +41,10 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  arch/arm64/um/asm/user.h              |  29 +-
  arch/arm64/um/mmap.c                  | 123 +++-
  arch/arm64/um/ptrace.c                | 410 ++++---------
- arch/arm64/um/shared/sysdep/ptrace.h  | 214 ++++---
+ arch/arm64/um/shared/sysdep/ptrace.h  | 212 ++++---
  arch/arm64/um/signal.c                | 628 ++++++++++++++------
  arch/arm64/um/tls.c                   |  10 +-
- arch/arm64/um/x86_64_syscalls.c       | 807 ++++++++++++++++++++++++++
+ arch/arm64/um/x86_64_syscalls.c       | 808 ++++++++++++++++++++++++++
  arch/arm64/um/x86_syscall_tables.c    |  32 +
  arch/um/include/asm/syscall-generic.h |   5 +-
  arch/um/kernel/exec.c                 |   5 +
@@ -55,7 +55,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  fs/open.c                             |   4 +-
  include/linux/eventpoll.h             |  24 +
  include/linux/fs.h                    |   2 +
- 25 files changed, 2006 insertions(+), 797 deletions(-)
+ 25 files changed, 2007 insertions(+), 795 deletions(-)
  create mode 100644 arch/arm64/um/asm/unistd.h
  create mode 100644 arch/arm64/um/x86_64_syscalls.c
  create mode 100644 arch/arm64/um/x86_syscall_tables.c
@@ -1271,10 +1271,10 @@ index 2c0e09327bd05ec154dcc37b68062b4875ec0904..9b5193e03c41bc20f551bb236f9d96f7
 +	return &uml_x86_64_view;
  }
 diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
-index 962e0799006f9cd6472aef27483a0f000df068a3..04e2fecb1c4fa74bb31a4909df942b67bf01ce20 100644
+index 1c82f4b349cbf7426bb944f8903b8667085a3f35..04e2fecb1c4fa74bb31a4909df942b67bf01ce20 100644
 --- a/arch/arm64/um/shared/sysdep/ptrace.h
 +++ b/arch/arm64/um/shared/sysdep/ptrace.h
-@@ -22,45 +22,25 @@
+@@ -22,43 +22,25 @@
  #define UPT_IP(regs) REGS_IP((regs)->gp)
  #define UPT_PSTATE(regs) REGS_PSTATE((regs)->gp)
  
@@ -1312,11 +1312,9 @@ index 962e0799006f9cd6472aef27483a0f000df068a3..04e2fecb1c4fa74bb31a4909df942b67
 -/*
 - * As in el0_svc_common(), the system call number is an int and -1
 - * (NO_SYSCALL) is the one number handle_syscall() presets x0 for.  A tracer
-- * or seccomp that sets it skips the call and leaves x0 as it wrote it; any
-- * other number the kernel has no call for returns -ENOSYS.
+- * or seccomp that sets it skips the call and leaves x0 as it wrote it.
 - */
 -#define UPT_SYSCALL_PRESET_ENOSYS(regs) ((int)UPT_SYSCALL_NR(regs) == -1)
--#define UPT_SYSCALL_REPORT_ENOSYS(regs, nr) ((nr) != -1)
 +enum uml_x86_64_register {
 +	UML_X86_64_RAX,
 +	UML_X86_64_RCX,
@@ -1339,7 +1337,7 @@ index 962e0799006f9cd6472aef27483a0f000df068a3..04e2fecb1c4fa74bb31a4909df942b67
  
  struct uml_pt_regs {
  	unsigned long gp[MAX_REG_NR];
-@@ -85,7 +65,8 @@ struct uml_pt_regs {
+@@ -83,7 +65,8 @@ struct uml_pt_regs {
  	unsigned long compat_tls[3][2];
  	/*
  	 * TPIDRURO of an AArch32 task, in bits 31:0, which the host reads and
@@ -1349,7 +1347,7 @@ index 962e0799006f9cd6472aef27483a0f000df068a3..04e2fecb1c4fa74bb31a4909df942b67
  	 */
  	unsigned long tpidrro;
  	/* Generic PAuth key, inherited with the task register prefix. */
-@@ -93,64 +74,125 @@ struct uml_pt_regs {
+@@ -91,64 +74,125 @@ struct uml_pt_regs {
  	unsigned long fp[];
  };
  
@@ -2258,10 +2256,10 @@ index 067f7d4b40e61f4b91382dd604c999a96ffefd13..cfbf7f47ac4cd06b5ec5c20b664c59ff
  
 diff --git a/arch/arm64/um/x86_64_syscalls.c b/arch/arm64/um/x86_64_syscalls.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6ca0deceb0be89d1cbc56dfc8d3a9b864510b86
+index 0000000000000000000000000000000000000000..cf4d29369cd011192cc1cd50b8eea8077e05caaa
 --- /dev/null
 +++ b/arch/arm64/um/x86_64_syscalls.c
-@@ -0,0 +1,807 @@
+@@ -0,0 +1,808 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +#include <linux/errno.h>
@@ -2717,7 +2715,8 @@ index 0000000000000000000000000000000000000000..b6ca0deceb0be89d1cbc56dfc8d3a9b8
 +	const char __user *path2 =
 +		(const char __user *)arg2;
 +
-+	switch (UPT_SYSCALL_NR(regs)) {
++	/* The number is an int, as on x86: the same calls as the table's. */
++	switch ((int)UPT_SYSCALL_NR(regs)) {
 +	case 2:
 +		*result = uml_x86_64_openat(AT_FDCWD, path1, arg2, arg3);
 +		break;
@@ -3148,7 +3147,7 @@ index a8358f6c2dd8c635b2dde04aa2be1a2cf03a508b..fff132a5e0c76dcba8ee67229f0c047a
  	       sizeof(current_pt_regs()->regs.compat_tls));
  	current_pt_regs()->regs.tpidrro = 0;
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..1d6fae652eac7ea62935479e644194ab229833c8 100644
+index 3941dc07303df9bd5a12ac580edaf32359fe3351..0963a09f59ed7db83a0c1d112f7c04a8607bf7d5 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -26,6 +26,9 @@
@@ -3172,7 +3171,7 @@ index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..1d6fae652eac7ea62935479e644194ab
  #ifndef UPT_SYSCALL_ARCH_NR
  #define UPT_SYSCALL_ARCH_NR(regs) PT_SYSCALL_NR((regs)->gp)
  #endif
-@@ -65,6 +72,7 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -60,6 +67,7 @@ void handle_syscall(struct uml_pt_regs *r)
  {
  	struct pt_regs *regs = container_of(r, struct pt_regs, regs);
  	int syscall;
@@ -3180,7 +3179,7 @@ index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..1d6fae652eac7ea62935479e644194ab
  
  	/* Initialize the syscall number and default return value. */
  	UPT_SYSCALL_NR(r) = UPT_SYSCALL_ARCH_NR(r);
-@@ -79,6 +87,21 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -74,6 +82,21 @@ void handle_syscall(struct uml_pt_regs *r)
  		goto out;
  
  	syscall = UPT_SYSCALL_NR(r);
@@ -3202,7 +3201,7 @@ index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..1d6fae652eac7ea62935479e644194ab
  
  	/*
  	 * If no time passes, then sched_yield may not actually yield, causing
-@@ -98,12 +121,14 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -93,12 +116,14 @@ void handle_syscall(struct uml_pt_regs *r)
  		unsigned long ret;
  		const sys_call_ptr_t *table = UML_SYSCALL_TABLE(r);
  

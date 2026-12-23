@@ -32,7 +32,11 @@
 //                       stop shows it again
 //
 // the probe checks the entry stop's registers, PTRACE_GET_SYSCALL_INFO, the
-// exit stop, the data and the value the child itself sees. On arm64 the same
+// exit stop, the data and the value the child itself sees. A second child
+// calls read() with the top bit of the number set: the kernel takes the low
+// half, so a signal restarts it, or fails it with EINTR, like any read. Its
+// getppid() the tracer then changes to number -2, which returns ENOSYS, as
+// every number that no call has does except -1. On arm64 the same
 // goes for an AArch32 child (a program of about 250 bytes the probe writes as
 // an ELF file), which also makes the ARM-private cacheflush and set_tls calls,
 // whose arguments are the registers at the stop.
@@ -833,6 +837,230 @@ void check_native()
 	      "%ld %d", shared_state->read_result, shared_state->read_byte);
 }
 
+// A number as a task may write it, of which the kernel reads the low half:
+// for the call and for what a signal does to it.
+constexpr long odd_read = (long)(1UL << 63) | SYS_read;
+// A number no call has, which the tracer sets. Only -1 skips a call.
+constexpr int negative_number = -2;
+
+struct OddShared {
+	long read_results[3];
+	long negative_result;
+	char bytes[3];
+};
+
+OddShared *odd_state;
+int odd_pipe[2];
+
+[[noreturn]] void odd_child()
+{
+	struct sigaction action{};
+
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
+	action.sa_handler = on_signal;
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGUSR1, &action, nullptr);
+	action.sa_flags = 0;
+	sigaction(SIGUSR2, &action, nullptr);
+	close(odd_pipe[1]);
+	ptrace(PTRACE_TRACEME, 0, nullptr, nullptr);
+	raise(SIGSTOP);
+	for (int call = 0; call < 3; call++)
+		odd_state->read_results[call] = raw_syscall(
+			odd_read, odd_pipe[0], (long)&odd_state->bytes[call], 1);
+	odd_state->negative_result = raw_syscall(SYS_getppid);
+	raw_syscall(SYS_exit_group, 0);
+	for (;;)
+		;
+}
+
+// One read numbered odd_read, which the signal interrupts before it can
+// return. deliver has the child's handler run; otherwise the tracer suppresses
+// the signal. restarts says that the call starts again, and then reads the
+// byte the tracer writes; otherwise it fails with EINTR.
+bool check_odd_read(const char *prefix, pid_t pid, int call, int signal,
+		    bool deliver, bool restarts)
+{
+	char name[128];
+	Stop stop;
+	int wait_status = 0;
+	int delivered = deliver ? signal : 0;
+	const uint64_t buffer = (uint64_t)&odd_state->bytes[call];
+
+	auto label = [&](const char *text) {
+		snprintf(name, sizeof(name), "%s %s", prefix, text);
+		return name;
+	};
+
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.args[1] != buffer) {
+		check(label("entry stop"), false, "%s", describe(stop).c_str());
+		return false;
+	}
+	check(label("entry stop shows the number the task wrote"),
+	      stop.nr == (uint64_t)odd_read, "%s", describe(stop).c_str());
+	check(label("PTRACE_GET_SYSCALL_INFO names read"),
+	      stop.info.entry.nr == SYS_read, "%#llx",
+	      (unsigned long long)stop.info.entry.nr);
+	kill(pid, signal);
+	if (!resume(pid, Abi::native, stop) || stop.entry) {
+		check(label("exit stop"), false, "%s", describe(stop).c_str());
+		return false;
+	}
+	check(label("the interrupted exit stop shows -ERESTARTSYS"),
+	      stop.ret == minus_erestartsys, "%s", describe(stop).c_str());
+	if (resume(pid, Abi::native, stop, 0, &wait_status) ||
+	    !WIFSTOPPED(wait_status) || WSTOPSIG(wait_status) != signal) {
+		check(label("the signal stops the child"), false, "status %#x",
+		      wait_status);
+		return false;
+	}
+	// A delivered signal's handler returns through rt_sigreturn, whose exit
+	// stop shows what the interrupted call was left with.
+	if (deliver) {
+		if (!resume(pid, Abi::native, stop, delivered) || !stop.entry ||
+		    stop.nr != SYS_rt_sigreturn ||
+		    !resume(pid, Abi::native, stop) || stop.entry) {
+			check(label("the handler returns"), false, "%s",
+			      describe(stop).c_str());
+			return false;
+		}
+		if (!restarts) {
+			check(label("the handler's return leaves -EINTR"),
+			      stop.ret == (uint64_t)-EINTR, "%s",
+			      describe(stop).c_str());
+			return true;
+		}
+		check(label("the handler's return leaves the call to run again"),
+		      stop.ret == (first_argument_is_return ?
+				   (uint64_t)odd_pipe[0] : (uint64_t)odd_read),
+		      "%s", describe(stop).c_str());
+	}
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.nr != (uint64_t)odd_read || stop.args[1] != buffer) {
+		check(label("the interrupted read starts again"), false, "%s",
+		      describe(stop).c_str());
+		return false;
+	}
+	check(label("the interrupted read starts again"), true);
+	{
+		char byte = 'R';
+
+		if (write(odd_pipe[1], &byte, 1) != 1)
+			check(label("feed the restarted read"), false);
+	}
+	if (!resume(pid, Abi::native, stop) || stop.entry) {
+		check(label("restarted exit stop"), false, "%s",
+		      describe(stop).c_str());
+		return false;
+	}
+	check(label("the restarted exit stop shows its result"), stop.ret == 1,
+	      "%s", describe(stop).c_str());
+	return true;
+}
+
+// Numbers that are not what a C library would pass.
+void check_odd_numbers()
+{
+	const char *abi = "A64";
+#if defined(__x86_64__)
+	abi = "x86-64";
+#endif
+	char name[96];
+	char handler[64];
+	char suppressed[64];
+	char interrupted[64];
+	Stop stop;
+	int status = 0;
+	pid_t pid;
+
+	auto label = [&](const char *text) {
+		snprintf(name, sizeof(name), "%s %s", abi, text);
+		return name;
+	};
+
+	snprintf(handler, sizeof(handler), "%s odd number, handler", abi);
+	snprintf(suppressed, sizeof(suppressed), "%s odd number, suppressed",
+		 abi);
+	snprintf(interrupted, sizeof(interrupted), "%s odd number, no restart",
+		 abi);
+	odd_state = (OddShared *)mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+				      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (odd_state == MAP_FAILED || pipe(odd_pipe)) {
+		check(label("odd numbers: set up"), false, "%s",
+		      strerror(errno));
+		return;
+	}
+	memset(odd_state, 0, sizeof(*odd_state));
+	pid = fork();
+	if (pid == 0)
+		odd_child();
+	waitpid(pid, &status, __WALL);
+	if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+		check(label("odd numbers: the child stops itself"), false,
+		      "status %#x", status);
+		return;
+	}
+	ptrace(PTRACE_SETOPTIONS, pid, nullptr,
+	       (void *)(long)(PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL));
+	if (!check_odd_read(handler, pid, 0, SIGUSR1, true, true) ||
+	    !check_odd_read(suppressed, pid, 1, SIGUSR1, false, true) ||
+	    !check_odd_read(interrupted, pid, 2, SIGUSR2, true, false))
+		return kill_child(pid);
+
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.nr != SYS_getppid) {
+		check(label("number -2: entry stop"), false, "%s",
+		      describe(stop).c_str());
+		return kill_child(pid);
+	}
+#if defined(__aarch64__)
+	check(label("number -2: the tracer sets the number"),
+	      set_system_call(pid, negative_number), "%s", strerror(errno));
+#else
+	{
+		NativeRegs regs;
+		bool set = get_native(pid, regs);
+
+		// A return value the tracer leaves is not what the call returns.
+		regs.orig_rax = (uint64_t)negative_number;
+		regs.rax = 0x1234;
+		check(label("number -2: the tracer sets the number"),
+		      set && set_native(pid, regs), "%s", strerror(errno));
+	}
+#endif
+	if (!resume(pid, Abi::native, stop) || stop.entry) {
+		check(label("number -2: exit stop"), false, "%s",
+		      describe(stop).c_str());
+		return kill_child(pid);
+	}
+	check(label("number -2: the exit stop shows -ENOSYS"),
+	      stop.ret == minus_enosys, "%s", describe(stop).c_str());
+	if (!resume(pid, Abi::native, stop) || !stop.entry ||
+	    stop.nr != SYS_exit_group) {
+		check(label("odd numbers: exit_group entry"), false, "%s",
+		      describe(stop).c_str());
+		return kill_child(pid);
+	}
+	ptrace(PTRACE_CONT, pid, nullptr, nullptr);
+	waitpid(pid, &status, __WALL);
+	check(label("odd numbers: the child exits"),
+	      WIFEXITED(status) && WEXITSTATUS(status) == 0, "status %#x",
+	      status);
+	check(label("odd number, handler: the child got the byte"),
+	      odd_state->read_results[0] == 1 && odd_state->bytes[0] == 'R',
+	      "%ld", odd_state->read_results[0]);
+	check(label("odd number, suppressed: the child got the byte"),
+	      odd_state->read_results[1] == 1 && odd_state->bytes[1] == 'R',
+	      "%ld", odd_state->read_results[1]);
+	check(label("odd number, no restart: the child got -EINTR"),
+	      odd_state->read_results[2] == -EINTR, "%ld",
+	      odd_state->read_results[2]);
+	check(label("number -2: the child got -ENOSYS"),
+	      odd_state->negative_result == -ENOSYS, "%ld",
+	      odd_state->negative_result);
+}
+
 #if defined(__aarch64__)
 
 // The AArch32 child: a static ARM EABI program with one segment, the
@@ -1094,6 +1322,7 @@ int main()
 {
 	alarm(200);
 	check_native();
+	check_odd_numbers();
 #if defined(__aarch64__)
 	check_aarch32();
 	check("x7 (r12) is 0 at an entry stop and 1 at an exit stop",

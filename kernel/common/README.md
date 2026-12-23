@@ -92,6 +92,9 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
 - Ptrace syscall conventions match native arm64 (`PTRACE_SET_SYSCALL_INFO`,
   `NT_ARM_SYSTEM_CALL`, x7/r12 entry/exit; `guest-ptrace-syscall-args-*`), while
   the x86_64 slice keeps x86 conventions.
+- On every slice a system call number is an `int` and -1 alone is no call: any
+  other number without a call returns `ENOSYS`, and a call runs and restarts by
+  the low half of its number.
 - Arm64 tasks see `paca` and `pacg`. The four address keys stay disabled.
   Exec draws a generic key, children inherit it, and `PR_PAC_RESET_KEYS`
   can replace it. `PR_PAC_GET_ENABLED_KEYS` returns zero and
