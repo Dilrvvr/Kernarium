@@ -19,6 +19,7 @@
 #include <new>
 #include <optional>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
@@ -312,6 +313,32 @@ TranslatedFilesConfig::~TranslatedFilesConfig()
 	wipe(key.data(), key.size());
 }
 
+/* Blocks every signal the process can be sent while the writer's thread is
+ * made, which inherits the mask: host signals are the guest's clock and
+ * interrupts, and the exit drain needs a thread that answers a terminating one
+ * (platform/guest_timer_mask.hpp). A fault is left open: it comes from the
+ * thread that made it. */
+class NoProcessSignals final {
+public:
+	NoProcessSignals() noexcept
+	{
+		sigset_t blocked;
+		sigfillset(&blocked);
+		for (const int fault : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP})
+			sigdelset(&blocked, fault);
+		(void)::pthread_sigmask(SIG_BLOCK, &blocked, &previous_);
+	}
+	~NoProcessSignals()
+	{
+		(void)::pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+	}
+	NoProcessSignals(const NoProcessSignals &) = delete;
+	NoProcessSignals &operator=(const NoProcessSignals &) = delete;
+
+private:
+	sigset_t previous_{};
+};
+
 struct TranslatedCodeFiles::Impl {
 	const std::string directory;
 	const std::size_t limit;
@@ -481,6 +508,13 @@ struct TranslatedCodeFiles::Impl {
 		return true;
 	}
 
+	/* Whether the index can name one more file, of `rows` entries. */
+	[[nodiscard]] bool indexable(std::size_t rows) const noexcept
+	{
+		return segment_count.load(std::memory_order_relaxed) < maximum_segments &&
+			entries.load(std::memory_order_relaxed) + rows <= (slot_mask + 1) / 10 * 7;
+	}
+
 	/* Owns the mapping from here. Entries are reachable once their slot is
 	 * stored, after everything a lookup reads through it. */
 	void publish(void *mapped, std::size_t size, const files::Header &header,
@@ -488,8 +522,7 @@ struct TranslatedCodeFiles::Impl {
 	{
 		std::unique_ptr<Segment> segment{new (std::nothrow) Segment{keys.segment_gmac(header.segment)}};
 		const auto number = segment_count.load(std::memory_order_relaxed);
-		if (!segment || number == maximum_segments ||
-		    entries.load(std::memory_order_relaxed) + rows.size() > (slot_mask + 1) / 10 * 7) {
+		if (!segment || !indexable(rows.size())) {
 			(void)::munmap(mapped, size);
 			return;
 		}
@@ -797,6 +830,12 @@ struct TranslatedCodeFiles::Impl {
 		}
 		if (count == 0 || closed.load(std::memory_order_relaxed) || (!map && end == pending.written))
 			return;
+		/* Writing stops with the index: no lookup finds what a file past
+		 * it holds, so that would be translated and written again. */
+		if (!indexable(count)) {
+			closed.store(true, std::memory_order_relaxed);
+			return;
+		}
 		if (pending.path.empty()) {
 			arc4random_buf(pending.header.segment.data(), pending.header.segment.size());
 			header->segment = pending.header.segment;
@@ -1053,6 +1092,7 @@ std::unique_ptr<TranslatedCodeFiles> TranslatedCodeFiles::open(const TranslatedF
 		if (impl->index == nullptr)
 			return nullptr;
 		std::unique_ptr<TranslatedCodeFiles> result{new TranslatedCodeFiles{std::move(impl)}};
+		const NoProcessSignals mask;
 		result->impl_->writer = std::thread{[shared = result->impl_] {
 			shared->run();
 			{

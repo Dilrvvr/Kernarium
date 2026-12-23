@@ -152,6 +152,59 @@ std::unique_ptr<jit::TranslatedCodeFiles> open_files(const jit::TranslatedFilesC
 	return result;
 }
 
+std::atomic<int> signals_taken{0};
+
+void on_process_signal(int)
+{
+	signals_taken.fetch_add(1);
+}
+
+/* The writer's thread takes none of the process's signals: the guest's clock
+ * and interrupts are host signals, and a terminating one must reach a thread
+ * that answers it. A signal sent to the process while every other thread
+ * blocks it stays pending only if the writer blocks it too. */
+void the_writer_takes_no_signal()
+{
+	constexpr std::array sent{SIGALRM, SIGCHLD, SIGWINCH, SIGIO, SIGUSR1,
+		SIGUSR2, SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+	struct sigaction action{};
+	std::array<struct sigaction, sent.size()> before;
+	action.sa_handler = on_process_signal;
+	sigset_t every;
+	sigemptyset(&every);
+	for (std::size_t i = 0; i < sent.size(); ++i) {
+		sigaddset(&every, sent[i]);
+		require(::sigaction(sent[i], &action, &before[i]) == 0, "could not set a handler");
+	}
+	sigset_t mine;
+	require(::pthread_sigmask(SIG_BLOCK, nullptr, &mine) == 0, "could not read the mask");
+
+	const auto store = open_files(config(folder("signals"), random_key()));
+
+	sigset_t after;
+	require(::pthread_sigmask(SIG_BLOCK, nullptr, &after) == 0, "could not read the mask");
+	for (const int signal : sent)
+		require(sigismember(&after, signal) == sigismember(&mine, signal),
+			"opening changed the caller's signal mask");
+	require(::pthread_sigmask(SIG_BLOCK, &every, nullptr) == 0, "could not block");
+	for (const int signal : sent) {
+		require(::kill(::getpid(), signal) == 0, "could not send a signal");
+		std::this_thread::sleep_for(10ms);
+	}
+	std::this_thread::sleep_for(100ms);
+	const int taken = signals_taken.load();
+	/* Ignoring discards what is still pending. */
+	struct sigaction ignore{};
+	ignore.sa_handler = SIG_IGN;
+	for (const int signal : sent)
+		(void)::sigaction(signal, &ignore, nullptr);
+	(void)::pthread_sigmask(SIG_SETMASK, &mine, nullptr);
+	for (std::size_t i = 0; i < sent.size(); ++i)
+		(void)::sigaction(sent[i], &before[i], nullptr);
+	require(taken == 0, "the writer's thread took a signal of the process");
+	std::puts("translated files signals passed");
+}
+
 /* One translation of made-up guest bytes: what FEX would hand the store. */
 struct Piece {
 	jit::StoreRequest request{};
@@ -771,6 +824,26 @@ void writes_stop_at_the_limit()
 		"an open did not make room");
 	require(segment_total(directory) <= settings.limit_bytes / 8 * 7, "the folder was not cut back");
 	std::puts("translated files limit passed");
+}
+
+/* The index names a bounded number of files; no file is written past it. */
+void writes_stop_with_the_index()
+{
+	const auto directory = folder("index");
+	auto store = open_files(config(directory, random_key()));
+	/* A file takes 64 kinds, so these fill one with every 64 units. */
+	for (unsigned n = 0; n < 2100 * 64; ++n) {
+		auto piece = make_piece(n);
+		piece.request.config.Words[0] = n % 65;
+		append(*store, piece);
+		if (n % 128 == 127)
+			store->flush();
+	}
+	store->flush();
+	require(store->counts().segments == 2048, "the index did not fill");
+	require(store->counts().dropped != 0, "writing did not stop");
+	require(segments(directory).size() == 2048, "a file was written that no index names");
+	std::puts("translated files index passed");
 }
 
 /* The least recently served go first, by the time a run marks them. */
@@ -1755,6 +1828,7 @@ int main(int argc, char **argv)
 	/* The killed writer first: it forks, while this process has one thread. */
 	constexpr std::array cases{
 		Case{"killed", &killed_while_writing},
+		Case{"signals", &the_writer_takes_no_signal},
 		Case{"gmac", &gmac_known_answers},
 		Case{"stated", &tags_as_stated},
 		Case{"round-trip", &round_trip_across_runs},
@@ -1766,6 +1840,7 @@ int main(int argc, char **argv)
 		Case{"race", &changing_under_a_lookup},
 		Case{"two-writers", &two_writers},
 		Case{"limit", &writes_stop_at_the_limit},
+		Case{"index", &writes_stop_with_the_index},
 		Case{"evict", &eviction_takes_the_least_recently_served},
 		Case{"order", &eviction_goes_by_the_last_service},
 		Case{"admission", &admission},
