@@ -245,6 +245,35 @@ class SecondaryStateTests(unittest.TestCase):
         )
 
 
+def log_line(stamp: float, tag: str, message: str, *, pid: int = 604, level: str = "I") -> str:
+    """One line of `logcat -v monotonic`, with the tag padded as the tool pads it."""
+    return f"{stamp:10.3f} {pid:5d} {pid:5d} {level} {tag}: {message}\n"
+
+
+def late_start_log(*, fork: float, request: float = 101.2, ended: float | None) -> str:
+    """The lines a late start of the 32-bit zygote and a 64-bit cold start beside it leave, out of order as the
+    buffers may give them."""
+    lines = [
+        log_line(100.0, "ZygoteProcess", "Starting the secondary zygote"),
+        log_line(100.5, "Zygote  ", "begin preload", pid=2044, level="D"),
+        log_line(
+            fork,
+            "ActivityManager",
+            "Start proc 2101:com.android.settings/1000 for next-top-activity "
+            "{com.android.settings/com.android.settings.Settings}",
+        ),
+        log_line(
+            request,
+            "ActivityTaskManager",
+            "START u0 {flg=0x10000000 cmp=com.android.settings/.Settings} with LAUNCH_MULTIPLE "
+            "from uid 2000 result code=0",
+        ),
+    ]
+    if ended is not None:
+        lines.append(log_line(ended, "Zygote  ", "end preload", pid=2044, level="D"))
+    return "".join(lines)
+
+
 class LateStartTimingTests(unittest.TestCase):
     def test_a_settled_launch_over_its_limit_fails_and_one_under_it_passes(self) -> None:
         guest = FakeGuest()
@@ -282,22 +311,76 @@ class LateStartTimingTests(unittest.TestCase):
             with self.assertRaisesRegex(runner.Failure, "a 64-bit cold start said: Error type 3"):
                 runner.cold_start_seconds(guest)
 
-    def run_beside(self, alone: list[float], beside: float) -> str:
+    def run_beside(
+        self, *logs: str, seconds: float = 1.0, clock: list[float] | None = None
+    ) -> tuple[str, mock.Mock]:
+        """cold_start_beside_late_start against a guest whose log reads as `logs`, one per attempt; the note and
+        the reset between the attempts."""
         guest = FakeGuest()
         apps = runner.Apps(Path("a.apk"), Path("d.apk"), Path("w.apk"))
+        reads = iter(logs)
+        last = [logs[0]]
+
+        def read() -> str:
+            last[0] = next(reads, last[0])
+            return last[0]
+
+        ticks = iter(clock or [])
+        ticks_end = clock[-1] if clock else 0.0
         with (
-            mock.patch.object(runner, "cold_start_seconds", side_effect=[*alone, beside]),
+            mock.patch.object(guest, "log_text", read),
+            mock.patch.object(runner, "cold_start_seconds", return_value=seconds),
             mock.patch.object(runner, "install_package", return_value=1.0),
+            mock.patch.object(runner, "reset_without_secondary", return_value="") as reset,
+            mock.patch.object(runner.time, "sleep"),
+            mock.patch.object(
+                runner.time, "monotonic", lambda: next(ticks, ticks_end) if clock else 0.0
+            ),
             mock.patch.object(runner.getdents, "run_probe", return_value="pointer_bytes=4"),
         ):
-            return runner.cold_start_beside_late_start(guest, apps)
+            return runner.cold_start_beside_late_start(guest, apps, 60), reset
 
-    def test_a_cold_start_within_half_a_second_of_its_time_alone_passes(self) -> None:
-        self.assertIn("beside the late start", self.run_beside([1.0, 1.1, 0.9], 1.45))
+    def test_a_cold_start_that_forks_before_the_preload_ends_passes_however_long_it_took(
+        self,
+    ) -> None:
+        note, reset = self.run_beside(late_start_log(fork=101.5, ended=104.0), seconds=19.0)
+        self.assertIn("forked 2.50 s before the secondary zygote's preload ended", note)
+        reset.assert_not_called()
 
-    def test_a_cold_start_slowed_by_more_than_half_a_second_fails(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "beside the late start"):
-            self.run_beside([1.0, 1.1, 0.9], 1.7)
+    def test_a_cold_start_that_waits_for_the_late_start_fails_however_quick_it_was(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "forked 0.01 s after it"):
+            self.run_beside(late_start_log(fork=104.01, ended=104.0), seconds=0.6)
+
+    def test_a_miss_is_tried_again_on_a_new_boot(self) -> None:
+        note, reset = self.run_beside(
+            late_start_log(request=104.5, fork=104.7, ended=104.0),
+            late_start_log(fork=101.5, ended=104.0),
+        )
+        self.assertIn("attempt 2", note)
+        reset.assert_called_once()
+
+    def test_a_cold_start_never_asked_for_during_the_preload_fails_after_the_attempts(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(runner.Failure, "asked for after the preload ended"):
+            self.run_beside(late_start_log(request=104.5, fork=104.7, ended=104.0))
+
+    def test_no_late_start_in_the_log_fails(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "did not start the secondary zygote"):
+            self.run_beside(
+                log_line(100.0, "ActivityManager", "Start proc 1:com.android.settings/1000"),
+                clock=[0.0, 1000.0],
+            )
+
+    def test_a_preload_that_never_ends_fails(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "preload did not end"):
+            self.run_beside(late_start_log(fork=101.5, ended=None), clock=[0.0, 1000.0])
+
+    def test_the_end_of_another_processs_preload_does_not_end_the_late_start(self) -> None:
+        log = late_start_log(fork=101.5, ended=104.0)
+        other = log_line(101.0, "Zygote  ", "end preload", pid=999, level="D")
+        stamps = runner.late_start(log + other, "com.android.settings")
+        self.assertEqual(stamps.ended, 104.0)
 
 
 PS_APP = (
