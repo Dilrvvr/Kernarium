@@ -325,6 +325,8 @@ struct FoldSessionHostingTests {
         }
 
         func end() {
+            // A tip's popover left up would hide the next test's screen from VoiceOver's hit test.
+            lease.window.rootViewController?.dismiss(animated: false)
             // The session ends first, so that the root hands the window back.
             model.phase = .home
             controller.view.setNeedsLayout()
@@ -1497,52 +1499,40 @@ struct FoldSessionHostingTests {
 
     // MARK: VoiceOver
 
-    /// The statistics and the notices are read before the keys in every pose,
-    /// as on the phone, where the keys are the last thing on the screen.
-    @Test(arguments: Pose.allCases)
-    func theStatisticsAreReadBeforeTheKeys(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, test: self)
-        defer { rig.end() }
-        rig.model.session.showStats = true
-        rig.model.session.sideKeysOpen = true
-        try await Task.sleep(for: .milliseconds(900))
-        rig.controller.view.layoutIfNeeded()
-        let memoryMiB = rig.model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
-        let spoken = rig.model.session.readout.spoken(memoryMiB: memoryMiB, recovery: false)
-        let labels = rig.labelled().map(\.label)
-        let statistics = try #require(labels.firstIndex(of: spoken), "no statistics among \(labels)")
-        let power = try #require(labels.firstIndex(of: "Power"), "no Power among \(labels)")
-        #expect(statistics < power, "\(pose): the statistics come after Power in \(labels)")
+    /// The run's accessibility elements, in the order VoiceOver reads them.
+    private func read(_ rig: Rig) -> [NSObject] {
+        ScreenTree.distinctNodes(in: rig.controller.view).filter(\.isAccessibilityElement)
     }
 
-    /// With the statistics and a notice up, VoiceOver reads the statistics capsule, then the notice (its title, then
-    /// its button), then the keys, in each form the keys take: on the display's edge (flat and upright) and on the
-    /// deck under the fold. The cover's column has no capsule: its notices come first and its strip's statistics
-    /// before the keys. The statistics and the notices are one container in each form, so that their reading ranks
-    /// order them among themselves (`TurnedSlot`) and the keys come after the container.
-    @Test(arguments: [Pose.uprightFlat, .cover, .turnedBook])
-    func theStatisticsThenTheNoticeThenTheKeysAreReadInEachFormOfTheKeys(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, test: self)
+    /// VoiceOver reads Android's screen first, then the keys, then the statistics and the cards, in every pose and in
+    /// each form the keys take: closed on the display's edge, the cover's column and the deck under the fold. A phone
+    /// reads them in that order too. The statistics and the cards are one container in each form, so that their reading
+    /// ranks order them among themselves (`TurnedSlot`): the statistics, a card's title, its button.
+    @Test(arguments: Pose.allCases)
+    func androidsScreenTheKeysThenTheCardsAreReadInEveryPose(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, voiceOver: true, test: self)
         defer { rig.end() }
         rig.model.session.showStats = true
-        rig.model.session.sideKeysOpen = true
         rig.model.previewGraphicsNotice()
-        try await Task.sleep(for: .milliseconds(900))
+        try await Task.sleep(for: .milliseconds(1500))
         rig.controller.view.layoutIfNeeded()
         let memoryMiB = rig.model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
         let spoken = rig.model.session.readout.spoken(memoryMiB: memoryMiB, recovery: false)
-        let labels = rig.labelled().map(\.label)
-        let statistics = try #require(labels.firstIndex(of: spoken), "\(pose): no statistics among \(labels)")
+        let order = read(rig).map { $0 === rig.guestElement ? "Android's screen" : $0.accessibilityLabel ?? "" }
+        let android = try #require(order.firstIndex(of: "Android's screen"), "\(pose): no display in \(order)")
+        let names = ["Side keys", "Power", "Settings", "Back", "Home", "Volume up", "Volume down", "Close"]
+        let keys = order.indices.filter { names.contains(order[$0]) }
+        let statistics = try #require(order.firstIndex(of: spoken), "\(pose): no statistics in \(order)")
         let title = try #require(
-            labels.firstIndex { $0.contains(GraphicsNotice.title) }, "\(pose): no notice among \(labels)")
+            order.firstIndex { $0.contains(GraphicsNotice.title) }, "\(pose): no card in \(order)")
         let button = try #require(
-            labels.firstIndex(of: GraphicsNotice.dismissLabel), "\(pose): no button among \(labels)")
-        let power = try #require(labels.firstIndex(of: "Power"), "\(pose): no Power among \(labels)")
-        // The cover's statistics are the strip's, a column beside the keys and not a capsule over the notices: they
-        // come after the notices there, before the keys.
-        let capsuleFirst = pose != .cover
-        #expect(!capsuleFirst || statistics < title, "\(pose): the statistics come after the notice in \(labels)")
-        #expect(statistics < power && title < button && button < power, "\(pose): the order is \(labels)")
+            order.firstIndex(of: GraphicsNotice.dismissLabel), "\(pose): no button in \(order)")
+        let first = try #require(keys.first, "\(pose): no keys in \(order)")
+        let last = try #require(keys.last)
+        #expect(android < first, "\(pose): the keys come before Android's screen in \(order)")
+        // The cover's statistics are its strip's, a column beside the keys, and not a capsule over the cards.
+        #expect(last < statistics && last < title, "\(pose): the keys are not read before the pieces in \(order)")
+        #expect(statistics < title && title < button, "\(pose): the order is \(order)")
     }
 
     /// Turns Android's screen reader on in `rig`'s run.
@@ -1643,6 +1633,100 @@ struct FoldSessionHostingTests {
         rig.model.voiceOverRunning = { false }
         rig.model.voiceOverIsOn = false
         #expect(await eventually(shown), "\(pose): the tip did not come with VoiceOver off")
+    }
+
+    /// The closed side keys' element and where it is in the pose's window.
+    private func closedKeys(_ rig: Rig) throws -> (node: NSObject, frame: CGRect) {
+        rig.controller.view.layoutIfNeeded()
+        let node = try #require(read(rig).first { $0.accessibilityLabel == "Side keys" }, "no closed keys")
+        let screen = try #require(rig.holder.window?.screen)
+        return (node, rig.holder.convert(node.accessibilityFrame, from: screen.coordinateSpace))
+    }
+
+    /// What VoiceOver finds under a finger at `point` of the pose's window.
+    private func found(at point: CGPoint, in rig: Rig) -> NSObject? {
+        rig.holder.accessibilityHitTest(point, event: nil) as? NSObject
+    }
+
+    /// While VoiceOver runs, the closed side keys of a folding display are the whole column at their edge, from the
+    /// top of the screen to its bottom, so that a finger anywhere in it finds them, on whichever edge they are. With
+    /// Android's screen reader on, its display has the room beside that column, which is all it had beside the keys'
+    /// handle; without VoiceOver the keys are their handle alone.
+    @Test(arguments: [Pose.uprightBook, .uprightFlat, .turnedFlat], [false, true])
+    func underVoiceOverTheClosedKeysAreTheColumnAtTheirEdge(_ pose: Pose, readerOn: Bool) async throws {
+        let rig = try await Rig(pose, voiceOver: true, test: self)
+        defer { rig.end() }
+        rig.guest.voiceOverRunning = { true }
+        if readerOn { try await turnOnTheReader(rig) }
+        try await Task.sleep(for: .milliseconds(900))
+        let window = pose.reading.window
+        let width = ClosedKeysPlacement.size.width
+        // The display's hit test asks the window's own, which answers only inside the window the test runs in: the
+        // points beside the column are asked where it has them.
+        var besideAsked = 0
+
+        func expectTheColumn(onTheLeft: Bool) throws {
+            let column = CGRect(
+                x: onTheLeft ? window.minX : window.maxX - width, y: window.minY, width: width, height: window.height)
+            let keys = try closedKeys(rig)
+            #expect(near(keys.frame, column), "\(pose): the keys are at \(keys.frame), not \(column)")
+            for y in [window.minY + 4, window.midY, window.maxY - 4] {
+                let here = CGPoint(x: column.midX, y: y)
+                let touched = found(at: here, in: rig)
+                #expect(
+                    touched?.accessibilityLabel == "Side keys",
+                    "\(pose): at \(here): \(touched?.accessibilityLabel ?? "nothing")")
+                let beside = CGPoint(x: onTheLeft ? column.maxX + 4 : column.minX - 4, y: y)
+                guard rig.lease.window.bounds.contains(rig.holder.convert(beside, to: nil)) else { continue }
+                besideAsked += 1
+                #expect(found(at: beside, in: rig) === rig.guestElement, "\(pose): at \(beside), beside the column")
+            }
+            let display = try #require(rig.labelledApartFromDisplay().display.first, "\(pose): no display").frame
+            let room =
+                readerOn
+                ? CGRect(
+                    x: onTheLeft ? width : window.minX, y: window.minY, width: window.width - width,
+                    height: window.height)
+                : window
+            #expect(near(display, room), "\(pose): the display is at \(display), not \(room)")
+        }
+        try expectTheColumn(onTheLeft: false)
+
+        let move = try #require(
+            try closedKeys(rig).node.accessibilityCustomActions?.first { $0.name == "Move to the left edge" })
+        _ = move.actionHandler?(move)
+        try await Task.sleep(for: .milliseconds(900))
+        try expectTheColumn(onTheLeft: true)
+
+        // Without VoiceOver the keys are their handle, and the column is back with it.
+        rig.model.voiceOverRunning = { false }
+        rig.model.voiceOverIsOn = false
+        rig.guest.voiceOverRunning = { false }
+        try await Task.sleep(for: .milliseconds(900))
+        let handle = try closedKeys(rig)
+        #expect(
+            abs(handle.frame.height - ClosedKeysPlacement.size.height) < 0.6 && abs(handle.frame.width - width) < 0.6,
+            "\(pose): without VoiceOver the keys are at \(handle.frame)")
+        rig.model.voiceOverRunning = { true }
+        rig.model.voiceOverIsOn = true
+        rig.guest.voiceOverRunning = { true }
+        try await Task.sleep(for: .milliseconds(900))
+        try expectTheColumn(onTheLeft: true)
+        #expect(besideAsked > 0, "\(pose): no point beside the column was in the window")
+
+        if readerOn {
+            // A card over the column's height is still found where it is.
+            rig.model.previewGraphicsNotice()
+            try await Task.sleep(for: .milliseconds(900))
+            let button = try #require(
+                read(rig).first { $0.accessibilityLabel == GraphicsNotice.dismissLabel }, "\(pose): no button")
+            let screen = try #require(rig.holder.window?.screen)
+            let frame = rig.holder.convert(button.accessibilityFrame, from: screen.coordinateSpace)
+            let touched = found(at: CGPoint(x: frame.midX, y: frame.midY), in: rig)
+            #expect(
+                touched?.accessibilityLabel == GraphicsNotice.dismissLabel,
+                "\(pose): \(touched?.accessibilityLabel ?? "nothing")")
+        }
     }
 
     // MARK: The other screens

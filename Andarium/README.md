@@ -691,6 +691,11 @@ wait).
   folding display's side keys each take their share of the screen, and a sheet,
   an alert or a screen over the run takes all of it (`AppModel.touchCovers`; the
   display asks for it, as iOS 26's hit test finds it under SwiftUI's views too).
+  While VoiceOver runs, the closed side keys of a folding display are the whole
+  column at their edge, so a finger anywhere in it finds them; Android's screen
+  reader has no less room for it. With Android upright, VoiceOver reads
+  Android's screen first, then the keys, then the statistics and the cards, on
+  a folding display as on a phone.
   Each of these views is asked where it is at that moment (`TouchCovers`); none
   reports that it moved, as SwiftUI drops a report when several come in a frame.
   VoiceOver switches the display to a direct-touch element while Android's

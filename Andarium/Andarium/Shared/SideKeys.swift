@@ -59,6 +59,12 @@ struct SideKeysOverlay: View {
     @State private var fraction = ClosedKeysPlacement.initialFraction
     /// How far below the top of the frame the keys keep (`SessionPlan.keysClearance`).
     private let clearance: CGFloat
+    /// The screen's top and bottom in this view's frame, on a display that folds. While VoiceOver runs, the closed
+    /// keys are then the whole column at their edge between them, to VoiceOver alone: Android's screen reader's
+    /// display leaves that column out, so a finger anywhere in it finds the keys.
+    private let column: ClosedRange<CGFloat>?
+    /// The keys' place in VoiceOver's order among the pieces of the screen, after Android's screen.
+    private let priority: Double
     @State private var dragStart: CGPoint?
     /// Counts key presses for the click felt on each one.
     @State private var keyPresses = 0
@@ -133,10 +139,12 @@ struct SideKeysOverlay: View {
     /// (`Capabilities.offersApkInstall`).
     init(
         mode: StartMode, lit: Bool, open: Binding<Bool>, leading: Bool = false, clearance: CGFloat = 0,
-        tip: SideKeysTip, actions: SideKeyActions
+        column: ClosedRange<CGFloat>? = nil, priority: Double = 0, tip: SideKeysTip, actions: SideKeyActions
     ) {
         self.mode = mode
         self.clearance = clearance
+        self.column = column
+        self.priority = priority
         self.lit = lit
         _open = open
         self.actions = actions
@@ -270,13 +278,17 @@ struct SideKeysOverlay: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityAction(.escape) { closeUnderVoiceOver() }
                 .accessibilityAddTraits(modal ? .isModal : [])
+                .accessibilitySortPriority(priority)
                 .takesTouchesFromAndroid()
                 .position(x: group.midX, y: group.midY)
             } else {
+                // The column in the closed keys' own coordinates.
+                let reach = modal ? column.map { ($0.lowerBound - closed.minY)...($0.upperBound - closed.minY) } : nil
                 ClosedKeys(
                     space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity,
                     touchWidth: ClosedKeysPlacement.touchWidth(
-                        turn: turn, noticeShowing: model?.noticesShowing ?? false)
+                        turn: turn, noticeShowing: model?.noticesShowing ?? false),
+                    reach: reach
                 )
                 .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
                     if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
@@ -311,7 +323,15 @@ struct SideKeysOverlay: View {
                 .accessibilityFocused($focus, equals: .closed)
                 .accessibilityAction { setOpen(true) }
                 .accessibilityActions { closedKeysActions(in: size) }
-                .takesTouchesFromAndroid()
+                .accessibilitySortPriority(priority)
+                .takesTouchesFromAndroid { frame in
+                    guard let reach else { return [frame] }
+                    return [
+                        CGRect(
+                            x: frame.minX, y: frame.minY + reach.lowerBound, width: frame.width,
+                            height: reach.upperBound - reach.lowerBound)
+                    ]
+                }
                 .position(x: closed.midX, y: closed.midY)
                 .gesture(dragKeys(size: size))
                 .onTapGesture { setOpen(true) }
@@ -464,6 +484,9 @@ struct ClosedKeys: View {
     var opacity: Double = 1
     /// How much of the frame, from the edge, takes touches (`ClosedKeysPlacement.touchWidth`).
     var touchWidth = ClosedKeysPlacement.size.width
+    /// From where to where the keys' element goes down at the edge, in the frame's own coordinates, where that is
+    /// more than the frame (the column VoiceOver finds them in).
+    var reach: ClosedRange<CGFloat>?
     @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
@@ -482,6 +505,12 @@ struct ClosedKeys: View {
         // The strip is the part of the frame at the glass's edge: a shape's own coordinates do not turn with a
         // right-to-left layout, where the keys' edge does (`leading` is the layout's).
         .contentShape(EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight)))
+        .contentShape(
+            .accessibility,
+            EdgeStrip(
+                width: ClosedKeysPlacement.size.width, onTheLeft: leading == (layoutDirection == .leftToRight),
+                reach: reach)
+        )
         .accessibilityElement()
         .accessibilityLabel("Side keys")
         .accessibilityHint(
@@ -500,15 +529,19 @@ struct ClosedKeys: View {
     }
 }
 
-/// The part of a frame that lies within `width` of its left or its right edge.
+/// The part of a frame that lies within `width` of its left or its right edge, as high as the frame or, with
+/// `reach`, from and to where that says, in the frame's coordinates.
 private nonisolated struct EdgeStrip: Shape {
     let width: CGFloat
     let onTheLeft: Bool
+    var reach: ClosedRange<CGFloat>?
 
     func path(in rect: CGRect) -> Path {
         let strip = min(width, rect.width)
         let x = onTheLeft ? rect.minX : rect.maxX - strip
-        return Path(CGRect(x: x, y: rect.minY, width: strip, height: rect.height))
+        let top = reach.map { rect.minY + $0.lowerBound } ?? rect.minY
+        let height = reach.map { $0.upperBound - $0.lowerBound } ?? rect.height
+        return Path(CGRect(x: x, y: top, width: strip, height: height))
     }
 }
 
