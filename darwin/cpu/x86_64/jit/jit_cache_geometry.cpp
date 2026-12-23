@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstdio>
 #include <limits>
 #include <mutex>
 
@@ -186,6 +187,24 @@ JitCachePlan process_jit_cache_plan(std::size_t total_bytes, unsigned executors,
 #else
 	return plan_jit_cache(total_bytes, executors, per_executor_bytes);
 #endif
+}
+
+std::array<char, 256> describe_jit_cache(const JitCommittedBudget &budget) noexcept
+{
+	const auto &geometry = budget.geometry;
+	std::array<char, 256> line{};
+	(void)std::snprintf(line.data(), line.size(),
+		"cache budget %zu MiB over %u vCPUs: %zu address spaces each, "
+		"%zu buffers of %zu KiB (%zu KiB executable), lookup %zu entries, "
+		"%zu tracked pages, translated store %zu KiB",
+		budget.total_bytes >> 20U, budget.executors,
+		geometry.spaces_per_executor,
+		budget.executors * geometry.spaces_per_executor,
+		geometry.code_buffer_bytes >> 10U, geometry.executable_bytes() >> 10U,
+		geometry.lookup_l1_entries,
+		maximum_tracked_pages_for(geometry.code_buffer_bytes),
+		budget.store_bytes >> 10U);
+	return line;
 }
 
 JitCacheRegistry::JitCacheRegistry(bool region_route, bool bounded_mac) noexcept

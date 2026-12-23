@@ -32,11 +32,13 @@ uml_add_unit_test(
 # engine for GADGETS and the FEXCore JIT for JIT, then any LIBRARIES. A RUNNER
 # lands in bin/ for the tooling tests and, with JIT, sees the arm64 tests'
 # register oracle, which checks FEXCore's emitted code. REGION, with JIT, takes
-# the executable memory from the owner's region route, as an iOS device does,
-# in place of its macOS window: the binary prepares one region before main
-# (jit_region_prepare.cpp), whose executable mapping is read-execute for good
-# and is written only through its alias. UNPREPARED, with REGION, leaves the
-# preparation to the test, which makes the process's one region itself.
+# the executable memory from the owner's region route, as an iOS device and the
+# macOS product do, in place of a MAP_JIT window: the binary prepares one region
+# before main (jit_region_prepare.cpp), whose executable mapping is
+# read-execute for good and is written only through its alias, and links the
+# macOS product's own owner object. UNPREPARED, with REGION, leaves the
+# preparation to the test, which makes the process's one region itself and so
+# takes the owner with the region test's hooks.
 function(uml_add_x86_64_test_binary TARGET SOURCE)
     cmake_parse_arguments(
         PARSE_ARGV 2
@@ -57,13 +59,13 @@ function(uml_add_x86_64_test_binary TARGET SOURCE)
         message(FATAL_ERROR "${TARGET}: REGION needs JIT")
     endif()
     if(_x86_JIT AND _x86_REGION)
-        target_link_libraries(
-            ${TARGET}
-            PRIVATE uml_x86_64_jit uml_cpu_executable_memory_region_test UML::ThirdPartyFEXCore
-        )
-        if(NOT _x86_UNPREPARED)
+        if(_x86_UNPREPARED)
+            set(_owner uml_cpu_executable_memory_region_test)
+        else()
+            set(_owner uml_cpu_executable_memory_self_region)
             target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
         endif()
+        target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit ${_owner} UML::ThirdPartyFEXCore)
     elseif(_x86_JIT)
         target_link_libraries(
             ${TARGET}
@@ -361,9 +363,10 @@ uml_add_unit_test(
 # fails the run until its row is removed.
 #
 # Every JIT row runs on two routes to executable memory. The ordinary route is
-# macOS's: a MAP_JIT window, written inside the thread's write window. The
-# `-region` rows (target suffix `_region`) take their memory from the owner's
-# region route, as an iOS device does once a debugger has blessed one region:
+# a MAP_JIT window, written inside the thread's write window, which the unit
+# trees' JIT still takes. The `-region` rows (target suffix `_region`) take
+# their memory from the owner's region route, as an iOS device does once a
+# debugger has blessed one region and as the macOS product does by itself:
 # it stays read-execute, a write to its executable address, a protection
 # change of it or an access past it stops the test, and every write goes
 # through the alias.

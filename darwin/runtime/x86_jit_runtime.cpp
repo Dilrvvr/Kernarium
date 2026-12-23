@@ -4,6 +4,7 @@
 #if DARWIN_UML_X86_64_JIT
 
 #include "runtime/execution_engine.hpp"
+#include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "cpu/x86_64/jit/jit_cache_geometry.hpp"
 #include "cpu/x86_64/jit/jit_memory_preparation.hpp"
@@ -33,6 +34,18 @@ void X86JitEngineDeleter::operator()(
 	x86_64::jit::release_jit_executor();
 }
 
+namespace {
+
+/* Whether the memory the engines need can be had: on a self-prepared region
+ * the run that sets its budget makes it, so it is available before that. */
+[[nodiscard]] bool memory_can_be_had() noexcept
+{
+	return ::uml::cpu::jit_memory::self_prepared_route() ||
+		x86_64::jit::jit_memory_ready();
+}
+
+} // namespace
+
 bool x86_jit_available() noexcept
 {
 	/* Only what the host is stays decided: the executable memory (and, on
@@ -41,14 +54,14 @@ bool x86_jit_available() noexcept
 	 * the answer for the rest of the process. */
 	static const bool host_supported = x86_64::jit::fex_engine_host_supported(
 		::uml::platform::apple::probed_host_capabilities());
-	return host_supported && x86_64::jit::jit_memory_ready();
+	return host_supported && memory_can_be_had();
 }
 
 bool x86_jit_available_on(
 	const ::uml::platform::HostCapabilities &host) noexcept
 {
 	return x86_64::jit::fex_engine_host_supported(host) &&
-		x86_64::jit::jit_memory_ready();
+		memory_can_be_had();
 }
 
 #if DARWIN_UML_X86_64_USERSPACE_ONLY
@@ -101,8 +114,28 @@ bool x86_jit_memory_prepared_for_on(
 bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept
 {
-	return x86_64::jit::set_jit_cache_budget(
-		total_bytes, executors, per_executor_bytes);
+	if (::uml::cpu::jit_memory::self_prepared_route()) {
+		/* No debugger prepares this region, so the run that sets the
+		 * budget does; a second run with the same budget finds it. */
+		if (x86_64::jit::prepare_jit_memory(total_bytes, executors,
+			    per_executor_bytes) != ::uml::cpu::JitMemoryStatus::ready) {
+			std::fprintf(stderr,
+				"Darwin x86 JIT: no executable memory for a %zu MiB cache "
+				"over %u vCPUs\n",
+				total_bytes >> 20U, executors);
+			return false;
+		}
+	} else if (!x86_64::jit::set_jit_cache_budget(
+			   total_bytes, executors, per_executor_bytes)) {
+		return false;
+	}
+	/* The figures a run starts with, the same line on every system that
+	 * takes the region. A macOS window keeps FEXCore's own sizes. */
+	if (const auto committed =
+		    x86_64::jit::process_jit_cache_registry().committed())
+		std::fprintf(stderr, "Darwin x86 JIT: %s\n",
+			x86_64::jit::describe_jit_cache(*committed).data());
+	return true;
 }
 
 void x86_jit_end_cache_run() noexcept
@@ -120,7 +153,8 @@ X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
 	 * budget's executors, so a vCPU beyond them has no room. */
 	if (!x86_64::jit::acquire_jit_executor())
 		return X86JitEngineStatus::no_room;
-	/* The prepared region fixes geometry. Native macOS keeps FEX's sizing
+	/* The prepared region fixes geometry. A build that keeps a MAP_JIT
+	 * window (the unit trees') publishes none and runs FEXCore's sizing,
 	 * even when the launch funds the separate translated store. */
 	x86_64::jit::FexEngineOptions options;
 	if (const auto geometry = x86_64::jit::published_jit_cache_geometry())

@@ -9,9 +9,15 @@
 add_library(uml_cpu_executable_memory OBJECT executable_memory.cpp)
 uml_declare_architecture_target(uml_cpu_executable_memory cpu native)
 # An iOS device reaches JIT memory through the region a debugger prepares
-# (UML_IOS_DEBUGGER_JIT); no other product does.
+# (UML_IOS_DEBUGGER_JIT). The macOS x86-64 product takes the same region
+# without a debugger, so its JIT runs with a device's sizes and rules.
 if(UML_IOS_DEBUGGER_JIT)
     target_compile_definitions(uml_cpu_executable_memory PRIVATE UML_JIT_MEMORY_REGION_ROUTE=1)
+elseif(UML_TARGET_MACOS AND UML_X86_64_JIT_RUNTIME)
+    target_compile_definitions(
+        uml_cpu_executable_memory
+        PRIVATE UML_JIT_MEMORY_REGION_ROUTE=1 UML_JIT_MEMORY_REGION_SELF=1
+    )
 endif()
 
 if(UML_BUILD_UNIT_TESTS)
@@ -26,6 +32,19 @@ if(UML_BUILD_UNIT_TESTS)
         uml_cpu_executable_memory_region_test
         PRIVATE UML_JIT_MEMORY_REGION_ROUTE=1 UML_JIT_MEMORY_REGION_TEST=1
     )
+
+    # The macOS x86-64 product's object: the region with no debugger and no test
+    # hooks, which the x86-64 JIT's prepared region rows link.
+    if(UML_TARGET_MACOS)
+        add_library(uml_cpu_executable_memory_self_region OBJECT executable_memory.cpp)
+        uml_declare_architecture_target(uml_cpu_executable_memory_self_region
+            cpu native
+        )
+        target_compile_definitions(
+            uml_cpu_executable_memory_self_region
+            PRIVATE UML_JIT_MEMORY_REGION_ROUTE=1 UML_JIT_MEMORY_REGION_SELF=1
+        )
+    endif()
 
     # The same with a measurement build's check of every page.
     add_library(uml_cpu_executable_memory_every_page_test OBJECT executable_memory.cpp)

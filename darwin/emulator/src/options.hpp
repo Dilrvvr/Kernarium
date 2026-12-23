@@ -3,6 +3,9 @@
 
 #include "runtime/execution_engine.hpp"
 #include "runtime/hibernation_mode.hpp"
+#include "runtime/x86_jit_device.hpp"
+
+#include <TargetConditionals.h>
 
 #include <array>
 #include <cstddef>
@@ -17,6 +20,13 @@ inline constexpr std::size_t default_jit_executor_cache_budget =
 	256U * 1024U * 1024U;
 inline constexpr std::size_t maximum_jit_executor_cache_budget =
 	256U * 1024U * 1024U;
+
+/* Whether this build's JIT is the x86-64 one on a Mac, which runs with a
+ * device's sizes (runtime/x86_jit_device.hpp): --jit-device= names the device,
+ * and its default stands in for one. */
+inline constexpr bool x86_jit_reproduces_a_device =
+	DARWIN_UML_X86_64_USERSPACE_ONLY != 0 && DARWIN_UML_X86_64_JIT != 0 &&
+	TARGET_OS_OSX != 0;
 
 /* --aot-release=ID,MANIFEST,SYSTEM[,AS_BUILT]: the Android release a launch
  * boots, as its own files state it (its ID and the SHA-256, in lowercase hex,
@@ -48,8 +58,9 @@ struct EmulatorOptions final {
 	 * and under a process memory limit (--memory-limit=,
 	 * UML_MEMORY_LIMIT_MIB or the host's own) the gadget cache's budget at
 	 * the vCPU count, the figure the iOS runtime states
-	 * (runtime::jit_cache_budget_for). Each executor's cache is capped
-	 * separately; a budget beyond the caps is not allocated
+	 * (runtime::jit_cache_budget_for). A run of the x86-64 JIT on a Mac
+	 * takes it from the device instead (jit_device). Each executor's cache
+	 * is capped separately; a budget beyond the caps is not allocated
 	 * (cpu/arm64/jit/jit_cache_geometry.hpp).
 	 */
 	std::size_t jit_cache_budget{};
@@ -66,6 +77,10 @@ struct EmulatorOptions final {
 	 * states none and leaves UML_MEMORY_LIMIT_MIB, then the host's own, in
 	 * force. */
 	std::size_t memory_limit_bytes{};
+	/* --jit-device=: the device whose x86-64 JIT sizes a macOS run takes
+	 * (runtime/x86_jit_device.hpp), null when the command line names none.
+	 * Refused where this build has no such run. */
+	const ::uml::runtime::x86_jit_device::Device *jit_device{};
 	/* --jit-tier=: the instructions an x86-64 address space runs on the
 	 * gadget engine before the x86-64 JIT takes it over. Zero is the JIT from
 	 * the first instruction. */
@@ -119,10 +134,13 @@ struct EmulatorOptions final {
 /* The vCPU count a standalone launcher boots with: the last valid ncpus=
  * argument's, as configured_guest_cpu_count(), and
  * default_application_guest_cpu_count() when the command line has no ncpus=
- * argument, which the launcher then appends. A launcher sizes what depends
- * on the count, such as the Android timeout multiplier, from it. */
+ * argument, which the launcher then appends. A run that asks for the x86-64
+ * JIT on a Mac (`reproduces_a_device`) takes the device's count instead, at
+ * most the host's. A launcher sizes what depends on the count, such as the
+ * Android timeout multiplier, from it. */
 [[nodiscard]] unsigned launch_guest_cpu_count(
-	const std::vector<std::string> &arguments) noexcept;
+	const std::vector<std::string> &arguments,
+	bool reproduces_a_device = x86_jit_reproduces_a_device) noexcept;
 
 /* The most arguments prepare_emulator_options appends to a caller's vector:
  * the root disk, its name and filesystem, two consoles, the memory size, the
@@ -135,6 +153,7 @@ struct EmulatorOptions final {
 [[nodiscard]] bool argument_count_fits(int argc) noexcept;
 
 [[nodiscard]] EmulatorOptions prepare_emulator_options(
-	int argc, const char *const argv[], std::string_view rootfs);
+	int argc, const char *const argv[], std::string_view rootfs,
+	bool reproduces_a_device = x86_jit_reproduces_a_device);
 
 } // namespace uml::emulator

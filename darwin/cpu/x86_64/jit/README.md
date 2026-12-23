@@ -25,10 +25,31 @@ capped (`fex_engine.cpp`) so unbalanced calls cannot leave the call-return stack
 ## Selection
 
 On the macOS x86-64 product, `--execution-engine jit` selects the JIT (gadgets
-are default) and fails if the build or host lacks writable JIT memory,
-`FEAT_LSE` or `FEAT_LSE2`. On an iOS device the JIT memory is the
+are default) and fails if the host lacks `FEAT_LSE` or `FEAT_LSE2` or the
+region below cannot be prepared. On an iOS device the JIT memory is the
 debugger-prepared region, so the JIT is available only once a debugger has
 prepared it. The arm64 product builds the engine only for unit tests.
+
+## Sizes on macOS
+
+The macOS x86-64 product runs the JIT by an iOS device's rules: the budget of
+the device's process limit and vCPU count, the same plan and translated store,
+the same region (one mapping that stays read-execute, written through its
+alias, wired) and the same dropping and starting over. Figures measured on a
+Mac are therefore a device's. A run states its plan at start on both systems.
+
+`--jit-device=<name>` chooses the device
+([`x86_jit_device.hpp`](../../../runtime/x86_jit_device.hpp)); `ipad-mini-8` is
+the default, and `--memory-limit=` states another limit when no name is given.
+A launch without `ncpus=` takes the device's count, at most the host's.
+`--jit-cache-budget=` replaces the derived budget.
+
+It differs from a device in these ways, none of which changes a figure:
+
+- No debugger takes part: the process makes its own pages executable.
+- The guest's RAM, the GPU budget and the gadget cache are the Mac's unless
+  `--memory-limit=` states a limit.
+- The host is a Mac: its cores and caches, and no jetsam.
 
 ## Tiered execution
 
@@ -71,10 +92,11 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
 - Without guard-page signal handlers, FEXCore code buffers check bounds and
   restart compilation at twice the size on overrun.
 - FEXCore writes executable memory only through the owner's `writable_alias`,
-  so the engine runs on the owner's region route, where one blessed region
-  stays read-execute for good. The `-region` variant of every `x86-64-jit-*`
-  and `x86-64-tier-switch-*` test links the region test owner and prepares one
-  region before `main`.
+  so the engine runs on the owner's region route, where one region stays
+  read-execute for good. The `-region` variant of every `x86-64-jit-*` and
+  `x86-64-tier-switch-*` test prepares one region before `main` on the macOS
+  product's own owner; the tests that prepare it themselves take the owner's
+  region test hooks.
 - `FexEngineOptions::code_buffer_bytes` fixes the size of every code buffer:
   it never grows, a compile that finds it full drops the space's translations
   and starts the buffer over in place, a unit too large for the empty buffer is
@@ -93,10 +115,10 @@ a match for every byte the decoder observed. A placed unit participates in
 the ordinary mapping and code invalidation paths.
 
 Funding starts at 272 MiB and requires at least 70% of the class's
-executable capacity to remain. The iOS device charges the store and
-per-carrier scratch before sizing its prepared executable region. macOS
-funds the store beside FEXCore's existing native cache. Code-map recording
-compiles each destination directly so every page digest is represented.
+executable capacity to remain. The iOS device and the macOS product charge the
+store and per-carrier scratch before sizing the prepared region. Code-map
+recording compiles each destination directly so every page digest is
+represented.
 
 ## State at every exit
 
