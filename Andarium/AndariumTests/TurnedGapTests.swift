@@ -268,7 +268,9 @@ struct TurnedGapTests {
                 if rows.contains(where: { row in
                     let at = (row * drawn.width + x) * 4
                     return max(bytes[at], bytes[at + 1], bytes[at + 2]) > 10
-                }) { return depth }
+                }) {
+                    return depth
+                }
             }
             return nil
         }
@@ -308,7 +310,9 @@ struct TurnedGapTests {
         /// Moves the closed side keys as VoiceOver's actions do. Returns whether the action was offered.
         func moveKeys(_ name: String) async -> Bool {
             host.view.layoutIfNeeded()
-            let keys = FoldSessionHostingTests.labelledNodes(in: host.view).first { $0.accessibilityLabel == "Side keys" }
+            let keys = FoldSessionHostingTests.labelledNodes(in: host.view).first {
+                $0.accessibilityLabel == "Side keys"
+            }
             guard let action = keys?.accessibilityCustomActions?.first(where: { $0.name == name }) else { return false }
             _ = action.actionHandler?(action)
             try? await Task.sleep(for: .milliseconds(450))
@@ -336,7 +340,8 @@ struct TurnedGapTests {
                 let expected = TurnedHudPlacement.sidewaysFirstPiece + shown.topInset
                 #expect(
                     abs(CGFloat(first) - expected) <= 1.5,
-                    "\(turn), keys \(keysOnTheLeft ? "left" : "right"), \(rightToLeft ? "RTL" : "LTR"), \(piece): the first piece is \(first) points from the edge")
+                    "\(turn), keys \(keysOnTheLeft ? "left" : "right"), \(rightToLeft ? "RTL" : "LTR"), \(piece): the first piece is \(first) points from the edge"
+                )
                 model.endClipboardOffer()
             }
         }
@@ -402,13 +407,17 @@ struct TurnedGapTests {
             let touch = ClosedKeysPlacement.touchWidth(turn: turn, noticeShowing: model.noticesShowing)
             #expect(model.noticesShowing, "\(piece): no notice shows")
             for label in piece.controls(model) {
-                let frame = try #require(shown.frame(of: label), "\(turn), \(piece): no \(label) among \(shown.frames().map(\.label))")
+                let frame = try #require(
+                    shown.frame(of: label), "\(turn), \(piece): no \(label) among \(shown.frames().map(\.label))")
                 let edge = min(
                     Self.depth(of: CGPoint(x: frame.minX, y: 0), turn: turn),
                     Self.depth(of: CGPoint(x: frame.maxX, y: 0), turn: turn))
                 total += 1
                 if edge >= touch - 0.5 { reachable += 1 }
-                #expect(edge >= touch - 0.5, "\(turn), \(piece): \(label) starts \(edge) points from the edge, the keys' touch frame reaches \(touch)")
+                #expect(
+                    edge >= touch - 0.5,
+                    "\(turn), \(piece): \(label) starts \(edge) points from the edge, the keys' touch frame reaches \(touch)"
+                )
             }
             if piece == .paste, let control = shown.pasteControl() {
                 let edge = min(
