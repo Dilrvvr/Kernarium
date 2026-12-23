@@ -16,7 +16,9 @@ were neither:
   changes; it is made at the flush, and again where the batch is ended,
   as readying a resolve's target can queue one once more. The batch takes
   a reference of the resource with it, and only the vertex buffer slots
-  in use count as bound here.
+  in use count as bound here. Another context's unbind of a slot this one
+  uses too can have left the resource with no graphics stage, so the
+  barrier is then made for all of them.
 
 A flush in the middle of a blit makes these barriers as any other flush
 does, and the export of a dma-buf queues one again only for a resource
@@ -28,9 +30,9 @@ atomically, as any context's driver thread does it.
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
  src/gallium/drivers/zink/zink_batch.c   |   4 +-
- src/gallium/drivers/zink/zink_context.c | 130 ++++++++++++++++++++++--
+ src/gallium/drivers/zink/zink_context.c | 135 ++++++++++++++++++++++--
  src/gallium/drivers/zink/zink_context.h |   2 +
- 3 files changed, 125 insertions(+), 11 deletions(-)
+ 3 files changed, 130 insertions(+), 11 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
 index e739abecd8660dd46bafa5d3d5cf27c335e64e99..9e885a931fc121eb391373b4c2ea0af08c80eff3 100644
@@ -50,7 +52,7 @@ index e739abecd8660dd46bafa5d3d5cf27c335e64e99..9e885a931fc121eb391373b4c2ea0af0
        }
  
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 224078efeded5002615a50e51b839e4e64dbf38c..14fd0954ba838a3d474e2eb3bc80c1b92fe10b35 100644
+index 224078efeded5002615a50e51b839e4e64dbf38c..0d8a8f2473b6b987f62ad6d980cc58855ad49e74 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -1498,7 +1498,7 @@ update_buf_bind_count(struct zink_context *ctx, struct zink_resource *res, bool
@@ -134,7 +136,7 @@ index 224078efeded5002615a50e51b839e4e64dbf38c..14fd0954ba838a3d474e2eb3bc80c1b9
     /* renderpass changes if the number or types of attachments change */
     ctx->rp_changed |= ctx->fb_state.nr_cbufs != state->nr_cbufs;
     ctx->rp_changed |= !!ctx->fb_state.zsbuf.texture != !!state->zsbuf.texture;
-@@ -4629,6 +4650,94 @@ zink_set_sample_locations(struct pipe_context *pctx, size_t size, const uint8_t
+@@ -4629,6 +4650,97 @@ zink_set_sample_locations(struct pipe_context *pctx, size_t size, const uint8_t
        memcpy(ctx->sample_locations, locations, size);
  }
  
@@ -198,6 +200,9 @@ index 224078efeded5002615a50e51b839e4e64dbf38c..14fd0954ba838a3d474e2eb3bc80c1b9
 +            requeued = queue_barrier_pre_hashed(ctx, i, he->hash, res);
 +         } else if (settle && res->bind_count[i]) {
 +            VkPipelineStageFlags stage = i ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : res->gfx_barrier;
++            /* another context's unbind of a slot this one uses too leaves no stage */
++            if (!stage)
++               stage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
 +            zink_batch_no_rp_safe(ctx);
 +            zink_batch_reference_resource(ctx, res);
 +            if (res->base.b.target == PIPE_BUFFER)
@@ -229,7 +234,7 @@ index 224078efeded5002615a50e51b839e4e64dbf38c..14fd0954ba838a3d474e2eb3bc80c1b9
  static void
  zink_flush(struct pipe_context *pctx,
             struct pipe_fence_handle **pfence,
-@@ -4698,6 +4807,9 @@ zink_flush(struct pipe_context *pctx,
+@@ -4698,6 +4810,9 @@ zink_flush(struct pipe_context *pctx,
        }
     }
  
@@ -239,6 +244,15 @@ index 224078efeded5002615a50e51b839e4e64dbf38c..14fd0954ba838a3d474e2eb3bc80c1b9
     bool has_work = ctx->bs->has_work | ctx->bs->has_reordered_work | ctx->bs->has_unsync;
     if (!has_work) {
        if (pfence) {
+@@ -6635,6 +6750,8 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+       }
+       if (res->bind_count[is_compute]) {
+          VkPipelineStageFlagBits pipeline = is_compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : res->gfx_barrier;
++         if (!pipeline)
++            pipeline = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+          if (res->base.b.target == PIPE_BUFFER) {
+             zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, res->barrier_access[is_compute], pipeline);
+          } else if (general_layout) {
 diff --git a/src/gallium/drivers/zink/zink_context.h b/src/gallium/drivers/zink/zink_context.h
 index aefb139983dc126f6c8e5183ce2c9a4194b459c0..31eacf19cff009140c8bb33962f13e04b5300bb9 100644
 --- a/src/gallium/drivers/zink/zink_context.h

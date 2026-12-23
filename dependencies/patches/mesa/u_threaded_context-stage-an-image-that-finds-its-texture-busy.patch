@@ -270,10 +270,10 @@ index c3d5fd677494b2cf43951d1ef0064c7538d37282..13010c903de5d1fdb328c945febb1d71
     uint8_t buffer_list_successor[TC_MAX_BUFFER_LISTS];
     uint8_t buffer_list_predecessor[TC_MAX_BUFFER_LISTS];
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 14fd0954ba838a3d474e2eb3bc80c1b92fe10b35..baaad3ba08778586fdceaa894e381380449d0cf1 100644
+index 0d8a8f2473b6b987f62ad6d980cc58855ad49e74..af70b6ec2c35f49d9aa1fede2b8c37a5f378d84c 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -5685,7 +5685,16 @@ zink_image_copy_buffer(struct pipe_context *pctx,
+@@ -5688,7 +5688,16 @@ zink_image_copy_buffer(struct pipe_context *pctx,
                             buffer_layer_stride / buffer_stride * util_format_get_blockheight(img->format) :
                             util_format_get_nblocksy(img->format, box->height);
  

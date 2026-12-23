@@ -21,6 +21,11 @@
 //    by its own bindings; and
 //  - a context that is destroyed lets go of everything it had bound.
 //
+// What the driver keeps back for a context is under test too, and one context
+// is enough for it: a depth clear that waits for the next render pass is made
+// even when a copy into another level of the texture comes before a draw that
+// writes no depth.
+//
 // The contract under test is what each context reads, and that the process
 // lives. A row whose harm is a lost barrier or a freed view shows nothing in a
 // picture on this host; it drives the path a thread sanitizer watches.
@@ -40,6 +45,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -1156,6 +1162,75 @@ void clearedBeforeABlit(World& world) {
     }
 }
 
+/* A depth texture of `levels` levels, each of `value` throughout. */
+[[nodiscard]] GLuint depthTexture(GLsizei side, GLint levels, float value) {
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glActiveTexture(GL_TEXTURE15);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexStorage2D(GL_TEXTURE_2D, levels, GL_DEPTH_COMPONENT32F, side, side);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    for (GLint level = 0; level < levels; ++level)
+        glClearTexImage(name, level, GL_DEPTH_COMPONENT, GL_FLOAT, &value);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    return name;
+}
+
+/* The depth of the framebuffer's first pixel, in hundredths. */
+[[nodiscard]] std::uint32_t depthAt(GLuint framebuffer) {
+    float value = -1;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+    glReadPixels(0, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &value);
+    return static_cast<std::uint32_t>(std::lround(value * 100));
+}
+
+/* A depth clear waits for the next draw, past a dispatch and a copy into
+ * another level of the texture; the draw writes no depth. */
+void depthClearThenACopy(World& world, bool masked) {
+    for (const bool copy : {false, true}) {
+        world.first();
+        const GLuint depth = depthTexture(extent, 2, 1);
+        const GLuint source = depthTexture(extent / 2, 1, 0.75F);
+        const GLuint mine = texture(0);
+        const GLuint scratch = texture(0);
+        attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_ALWAYS);
+        drawColour(world, redColour);
+        glUseProgram(world.fill);
+        glUniform4fv(world.fillColour, 1, blueColour.data());
+        glBindImageTexture(0, scratch, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        glDispatchCompute(1, 1, 1);
+        glClearDepth(0.25);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        if (copy) {
+            glCopyImageSubData(source, GL_TEXTURE_2D, 0, 0, 0, 0, depth, GL_TEXTURE_2D, 1, 0, 0, 0,
+                extent / 2, extent / 2, 1);
+        }
+        if (masked)
+            glDepthMask(GL_FALSE);
+        else
+            glDisable(GL_DEPTH_TEST);
+        drawColour(world, greenColour);
+        expectIn(copy, depthAt(world.firstTarget), 25, "a depth clear that waited was lost");
+        expectIn(copy, pixel(world.firstRead, mine), green, "the draw after the clear was lost");
+        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glClearDepth(1);
+        glBindFramebuffer(GL_FRAMEBUFFER, world.firstTarget);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+        drop(depth);
+        drop(source);
+        drop(mine);
+        drop(scratch);
+    }
+}
+
 struct Row {
     const char* name;
     void (*run)(World&);
@@ -1192,6 +1267,10 @@ constexpr Row rows[]{
     {"a clear of a texture that another context attached and left",
         [](World& world) { clearedWhileAttached(world, false); }},
     {"a clear before a blit into a texture another context left", clearedBeforeABlit},
+    {"a waiting depth clear, a copy to another level, a draw without depth test",
+        [](World& world) { depthClearThenACopy(world, false); }},
+    {"a waiting depth clear, a copy to another level, a draw that writes no depth",
+        [](World& world) { depthClearThenACopy(world, true); }},
     {"an export of what another context wrote as an image", exported},
     {"attachments taken off while another context writes them", attachmentsTakenOff},
     {"vertex buffers replaced under another context",
