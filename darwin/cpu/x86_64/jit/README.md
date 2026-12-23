@@ -110,7 +110,8 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
 - All spaces of an engine put their translations into one pool
   (`FexEngineOptions::code_pool_bytes`) of 128 KiB segments. A full pool gives
   one segment up and only its units are lost, with every branch and predicted
-  return into them undone. It starts at 4 MiB and doubles while it fills within
+  return into them undone: the oldest segment, or another while the units given
+  up come straight back. It starts at 4 MiB and doubles while it fills within
   a second of the vCPU thread's CPU time, up to its size. A unit too long for a
   segment is compiled again from fewer instructions, and only an instruction
   that does not fit stops the process. Spaces beyond the awake ones give back
