@@ -184,7 +184,9 @@ struct ExposureReading {
 // sensitivity takes the change first and the time what the sensitivity cannot, within what the running format takes and
 // no longer than the longest frame. The lock's exposure is the one the device held at the lock's first write, and every
 // move is from that one. The bias is written to the device too, and once more with the unlock: the automatic exposure that
-// follows a custom one does not meter with the bias written under it (seen on an iPhone 15 Pro Max).
+// follows a custom one does not meter with the bias written under it (seen on an iPhone 15 Pro Max). iOS draws a biased
+// automatic exposure partly in its tone curve, which a custom exposure cannot: the picture under a lock moves less than
+// the same bias does unlocked, and nothing is calibrated to that drawing, which is the device's and its iOS version's own.
 // Kept per camera, for the life of one lock.
 class ExposureLock {
 public:
