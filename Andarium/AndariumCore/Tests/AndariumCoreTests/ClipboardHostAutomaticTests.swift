@@ -302,7 +302,7 @@ struct ClipboardHostAutomaticTests {
             p.settle()
             #expect(p.sent == ["p1"])
             #expect(p.env.stops.isEmpty)
-            #expect(p.env.askedReports == 1)
+            #expect(p.env.askedReports == 1 && p.env.refusedReports == 0)
             #expect(p.env.allowedReports == 0)
             // The next copy is read too, with another question; Android's copies arrive.
             p.env.copyElsewhere("p2")
@@ -327,7 +327,7 @@ struct ClipboardHostAutomaticTests {
             p.finish(allow: false)
             p.settle()
             #expect(p.env.stops == [.refused])
-            #expect(p.env.askedReports == 1)
+            #expect(p.env.askedReports == 1 && p.env.refusedReports == 1)
             #expect(p.sent.isEmpty)
             #expect(!p.host.pasteOfferDue())
             p.guest.copy("a1")

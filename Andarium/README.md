@@ -541,10 +541,17 @@ wait).
   run copies neither way until the person turns it on again
   (`ClipboardAccessPreference`). In the run where they end, Android's copies
   still arrive and a notice says so once. Turning the switch on reads nothing:
-  where iOS has never asked, or was last seen to ask or to deny, it starts a
-  guided setup (`ClipboardSetup`, the device's side in `ClipboardTurnOn`), whose
-  first paste is one read with its text thrown away. The application holds it
-  for a sheet; no screen shows it yet.
+  where iOS has never asked, or was last seen to ask or to deny, it shows a
+  guided setup over Home (`ClipboardSetup`, the device's side in
+  `ClipboardTurnOn`) that leads to the Settings row, which iOS has only after a
+  first paste: one read whose text goes nowhere. Where iOS has never asked and
+  the pasteboard holds nothing, or only the application's own text, a page with
+  a Copy button in Safari's view (`ClipboardCopyPage`, served on 127.0.0.1 while
+  it is up and the application is in front) gives that paste its text; the
+  page's word is taken out of the pasteboard again, and the application's own
+  text is put back. While iOS asks before each paste, the Clipboard row says so
+  and leads to the Settings step, and a run in which iOS first asks, without the
+  setup having led to Settings, offers them in a notice once.
   The system Paste control on a card over the session offers each new copy made
   on the device that does not go by itself: every one with the switch off or
   after the reads ended, else one that could not be sent. A copy is found from

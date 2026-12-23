@@ -30,7 +30,7 @@ extension AppModel {
         return [
             networkDenialShowing != nil, graphicsNotice.isShowing, edgesNoticeShowing, thermalNotice.isShowing,
             cameraNoticeShowing, opening, androidApps.open.banner != nil, locationBanner != nil,
-            locationConfirmationShowing, clipboardStopNoticeShowing, clipboardNotice != nil, clipboardOffer != nil,
+            locationConfirmationShowing, clipboardSettingsNotice != nil, clipboardNotice != nil, clipboardOffer != nil,
             FaceIDPromptSlot.showing(self),
         ]
     }

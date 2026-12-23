@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import AndariumCore
+import Foundation
 
 /// The device's side of the guided setup (`ClipboardSetup`): whether the application is in front, a look that reads
-/// no content and the first paste.
+/// no content, the first paste, and the Copy page.
 @MainActor
 protocol ClipboardSetupDevice: AnyObject {
     var inFront: Bool { get }
     /// `ownWrite` is the pasteboard's change count after the application last wrote to it.
     func look(ownWrite: Int?) async -> ClipboardSetup.Look
     func paste() async -> ClipboardSetup.Read
+    /// Serves the Copy page, having kept the application's own text where `keepingOwnText`.
+    func openCopyPage(keepingOwnText: Bool) async -> ClipboardCopyPageOpening
+    /// Waits until the page's button has copied. False when the page was closed first, or the wait cancelled.
+    func awaitCopy() async -> Bool
+    /// The page is served no more and nothing waits for it.
+    func closeCopyPage()
+    /// Where the page's copy is still the newest, takes it out of the pasteboard, or puts back what was there.
+    func takeBackCopy() async
+}
+
+enum ClipboardCopyPageOpening: Equatable {
+    case page(URL)
+    /// Reading the application's own text brought iOS's question: that was the first paste.
+    case read(ClipboardSetup.Read)
+    case failed
 }
 
 extension AppModel {
@@ -40,6 +56,7 @@ extension AppModel {
         // the version and release that draw it.
         guard clipboardRowShown, guest != nil else { return }
         guard on else {
+            endClipboardSetupWork()
             clipboardSetup = ClipboardSetup()
             keepClipboard(false)
             return
@@ -56,6 +73,7 @@ extension AppModel {
     }
 
     private func startClipboardSetup() {
+        endClipboardSetupWork()
         clipboardSetup = ClipboardSetup()
         guard let device = clipboardDevice else { return }
         let ownWrite = clipboardOwnWrite
@@ -68,18 +86,105 @@ extension AppModel {
         }
     }
 
-    /// The setup's first paste.
-    func pasteInClipboardSetup() {
+    /// The first button of the sheet's first screen: the first paste, by way of the Copy page where there is nothing
+    /// to paste.
+    func continueClipboardSetup() {
+        switch clipboardSetup.step {
+        case .readyToPaste: pasteInClipboardSetup()
+        case .readyToCopy: openClipboardCopyPage()
+        default: break
+        }
+    }
+
+    private func pasteInClipboardSetup() {
         guard let device = clipboardDevice, clipboardSetup.paste(active: device.inFront) else { return }
         clipboardSetupTask = Task { [weak self] in
             let read = await device.paste()
-            guard let self else { return }
-            if ClipboardHost.iOSAsked(took: read.took, background: read.background) {
-                self.clipboardIOSHasAsked = true
-            }
-            guard let outcome = self.clipboardSetup.pasted(read, iOSHasAsked: self.clipboardIOSHasAsked) else { return }
-            self.clipboardAccess = ClipboardAccessPreference.State(outcome)
+            self?.clipboardSetupRead(read)
         }
+    }
+
+    private func clipboardSetupRead(_ read: ClipboardSetup.Read) {
+        if ClipboardHost.iOSAsked(took: read.took, background: read.background) { clipboardIOSHasAsked = true }
+        guard let outcome = clipboardSetup.pasted(read, iOSHasAsked: clipboardIOSHasAsked) else { return }
+        clipboardAccess = ClipboardAccessPreference.State(outcome)
+    }
+
+    private func openClipboardCopyPage() {
+        guard let device = clipboardDevice, clipboardSetup.openCopyPage(active: device.inFront) else { return }
+        clipboardCopyPageFailed = false
+        let ownWrite = clipboardOwnWrite
+        clipboardSetupTask = Task { [weak self] in
+            // What came since the sheet did is not overwritten.
+            let look = await device.look(ownWrite: ownWrite)
+            guard let self, !Task.isCancelled else { return }
+            self.clipboardSetup.looked(beforeCopyPage: look)
+            guard self.clipboardSetup.step == .copyPage else {
+                if self.clipboardSetup.paste(active: device.inFront) { self.clipboardSetupRead(await device.paste()) }
+                return
+            }
+            let opening = await device.openCopyPage(keepingOwnText: look.hasStrings)
+            // The sheet may have gone meanwhile.
+            guard !Task.isCancelled else { return device.closeCopyPage() }
+            switch opening {
+            case .failed: self.clipboardSetup.copyPageFailed()
+            case .read(let read):
+                if self.clipboardSetup.copied(active: true) { self.clipboardSetupRead(read) }
+            case .page(let url): await self.showClipboardCopyPage(url, on: device)
+            }
+        }
+    }
+
+    /// The page is up until its copy, its close or its failure.
+    private func showClipboardCopyPage(_ url: URL, on device: any ClipboardSetupDevice) async {
+        clipboardCopyPageURL = url
+        clipboardCopyPageWait = Task { [weak self] in
+            await self?.clipboardCopyPageSleep(Self.clipboardCopyPageLoadLimit)
+            guard !Task.isCancelled else { return }
+            self?.clipboardCopyPageDidLoad(false)
+        }
+        let copied = await device.awaitCopy()
+        guard !Task.isCancelled else { return }
+        clipboardCopyPageWait?.cancel()
+        clipboardCopyPageWait = nil
+        clipboardCopyPageURL = nil
+        device.closeCopyPage()
+        guard copied else {
+            if clipboardCopyPageFailed { clipboardSetup.copyPageFailed() } else { clipboardSetup.copyPageClosed() }
+            return
+        }
+        guard clipboardSetup.copied(active: device.inFront) else { return }
+        clipboardSetupRead(await device.paste())
+        await device.takeBackCopy()
+    }
+
+    static let clipboardCopyPageLoadLimit = Duration.seconds(5)
+
+    /// The page's first load ended, or took too long.
+    func clipboardCopyPageDidLoad(_ loaded: Bool) {
+        guard clipboardCopyPageURL != nil else { return }
+        clipboardCopyPageWait?.cancel()
+        clipboardCopyPageWait = nil
+        guard !loaded else { return }
+        clipboardCopyPageFailed = true
+        clipboardCopyPageURL = nil
+        clipboardDevice?.closeCopyPage()
+    }
+
+    /// The person closed the page. A copy it made before is found all the same.
+    func clipboardCopyPageClosed() {
+        guard clipboardCopyPageURL != nil else { return }
+        clipboardCopyPageURL = nil
+        clipboardDevice?.closeCopyPage()
+    }
+
+    /// The sheet is gone or the setup is over: nothing of it goes on.
+    private func endClipboardSetupWork() {
+        clipboardSetupTask?.cancel()
+        clipboardCopyPageWait?.cancel()
+        clipboardCopyPageWait = nil
+        clipboardCopyPageURL = nil
+        clipboardDevice?.closeCopyPage()
     }
 
     /// The setup's Open Settings. Nothing is claimed of what is done there: the next copy shows what holds.
@@ -100,6 +205,7 @@ extension AppModel {
     func clipboardBecameActive() {
         guard let device = clipboardDevice,
             clipboardSetup.step == .inSettings || clipboardSetup.step == .nothingToPaste
+                || clipboardSetup.step == .readyToCopy
         else { return }
         let ownWrite = clipboardOwnWrite
         clipboardSetupTask = Task { [weak self] in
@@ -108,25 +214,47 @@ extension AppModel {
         }
     }
 
+    /// Done, on the sheet's last screen. The notice over Android may still tell once that iOS asks.
     func finishClipboardSetup() {
+        endClipboardSetupWork()
         clipboardSetup.finish()
+    }
+
+    /// Not now, and a swipe that closes the sheet: the person is not guided again until the switch is turned on again.
+    func skipClipboardSetup() {
+        guard clipboardSetup.screen != nil else { return }
+        endClipboardSetupWork()
+        clipboardSetup.skip()
         clipboardGuideOver = true
     }
 
-    /// Not now: the person is not guided again until the switch is turned on again.
-    func skipClipboardSetup() {
-        clipboardSetup.skip()
-        clipboardGuideOver = true
+    /// Whether Home's row says that iOS asks before each paste.
+    var clipboardAsksEachTime: Bool { clipboardShownOn && clipboardAccess == .asked }
+
+    /// Home's line was tapped: the Settings step alone.
+    func showClipboardSettingsStep() {
+        guard clipboardAsksEachTime else { return }
+        clipboardSetup.showSettings()
     }
 
     /// The application wrote to the pasteboard: a read of its own text shows nothing of the setting.
     func clipboardWrote(changeCount: Int) { clipboardOwnWrite = changeCount }
 
-    /// iOS asked about one of a run's reads (`ClipboardSync.readAsked`).
-    func clipboardReadAsked() {
+    /// iOS asked about one of a run's reads (`ClipboardSync.readAsked`); `refused` where nothing came of it. A copy
+    /// that went through is told once, with the way to Settings, and a refusal by the end of the run's reads.
+    func clipboardReadAsked(refused: Bool) {
         clipboardIOSHasAsked = true
         clipboardAccess = .asked
-        if !clipboardGuideOver { clipboardSetup.observed(.asked) }
+        guard !clipboardGuideOver else { return }
+        clipboardSetup.observed(.asked)
+        guard !refused, clipboardSetup.screen == nil else { return }
+        clipboardGuideOver = true
+        showClipboardSettingsNotice(.asked)
+    }
+
+    private func showClipboardSettingsNotice(_ kind: ClipboardSettingsNotice) {
+        clipboardSettingsNotice = kind
+        announce("\(ClipboardWords.settingsNoticeTitle(kind)). \(ClipboardWords.accessMessage)")
     }
 
     /// The run's reads ended (`ClipboardSync.readsStopped`). After a refusal only that run reads no more; a Deny also
@@ -139,8 +267,7 @@ extension AppModel {
             if !clipboardGuideOver { clipboardSetup.observed(.denied) }
         }
         guard notify else { return }
-        clipboardStopNoticeShowing = true
-        announce("\(ClipboardWords.stoppedTitle). \(ClipboardWords.accessMessage)")
+        showClipboardSettingsNotice(.stopped)
     }
 
     /// A read went through with no question, of a copy made elsewhere.
@@ -151,11 +278,11 @@ extension AppModel {
 
     /// The notice's Open Settings: the run's reads go on when the person is back.
     func openSettingsFromClipboardNotice() {
-        clipboardStopNoticeShowing = false
+        clipboardSettingsNotice = nil
         _ = clipboardSetup.openSettings()
         leaveForClipboardSettings()
     }
 
-    /// Not now: the run has no further notice.
-    func dismissClipboardStopNotice() { clipboardStopNoticeShowing = false }
+    /// Not now: the run has no further notice of this kind.
+    func dismissClipboardSettingsNotice() { clipboardSettingsNotice = nil }
 }

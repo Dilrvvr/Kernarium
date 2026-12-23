@@ -3,9 +3,10 @@
 import Foundation
 
 /// The words the clipboard feature shows. They live here, in one place, so
-/// that the owner's wording lands in one file: the Home row's two lines, the
-/// two notices over the session (`ClipboardNotice.swift`) and the card that
-/// offers a copy (`ClipboardOffer.swift`).
+/// that the owner's wording lands in one file: the Home row's lines, the
+/// guided setup's sheet and its page (`ClipboardSetupSheet.swift`), the
+/// notices over the session (`ClipboardNotice.swift`) and the card that offers
+/// a copy (`ClipboardOffer.swift`).
 enum ClipboardWords {
     static let title = String(localized: "Clipboard")
     /// Under the title while iOS refuses the reads.
@@ -17,8 +18,7 @@ enum ClipboardWords {
         localized:
             "Andarium isn\u{2019}t allowed to read copied text. Turning this on asks to open Settings.",
         comment: "VoiceOver hint of the Clipboard row while iOS refuses the reads.")
-    /// The title of what sends the person to iOS's Settings; the guided setup's sheet, which no screen shows yet, is
-    /// to carry it.
+    /// The title of the guided setup's sheet, and of the notice over Android after iOS asked.
     static let accessTitle = String(
         localized: "Allow pasting from other apps",
         comment: "Title that sends the person to iOS\u{2019}s Settings for the Clipboard switch.")
@@ -52,4 +52,55 @@ enum ClipboardWords {
     static let offerHint = String(
         localized: "Sends the text to Android\u{2019}s clipboard.",
         comment: "VoiceOver hint of the system Paste button on the card that offers a copy made on this device.")
+
+    static func settingsNoticeTitle(_ kind: ClipboardSettingsNotice) -> String {
+        switch kind {
+        case .asked: accessTitle
+        case .stopped: stoppedTitle
+        }
+    }
+
+    // MARK: The guided setup
+
+    /// Under the title while iOS may still ask.
+    static let setupAsksEachTime = String(
+        localized: "Otherwise, you\u{2019}ll be asked each time.",
+        comment: "Under the title of the sheet that sets up pasting from other apps: why it is worth doing.")
+    /// Under the title where iOS refuses the reads.
+    static let setupDenied = String(
+        localized: "Otherwise, copied text can\u{2019}t reach Android.",
+        comment: "Under the title of the same sheet where iOS doesn\u{2019}t let Andarium read copied text.")
+    static let setupPasteStep = String(
+        localized: "When asked, tap Allow Paste.",
+        comment:
+            "First step on the setup sheet, and a note on its last screen. Allow Paste is the name of the button in iOS\u{2019}s question."
+    )
+    static let setupContinue = String(
+        localized: "Continue", comment: "Button of the setup sheet, after which iOS asks about pasting.")
+    static let setupOnTitle = String(
+        localized: "Clipboard is on", comment: "Title of the setup sheet\u{2019}s last screen.")
+    static let setupWorks = String(
+        localized: "Copy and paste text between Android and this device.",
+        comment: "What works now, on the setup sheet\u{2019}s last screen.")
+    static let setupStillAsks = String(
+        localized: "If Paste from Other Apps isn\u{2019}t set to Allow, open Settings.",
+        comment:
+            "Note on the setup sheet after a visit to Settings. Paste from Other Apps and Allow are the names iOS shows. It ends with the button below."
+    )
+    /// Under the title of Home's row while iOS asks.
+    static let asksEachTime = String(
+        localized: "Asks to paste each time",
+        comment:
+            "Line under the Clipboard switch on Home while iOS asks before each paste. Tapping it shows how to allow it. No full stop."
+    )
+
+    // MARK: The Copy page
+
+    static let copyPageLine = String(
+        localized: "Tap Copy, then tap Allow Paste when asked.",
+        comment:
+            "The one line of a page with a Copy button, shown when nothing has been copied yet. Allow Paste is the name of the button in iOS\u{2019}s question."
+    )
+    static let copyPageButton = String(
+        localized: "Copy", comment: "The button of that page: it copies the word Andarium.")
 }

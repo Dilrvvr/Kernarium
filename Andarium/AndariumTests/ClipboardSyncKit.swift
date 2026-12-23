@@ -33,11 +33,21 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
         }
     }
 
+    /// An item without text is there, as a picture is.
+    var picture = false
+
     nonisolated var numberOfItems: Int {
         MainActor.assumeIsolated {
             metadataReads += 1
-            return text == nil ? 0 : 1
+            return text == nil && !picture ? 0 : 1
         }
+    }
+
+    /// The options of the application's write that left the count where it is.
+    private var lastWrite: (count: Int, options: ClipboardWriteOptions)?
+
+    nonisolated func ownWriteOptions(at count: Int) -> ClipboardWriteOptions {
+        MainActor.assumeIsolated { lastWrite?.count == count ? lastWrite?.options ?? .none : .none }
     }
 
     nonisolated var hasStrings: Bool {
@@ -64,13 +74,16 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
         writes.append(Write(body: body, options: options))
         text = body.plain
         html = body.html
+        picture = false
         count += 1
+        lastWrite = (count, options)
     }
 
     func clear() {
         clears += 1
         text = nil
         html = nil
+        picture = false
         count += 1
     }
 
@@ -78,6 +91,7 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
     func copyOnDevice(_ copied: String, html markup: String? = nil) {
         text = copied
         html = markup
+        picture = false
         count += 1
     }
 }
@@ -183,6 +197,7 @@ final class SyncRig {
     private(set) var stopReasons: [ClipboardHost.ReadStop] = []
     private(set) var allowedReports = 0
     private(set) var askedReports = 0
+    private(set) var refusedReports = 0
     /// Whether iOS has asked on this rig's device; a read it is asked about says so too.
     var iOSHasAsked = true
 
@@ -235,8 +250,9 @@ final class SyncRig {
             self?.stopReasons.append(why)
         }
         made.readAllowed = { [weak self] in self?.allowedReports += 1 }
-        made.readAsked = { [weak self] in
+        made.readAsked = { [weak self] refused in
             self?.askedReports += 1
+            if refused { self?.refusedReports += 1 }
             self?.iOSHasAsked = true
         }
         made.iOSHasAsked = { [weak self] in self?.iOSHasAsked ?? false }

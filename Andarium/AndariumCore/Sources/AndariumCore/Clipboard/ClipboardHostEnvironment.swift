@@ -96,8 +96,9 @@ public protocol ClipboardHostEnvironment: AnyObject {
     func startAutomaticRead(_ number: Int, count: Int)
     /// This run reads no more copies by itself (`ClipboardHost.ReadStop`).
     func automaticReadsStopped(_ why: ClipboardHost.ReadStop)
-    /// iOS asked the person about a read, whatever the answer was. The application keeps that it ever did.
-    func automaticReadAsked()
+    /// iOS asked the person about a read; `refused` where the person let nothing through. The application keeps that
+    /// iOS ever did.
+    func automaticReadAsked(refused: Bool)
     /// Whether iOS has ever asked about a read on this device. Before it has, it has no setting to deny with, so an
     /// empty quick answer says nothing of it.
     var iOSHasAsked: Bool { get }

@@ -609,9 +609,11 @@ struct ClipboardRow: View {
 
     var body: some View {
         let refused = model.clipboardStopped
+        let asks = model.clipboardAsksEachTime
         OptionRow(
             title: ClipboardWords.title, symbol: "doc.on.clipboard",
-            detail: refused ? ClipboardWords.refused : nil, dimmed: refused
+            detail: refused ? ClipboardWords.refused : asks ? ClipboardWords.asksEachTime : nil,
+            detailAction: asks ? { model.showClipboardSettingsStep() } : nil, dimmed: refused
         ) {
             Toggle(ClipboardWords.title, isOn: Binding(
                 get: { model.clipboardShownOn },

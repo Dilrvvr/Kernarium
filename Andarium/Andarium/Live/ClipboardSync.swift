@@ -24,6 +24,8 @@ protocol ClipboardPasteboard: AnyObject, Sendable {
     nonisolated func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?)
     func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions)
     func clear()
+    /// The options of the write that left the pasteboard at `count`; none where this application did not make it.
+    nonisolated func ownWriteOptions(at count: Int) -> ClipboardWriteOptions
 }
 
 /// `UIPasteboard.general`, or the pasteboard a test gives it.
@@ -114,6 +116,21 @@ final class SystemPasteboard: ClipboardPasteboard {
             keyed[.expirationDate] = Date(timeIntervalSinceNow: Double(milliseconds) / 1000)
         }
         pasteboard.setItems([item], options: keyed)
+        let written = (count: pasteboard.changeCount, options: options, at: Date())
+        Self.lastWrite.withLock { $0 = written }
+    }
+
+    /// The application's last write, so that what it puts back keeps what it had.
+    nonisolated private static let lastWrite =
+        OSAllocatedUnfairLock<(count: Int, options: ClipboardWriteOptions, at: Date)?>(initialState: nil)
+
+    nonisolated func ownWriteOptions(at count: Int) -> ClipboardWriteOptions {
+        guard let written = Self.lastWrite.withLock(\.self), written.count == count else { return .none }
+        var options = written.options
+        if let lifetime = options.expiresAfterMilliseconds {
+            options.expiresAfterMilliseconds = max(0, lifetime - Int64(Date().timeIntervalSince(written.at) * 1000))
+        }
+        return options
     }
 
     func clear() { pasteboard.items = [] }
@@ -224,7 +241,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     /// Called for a read iOS answered with text and no question, of a copy made elsewhere.
     var readAllowed: (@MainActor () -> Void)?
     /// Called for a read iOS asked the person about, and whether it has ever asked on this device.
-    var readAsked: (@MainActor () -> Void)?
+    var readAsked: (@MainActor (_ refused: Bool) -> Void)?
     var iOSHasAsked: (@MainActor () -> Bool)?
 
     /// How often the pasteboard's change count is looked at while the application is in front. Another application's
@@ -598,7 +615,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         func startAutomaticRead(_ number: Int, count: Int) { sync?.startRead(number, count: count) }
         func automaticReadsStopped(_ why: ClipboardHost.ReadStop) { sync?.endedReads(why) }
         func automaticReadAllowed() { sync?.readAllowed?() }
-        func automaticReadAsked() { sync?.readAsked?() }
+        func automaticReadAsked(refused: Bool) { sync?.readAsked?(refused) }
         var iOSHasAsked: Bool { sync?.iOSHasAsked?() ?? false }
         func deliverKey(usage: UInt32, pressed: Bool) { deliver(usage, pressed) }
         func pasteFailed() { sync?.pasteFailed?() }
@@ -620,11 +637,11 @@ extension ClipboardSync {
         pasteOffered = { [weak model] in model?.offerClipboardPaste() }
         pasteOfferEnded = { [weak model] in model?.endClipboardOffer() }
         canOffer = { [weak model] in
-            model?.session.reader.settingsOpen == 0 && model?.clipboardStopNoticeShowing == false
+            model?.session.reader.settingsOpen == 0 && model?.clipboardSettingsNotice == nil
         }
         readsStopped = { [weak model] why, first in model?.clipboardReadsStopped(why, notify: first) }
         readAllowed = { [weak model] in model?.clipboardReadAllowed() }
-        readAsked = { [weak model] in model?.clipboardReadAsked() }
+        readAsked = { [weak model] refused in model?.clipboardReadAsked(refused: refused) }
         iOSHasAsked = { [weak model] in model?.clipboardIOSHasAsked ?? false }
         model.clipboardResumesReads = { [weak self] in self?.resumeReadsOnReturn() }
     }

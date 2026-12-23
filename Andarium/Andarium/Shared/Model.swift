@@ -1287,8 +1287,16 @@ final class AppModel {
     @ObservationIgnored var clipboardDevice: (any ClipboardSetupDevice)?
     /// The setup's last step under way, so that a test can wait for it.
     @ObservationIgnored var clipboardSetupTask: Task<Void, Never>?
-    /// The notice over the session that this run's copies no longer go by themselves is up (`ClipboardNotice.swift`).
-    var clipboardStopNoticeShowing = false
+    /// The address of the setup's Copy page while its sheet is to show it, and the wait for that page's first load.
+    var clipboardCopyPageURL: URL?
+    @ObservationIgnored var clipboardCopyPageWait: Task<Void, Never>?
+    @ObservationIgnored var clipboardCopyPageFailed = false
+    @ObservationIgnored var clipboardCopyPageSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+    /// The notice over the session that leads to the Settings for reading copied text (`ClipboardNotice.swift`), or
+    /// nil.
+    var clipboardSettingsNotice: ClipboardSettingsNotice?
     /// The run's clipboard reads on when the application is next in front: the notice's Open Settings.
     @ObservationIgnored var clipboardResumesReads: (@MainActor () -> Void)?
     /// The run's clipboard, for the Paste control on the offer's card: set while

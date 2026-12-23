@@ -75,6 +75,7 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     public private(set) var stops: [ClipboardHost.ReadStop] = []
     public private(set) var allowedReports = 0
     public private(set) var askedReports = 0
+    public private(set) var refusedReports = 0
 
     public init() {}
 
@@ -199,8 +200,9 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     public func automaticReadsStopped(_ why: ClipboardHost.ReadStop) { stops.append(why) }
     public func automaticReadAllowed() { allowedReports += 1 }
     public var iOSHasAsked = false
-    public func automaticReadAsked() {
+    public func automaticReadAsked(refused: Bool) {
         askedReports += 1
+        if refused { refusedReports += 1 }
         iOSHasAsked = true
     }
 

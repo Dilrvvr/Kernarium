@@ -142,7 +142,7 @@ extension ClipboardHost {
                 latestLook = Look(count: found.count, hasStrings: found.hasStrings)
             }
             let asked = Self.iOSAsked(took: env.now - read.started, background: read.background)
-            if asked { env.automaticReadAsked() }
+            if asked { env.automaticReadAsked(refused: found.count == read.count && found.body == nil) }
             // A newer copy is A1's to read.
             if found.count == read.count {
                 if let body = found.body {

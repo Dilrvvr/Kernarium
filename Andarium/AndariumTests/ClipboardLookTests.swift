@@ -62,6 +62,7 @@ nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchec
         state.withLock { contents += 1 }
     }
     @MainActor func clear() { state.withLock { contents += 1 } }
+    func ownWriteOptions(at count: Int) -> ClipboardWriteOptions { .none }
 }
 
 /// Looks that a test takes and tells of when it wants to.

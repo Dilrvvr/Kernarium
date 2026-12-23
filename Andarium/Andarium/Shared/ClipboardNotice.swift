@@ -16,6 +16,13 @@ enum ClipboardNotice: Equatable {
     static let lingerFor = Duration.seconds(4)
 }
 
+/// The notice that leads to Settings: iOS asked about a copy that went through, or this run's copies no longer go by
+/// themselves.
+enum ClipboardSettingsNotice: Equatable {
+    case asked
+    case stopped
+}
+
 extension ClipboardWords {
     static func notice(_ kind: ClipboardNotice) -> String {
         switch kind {
@@ -61,7 +68,7 @@ extension AppModel {
     /// The run is over, or its clipboard is gone: nothing shows, and no offer is up.
     func endClipboardNotice() {
         endClipboardOffer()
-        clipboardStopNoticeShowing = false
+        clipboardSettingsNotice = nil
         clipboardResumesReads = nil
         heldClipboardNotice = nil
         clipboardNoticeExpiry?.cancel()
@@ -70,23 +77,24 @@ extension AppModel {
     }
 }
 
-/// The notice over the session that this run's copies no longer go by themselves, in the shape of the location
-/// notice: Open Settings, where the setting is, and Not now. It stays until the person answers it or the run ends,
-/// and comes once in a run.
-struct ClipboardStopNoticeBanner: View {
+/// The notice over the session about the reads, in the shape of the location notice: Open Settings, where the setting
+/// is, and Not now. It stays until the person answers it or the run ends. That this run's copies no longer go by
+/// themselves comes once in a run; that iOS asked comes once for each time the switch is turned on.
+struct ClipboardSettingsNoticeBanner: View {
+    let kind: ClipboardSettingsNotice
     let openSettings: () -> Void
     let notNow: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: kind == .stopped ? "exclamationmark.triangle.fill" : "doc.on.clipboard")
                 .font(.title3)
-                .foregroundStyle(Color.orange)
+                .foregroundStyle(kind == .stopped ? Color.orange : Color.accentColor)
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(ClipboardWords.stoppedTitle)
+                    Text(ClipboardWords.settingsNoticeTitle(kind))
                         .noticeTitleText()
                         .fixedSize(horizontal: false, vertical: true)
                     Text(ClipboardWords.accessMessage.keepingTogether)
@@ -111,7 +119,7 @@ struct ClipboardStopNoticeBanner: View {
         .noticeBacking()
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("clipboard-notice-stopped")
+        .accessibilityIdentifier(kind == .stopped ? "clipboard-notice-stopped" : "clipboard-notice-asked")
         .turnedSlot(.clipboardStop)
     }
 }

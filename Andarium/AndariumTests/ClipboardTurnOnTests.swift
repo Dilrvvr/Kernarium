@@ -38,13 +38,21 @@ struct ClipboardTurnOnTests {
         var resumes = 0
     }
 
-    /// The device's side as the test states it.
+    /// The device's side as the test states it. A page's copy waits until the test says it was made or the page is
+    /// closed.
     final class Device: ClipboardSetupDevice {
         var inFront = true
         var found = ClipboardSetup.Look(hasStrings: true, ownWrite: false)
         var read = ClipboardSetup.Read(took: 30, hasText: true)
+        var opening = ClipboardCopyPageOpening.page(URL(string: "http://127.0.0.1:1/x")!)
         private(set) var looks: [Int?] = []
         private(set) var pastes = 0
+        private(set) var openings: [Bool] = []
+        private(set) var closes = 0
+        private(set) var takenBack = 0
+        private var copied = false
+        private var waiter: CheckedContinuation<Bool, Never>?
+        var waiting: Bool { waiter != nil }
 
         func look(ownWrite: Int?) async -> ClipboardSetup.Look {
             looks.append(ownWrite)
@@ -55,6 +63,32 @@ struct ClipboardTurnOnTests {
             pastes += 1
             return read
         }
+
+        func openCopyPage(keepingOwnText: Bool) async -> ClipboardCopyPageOpening {
+            openings.append(keepingOwnText)
+            copied = false
+            return opening
+        }
+
+        func awaitCopy() async -> Bool {
+            if copied { return true }
+            return await withCheckedContinuation { waiter = $0 }
+        }
+
+        /// The page's button was tapped.
+        func copy() {
+            copied = true
+            waiter?.resume(returning: true)
+            waiter = nil
+        }
+
+        func closeCopyPage() {
+            closes += 1
+            waiter?.resume(returning: copied)
+            waiter = nil
+        }
+
+        func takeBackCopy() async { takenBack += 1 }
     }
 
     private func settle(_ model: AppModel) async { await model.clipboardSetupTask?.value }
@@ -65,7 +99,7 @@ struct ClipboardTurnOnTests {
     }
 
     private func paste(_ model: AppModel) async {
-        model.pasteInClipboardSetup()
+        model.continueClipboardSetup()
         await settle(model)
     }
 
@@ -179,26 +213,48 @@ struct ClipboardTurnOnTests {
         #expect(device.looks == [41, 41], "the looks know the application's own write")
     }
 
-    /// Once per switching on: after Done or Not now no read of a run opens the setup again, and switching on again does.
-    @Test(arguments: [true, false])
-    func theSetupIsShownOncePerSwitchingOn(done: Bool) async {
+    /// Not now: no read of a run opens the setup again or tells of iOS's question, and switching on again does.
+    @Test func afterNotNowNothingIsToldUntilTheSwitchIsTurnedOnAgain() async {
         let device = Device()
         let (model, _, _) = model(device: device)
         await turnOn(model)
-        if done { model.finishClipboardSetup() } else { model.skipClipboardSetup() }
-        #expect(model.clipboardGuideOver)
-        let step = model.clipboardSetup.step
-        model.clipboardReadAsked()
+        model.skipClipboardSetup()
+        #expect(model.clipboardGuideOver && model.clipboardSetup.step == .skipped)
+        model.clipboardReadAsked(refused: false)
         model.clipboardReadAllowed()
-        #expect(model.clipboardSetup.step == step)
+        #expect(model.clipboardSetup.step == .skipped && model.clipboardSettingsNotice == nil)
         // A new launch starts with no setup and still knows.
         model.clipboardSetup = ClipboardSetup()
         model.clipboardReadsStopped(.denied, notify: false)
-        #expect(model.clipboardSetup.step == .idle)
+        model.clipboardReadAsked(refused: false)
+        #expect(model.clipboardSetup.step == .idle && model.clipboardSettingsNotice == nil)
         model.setClipboard(false)
         model.clipboardAccess = .asked
         await turnOn(model)
         #expect(model.clipboardSetup.step == .result(.asked) && !model.clipboardGuideOver)
+    }
+
+    /// The end after "nothing to paste" leaves the way to Settings to the notice over Android, once.
+    @Test func theFirstQuestionInARunIsToldOnce() async {
+        for refused in [false, true] {
+            let device = Device()
+            device.found = .init(hasStrings: false, ownWrite: false)
+            let (model, _, _) = model(device: device)
+            await turnOn(model)
+            model.finishClipboardSetup()
+            #expect(!model.clipboardGuideOver && model.clipboardSetup.step == .done)
+            model.clipboardReadAsked(refused: refused)
+            #expect(model.clipboardSettingsNotice == (refused ? nil : .asked))
+            #expect(model.noticesShowing == !refused)
+            if refused {
+                model.clipboardReadsStopped(.refused, notify: true)
+                #expect(model.clipboardSettingsNotice == .stopped)
+                continue
+            }
+            model.dismissClipboardSettingsNotice()
+            model.clipboardReadAsked(refused: false)
+            #expect(model.clipboardSettingsNotice == nil, "once for each turn-on")
+        }
     }
 
     @Test func aRunsReadShowsTheAnswerToASetupThatWaits() async {
@@ -206,22 +262,158 @@ struct ClipboardTurnOnTests {
         device.found = .init(hasStrings: false, ownWrite: false)
         let (model, _, _) = model(device: device)
         await turnOn(model)
-        model.clipboardReadAsked()
+        model.clipboardReadAsked(refused: false)
         #expect(model.clipboardSetup.step == .result(.asked))
+        #expect(model.clipboardSettingsNotice == nil, "the sheet tells it")
+    }
+
+    @Test func homesLineSaysThatIosAsksAndOpensTheSettingsStep() async {
+        let (model, _, asked) = model(device: Device())
+        model.guest?.clipboard = true
+        model.showClipboardSettingsStep()
+        #expect(!model.clipboardAsksEachTime && model.clipboardSetup.step == .idle)
+        model.clipboardAccess = .asked
+        #expect(model.clipboardAsksEachTime)
+        model.showClipboardSettingsStep()
+        #expect(model.clipboardSetup.screen == .settings(.none, denied: false))
+        model.openSettingsFromClipboardSetup()
+        #expect(asked.settings == 1 && !model.clipboardAsksEachTime, "nothing is claimed of what is done there")
+        model.clipboardAccess = .asked
+        model.clipboardStopped = true
+        #expect(!model.clipboardAsksEachTime, "a row that is off says why it is")
+    }
+
+    // MARK: The Copy page
+
+    private func copyPage(found: ClipboardSetup.Look) async -> (model: AppModel, device: Device) {
+        let device = Device()
+        device.found = found
+        device.read = .init(took: 5_000, hasText: true)
+        let (model, _, _) = model(device: device)
+        // The page's load never comes in time by itself.
+        model.clipboardCopyPageSleep = { _ in try? await Task.sleep(for: .seconds(3_600)) }
+        await turnOn(model)
+        #expect(model.clipboardSetup.step == .readyToCopy)
+        return (model, device)
+    }
+
+    private static let nothing = ClipboardSetup.Look(hasStrings: false, ownWrite: false, empty: true)
+
+    private func open(_ model: AppModel, _ device: Device) async {
+        model.continueClipboardSetup()
+        #expect(await eventually { device.waiting && model.clipboardCopyPageURL != nil })
+    }
+
+    @Test func theCopyPagesCopyIsPastedAndTakenBack() async {
+        for own in [false, true] {
+            let (model, device) = await copyPage(
+                found: own ? .init(hasStrings: true, ownWrite: true) : Self.nothing)
+            await open(model, device)
+            #expect(device.openings == [own] && model.clipboardSetup.busy && device.pastes == 0)
+            device.copy()
+            await settle(model)
+            #expect(model.clipboardCopyPageURL == nil && device.pastes == 1 && device.takenBack == 1)
+            #expect(model.clipboardSetup.screen == .settings(.done, denied: false))
+            #expect(model.clipboardAccess == .asked && model.clipboardIOSHasAsked)
+            #expect(device.closes >= 1)
+        }
+    }
+
+    @Test func theCopyPageClosedGoesBackAndItsCopyIsStillFound() async {
+        let (model, device) = await copyPage(found: Self.nothing)
+        await open(model, device)
+        model.clipboardCopyPageClosed()
+        await settle(model)
+        #expect(model.clipboardSetup.step == .readyToCopy && device.pastes == 0 && model.clipboardCopyPageURL == nil)
+        // Continue opens it again, and a copy made before the close counts.
+        await open(model, device)
+        #expect(device.openings.count == 2)
+        device.copy()
+        await settle(model)
+        #expect(device.pastes == 1)
+    }
+
+    @Test func theCopyPageThatDoesNotLoadEndsTheSetup() async {
+        for byTime in [false, true] {
+            let (model, device) = await copyPage(found: Self.nothing)
+            var waited: [Duration] = []
+            if byTime {
+                model.clipboardCopyPageSleep = { waited.append($0) }
+                model.continueClipboardSetup()
+            } else {
+                await open(model, device)
+                model.clipboardCopyPageDidLoad(false)
+            }
+            await settle(model)
+            #expect(model.clipboardSetup.screen == .end(.later), "\(byTime)")
+            #expect(model.clipboardCopyPageURL == nil && device.pastes == 0)
+            #expect(!byTime || waited == [.seconds(5)])
+        }
+    }
+
+    @Test func aPageThatLoadedIsNoLongerTimed() async {
+        let (model, device) = await copyPage(found: Self.nothing)
+        var release: CheckedContinuation<Void, Never>?
+        model.clipboardCopyPageSleep = { _ in await withCheckedContinuation { release = $0 } }
+        await open(model, device)
+        #expect(await eventually { release != nil })
+        let wait = model.clipboardCopyPageWait
+        model.clipboardCopyPageDidLoad(true)
+        release?.resume()
+        await wait?.value
+        #expect(model.clipboardSetup.step == .copyPage && model.clipboardCopyPageURL != nil)
+        device.copy()
+        await settle(model)
+        #expect(device.pastes == 1)
+    }
+
+    @Test func aPageThatCannotBeServedEndsAndAQuestionAboutTheOwnTextIsTheFirstPaste() async {
+        let (failed, failing) = await copyPage(found: Self.nothing)
+        failing.opening = .failed
+        await paste(failed)
+        #expect(failed.clipboardSetup.screen == .end(.later) && failed.clipboardCopyPageURL == nil)
+        let (asked, asking) = await copyPage(found: .init(hasStrings: true, ownWrite: true))
+        asking.opening = .read(.init(took: 5_000, hasText: true))
+        await paste(asked)
+        #expect(asked.clipboardSetup.screen == .settings(.done, denied: false))
+        #expect(asked.clipboardIOSHasAsked && asking.pastes == 0 && asked.clipboardCopyPageURL == nil)
+    }
+
+    @Test func whatCameBeforeThePageIsPastedInItsPlace() async {
+        let (model, device) = await copyPage(found: Self.nothing)
+        device.found = .init(hasStrings: true, ownWrite: false)
+        await paste(model)
+        #expect(device.openings.isEmpty && device.pastes == 1)
+        #expect(model.clipboardSetup.screen == .settings(.done, denied: false))
+        let (other, pictured) = await copyPage(found: Self.nothing)
+        pictured.found = .init(hasStrings: false, ownWrite: false)
+        await paste(other)
+        #expect(pictured.openings.isEmpty && pictured.pastes == 0 && other.clipboardSetup.screen == .end(.later))
+    }
+
+    @Test func notNowAndTheSwitchOffEndThePage() async {
+        for off in [false, true] {
+            let (model, device) = await copyPage(found: Self.nothing)
+            await open(model, device)
+            if off { model.setClipboard(false) } else { model.skipClipboardSetup() }
+            await settle(model)
+            #expect(model.clipboardCopyPageURL == nil && device.pastes == 0 && device.closes >= 1)
+            #expect(model.clipboardSetup.step == (off ? .idle : .skipped))
+        }
     }
 
     @Test func onlyADenyTurnsTheSwitchOff() async {
         let device = Device()
         let (model, driver, _) = model(device: device)
         model.guest?.clipboard = true
-        model.clipboardReadAsked()
+        model.clipboardReadAsked(refused: true)
         model.clipboardReadsStopped(.refused, notify: false)
         #expect(!model.clipboardStopped && model.clipboardShownOn && !model.clipboardDenialSeen)
         #expect(model.clipboardAccess == .asked && model.clipboardIOSHasAsked)
         model.clipboardReadsStopped(.denied, notify: false)
         #expect(model.clipboardStopped && !model.clipboardShownOn && model.clipboardDenialSeen)
         #expect(model.clipboardAccess == .denied && model.guest?.clipboard == true, "the stored choice stays")
-        #expect(!model.clipboardStopNoticeShowing && driver.savedGuest == nil)
+        #expect(model.clipboardSettingsNotice == nil && driver.savedGuest == nil)
         device.found = .init(hasStrings: false, ownWrite: false)
         await turnOn(model)
         #expect(!model.clipboardStopped && model.clipboardShownOn && model.clipboardAccess == .denied)
@@ -232,17 +424,17 @@ struct ClipboardTurnOnTests {
         let (model, _, asked) = model()
         model.clipboardResumesReads = { asked.resumes += 1 }
         model.clipboardReadsStopped(.denied, notify: true)
-        #expect(model.clipboardStopNoticeShowing && model.noticesShowing && model.clipboardStopped)
-        model.dismissClipboardStopNotice()
-        #expect(!model.clipboardStopNoticeShowing && model.clipboardStopped && asked.settings == 0)
+        #expect(model.clipboardSettingsNotice == .stopped && model.noticesShowing && model.clipboardStopped)
+        model.dismissClipboardSettingsNotice()
+        #expect(model.clipboardSettingsNotice == nil && model.clipboardStopped && asked.settings == 0)
         model.clipboardReadsStopped(.denied, notify: true)
         model.openSettingsFromClipboardNotice()
-        #expect(!model.clipboardStopNoticeShowing && !model.clipboardStopped)
+        #expect(model.clipboardSettingsNotice == nil && !model.clipboardStopped)
         #expect(asked.resumes == 1 && asked.settings == 1)
         model.clipboardReadsStopped(.refused, notify: true)
-        #expect(model.clipboardStopNoticeShowing && !model.clipboardStopped)
+        #expect(model.clipboardSettingsNotice == .stopped && !model.clipboardStopped)
         model.endClipboardNotice()
-        #expect(!model.clipboardStopNoticeShowing && model.clipboardResumesReads == nil)
+        #expect(model.clipboardSettingsNotice == nil && model.clipboardResumesReads == nil)
     }
 
     @Test func whatIosShowedIsKeptForTheInstall() {
@@ -260,7 +452,7 @@ struct ClipboardTurnOnTests {
         keeper.keep()
         #expect(kept.state == .denied && kept.stopped && kept.guideOver && kept.ownWrite == 9)
         #expect(!kept.iOSHasAsked)
-        model.clipboardReadAsked()
+        model.clipboardReadAsked(refused: false)
         keeper.keep()
         #expect(kept.iOSHasAsked && kept.state == .asked)
         model.clipboardReadAllowed()
@@ -320,7 +512,8 @@ struct ClipboardTurnOnTests {
     /// milliseconds, and `during` happens to the application or the pasteboard while it runs.
     private func kit(
         took: Int64 = 30,
-        during: (@MainActor (FakeDevicePasteboard, NotificationCenter) -> Void)? = nil
+        during: (@MainActor (FakeDevicePasteboard, NotificationCenter) -> Void)? = nil,
+        pause: @escaping @MainActor () async -> Void = {}
     ) -> Kit {
         let pasteboard = FakeDevicePasteboard()
         let center = NotificationCenter()
@@ -331,7 +524,8 @@ struct ClipboardTurnOnTests {
             done(read())
         }
         let device = ClipboardTurnOn(
-            pasteboard: pasteboard, reads: reads, clock: { clock.now }, center: center, active: { true }, queue: .main)
+            pasteboard: pasteboard, reads: reads, clock: { clock.now }, center: center, active: { true }, queue: .main,
+            pause: pause)
         return Kit(pasteboard: pasteboard, center: center, device: device)
     }
 
@@ -418,5 +612,154 @@ struct ClipboardTurnOnTests {
         device.found = .init(hasStrings: true, ownWrite: false)
         center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(await eventually { model.clipboardSetup.step == .readyToPaste })
+    }
+
+    // MARK: The device's Copy page
+
+    /// What the page's address answers, or nil where nothing does.
+    private func fetch(_ url: URL) async -> String? {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        guard let (data, _) = try? await session.data(from: url) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func gone(_ url: URL) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await fetch(url) != nil {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return true
+    }
+
+    /// What a test does at each pause of the wait for the page's copy, set after the device is made.
+    private final class PageScript {
+        var during: () -> Void = {}
+    }
+
+    private func page(_ opening: ClipboardCopyPageOpening) throws -> URL {
+        guard case .page(let url) = opening else {
+            throw CocoaError(.featureUnsupported)
+        }
+        return url
+    }
+
+    @Test func thePageIsServedWithItsWordsWhileItIsUp() async throws {
+        for background in [false, true] {
+            let kit = kit()
+            let url = try page(await kit.device.openCopyPage(keepingOwnText: false))
+            #expect(url.host == "127.0.0.1")
+            let html = try #require(await fetch(url))
+            #expect(html.contains("<h1>\(ClipboardWords.copyPageLine)</h1>"))
+            #expect(html.contains(">\(ClipboardWords.copyPageButton)</button>"))
+            #expect(html.contains("writeText('Andarium')"))
+            if background {
+                kit.center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            } else {
+                kit.device.closeCopyPage()
+            }
+            #expect(await gone(url), "\(background)")
+            kit.device.closeCopyPage()
+        }
+        let kit = kit()
+        #expect(kit.pasteboard.contentReads == 0 && kit.pasteboard.writes.isEmpty && kit.pasteboard.clears == 0)
+    }
+
+    @Test func thePageSpeaksEveryLanguageOfTheApplication() throws {
+        let languages = Bundle.main.localizations.filter { $0 != "Base" }
+        #expect(languages.count == 15, "\(languages)")
+        let keys = ["Tap Copy, then tap Allow Paste when asked.", "Copy"]
+        for language in languages {
+            let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
+            let words = try #require(Bundle(path: path), "\(language)")
+            let found = keys.map { words.localizedString(forKey: $0, value: "", table: nil) }
+            if language != "en" {
+                #expect(
+                    !found[0].isEmpty && found[0] != keys[0] && !found[1].isEmpty && found[1] != keys[1], "\(language)")
+            }
+            let html = ClipboardCopyPage.html(line: found[0], button: found[1], language: language)
+            #expect(html.contains("<html lang=\"\(language)\" dir=\"\(language == "ar" ? "rtl" : "ltr")\">"))
+            #expect(html.contains("<h1>\(found[0])</h1>") && html.contains(">\(found[1])</button>"), "\(language)")
+        }
+    }
+
+    @Test func thePagesCopyIsToldByTheCountAlone() async throws {
+        var polls = 0
+        let script = PageScript()
+        let made = kit(pause: {
+            polls += 1
+            script.during()
+        })
+        let (device, pasteboard) = (made.device, made.pasteboard)
+        _ = try page(await device.openCopyPage(keepingOwnText: false))
+        script.during = { if polls == 3 { pasteboard.copyOnDevice("Andarium") } }
+        #expect(await device.awaitCopy())
+        #expect(polls == 3 && pasteboard.contentReads == 0)
+        // Closed before a copy, the wait ends with none; a copy made before the close counts.
+        for copy in [false, true] {
+            _ = try page(await device.openCopyPage(keepingOwnText: false))
+            script.during = {
+                if copy { pasteboard.copyOnDevice("Andarium") }
+                device.closeCopyPage()
+            }
+            #expect(await device.awaitCopy() == copy, "\(copy)")
+        }
+        device.closeCopyPage()
+    }
+
+    @Test func thePagesWordIsTakenOutOfThePasteboardAgain() async throws {
+        enum Then: CaseIterable { case nothing, newer, other, withheld }
+        for then in Then.allCases {
+            for own in [ClipboardWriteOptions?.none, ClipboardWriteOptions.none, .sensitive] {
+                let script = PageScript()
+                let kit = kit(pause: { script.during() })
+                if let own { kit.pasteboard.write(.init(plain: "mine", html: "<b>mine</b>"), options: own) }
+                _ = try page(await kit.device.openCopyPage(keepingOwnText: own != nil))
+                script.during = { [pasteboard = kit.pasteboard] in pasteboard.copyOnDevice("Andarium") }
+                #expect(await kit.device.awaitCopy())
+                kit.device.closeCopyPage()
+                if then == .other { kit.pasteboard.copyOnDevice("another application's") }
+                kit.pasteboard.withholds = then == .withheld
+                _ = await kit.device.paste()
+                if then == .newer { kit.pasteboard.copyOnDevice("newer") }
+                let writes = kit.pasteboard.writes.count
+                await kit.device.takeBackCopy()
+                switch then {
+                case .nothing, .withheld:
+                    if let own {
+                        #expect(kit.pasteboard.writes.count == writes + 1 && kit.pasteboard.clears == 0)
+                        #expect(kit.pasteboard.writes.last?.body == .init(plain: "mine", html: "<b>mine</b>"))
+                        #expect(kit.pasteboard.writes.last?.options == own)
+                    } else {
+                        #expect(kit.pasteboard.clears == 1 && kit.pasteboard.writes.count == writes)
+                    }
+                case .newer, .other:
+                    #expect(kit.pasteboard.clears == 0 && kit.pasteboard.writes.count == writes, "\(then)")
+                    #expect(kit.pasteboard.text == (then == .newer ? "newer" : "another application's"))
+                }
+                // Nothing is taken twice.
+                await kit.device.takeBackCopy()
+                #expect(kit.pasteboard.clears <= 1)
+            }
+        }
+    }
+
+    @Test func aQuestionAboutTheOwnTextServesNoPageAndNeitherDoesAnUnreadableOne() async {
+        let asked = kit(took: 5_000)
+        asked.pasteboard.copyOnDevice("mine")
+        guard case .read(let read) = await asked.device.openCopyPage(keepingOwnText: true) else {
+            Issue.record("no page where iOS asked about the application's own text")
+            return
+        }
+        #expect(read.took == 5_000 && read.hasText)
+        let unread = kit()
+        unread.pasteboard.copyOnDevice("mine")
+        unread.pasteboard.withholds = true
+        #expect(await unread.device.openCopyPage(keepingOwnText: true) == .failed)
+        #expect(await unread.device.awaitCopy() == false)
+        #expect(unread.pasteboard.writes.isEmpty && unread.pasteboard.clears == 0)
     }
 }
