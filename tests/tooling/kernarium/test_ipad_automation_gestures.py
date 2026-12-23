@@ -154,6 +154,16 @@ class DoubleTapTests(unittest.TestCase):
             with self.subTest(bundle=bundle):
                 with self.assertRaisesRegex(ValueError, "one of our own applications"):
                     command("--bundle", bundle, "double-tap", "--x", "1", "--y", "1")
+        # but for one: VoiceOver's own dialogs are in Settings, and the host decides there
+        sent = command("--bundle", "com.apple.Preferences", "double-tap", "--label", "OK")
+        self.assertEqual((sent["op"], sent["label"]), ("double-tap", "OK"))
+        for arguments in (
+            ("--bundle", "com.apple.Preferences", "keys", "tab"),
+            ("--bundle", "com.apple.preferences", "double-tap", "--x", "1", "--y", "1"),
+        ):
+            with self.subTest(arguments=arguments):
+                with self.assertRaisesRegex(ValueError, "one of our own applications"):
+                    command(*arguments)
         # a single tap names what it likes, as before
         self.assertEqual(
             command("--bundle", "com.apple.springboard", "tap", "--x", "1", "--y", "1")["op"], "tap"
