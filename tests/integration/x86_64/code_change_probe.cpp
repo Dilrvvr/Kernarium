@@ -451,6 +451,8 @@ volatile long worker_result;
 volatile int worker_stop;
 unsigned char *worker_region;
 
+void serialize_with_cpuid();
+
 void futex_wait(volatile int *address, int expected)
 {
 	raw_syscall(nr_futex, reinterpret_cast<long>(address), futex_wait_private, expected, 0);
@@ -471,6 +473,10 @@ void worker(void *)
 		seen = current;
 		if (worker_stop)
 			break;
+		/* The request may be there before this vCPU waits for it, and
+		 * then nothing serialized it since the store: x86 lets it run
+		 * the old bytes until something does. */
+		serialize_with_cpuid();
 		worker_result = call_caller(worker_region);
 		__atomic_store_n(&reply, seen, __ATOMIC_RELEASE);
 		futex_wake(&reply);
