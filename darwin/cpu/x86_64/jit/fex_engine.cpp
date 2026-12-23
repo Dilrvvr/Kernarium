@@ -1411,7 +1411,10 @@ void store_from_bounce(std::byte *to, const std::byte *from, std::size_t size) n
  * such operand on any vCPU, in either engine. The first call loads the
  * operand into the bounce buffer, checks it for the store, and returns the
  * copy with the lock held; the op runs on the copy, and the COMMIT call stores
- * it back and unlocks. A fault in the first call leaves memory unchanged. */
+ * it back and unlocks. A fault in the first call leaves memory unchanged.
+ *
+ * x86's LOCK is a full barrier and the lock's acquire and release are not, so
+ * a fence stands before the one and after the other. */
 uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSpace &memory,
 	std::uint64_t address, std::size_t size, std::uint64_t info, ExitAt at)
 {
@@ -1432,6 +1435,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		if (written)
 			publish_store(space, memory, stored, length);
 		split_operand_lock.unlock();
+		std::atomic_thread_fence(std::memory_order_seq_cst);
 		if (!written) {
 			record_fault(frame, memory, stored, MemoryAccess::write, at);
 			return 0;
@@ -1446,6 +1450,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		record_code_write(frame, at);
 		return 0;
 	}
+	std::atomic_thread_fence(std::memory_order_seq_cst);
 	split_operand_lock.lock();
 	/* A locked operand faults as a write, on the first byte its pages refuse
 	 * in operand order: the write check comes before the copy, so a lower

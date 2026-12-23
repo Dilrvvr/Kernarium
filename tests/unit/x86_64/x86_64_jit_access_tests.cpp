@@ -719,6 +719,109 @@ void split_into_a_read_only_page()
 		"split store to a read-only page", "nothing stored");
 }
 
+/* A split read-modify-write that its page refuses faults at its load, as a
+ * write, before it changes a register or a flag: on a read-only data page and
+ * on the page the program runs from, with the page's read entry warm. */
+void split_modify_on_a_refused_page()
+{
+	constexpr std::uint64_t data = 0x1000000;
+	struct Row {
+		const char *name;
+		Bytes modify;
+	};
+	static const Row rows[] = {
+		{"add", {0x48, 0x01, 0x0f}},        /* add [rdi], rcx */
+		{"xadd", {0x48, 0x0f, 0xc1, 0x0f}}, /* xadd [rdi], rcx */
+	};
+	for (const bool own_code : {false, true}) {
+		for (const auto &row : rows) {
+			const std::string label = std::string{"split "} + row.name +
+				(own_code ? " on the code page" : " on a read-only page");
+			const auto program = join({
+				{0x48, 0x8b, 0x07}, /* mov rax, [rdi] */
+				row.modify,
+				{0x0f, 0x05}});     /* syscall */
+			Machine machine{program, true};
+			auto *bytes = machine.memory.add_region(data, page, false);
+			machine.memory.refuse_stores(data);
+			machine.memory.records_faults = true;
+			fill(bytes, page, 1);
+			const std::uint64_t address =
+				(own_code ? code_base : data) + 0x80c;
+			auto *host = machine.memory.atomic_pointer(address, 8,
+				::uml::memory::MemoryAccess::read);
+			fill(host, 8, 7);
+			std::uint64_t held;
+			std::memcpy(&held, host, sizeof held);
+			auto cpu = entry_state();
+			cpu.rflags |= 0x1; /* CF */
+			cpu.gpr(Register::rdi) = address;
+			/* Had the addition run, its result would set ZF. */
+			cpu.gpr(Register::rcx) = 0 - held;
+			const auto result = machine.engine.run(cpu, machine.memory, {
+				.generation = generation,
+				.instruction_budget = 1000,
+				.execution_context = nullptr,
+				.interrupt = &machine.interrupt,
+				.orders_stores = true,
+				.single_instruction = false,
+			}).execution;
+			expect(result.reason == ExitReason::memory_fault &&
+					result.fault.address == address &&
+					result.fault.access ==
+						::uml::memory::MemoryAccess::write,
+				label, "the fault");
+			expect(cpu.rip == code_base + 3, label, "the instruction");
+			expect(cpu.gpr(Register::rax) == held &&
+					cpu.gpr(Register::rcx) == 0 - held &&
+					cpu.gpr(Register::rdi) == address,
+				label, "the registers");
+			/* CF, PF, AF, ZF, SF and OF as on entry. */
+			expect((cpu.rflags & 0x8d5) == 0x1, label, "the flags");
+			std::uint64_t now;
+			std::memcpy(&now, host, sizeof now);
+			expect(now == held, label, "nothing stored");
+		}
+	}
+}
+
+/* Two pages 64 MiB apart share a software TLB slot: a split load and store to
+ * the second, with the slot holding the first, reach the second's bytes. */
+void split_in_one_tlb_slot()
+{
+	constexpr std::uint64_t first = 0x1000000, second = first + 0x4000000;
+	const Bytes program{
+		0x48, 0x8b, 0x07,        /* mov rax, [rdi] */
+		0x48, 0x89, 0x07,        /* mov [rdi], rax */
+		0x48, 0x8b, 0x1e,        /* mov rbx, [rsi] */
+		0x48, 0x89, 0x0e,        /* mov [rsi], rcx */
+		0x0f, 0x05};             /* syscall */
+	const std::string label = "split in one TLB slot";
+	Machine machine{program, true};
+	auto *low = machine.memory.add_region(first, page, false);
+	auto *high = machine.memory.add_region(second, page, false);
+	machine.memory.watched[0] = second;
+	fill(low, page, 1);
+	fill(high, page, 101);
+	const std::vector<std::byte> before(low, low + page);
+	std::vector<std::byte> expected(high, high + page);
+	std::uint64_t held;
+	std::memcpy(&held, high + 0x10c, sizeof held);
+	const std::uint64_t stored = 0x1122334455667788ULL;
+	std::memcpy(expected.data() + 0x10c, &stored, sizeof stored);
+	auto cpu = entry_state();
+	cpu.gpr(Register::rdi) = first + 0x10c;
+	cpu.gpr(Register::rsi) = second + 0x10c;
+	cpu.gpr(Register::rcx) = stored;
+	machine.run(cpu, label);
+	expect(cpu.gpr(Register::rbx) == held, label, "the second load");
+	expect(std::memcmp(low, before.data(), page) == 0, label,
+		"the first page");
+	expect(std::memcmp(high, expected.data(), page) == 0, label,
+		"the second page");
+	expect(machine.memory.lookups[0] == 1, label, "one write lookup");
+}
+
 /* A compatibility-mode address past 4 GiB goes on at 0. A split store that
  * wraps leaves the last page for page 0, and one formed past 4 GiB lands in
  * page 0, on that page's entry from its second time on. */
@@ -778,6 +881,8 @@ int main()
 	split_within_a_page();
 	split_into_a_publishing_page();
 	split_into_a_read_only_page();
+	split_modify_on_a_refused_page();
+	split_in_one_tlb_slot();
 	split_at_four_gigabytes();
 	std::printf("access checks: %d, failed: %d\n", cases, failures);
 	return failures != 0 ? 1 : 0;
