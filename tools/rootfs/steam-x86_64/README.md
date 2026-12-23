@@ -451,9 +451,9 @@ takes, and no entry of the settings leaves it on.
   others. While it is in front, the sound and the rest of the session are bound
   to those: with six or more vCPUs the sound to the last but one and the rest to
   the last, with four or five both to the last; below four nothing is bound.
-  While Steam or its overlay is in front they have every vCPU again, and when
-  the last game ends everything does. `kernarium.affinity=0` on the kernel
-  command line turns this off.
+  While Steam or its overlay is in front the rest of the session has every vCPU
+  again and the sound keeps its own, and when the last game ends everything has
+  every vCPU. `kernarium.affinity=0` on the kernel command line turns this off.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
   that has not left 4 seconds after it, before systemd powers the machine off.

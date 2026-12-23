@@ -256,12 +256,14 @@ class Binding(Case):
         # A service of the person that is neither sound nor of the session stays as it is.
         self.assert_masks((25,), EVERY)
 
-    def test_steam_in_front_gives_the_desktop_every_vcpu_and_the_game_keeps_its_own(self) -> None:
+    def test_steam_in_front_gives_the_rest_every_vcpu_and_the_others_keep_theirs(self) -> None:
         self.desktop()
         tree = self.game()
         self.tick(front=True)
         self.tick(front=False)
-        self.assert_masks((*DESKTOP, *SOUND), EVERY)
+        self.assert_masks(DESKTOP, EVERY)
+        # The game runs on behind the menu, so the sound stays clear of it.
+        self.assert_masks(SOUND, {4})
         self.assert_masks(tree, {0, 1, 2, 3})
         self.tick(front=True)
         self.assert_masks(DESKTOP, {5})
@@ -454,7 +456,8 @@ class FourVcpus(Case):
         self.assert_masks(tree, {0, 1, 2})
         self.assert_masks((*DESKTOP, *SOUND), {3})
         self.tick(front=False)
-        self.assert_masks((*DESKTOP, *SOUND), {0, 1, 2, 3})
+        self.assert_masks(DESKTOP, {0, 1, 2, 3})
+        self.assert_masks(SOUND, {3})
 
 
 class Switch(Case):

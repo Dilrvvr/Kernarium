@@ -1142,8 +1142,8 @@ class Affinity:
     """Keeps game, sound and rest on vCPUs of their own while Steam runs a game: one `tick` at each wake.
 
     A game is bound when its `reaper` appears, and not again: a thread that it places itself later stays
-    where it is. The sound and the rest are bound while the game is in front, and have every vCPU while
-    Steam or its overlay is.
+    where it is. The sound and the rest are bound when the game comes to the front. While Steam or its
+    overlay is in front the rest, which then has the most to do, has every vCPU again.
     """
 
     def __init__(self, cpus: set[int], screen: GameScreen, proc: Path = Path("/proc")) -> None:
@@ -1180,12 +1180,13 @@ class Affinity:
             self.settle(self.move)
 
     def move(self) -> bool:
-        """One pass: the sound and the rest away from the game while it is in front, else everywhere."""
+        """One pass: sound and rest away from the game while it is in front, else the rest everywhere."""
         game, units, others, mine = session_tree([pid for pid, _ in self.reapers], self.proc)
         _, sound, rest = self.layout
         if not self.apart:
-            # Also what a bound program started outside the session's group.
-            return place([pid for pid in mine if pid not in game], self.every, (sound, rest), self.proc)
+            # Also what a bound program started outside the session's group. The sound stays where it is.
+            others = [pid for pid in mine if pid not in game and pid not in units]
+            return place(others, self.every, (sound, rest), self.proc)
         changed = place(units, sound, proc=self.proc)
         return place(others, rest, proc=self.proc) or changed
 
