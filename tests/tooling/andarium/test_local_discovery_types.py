@@ -58,6 +58,12 @@ class LocalDiscoveryTypesTests(unittest.TestCase):
         folded = [entry.lower() for entry in types]
         self.assertEqual(sorted(set(folded)), sorted(folded), "no type is listed twice")
 
+    def test_no_type_needs_what_the_user_network_lacks(self) -> None:
+        # Matter's devices are reached over IPv6, and the guest's network is IPv4 alone.
+        self.assertEqual(
+            [entry for entry in self.types() if entry.lower().startswith("_matter")], []
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

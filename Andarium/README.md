@@ -935,7 +935,8 @@ authorized via `android_adb_public_key`.
   one list, which iOS also requires) are answered from iOS's service discovery
   ([user network](../darwin/README.md#user-network)), and iOS's Local Network
   permission is needed; off, nothing is searched for and the app never asks
-  for it.
+  for it. The list leaves out what needs IPv6, such as Matter, which the
+  guest's network lacks.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 

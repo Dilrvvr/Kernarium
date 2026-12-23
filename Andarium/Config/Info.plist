@@ -77,8 +77,6 @@
 		<string>_rfb._tcp</string>
 		<!-- Home control -->
 		<string>_hap._tcp</string>
-		<string>_matter._tcp</string>
-		<string>_matterc._udp</string>
 		<string>_home-assistant._tcp</string>
 		<string>_hue._tcp</string>
 		<string>_esphomelib._tcp</string>
