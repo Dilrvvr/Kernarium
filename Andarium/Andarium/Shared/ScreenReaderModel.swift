@@ -132,6 +132,8 @@ final class ScreenReaderSession {
     /// composed now and spoken after the sentence, so a value that says
     /// "checking" would be stale by then. The display carries none yet.
     var displayWaitsForRead: Bool { runStartAnnouncing && state == nil }
+    /// Lets the change that waits for VoiceOver's words go on without their end.
+    @ObservationIgnored var speechEnded: (@MainActor () -> Void)?
     /// Which announcement of the run's start `runStartAnnouncing` is for: the
     /// end of an earlier one does not release a later one.
     @ObservationIgnored var runStartGeneration = 0

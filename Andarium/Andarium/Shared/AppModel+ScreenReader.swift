@@ -74,10 +74,12 @@ extension AppModel {
     /// which says that the change is under way as the line under the switch
     /// shows it.
     func switchScreenReaderFromAction(_ on: Bool) {
-        setScreenReader(on)
-        guard session.reader.changing == on else { return }
-        // The open side keys close after it, and VoiceOver speaks of where it goes then.
-        announce(on ? ScreenReaderWords.turningOn : ScreenReaderWords.turningOff, highPriority: true)
+        let words = on ? ScreenReaderWords.turningOn : ScreenReaderWords.turningOff
+        guard session.reader.changing == nil else {
+            if session.reader.changing == on { announce(words) }
+            return
+        }
+        setScreenReader(on, saying: words)
     }
 
     // MARK: Reading
@@ -162,6 +164,8 @@ extension AppModel {
         } else {
             session.reader.stop()
             session.reader.card = nil
+            // Nothing is being spoken: a change that waits for its words goes on.
+            session.reader.speechEnded?()
         }
     }
 
@@ -189,7 +193,12 @@ extension AppModel {
     /// that writes it. A reader whose package is gone is forgotten: from the
     /// switch TalkBack is turned on instead; from the card (`fromCard`),
     /// which offered that reader, nothing is, and the card asks about TalkBack.
-    func setScreenReader(_ on: Bool, fromCard: Bool = false) {
+    ///
+    /// VoiceOver and Android's reader do not speak at once: what VoiceOver has
+    /// to say, `words` and the news that the reader is on, comes before the
+    /// change (`speakBeforeChange`), and that it is off after the reader's own
+    /// last words.
+    func setScreenReader(_ on: Bool, fromCard: Bool = false, saying words: String? = nil) {
         guard offersScreenReader, spacePause == nil, !screenReaderChannelBusy else { return }
         let current = session
         let reader = current.reader
@@ -225,6 +234,13 @@ extension AppModel {
         // waits for Android.
         reader.run { [weak self] in
             guard let self, session === current, !Task.isCancelled else { return }
+            let told = await speakBeforeChange(turningOn: on, words, in: reader)
+            guard session === current, !Task.isCancelled else { return }
+            // What the press was checked for may have changed while VoiceOver spoke.
+            if let reason = reasonNotToChangeScreenReader {
+                failScreenReader(reader, turningOn: on, reason: reason)
+                return
+            }
             do {
                 var removed = services
                 var after: ScreenReaderState
@@ -297,25 +313,89 @@ extension AppModel {
                 // leaves nothing to learn that a later reading would not.
                 if on { rememberScreenReader(after) }
                 if on {
-                    // The way back is said with the news, once. While the run's
-                    // start sentence is spoken it is not said over it: the
-                    // sentence's end reads again, and says it as at a start.
-                    if !reader.runStartAnnouncing {
+                    // The way back is said with the news, once: before the change,
+                    // or, where VoiceOver was off then, now. While the run's start
+                    // sentence is spoken it is not said over it: the sentence's
+                    // end reads again, and says it as at a start.
+                    if told != .nothing {
+                        reader.toldOn = true
+                    } else if !reader.runStartAnnouncing {
                         reader.toldOn = true
                         announce(ScreenReaderWords.announcement(on: true, edge: session.keysEdge), highPriority: true)
                     }
-                } else if leftOn {
-                    announce(ScreenReaderWords.turnOffInAndroid)
-                } else {
-                    announce(ScreenReaderWords.announcement(on: false, edge: session.keysEdge))
                 }
                 evaluateScreenReaderCard()
+                guard !on else { return }
+                if voiceOverRunning() {
+                    try? await Task.sleep(for: handBackPause)
+                    // Another change, or Android, has made it untrue meanwhile.
+                    guard session === current, !Task.isCancelled, reader.changing == nil, reader.isOn == after.isOn
+                    else { return }
+                }
+                announce(
+                    leftOn
+                        ? ScreenReaderWords.turnOffInAndroid
+                        : ScreenReaderWords.announcement(on: false, edge: session.keysEdge))
             } catch {
                 guard session === current, !Task.isCancelled, !(error is CancellationError) else { return }
                 failScreenReader(reader, turningOn: on, reason: error.localizedDescription)
                 await refreshScreenReader()
             }
         }
+    }
+
+    /// Why a change that waited for VoiceOver cannot be made any more, in Settings' words; nil where it can.
+    private var reasonNotToChangeScreenReader: String? {
+        if screenReaderChannelBusy { return ScreenReaderWords.waitsForTransfer }
+        return offersScreenReader && spacePause == nil ? nil : ScreenReaderWords.notReady
+    }
+
+    /// What VoiceOver was told before a change.
+    private enum ToldBeforeChange {
+        /// Nothing: VoiceOver is off, or the change has no words to go before it.
+        case nothing
+        /// The words were given to VoiceOver, which did not say that it spoke them to their end.
+        case said
+        /// The words were spoken to their end.
+        case heard
+    }
+
+    /// Says what comes before a change, each to its end: `words`, then, before a turn-on, that Android's reader is on
+    /// and how to come back. The reader speaks its first words a few seconds after the change, and its last ones as it
+    /// goes, so VoiceOver has finished by then. The run's start sentence is not cut off: it is waited for first.
+    private func speakBeforeChange(
+        turningOn on: Bool, _ words: String?, in reader: ScreenReaderSession
+    ) async -> ToldBeforeChange {
+        guard voiceOverRunning(), on || words != nil else { return .nothing }
+        if reader.runStartAnnouncing {
+            for await announcing in Observations({ reader.runStartAnnouncing }) where !announcing { break }
+        }
+        let news = on ? ScreenReaderWords.announcement(on: true, edge: session.keysEdge) : nil
+        let deadline = ContinuousClock.now + handOverBound
+        var told = ToldBeforeChange.nothing
+        for text in [words, news].compactMap(\.self) {
+            // Turned off meanwhile, VoiceOver has not been told the rest.
+            guard voiceOverRunning(), !Task.isCancelled else { return .nothing }
+            told = await speakToEnd(text, by: deadline, in: reader) ? .heard : .said
+        }
+        return told
+    }
+
+    /// Says `text` at high priority and waits until VoiceOver reports its end, until `deadline` at most; it does not
+    /// wait on once VoiceOver is turned off or the session ends. Returns whether it was spoken to its end.
+    private func speakToEnd(
+        _ text: String, by deadline: ContinuousClock.Instant, in reader: ScreenReaderSession
+    ) async -> Bool {
+        let (ends, end) = AsyncStream<Bool>.makeStream()
+        reader.speechEnded = { end.yield(false) }
+        defer { reader.speechEnded = nil }
+        handOverAnnouncer(text) { end.yield($0) }
+        let limit = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            end.yield(false)
+        }
+        defer { limit.cancel() }
+        return await ends.first { _ in true } ?? false
     }
 
     /// A fresh read of Android's state, through the runtime or, in the

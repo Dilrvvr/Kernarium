@@ -360,6 +360,7 @@ struct AppEntry {
             model.voiceOverRunning = { true }
             // The Simulator's VoiceOver is off and reports no end of a sentence.
             model.runStartAnnouncer = { _, finished in finished(true) }
+            model.handOverAnnouncer = { _, finished in finished(true) }
         }
         // `-keyBarVoiceOverFlips 4,8` switches the stand-in VoiceOver over at those seconds
         // after launch, as a person does mid-run: the key bar's space is kept for the run.
