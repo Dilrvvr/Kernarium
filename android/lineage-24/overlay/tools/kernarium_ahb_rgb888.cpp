@@ -41,9 +41,10 @@
  *    back pixel for pixel;
  *  - a CPU lock refused.
  *
- * Beside them: a buffer that is also for the CPU is refused (neither supported nor allocated), a buffer for the CPU
- * alone is allocated at a stride of 16 pixels or a multiple and holds what is written to it at three bytes a pixel,
- * locked whole and in part, and a buffer for the GPU and the display's overlay allocates.
+ * Beside them: a buffer that is also for the CPU is refused (neither supported nor allocated), and so is one for the
+ * video encoder, which the allocator would otherwise take for a CPU buffer; a buffer for the CPU alone is allocated at
+ * a stride of 16 pixels or a multiple and holds what is written to it at three bytes a pixel, locked whole and in part,
+ * and a buffer for the GPU and the display's overlay allocates.
  *
  * The Vulkan driver must not call such a buffer importable. The renderer has no 24-bit image, so for a GPU buffer of
  * this format the driver refuses what a Vulkan application asks about it:
@@ -1444,6 +1445,7 @@ int main() {
             AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,
             AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY |
                     AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
+            AHARDWAREBUFFER_USAGE_VIDEO_ENCODE,
     };
     verdict(allRefused(withCpu, sizeof withCpu / sizeof withCpu[0], why, sizeof why), "gpu-cpu-refused", why);
 

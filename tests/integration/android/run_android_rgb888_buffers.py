@@ -11,9 +11,9 @@ pixel and refuses one that both share. For each of the sizes 240x400, 241x400
 and 240x320 the tool allocates a GPU-only buffer, checks its stride, checks it
 as a GL_RGB8 texture and renderbuffer over one storage, reads its alpha as 255,
 uploads and copies pixels into and out of it, and finds a CPU lock refused;
-beside them a buffer for the GPU and the CPU is refused, one for the CPU alone
-holds what is written to it, whole and in part, and one for the GPU and the
-overlay allocates. The Vulkan driver
+beside them a buffer for the GPU and the CPU is refused, and one for the video
+encoder, one for the CPU alone holds what is written to it, whole and in part,
+and one for the GPU and the overlay allocates. The Vulkan driver
 must not call such a buffer importable either: its image-format query and its
 hardware-buffer properties refuse it, an import tried anyway fails without a
 crash, and over the driver's equivalence table the buffer query accepts

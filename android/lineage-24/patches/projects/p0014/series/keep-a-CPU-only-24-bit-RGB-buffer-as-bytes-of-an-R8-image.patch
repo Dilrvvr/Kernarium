@@ -12,14 +12,31 @@ transfer of a part of it covers three bytes for each pixel.
 A buffer that only the GPU uses keeps its four-byte format, and one that the
 CPU and the GPU, a camera or a video codec share stays refused: it would
 need a conversion between three and four bytes a pixel at each transfer.
+The fallback that drops the video encoder usage of a buffer that is not
+YCbCr_420_888 is not taken for RGB_888, so that the encoder stays refused.
 The R8 image is three times the aligned width wide, which limits the
 width to a third of the host's largest texture.
 
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- virtgpu_virgl.c | 33 +++++++++++++++++++++++++++++++++
- 1 file changed, 33 insertions(+)
+ cros_gralloc/cros_gralloc_driver.cc |  3 ++-
+ virtgpu_virgl.c                     | 33 +++++++++++++++++++++++++++++
+ 2 files changed, 35 insertions(+), 1 deletion(-)
 
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index 706dee9731c03e3598fd18fcb2bc2a68a61646c8..24735a10c0d5fff3998b0a709cd1a56705e7ff2e 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -202,7 +202,8 @@ bool cros_gralloc_driver::get_resolved_format_and_use_flags(
+ 
+ 	combo = drv_get_combination(drv_.get(), resolved_format, resolved_use_flags);
+ 	if (!combo && (descriptor->droid_usage & GRALLOC_USAGE_HW_VIDEO_ENCODER) &&
+-	    descriptor->droid_format != HAL_PIXEL_FORMAT_YCbCr_420_888) {
++	    descriptor->droid_format != HAL_PIXEL_FORMAT_YCbCr_420_888 &&
++	    descriptor->droid_format != HAL_PIXEL_FORMAT_RGB_888) {
+ 		// Unmask BO_USE_HW_VIDEO_ENCODER for other formats. They are mostly
+ 		// intermediate formats not passed directly to the encoder (e.g.
+ 		// camera). YV12 is passed to the encoder component, but it is converted
 diff --git a/virtgpu_virgl.c b/virtgpu_virgl.c
 index fe2eca8ae85a49e4752364c0b7f4f6a6db57db64..d4e3e885a50881f4fd438c9a739ee0ca0fd5ff0f 100644
 --- a/virtgpu_virgl.c

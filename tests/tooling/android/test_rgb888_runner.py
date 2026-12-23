@@ -98,7 +98,7 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(
             by_name["texture-format-240x400"].notes[0].split(" by ")[0], "internal format 0x8051"
         )
-        self.assertEqual(len(by_name["gpu-cpu-refused"].notes), 4)
+        self.assertEqual(len(by_name["gpu-cpu-refused"].notes), 5)
         self.assertEqual(len(by_name["cpu-only-lockable"].notes), 5)
         self.assertEqual(by_name["supported-240x400"].notes, [])
 

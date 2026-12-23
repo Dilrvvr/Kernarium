@@ -47,6 +47,7 @@ PASS lock-refused-240x320
   usage 0x102: isSupported=0 allocate=-2147483648
   usage 0x220: isSupported=0 allocate=-2147483648
   usage 0x903: isSupported=0 allocate=-2147483648
+  usage 0x10000: isSupported=0 allocate=-2147483648
 PASS gpu-cpu-refused
   usage 0x33 240x400: isSupported=1 allocate=0 stride 240
   usage 0x33 241x400: isSupported=1 allocate=0 stride 256
