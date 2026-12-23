@@ -1,20 +1,63 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
-/// What the system keyboard is told of the text around its caret. It repeats a
-/// held Delete only while it sees text to delete, and the guest's text is not
-/// the application's to read, so the keyboard is given a text that stays as it
-/// is: Delete is then the guest's Backspace for as long as it is held.
+/// What the system keyboard is told of the text before its caret. The guest's
+/// text is not the application's to read, so the keyboard is given a line that
+/// stays as it is, a line break, and what was typed since. It repeats a held
+/// Delete only while it sees text to delete, and it puts a space before a word
+/// typed by sliding where it sees a word before the caret.
 struct GuestKeyboardText {
-    static let before = String(repeating: "x", count: 32)
+    static let standIn = String(repeating: "x", count: 31) + "\n"
+    /// What was typed since the guest's caret may last have moved, as the
+    /// guest received it: ASCII.
+    private(set) var typed = ""
     /// What an input method is composing and has not committed.
     var marked = ""
     /// What the keyboard has selected, if it has selected something.
     var selection: Range<Int>?
 
-    var text: String { Self.before + marked }
+    var before: String { Self.standIn + typed }
+    var text: String { before + marked }
     var length: Int { text.utf16.count }
+
+    /// Return and Tab move the caret to where nothing was typed.
+    mutating func type(_ character: Character) {
+        typed = character == "\n" || character == "\t" ? "" : String((typed + String(character)).suffix(64))
+    }
+
+    mutating func deleteLast() {
+        if !typed.isEmpty { typed.removeLast() }
+    }
+
+    mutating func forget() {
+        typed = ""
+        selection = nil
+    }
+
+    /// How many typed characters `range` names, when it reaches the caret.
+    func typedCount(in range: Range<Int>) -> Int {
+        let end = Self.standIn.utf16.count + typed.utf16.count
+        guard range.upperBound >= end else { return 0 }
+        return max(0, end - max(range.lowerBound, Self.standIn.utf16.count))
+    }
+}
+
+/// Notes each touch that begins in the window and takes none: what is touched
+/// may move the guest's caret. The on-screen keyboard has a window of its own.
+final class GuestTouchNotice: UIGestureRecognizer {
+    var began: (@MainActor () -> Void)?
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        began?()
+        state = .failed
+    }
 }
 
 private final class GuestTextPosition: UITextPosition {
@@ -59,7 +102,7 @@ extension TextGuestMetalView: UITextInput {
     }
 
     var markedTextRange: UITextRange? {
-        keyboardText.marked.isEmpty ? nil : GuestTextRange(GuestKeyboardText.before.utf16.count..<keyboardText.length)
+        keyboardText.marked.isEmpty ? nil : GuestTextRange(keyboardText.before.utf16.count..<keyboardText.length)
     }
 
     func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
@@ -79,12 +122,22 @@ extension TextGuestMetalView: UITextInput {
         return String(decoding: units[range.clamped(to: 0..<units.count)], as: UTF16.self)
     }
 
-    /// A replacement types its text; one with no text is one deletion, however
-    /// much of the stand-in text it names.
+    /// A replacement takes back what was typed of the text it names, and types
+    /// its own. One that names only the stand-in text types its own, or with
+    /// none of its own is one deletion.
     func replace(_ range: UITextRange, withText text: String) {
+        guard let named = (range as? GuestTextRange)?.range else { return }
+        // Two spaces stay two spaces: the keyboard's full stop over the first
+        // is for prose, and the guest may be at a shell or a password.
+        if text == ".", self.text(in: range) == " " { return }
+        let taken = keyboardText.typedCount(in: named)
+        if taken > 0 {
+            keyboardText.selection = nil
+            for _ in 0..<taken { deleteBackward() }
+        }
         if !text.isEmpty {
             insertText(text)
-        } else if !range.isEmpty {
+        } else if taken == 0, !named.isEmpty {
             deleteBackward()
         }
     }

@@ -595,6 +595,66 @@ struct GuestHardwareInputTests {
         #expect(view.hasText)
     }
 
+    /// The keyboard puts a space before a word typed by sliding where it sees
+    /// a word before the caret, and the word is a name or a password as often
+    /// as prose.
+    @Test func theKeyboardSeesNoWordBeforeTheCaretThatItDidNotType() throws {
+        let (view, input) = try keyboardDisplay { _ in }
+        func before() throws -> String {
+            let caret = try #require(input.selectedTextRange)
+            let range = try #require(input.textRange(from: input.beginningOfDocument, to: caret.start))
+            return try #require(input.text(in: range))
+        }
+        #expect(try before().hasSuffix("\n"))
+        view.insertText("jane")
+        #expect(try before().hasSuffix("\njane"))
+        view.insertText("\t")
+        #expect(try before().hasSuffix("\n"))
+        view.insertText("pw ")
+        #expect(try before().hasSuffix("\npw "))
+        view.insertText("\n")
+        #expect(try before().hasSuffix("\n"))
+        view.insertText("jane")
+        view.setKeyboardFocus(softwareVisible: false, hardwareFocus: false)
+        view.setKeyboardFocus(softwareVisible: true, hardwareFocus: false)
+        #expect(try before().hasSuffix("\n"))
+    }
+
+    /// A correction or a selection takes back what it names of the typed text,
+    /// and Delete goes on past it.
+    @Test func aReplacementOfTypedTextTakesItBackInTheGuest() throws {
+        var keys: [UInt16] = []
+        let (view, input) = try keyboardDisplay { keys.append($0) }
+        func typed(_ count: Int) throws -> UITextRange {
+            let end = input.endOfDocument
+            let start = try #require(input.position(from: end, offset: -count))
+            return try #require(input.textRange(from: start, to: end))
+        }
+        func codes(_ text: String) throws -> [UInt16] {
+            try text.map { try #require(LinuxKeyboard.stroke(for: $0)).code }
+        }
+        let backspace = LinuxKeyboard.backspace
+        view.insertText("a teh")
+        keys.removeAll()
+        input.replace(try typed(3), withText: "the")
+        #expect(keys == [backspace, backspace, backspace] + (try codes("the")))
+        keys.removeAll()
+        view.insertText(" ")
+        input.replace(try typed(1), withText: ".")
+        view.insertText(" ")
+        #expect(keys == (try codes("  ")), "two spaces are two spaces in the guest")
+        view.deleteBackward()
+        view.deleteBackward()
+        keys.removeAll()
+        input.selectedTextRange = try typed(3)
+        view.deleteBackward()
+        #expect(keys == [backspace, backspace, backspace])
+        keys.removeAll()
+        for _ in 0..<10 { view.deleteBackward() }
+        #expect(keys == Array(repeating: backspace, count: 10))
+        #expect(input.text(in: try typed(1)) == "\n")
+    }
+
     @Test func composedTextReachesTheGuestOnlyWhenItIsCommitted() throws {
         var keys: [UInt16] = []
         let (view, input) = try keyboardDisplay { keys.append($0) }
@@ -612,6 +672,17 @@ struct GuestHardwareInputTests {
         input.insertText("b")
         #expect(input.markedTextRange == nil && keys == [a, b])
         #expect(view.hasText)
+    }
+
+    @Test func aClosedKeyboardLeavesNoCompositionForDelete() throws {
+        var keys: [UInt16] = []
+        let (view, input) = try keyboardDisplay { keys.append($0) }
+        input.setMarkedText("ab", selectedRange: NSRange(location: 2, length: 0))
+        view.setKeyboardFocus(softwareVisible: false, hardwareFocus: false)
+        view.setKeyboardFocus(softwareVisible: true, hardwareFocus: false)
+        #expect(input.markedTextRange == nil)
+        view.deleteBackward()
+        #expect(keys == [LinuxKeyboard.backspace])
     }
 
     /// The keyboard offers punctuation a US keyboard has no key for, and the
@@ -653,6 +724,27 @@ struct GuestHardwareInputTests {
         close(saved)
         try pipe.fileHandleForWriting.close()
         return String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)
+    }
+
+    /// A touch may put the guest's caret somewhere else, such as into the
+    /// password field after the name.
+    @Test func aTouchInTheWindowLeavesNoTypedTextBeforeTheCaret() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let host = UIViewController()
+        lease.window.rootViewController = host
+        let view = TextGuestMetalView(frame: host.view.bounds, device: nil) { _, _ in }
+        host.view.addSubview(view)
+        view.setKeyboardFocus(softwareVisible: true, hardwareFocus: false)
+        view.insertText("jane")
+        #expect(view.keyboardText.typed == "jane")
+        let notice = try #require(lease.window.gestureRecognizers?.compactMap { $0 as? GuestTouchNotice }.first)
+        #expect(!notice.cancelsTouchesInView)
+        notice.began?()
+        #expect(view.keyboardText.typed.isEmpty)
+
+        view.removeFromSuperview()
+        #expect(lease.window.gestureRecognizers?.contains { $0 is GuestTouchNotice } != true)
     }
 
     @Test func aPencilsStrokesOverATextDisplayAreNotHandwriting() throws {

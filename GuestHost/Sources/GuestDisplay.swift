@@ -892,7 +892,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private func updateSoftwareKeyboardWanted(_ wanted: Bool) {
         guard wanted != softwareKeyboardWanted else { return }
         softwareKeyboardWanted = wanted
-        (self as? TextGuestMetalView)?.updateAssistantBar()
+        (self as? TextGuestMetalView)?.softwareKeyboardChanged()
     }
 
     /// Whether the system's hardware keys reach the guest through this view:
@@ -1170,6 +1170,43 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// The keyboard opens on a text it has typed none of, and a composition
+    /// does not outlive it.
+    fileprivate func softwareKeyboardChanged() {
+        keyboardText.marked = ""
+        forgetTypedText()
+        updateAssistantBar()
+    }
+
+    /// The guest's caret may have moved: the keyboard is told that nothing is
+    /// before it but a line break.
+    func forgetTypedText() {
+        guard !keyboardText.typed.isEmpty || keyboardText.selection != nil else { return }
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+        keyboardText.forget()
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
+    }
+
+    private lazy var touchNotice: GuestTouchNotice = {
+        let notice = GuestTouchNotice()
+        notice.began = { [weak self] in self?.forgetTypedText() }
+        return notice
+    }()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        touchNotice.view?.removeGestureRecognizer(touchNotice)
+        window?.addGestureRecognizer(touchNotice)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // A hardware key may move the guest's caret.
+        if presses.contains(where: { $0.key != nil }) { forgetTypedText() }
+        super.pressesBegan(presses, with: event)
+    }
+
     fileprivate func updateAssistantBar() {
         let item = inputAssistantItem
         if softwareKeyboardWanted {
@@ -1216,6 +1253,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
         keyboardText.selection = nil
         for character in LinuxKeyboard.asciiForm(of: text) {
             guard let stroke = LinuxKeyboard.stroke(for: character) else { continue }
+            keyboardText.type(character)
             if stroke.shifted {
                 sendKey(LinuxKeyboard.leftShift, true)
             }
@@ -1231,11 +1269,16 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
         guard wantsCharacters else { return }
         inputDelegate?.textWillChange(self)
         defer { inputDelegate?.textDidChange(self) }
+        // A selection of typed text goes whole.
+        let selected = keyboardText.selection.map { keyboardText.typedCount(in: $0) } ?? 0
         keyboardText.selection = nil
         // What is being composed has not reached the guest.
         if keyboardText.marked.isEmpty {
-            sendKey(LinuxKeyboard.backspace, true)
-            sendKey(LinuxKeyboard.backspace, false)
+            for _ in 0..<max(1, selected) {
+                keyboardText.deleteLast()
+                sendKey(LinuxKeyboard.backspace, true)
+                sendKey(LinuxKeyboard.backspace, false)
+            }
         } else {
             keyboardText.marked.removeLast()
         }
