@@ -82,6 +82,9 @@ void theEndIsKeptUntilTheOutputPlays()
     first.played();
     record.ended();
     require(first.over(), "sound during the interruption uses nothing up");
+    first.played();
+    require(first.value() && first.over(),
+        "nor after its end, while the output has not dealt with it");
     first.settle();
     require(!first.value() && first.over(),
         "the settled output still knows that it is over");

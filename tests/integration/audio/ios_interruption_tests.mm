@@ -5925,6 +5925,49 @@ void aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted()
     aPauseAndAnInterruptionThatPassDuringTheStartLeaveItMuted(true);
 }
 
+// The system says without advice that the interruption is over while that
+// thread is still at work. The output plays nothing then, so the end is not
+// used up: coming to front takes the session from an app that keeps playing.
+void anEndHeardWhileTheEngineStartsCountsInFront()
+{
+    heldPauseSetUp();
+    StderrCapture lines;
+    const auto background = mediaHub();
+    Stream media(background);
+    check(media.open(heldCushion), "a media stream starts");
+    media.pump(600ms);
+    pauseAndConfirm(media, *background);
+
+    startDelayMilliseconds = 3 * slowStartMilliseconds;
+    media.hold(false);
+    background->setMediaPaused(false);
+    media.pump(60ms);
+    check(background->beginHold(), "the host's hold begins");
+    media.pump(60ms);
+    postInterruptionBegan();
+    media.pump(60ms);
+    otherAudioPlaying = true;
+    postInterruptionEnded(false);
+    background->endHold();
+    media.pump(60ms);
+    // The paused mode refused what the guest wrote under it.
+    media.forgetFailures();
+    media.pump(1500ms);
+    startDelayMilliseconds = 0;
+    check(StderrCapture::count(lines.peek(), "Audio muted: another app") == 1 &&
+            !anEngineRuns(),
+        "the other app keeps the session");
+    background->setMode(BackgroundMode::front);
+    const auto taken = media.untilOutputPlayed(recoveryLimit);
+    check(taken < recoveryLimit && anEngineRuns(), "coming to front takes it",
+        std::to_string(taken.count()) + " ms");
+    check(media.returnedOnce() && media.healthy(),
+        "each period came back once");
+    media.close();
+    otherAudioPlaying = false;
+    heldPauseEnd();
+}
+
 // The same, and the guest stops the stream before the device thread has
 // turned again: the stop settles the start, whose thread has started the
 // engine, and finds an interruption that no turn saw a stream to mute. The
@@ -6502,6 +6545,7 @@ int main(int argc, char** argv)
         {"aStartThatFailsAtTheEndOfTheHoldIsRecovered", aStartThatFailsAtTheEndOfTheHoldIsRecovered},
         {"aPauseAndAnInterruptionThatPassLeaveTheStartedOutputMuted", aPauseAndAnInterruptionThatPassLeaveTheStartedOutputMuted},
         {"aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted", aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted},
+        {"anEndHeardWhileTheEngineStartsCountsInFront", anEndHeardWhileTheEngineStartsCountsInFront},
         {"aStopThatSettlesAStartDuringAnInterruptionLeavesTheEnginePaused", aStopThatSettlesAStartDuringAnInterruptionLeavesTheEnginePaused},
         {"ordinaryPeriodsAskTheSessionNothing", ordinaryPeriodsAskTheSessionNothing},
         {"theSessionIsAskedAtTheEdgesThatDecideOnIt", theSessionIsAskedAtTheEdgesThatDecideOnIt},

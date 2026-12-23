@@ -129,17 +129,20 @@ public:
     operator bool() const noexcept { return value_; }
 
     /* Whether the system has said that the last interruption this output knows
-     * of is over, and the output has not played since. It stays so while the
-     * output has the session and not yet its sound. */
+     * of is over, and the output has not dealt with it and played since. It
+     * stays so while the output has the session and not yet its sound. */
     [[nodiscard]] bool over() const noexcept
     {
         return waitsOn_ && record_.over(*waitsOn_);
     }
 
-    /* The output plays: an end it could read is used up. */
+    /* The output plays: an end it could read is used up, if the interruption
+     * has been dealt with (settle()). Until then nothing the output does uses
+     * it up, though it may look as if it played: a thread that was starting
+     * the engine when the interruption began has not handed it back. */
     void played() noexcept
     {
-        if (over())
+        if (!value_ && over())
             waitsOn_.reset();
     }
 
