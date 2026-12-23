@@ -24,6 +24,9 @@ extension ClipboardHost {
         static let longestSilentRead: Int64 = 500
         /// The second look at a copy that read nothing.
         static let secondLook: Int64 = 2_000
+        /// The second look where a slow read gave nothing with the application in front all along. iOS may ask about
+        /// a refused copy again when it is read later, so this one comes soon.
+        static let secondLookAfterSlow: Int64 = 700
         /// iOS stops giving out a copy between 10 and 20 minutes after it was made.
         static let readableAge: Int64 = 600_000
     }
@@ -91,12 +94,13 @@ extension ClipboardHost {
     /// A3, then A1. Returns whether it did anything.
     func automaticTick() -> Bool {
         guard automatic else { return false }
-        if let text = automaticText, phase == .live, link == .open, guestElig == .eligible, set == nil,
-            operation == nil, let current = count()
+        if let text = automaticText, let look = latestLook, phase == .live, link == .open, guestElig == .eligible,
+            set == nil, operation == nil, let current = count()
         {
             // A3: the text goes only while the copy it was read from is still there, in the session it was read in.
+            // iOS stops giving a copy out after a while, and then a look says that there is no text.
             automaticText = nil
-            if text.session == session, current == text.count {
+            if text.session == session, current == text.count, look.hasStrings {
                 trace("A3", Int64(text.count))
                 sendSet(text.body, readCount: text.count, gesture: nil, origin: .automatic(base: text.base))
             } else {
@@ -162,26 +166,26 @@ extension ClipboardHost {
                 if !asked, !read.background, read.count == madeElsewhere { env.automaticReadAllowed() }
             } else if asked {
                 // iOS asked and was refused, or a slow read found nothing, as that of a copy that does not come from
-                // another device does. The second look tells them apart; a second slow one leaves it to the card.
-                if read.second {
+                // another device does. Where the front was lost, that was the question. Elsewhere a second look tells
+                // them apart, and a second slow one leaves it to the card.
+                if read.resigned {
+                    refuseOnReturn(read.count)
+                } else if read.second {
                     cardFor = read.count
                 } else {
-                    lookAgain(at: read.count, afterSlow: true, leaving: read.resigned || phase == .away)
+                    lookAgain(at: read.count, afterSlow: true)
                 }
             } else if read.resigned || read.background {
                 lastRead = nil
             } else if read.afterSlow, found.hasStrings, read.age < AutomaticLimits.readableAge {
-                // iOS answers at once now: the question was refused. The card does not offer that copy either, and
-                // the run reads no more.
-                lastOffered = read.count
-                env.automaticReadAsked(refused: true)
-                stopReads(.refused)
+                // iOS answers at once now: the question was refused.
+                refuse(read.count)
             } else if env.iOSHasAsked, found.hasStrings, read.age < AutomaticLimits.readableAge {
                 if read.second {
                     cardFor = read.count
                     stopReads(.denied)
                 } else {
-                    lookAgain(at: read.count, afterSlow: false, leaving: false)
+                    lookAgain(at: read.count, afterSlow: false)
                 }
             } else {
                 cardFor = read.count
@@ -189,10 +193,26 @@ extension ClipboardHost {
         }
     }
 
-    private func lookAgain(at count: Int, afterSlow: Bool, leaving: Bool) {
+    private func lookAgain(at count: Int, afterSlow: Bool) {
         lastRead = nil
-        secondLook = SecondLook(
-            count: count, due: env.now + AutomaticLimits.secondLook, afterSlow: afterSlow, leaving: leaving)
+        let wait = afterSlow ? AutomaticLimits.secondLookAfterSlow : AutomaticLimits.secondLook
+        secondLook = SecondLook(count: count, due: env.now + wait, afterSlow: afterSlow)
+    }
+
+    /// iOS's question took the front: the copy is refused once the application is back, unless it goes into the
+    /// background instead, as it does where the person leaves while the question is up.
+    private func refuseOnReturn(_ count: Int) {
+        guard phase == .away else { return refuse(count) }
+        lastRead = nil
+        heldRefusal = count
+    }
+
+    /// iOS asked about the copy of `count` and the person refused: the card does not offer it either, and the run
+    /// reads no more.
+    func refuse(_ count: Int) {
+        lastOffered = count
+        env.automaticReadAsked(refused: true)
+        stopReads(.refused)
     }
 
     /// A4: this run reads no more copies by itself.
@@ -234,6 +254,6 @@ extension ClipboardHost {
     /// that came as the application left is no refusal, so the copy is read afresh on return.
     public func didEnterBackground() {
         automaticRead?.background = true
-        if secondLook?.leaving == true { secondLook = nil }
+        heldRefusal = nil
     }
 }

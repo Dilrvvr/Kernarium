@@ -131,14 +131,26 @@ struct ClipboardAutomaticSyncTests {
         copy("refused", on: rig)
         iosAsks(rig, after: 2_000)
         end(rig)
-        #expect(rig.stops.isEmpty && rig.askedReports == 0 && rig.offers == 0, "one slow empty answer is no refusal")
-        // The second look: iOS answers at once, with nothing.
+        #expect(rig.stops == [true] && rig.stopReasons == [.refused] && rig.askedReports == 1)
         rig.wait(2_000)
+        #expect(rig.reads.started == 1, "iOS is not made to ask a second time")
+        #expect(rig.offers == 0)
+        #expect(rig.guest.appliedSets.isEmpty)
+    }
+
+    /// A tablet's question takes no front: the copy is read once more, soon.
+    @Test func aSlowEmptyReadWithTheFrontKeptIsReadOnceMore() {
+        let rig = rig()
+        rig.pasteboard.withholds = true
+        copy("refused", on: rig)
+        rig.pasteboard.readTakes = 2_000
+        end(rig)
+        #expect(rig.stops.isEmpty && rig.askedReports == 0 && rig.offers == 0, "one slow empty answer is no refusal")
+        rig.wait(700)
         #expect(rig.reads.count == 1)
         end(rig)
         #expect(rig.stops == [true] && rig.stopReasons == [.refused] && rig.askedReports == 1)
-        #expect(rig.offers == 0)
-        #expect(rig.guest.appliedSets.isEmpty)
+        #expect(rig.offers == 0 && rig.guest.appliedSets.isEmpty)
     }
 
     /// A call or Control Center during a read is no question: nothing is said of the setting and the copy is read

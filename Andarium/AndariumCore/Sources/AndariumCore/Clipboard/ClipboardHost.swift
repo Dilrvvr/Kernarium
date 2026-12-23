@@ -129,8 +129,6 @@ public final class ClipboardHost {
         var due: Int64
         /// The first read took long enough for iOS to have asked.
         var afterSlow: Bool
-        /// Its answer came with the application not in front.
-        var leaving: Bool
     }
 
     /// pending: a report and its arrival time (`continuousNow`).
@@ -219,6 +217,9 @@ public final class ClipboardHost {
     /// A SET that a lost connection left without an answer.
     var unanswered: (count: Int, session: UInt64?)?
     var secondLook: SecondLook?
+    /// A copy iOS asked about, whose answer came while the application was still away for the question: refused,
+    /// unless the application now goes into the background.
+    var heldRefusal: Int?
     /// The copy that the control offers although copies go by themselves.
     var cardFor: Int?
     var seenCount = Int.min
@@ -969,6 +970,13 @@ public final class ClipboardHost {
             guard phase != .away else { return }
             trace("H16")
             automaticRead?.resigned = true
+            // iOS may ask again about a copy it asked about before the application left, so a slow one is not read
+            // again: the card has it.
+            if let look = secondLook, look.afterSlow {
+                secondLook = nil
+                lastRead = look.count
+                cardFor = look.count
+            }
             if automatic {
                 if let count = count() { note(count) }
                 latestLook = nil
@@ -998,6 +1006,10 @@ public final class ClipboardHost {
             guard phase == .away else { return }
             cameBack = true
             latestLook = nil
+            if let count = heldRefusal {
+                heldRefusal = nil
+                refuse(count)
+            }
             if link == .open {
                 // H17.
                 trace("H17")

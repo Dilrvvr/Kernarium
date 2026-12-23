@@ -535,16 +535,20 @@ wait).
   front, a sensitive one with iOS's local-only and two-minute expiry options
   (the app requests that handling, and what another device of the same account
   receives is iOS's to decide), and a new copy made on the device goes to
-  Android by itself: it is read once while the app is in front. iOS's
-  pasteboard service answers without a time limit, so every call to the
-  pasteboard (looks, reads, writes and clears, the setup's too) is made off the
-  main thread, one at a time: a silent service holds back the clipboard's own
-  work and nothing else. No copy is marked as sensitive in Android. iOS may ask
-  about such a read (Paste from Other Apps in the app's page in Settings, a row
-  iOS shows only once it has asked), and only the time a read takes tells that
-  it did, so a slow read that gives nothing is looked at again before it counts
-  as a refusal; the app keeps that iOS ever asked, in a file left out of
-  backups. After Allow Paste the reads go on. A refusal ends that run's reads;
+  Android by itself: it is read once while the app is in front, and its text is
+  sent only while a look still finds text there. iOS's pasteboard service
+  answers without a time limit, so every call to the pasteboard (looks, reads,
+  writes and clears, the setup's too) is made off the main thread, one at a
+  time: a silent service holds back the clipboard's own work and nothing else.
+  No copy is marked as sensitive in Android. iOS may ask about such a read
+  (Paste from Other Apps in the app's page in Settings, a row iOS shows only
+  once it has asked), and only the time a read takes tells that it did. Where a
+  slow read gives nothing and the question took the app out of the front, that
+  is a refusal once the app is back, without a second read, unless it went into
+  the background; where the app stayed in front, the copy is read once more
+  soon, and not after the app was away, before it counts as a refusal. The app
+  keeps that iOS ever asked, in a file left out of backups. After Allow Paste
+  the reads go on. A refusal ends that run's reads;
   a setting that denies ends them and shows the switch off, so a later run
   copies neither way until the person turns it on again
   (`ClipboardAccessPreference`). In the run where they end, Android's copies

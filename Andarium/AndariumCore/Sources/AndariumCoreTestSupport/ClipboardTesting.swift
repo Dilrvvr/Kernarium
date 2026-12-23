@@ -58,7 +58,7 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     private var waiting: [(make: () -> Void, drop: (() -> Void)?)] = []
     private var answers: [() -> Void] = []
     /// When the last automatic read began.
-    private var readStarted: Int64?
+    public private(set) var readStarted: Int64?
     /// Content reads: those of the chord and of the automatic reads.
     public private(set) var contentReads = 0
     public private(set) var writes: [Write] = []

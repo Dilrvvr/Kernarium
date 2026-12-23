@@ -21,8 +21,14 @@ final class AutomaticPhone {
     private(set) var open: (number: Int, count: Int)?
     private var answered = 0
     private var allowed: Set<Int> = []
-    /// The copies the person refused: iOS answers a later read of one at once, with nothing and no question.
-    private var refused: Set<Int> = []
+    /// What a tablet's person refused, and when. iOS answers a read of it that is made soon and without leaving at
+    /// once and with nothing; a later one, and every one on a phone, asks again.
+    private var silent: (count: Int, since: Int64)?
+
+    private func answersSilently(_ count: Int) -> Bool {
+        guard let silent, silent.count == count, let began = env.readStarted else { return false }
+        return began - silent.since <= 800
+    }
 
     /// On a device where iOS has asked before, unless the test says otherwise.
     init(_ setting: PasteSetting = .allow, up: Bool = true) {
@@ -43,6 +49,7 @@ final class AutomaticPhone {
 
     func leave() {
         inFront = false
+        silent = nil
         host.willResignActive()
         rig.pump()
     }
@@ -65,7 +72,7 @@ final class AutomaticPhone {
     func poll() {
         guard open == nil, let last = env.automaticReads.last, last.number > answered else { return }
         open = last
-        if setting == .ask, !allowed.contains(last.count), !refused.contains(last.count), inFront {
+        if setting == .ask, !allowed.contains(last.count), !answersSilently(last.count), inFront {
             questionUp = true
             // The pasteboard is asked one thing at a time: a write waits behind the question's read.
             env.holds = true
@@ -80,13 +87,17 @@ final class AutomaticPhone {
         let asked = questionUp
         if asked {
             rig.wait(after)
-            if allow { allowed.insert(read.count) } else { refused.insert(read.count) }
+            if allow {
+                allowed.insert(read.count)
+            } else if !takesFront {
+                silent = (read.count, env.now)
+            }
         }
         questionUp = false
         open = nil
         answered = read.number
         let result = env.read(
-            count: read.count, gives: asked ? allow : setting != .deny && !refused.contains(read.count))
+            count: read.count, gives: asked ? allow : setting != .deny && !answersSilently(read.count))
         if asked, activeFirst { returnToFront() }
         host.automaticReadFinished(number: read.number, read: result)
         env.holds = false
@@ -335,13 +346,14 @@ struct ClipboardHostAutomaticTests {
     }
 
     @Test func aRefusalEndsTheReadsAndOffersNothingForThatCopy() {
-        for takesFront in [true, false] {
+        for (takesFront, activeFirst) in [(true, false), (true, true), (false, false)] {
             let p = AutomaticPhone(.ask)
             p.takesFront = takesFront
             p.copyHere("p1")
             p.poll()
-            p.finish(allow: false)
+            p.finish(allow: false, activeFirst: activeFirst)
             p.settle()
+            #expect(!p.questionUp, "iOS is not made to ask a second time")
             #expect(p.env.stops == [.refused])
             #expect(p.env.askedReports == 1 && p.env.refusedReports == 1)
             #expect(p.sent.isEmpty)
@@ -353,8 +365,106 @@ struct ClipboardHostAutomaticTests {
             // The run's next copy is the Paste control's.
             p.env.copyElsewhere("p2")
             p.settle()
-            #expect(p.env.automaticReads.count == 2, "the second look, and no read after the refusal")
+            #expect(p.env.automaticReads.count == (takesFront ? 1 : 2), "no read after the refusal")
             #expect(p.host.pasteOfferDue())
+        }
+    }
+
+    /// Where the question takes the front, coming back is enough to know the answer was the person's.
+    @Test func aPhoneRefusalEndsTheReadsAtOnce() {
+        for activeFirst in [false, true] {
+            let p = AutomaticPhone(.ask)
+            p.copyHere("p1")
+            p.poll()
+            p.finish(allow: false, activeFirst: activeFirst)
+            #expect(p.env.stops == [.refused] && p.env.refusedReports == 1, "\(activeFirst)")
+            #expect(p.env.automaticReads.count == 1, "\(activeFirst)")
+            p.leave()
+            p.returnToFront()
+            #expect(p.env.refusedReports == 1, "told once")
+        }
+    }
+
+    /// A tablet answers the next read soon enough with nothing, and one after it was away asks again.
+    @Test func aTabletLooksAgainSoonAndNotAfterALeave() {
+        let soon = AutomaticPhone(.ask)
+        soon.takesFront = false
+        soon.copyHere("p1")
+        soon.poll()
+        soon.finish(allow: false)
+        #expect(soon.env.stops.isEmpty)
+        soon.rig.wait(700)
+        soon.look()
+        #expect(soon.env.automaticReads.count == 2 && !soon.questionUp)
+        soon.finish()
+        #expect(soon.env.stops == [.refused])
+
+        let left = AutomaticPhone(.ask)
+        left.takesFront = false
+        left.copyHere("p1")
+        left.poll()
+        left.finish(allow: false)
+        left.leave()
+        left.returnToFront()
+        left.settle()
+        #expect(left.env.automaticReads.count == 1 && !left.questionUp)
+        #expect(left.env.stops.isEmpty && left.env.refusedReports == 0)
+        #expect(left.host.pasteOfferDue(), "the card has the copy that was not read again")
+        #expect((left.host.nextWake ?? .max) > left.env.now, "no wake is left that does nothing")
+    }
+
+    /// Deny is told by two looks, whatever the application did between them.
+    @Test func aLeaveBetweenTheTwoLooksOfDenyChangesNothing() {
+        let p = AutomaticPhone(.deny)
+        p.copyHere("p1")
+        p.poll()
+        p.finish()
+        p.leave()
+        p.returnToFront()
+        p.settle()
+        #expect(p.env.stops == [.denied])
+    }
+
+    /// The application's look asks for the kind only of a count that is not settled, and one it started on return,
+    /// while the read was out, ends after that read.
+    @Test func aLookStartedWhileTheReadWasOutFindsItsText() throws {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        let open = try #require(p.take())
+        p.leave()
+        p.guest.holdEchoes = true
+        p.host.didBecomeActive()
+        p.rig.pump()
+        let asked = p.host.settledCounts?.contains(open.count) == false
+        p.host.automaticReadFinished(number: open.number, read: p.env.read(count: open.count))
+        p.host.pasteboardLooked(count: open.count, hasStrings: asked)
+        p.guest.holdEchoes = false
+        p.rig.releaseEchoes()
+        p.rig.pump()
+        #expect(p.sent == ["p1"])
+    }
+
+    /// The text waits for a look that finds one at its count: iOS stops giving a copy out after a while, and says no
+    /// longer that there is one.
+    @Test func aHeldTextGoesOnlyWhileALookFindsOne() throws {
+        for stillThere in [true, false] {
+            let p = AutomaticPhone()
+            p.copyHere("p1")
+            p.poll()
+            let open = try #require(p.take())
+            p.leave()
+            p.host.automaticReadFinished(number: open.number, read: p.env.read(count: open.count))
+            p.rig.wait(2_000)
+            p.host.didBecomeActive()
+            p.rig.pump()
+            #expect(p.sent.isEmpty, "no look yet")
+            // As the application's look does, which asks for no kind where the count is settled.
+            let asked = p.host.settledCounts?.contains(open.count) == false
+            p.host.pasteboardLooked(count: open.count, hasStrings: asked && stillThere)
+            p.rig.pump()
+            #expect(p.sent == (stillThere ? ["p1"] : []), "\(stillThere)")
+            #expect(p.env.automaticReads.count == 1, "\(stillThere)")
         }
     }
 
@@ -551,7 +661,7 @@ struct ClipboardHostAutomaticTests {
         p.poll()
         p.rig.wait(1_000)
         p.finish()
-        p.rig.wait(ClipboardHost.AutomaticLimits.secondLook)
+        p.rig.wait(ClipboardHost.AutomaticLimits.secondLookAfterSlow)
         p.look()
         p.poll()
         let again = try #require(p.take())
@@ -606,7 +716,7 @@ struct ClipboardHostAutomaticTests {
             #expect(p.env.stops.isEmpty && p.env.askedReports == 0, "\(then)")
             #expect(!p.host.pasteOfferDue(), "\(then)")
             if then == "text" { p.setting = .allow }
-            p.rig.wait(ClipboardHost.AutomaticLimits.secondLook)
+            p.rig.wait(ClipboardHost.AutomaticLimits.secondLookAfterSlow)
             p.look()
             p.poll()
             if then == "late" { p.rig.wait(1_000) }

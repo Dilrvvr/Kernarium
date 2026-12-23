@@ -177,8 +177,8 @@ extension ClipboardHost {
     }
 
     /// The counts whose text a look does not ask for: the run's baseline, the one last offered and the one the host
-    /// itself wrote; while copies go by themselves, also the one read already. Nil until the run's first look is over,
-    /// which is for the count alone.
+    /// itself wrote; while copies go by themselves, also the one read already, unless it is read now or its text waits
+    /// to go. Nil until the run's first look is over, which is for the count alone.
     public var settledCounts: Set<Int>? {
         guard firstLookOver || Self.offersACopyFromBeforeTheRun else { return nil }
         var counts = Set([offerBaseline, lastOffered, ownWriteCount].compactMap(\.self))
@@ -190,6 +190,8 @@ extension ClipboardHost {
         } else if automatic, let lastDelivered {
             counts.insert(lastDelivered)
         }
+        // While a read is out or its text waits to go, a look says whether there is text there still.
+        if let count = automaticText?.count ?? automaticRead?.count { counts.remove(count) }
         return counts
     }
 
