@@ -800,6 +800,10 @@ bool wait_idle(uml::network::HostResolver &resolver)
 	return true;
 }
 
+/* How long a row that registers a record from the resolver's thread waits for
+ * its reply: the registration alone may take 5 s. */
+constexpr int late_alias_ms = 6000;
+
 /* What a hook of the resolver's thread leaves in the system's registry: a CNAME
  * of a name, put there between the check's own two queries. */
 struct LateAlias final {
@@ -915,7 +919,7 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 		resolver.set_before_sibling_for_testing(&register_late_alias,
 							&late);
 		const auto reply = ask(guest, v6_only_name, ++id, ++port,
-				       dns::type_a);
+				       dns::type_a, 1, late_alias_ms);
 		resolver.set_before_sibling_for_testing(nullptr, nullptr);
 		if (!late.record || !late.record->ok())
 			fail("a CNAME the system gives the check",
@@ -1780,7 +1784,7 @@ void check_service_names(uml::network::SlirpProvider &provider, Guest &guest)
 	LateAlias late{late_to_service, nullptr, type_name};
 	resolver.set_before_sibling_for_testing(&register_late_alias, &late);
 	const auto reply = ask(guest, late_to_service, ++id, ++port,
-			       dns::type_a);
+			       dns::type_a, 1, late_alias_ms);
 	resolver.set_before_sibling_for_testing(nullptr, nullptr);
 	if (!late.record || !late.record->ok())
 		fail("an alias of a service type given to the check",

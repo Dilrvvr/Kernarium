@@ -4,6 +4,7 @@ import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
 import Network
+import os
 import Testing
 @testable import Andarium
 
@@ -140,21 +141,56 @@ struct LocalDiscoveryModelTests {
         #expect(driver.begun.count == 1)
     }
 
+    /// The runtime's call, played: what it was handed, from whatever queue
+    /// makes it.
+    private nonisolated final class Runtime: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (handed: [String](), loaded: false))
+        /// Signalled when the search the call switches off has ended.
+        let searchEnded: DispatchSemaphore?
+        init(searchEnded: DispatchSemaphore? = nil) { self.searchEnded = searchEnded }
+        var handed: [String] { state.withLock { $0.handed } }
+        func load() { state.withLock { $0.loaded = true } }
+        func hand(_ types: String) -> Int32 {
+            if types.isEmpty, let searchEnded { _ = searchEnded.wait(timeout: .now() + 5) }
+            return state.withLock {
+                $0.handed.append(types)
+                return $0.loaded || searchEnded != nil ? 0 : -ENODEV
+            }
+        }
+    }
+
     @Test func aRuntimeLoadedLaterIsHandedTheLastList() {
-        var handed: [String] = []
-        var loaded = false
-        let live = LiveLocalDiscovery(hand: { types in
-            handed.append(types)
-            return loaded ? 0 : -ENODEV
-        })
+        let runtime = Runtime()
+        let calls = DispatchQueue(label: "local-discovery-test")
+        let live = LiveLocalDiscovery(hand: { runtime.hand($0) }, calls: calls)
         live.runtimeLoaded()
-        #expect(handed.isEmpty, "nothing was handed over yet")
+        calls.sync {}
+        #expect(runtime.handed.isEmpty, "nothing was handed over yet")
         live.setLocalDiscovery(types: ["_ipp._tcp", "_smb._tcp"])
-        loaded = true
+        calls.sync {}
+        runtime.load()
         live.runtimeLoaded()
-        #expect(handed == ["_ipp._tcp,_smb._tcp", "_ipp._tcp,_smb._tcp"])
+        calls.sync {}
+        #expect(runtime.handed == ["_ipp._tcp,_smb._tcp", "_ipp._tcp,_smb._tcp"])
         live.setLocalDiscovery(types: [])
-        #expect(handed.last?.isEmpty == true, "an empty list switches the search off")
+        calls.sync {}
+        #expect(runtime.handed.last?.isEmpty == true, "an empty list switches the search off")
+    }
+
+    @Test func aChangeDoesNotWaitForTheRuntimeAndArrivesInTheOrderAsked() {
+        // Switching off, the runtime waits for its search to end.
+        let searchEnded = DispatchSemaphore(value: 0)
+        let runtime = Runtime(searchEnded: searchEnded)
+        let calls = DispatchQueue(label: "local-discovery-test")
+        let live = LiveLocalDiscovery(hand: { runtime.hand($0) }, calls: calls)
+        let began = ContinuousClock.now
+        live.setLocalDiscovery(types: ["_ipp._tcp"])
+        live.setLocalDiscovery(types: [])
+        live.setLocalDiscovery(types: ["_smb._tcp"])
+        #expect(ContinuousClock.now - began < .seconds(2), "the main actor goes on")
+        searchEnded.signal()
+        calls.sync {}
+        #expect(runtime.handed == ["_ipp._tcp", "", "_smb._tcp"])
     }
 
     @Test func nothingIsWatchedInTheBackgroundAndTheRowTellsTheTruthOnTheReturn() {
