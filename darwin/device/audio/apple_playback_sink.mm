@@ -2943,12 +2943,20 @@ private:
         // that gave up, or that an interruption overtook, does.
         if (muted_ &&
             !(restMute_ && resumption_ != nullptr && !interrupted_))
-            return platform::SoundOutput::muted;
+            return interrupted_ ? platform::SoundOutput::interrupted
+                : routeWait_.waiting() ? platform::SoundOutput::waiting
+                                       : platform::SoundOutput::muted;
 #endif
         if (faulted_)
             return platform::SoundOutput::failed;
         if (effective_ == BackgroundMode::paused)
             return platform::SoundOutput::paused;
+#if TARGET_OS_IPHONE
+        // An interruption that nothing has muted for yet: a thread is starting
+        // the engine.
+        if (interrupted_)
+            return platform::SoundOutput::interrupted;
+#endif
         return held_ ? platform::SoundOutput::held
                      : platform::SoundOutput::playing;
     }

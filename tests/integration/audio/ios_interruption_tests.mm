@@ -1960,11 +1960,12 @@ void theSoundFiguresSayWhatHappened()
     auto seen = stream.window(1500ms, 500ms);
     check(seen.muted(), "the other app mutes the output", seen.text());
     figures = platform::soundFigures();
-    check(figures.outputs[0].state == platform::SoundOutput::muted &&
+    check(figures.outputs[0].state == platform::SoundOutput::interrupted &&
             figures.beganSeconds >= 0 && figures.endedSeconds == -1 &&
             figures.askedSeconds >= 0 && figures.askedSeconds <= 2 &&
             figures.otherHolds,
-        "the figures say the mute, the interruption and the answer");
+        "the figures say the stream is interrupted, since when and the answer",
+        std::to_string(static_cast<int>(figures.outputs[0].state)));
 
     activationsToFail = 1;
     otherAudioPlaying = false;
@@ -1987,6 +1988,20 @@ void theSoundFiguresSayWhatHappened()
     figures = platform::soundFigures();
     check(figures.outputs[0].state == platform::SoundOutput::playing,
         "and that it plays");
+
+    routeGoesDown();
+    postEngineChanges();
+    (void)stream.window(300ms, 600ms);
+    figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::waiting,
+        "a stream that waits for its route says that it waits",
+        std::to_string(static_cast<int>(figures.outputs[0].state)));
+    routeComesBack();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:AVAudioSessionRouteChangeNotification
+                      object:[AVAudioSession sharedInstance]];
+    check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit,
+        "the route comes back and the output plays");
     stream.close();
     check(platform::soundFigures().outputs[0].state ==
             platform::SoundOutput::stopped,
@@ -5849,7 +5864,7 @@ void silenceBehindAPausedCardRestsNoQueueAway()
 
 // An interruption that arrives while a restart from the rest is under way
 // mutes it, and the figures say so: only the restart itself says nothing.
-void theFiguresSayMutedWhenARestartIsInterrupted()
+void theFiguresSayInterruptedWhenARestartIsInterrupted()
 {
     namespace platform = uml::platform;
     heldPauseSetUp();
@@ -5878,12 +5893,12 @@ void theFiguresSayMutedWhenARestartIsInterrupted()
     postInterruptionBegan();
     stream.pump(200ms);
     check(platform::soundFigures().outputs[0].state ==
-            platform::SoundOutput::muted,
-        "an interruption during it is said as a mute");
+            platform::SoundOutput::interrupted,
+        "an interruption during it is said");
     letHeldActivationGo = true;
     stream.pump(600ms);
     check(platform::soundFigures().outputs[0].state ==
-            platform::SoundOutput::muted,
+            platform::SoundOutput::interrupted,
         "and it stays said after the restart gave up");
     stream.close();
     otherAudioPlaying = false;
@@ -6655,7 +6670,7 @@ int main(int argc, char** argv)
         {"aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften", aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften},
         {"anAppThatLeftBeforeTheActivationTakesNothing", anAppThatLeftBeforeTheActivationTakesNothing},
         {"anAppThatLeftIsAskedNothingBeforeTheActivation", anAppThatLeftIsAskedNothingBeforeTheActivation},
-        {"theFiguresSayMutedWhenARestartIsInterrupted", theFiguresSayMutedWhenARestartIsInterrupted},
+        {"theFiguresSayInterruptedWhenARestartIsInterrupted", theFiguresSayInterruptedWhenARestartIsInterrupted},
         {"theOutputRendersAndSendsOutSilence", theOutputRendersAndSendsOutSilence},
         {"theSoundFiguresSayWhatHappened", theSoundFiguresSayWhatHappened},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
