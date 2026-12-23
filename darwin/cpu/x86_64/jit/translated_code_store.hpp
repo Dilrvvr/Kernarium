@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 
 namespace uml::cpu::x86_64::jit {
@@ -27,6 +28,10 @@ struct StorePlacement {
 
 struct StoreCopy {
 	alignas(FEXCore::Context::StoreSite) std::array<std::byte, translated_unit_bytes> bytes;
+	/* What a translation from a file unpacks to, beside its bytes. */
+	std::array<FEXCore::Context::StoreSite,
+		std::tuple_size_v<decltype(FEXCore::Context::StoreCompileScratch::Sites)>> sites;
+	std::array<FEXCore::Context::StoreByte, FEXCore::Context::StorePageSize> observed;
 };
 
 using StoreRecordedBytes = std::array<FEXCore::Context::StoreByte, FEXCore::Context::StorePageSize>;
@@ -42,16 +47,23 @@ struct StoreScratch {
 };
 static_assert(sizeof(StoreScratch) <= translated_store_carrier_bytes);
 
+class TranslatedCodeFiles;
+struct TranslatedFilesConfig;
+
 class TranslatedCodeStore final {
 public:
 	using Page = std::span<const std::uint8_t, FEXCore::Context::StorePageSize>;
 
-	TranslatedCodeStore() noexcept;
+	/* With `files`, a second tier keeps translations across app starts
+	 * (translated_code_files.hpp), its index inside the same memory. A
+	 * folder that cannot be used leaves the store as it is without. */
+	explicit TranslatedCodeStore(const TranslatedFilesConfig *files = nullptr) noexcept;
 	~TranslatedCodeStore();
 	TranslatedCodeStore(const TranslatedCodeStore &) = delete;
 	TranslatedCodeStore &operator=(const TranslatedCodeStore &) = delete;
 
 	[[nodiscard]] bool available() const noexcept { return impl_ != nullptr; }
+	[[nodiscard]] TranslatedCodeFiles *files() const noexcept { return files_.get(); }
 
 	[[nodiscard]] bool lookup(const StoreRequest &request, Page page, StoreCopy &copy,
 		FEXCore::Context::StoredCode &unit, StorePlacement &placement) noexcept;
@@ -62,8 +74,16 @@ public:
 	void placed(StorePlacement placement) noexcept;
 
 private:
+	[[nodiscard]] bool lookup_memory(std::uint64_t hash, const StoreRequest &request, Page page,
+		StoreCopy &copy, FEXCore::Context::StoredCode &unit, StorePlacement &placement) noexcept;
+	bool insert(std::uint64_t hash, const StoreRequest &request,
+		std::span<const FEXCore::Context::StoreByte> bytes,
+		const FEXCore::Context::StoreEmission &emission) noexcept;
+
 	struct Impl;
 	Impl *impl_{};
+	std::size_t bytes_{};
+	std::unique_ptr<TranslatedCodeFiles> files_;
 };
 
 } // namespace uml::cpu::x86_64::jit

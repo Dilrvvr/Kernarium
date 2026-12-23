@@ -224,6 +224,12 @@ int SlirpProvider::open(std::span<unsigned char, 6> mac,
 				listeners_.clear();
 				return -EIO;
 			}
+			discovery_.start([this](std::span<const std::uint8_t> frame) {
+				try {
+					(void)enqueue_received(std::as_bytes(frame));
+				} catch (...) {
+				}
+			});
 			/* DNS over TCP to the name server, and to the gateway as
 			 * SLiRP's own proxy allowed, reaches the resolver through a
 			 * per-connection Unix socket. disable_dns is what lets a
@@ -319,6 +325,7 @@ int SlirpProvider::open(std::span<unsigned char, 6> mac,
 			 * and keeps reporting, so that a later open() starts the
 			 * resolver again. */
 			path_state_.set_observer(nullptr, nullptr);
+			discovery_.stop();
 			resolver_.stop();
 			slirp_.reset();
 			listeners_.clear();
@@ -342,6 +349,19 @@ int SlirpProvider::set_mac(std::span<const unsigned char, 6> mac)
 	std::lock_guard lock{start_mutex_};
 	std::ranges::copy(mac, mac_.begin());
 	return 0;
+}
+
+int SlirpProvider::set_discovery(std::string_view types)
+{
+	try {
+		auto parsed = mdns::parse_types(types);
+		if (!parsed)
+			return -EINVAL;
+		discovery_.configure(std::move(*parsed));
+		return 0;
+	} catch (...) {
+		return -ENOMEM;
+	}
 }
 
 int SlirpProvider::add_forward(const HostForward &forward)
@@ -401,9 +421,11 @@ void SlirpProvider::stop() noexcept
 	transmit_space_.notify_all();
 	if (worker_.joinable())
 		worker_.join();
-	/* The resolver delivers into the receive ring from its own thread;
-	 * once it is joined nothing can refill the ring cleared below. */
+	/* The resolver and the discovery deliver into the receive ring from
+	 * their own threads; once they are joined nothing can refill the ring
+	 * cleared below. */
 	resolver_.stop();
+	discovery_.stop();
 	/* No report wakes a loop that is gone; the one in flight finishes first. */
 	path_state_.set_observer(nullptr, nullptr);
 	/* A monitor that works keeps the state current across the stop. With
@@ -738,6 +760,14 @@ extern "C" int uml_slirp_net_set_mac(
 	} catch (...) {
 		return -EIO;
 	}
+}
+
+extern "C" int uml_slirp_net_set_discovery(void *context, const char *types)
+{
+	if (context == nullptr)
+		return -EINVAL;
+	return static_cast<uml::network::SlirpProvider *>(context)->set_discovery(
+		types == nullptr ? "" : types);
 }
 
 extern "C" int uml_slirp_net_irq_fd(void *context)

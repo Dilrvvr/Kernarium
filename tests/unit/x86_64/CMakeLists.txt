@@ -32,11 +32,13 @@ uml_add_unit_test(
 # engine for GADGETS and the FEXCore JIT for JIT, then any LIBRARIES. A RUNNER
 # lands in bin/ for the tooling tests and, with JIT, sees the arm64 tests'
 # register oracle, which checks FEXCore's emitted code. REGION, with JIT, takes
-# the executable memory from the owner's region route, as an iOS device does,
-# in place of its macOS window: the binary prepares one region before main
-# (jit_region_prepare.cpp), whose executable mapping is read-execute for good
-# and is written only through its alias. UNPREPARED, with REGION, leaves the
-# preparation to the test, which makes the process's one region itself.
+# the executable memory from the owner's region route, as an iOS device and the
+# macOS product do, in place of a MAP_JIT window: the binary prepares one region
+# before main (jit_region_prepare.cpp), whose executable mapping is
+# read-execute for good and is written only through its alias, and links the
+# macOS product's own owner object. UNPREPARED, with REGION, leaves the
+# preparation to the test, which makes the process's one region itself and so
+# takes the owner with the region test's hooks.
 function(uml_add_x86_64_test_binary TARGET SOURCE)
     cmake_parse_arguments(
         PARSE_ARGV 2
@@ -57,13 +59,13 @@ function(uml_add_x86_64_test_binary TARGET SOURCE)
         message(FATAL_ERROR "${TARGET}: REGION needs JIT")
     endif()
     if(_x86_JIT AND _x86_REGION)
-        target_link_libraries(
-            ${TARGET}
-            PRIVATE uml_x86_64_jit uml_cpu_executable_memory_region_test UML::ThirdPartyFEXCore
-        )
-        if(NOT _x86_UNPREPARED)
+        if(_x86_UNPREPARED)
+            set(_owner uml_cpu_executable_memory_region_test)
+        else()
+            set(_owner uml_cpu_executable_memory_self_region)
             target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
         endif()
+        target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit ${_owner} UML::ThirdPartyFEXCore)
     elseif(_x86_JIT)
         target_link_libraries(
             ${TARGET}
@@ -361,9 +363,10 @@ uml_add_unit_test(
 # fails the run until its row is removed.
 #
 # Every JIT row runs on two routes to executable memory. The ordinary route is
-# macOS's: a MAP_JIT window, written inside the thread's write window. The
-# `-region` rows (target suffix `_region`) take their memory from the owner's
-# region route, as an iOS device does once a debugger has blessed one region:
+# a MAP_JIT window, written inside the thread's write window, which the unit
+# trees' JIT still takes. The `-region` rows (target suffix `_region`) take
+# their memory from the owner's region route, as an iOS device does once a
+# debugger has blessed one region and as the macOS product does by itself:
 # it stays read-execute, a write to its executable address, a protection
 # change of it or an access past it stops the test, and every write goes
 # through the alias.
@@ -378,6 +381,17 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_translated_code_store_tests
         LABELS cpu;x86-64
         TIMEOUT 30
+    )
+    uml_add_x86_64_test_binary(
+        uml_x86_64_translated_code_files_tests
+        x86_64_translated_code_files_tests.cpp
+        JIT
+    )
+    uml_add_unit_test(
+        NAME x86-64-translated-code-files
+        COMMAND uml_x86_64_translated_code_files_tests
+        LABELS cpu;x86-64
+        TIMEOUT 120
     )
     uml_add_x86_64_test_binary(
         uml_x86_64_timestamp_tests
@@ -404,6 +418,15 @@ if(TARGET uml_x86_64_jit)
     uml_add_unit_test(
         NAME x86-64-jit-restart-jump
         COMMAND uml_x86_64_jit_restart_jump_tests
+        LABELS cpu;x86-64
+    )
+    # The translator's container allocator, from the installed header and
+    # library alone.
+    add_executable(uml_x86_64_jit_container_alloc_tests x86_64_jit_container_alloc_tests.cpp)
+    target_link_libraries(uml_x86_64_jit_container_alloc_tests PRIVATE UML::ThirdPartyFEXCore)
+    uml_add_unit_test(
+        NAME x86-64-jit-container-alloc
+        COMMAND uml_x86_64_jit_container_alloc_tests
         LABELS cpu;x86-64
     )
     set(_exclusions "${CMAKE_CURRENT_SOURCE_DIR}/jit_corpus_exclusions.tsv")
@@ -718,6 +741,21 @@ if(TARGET uml_x86_64_jit)
                 )
             endforeach()
         endif()
+        # Guest accesses through the software TLB: across pages that lie apart
+        # in host memory, at constant displacements, after a page's host memory
+        # changes, and a mask one block must not take from another.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_access_tests${_t}
+            x86_64_jit_access_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-access${_n}
+            COMMAND uml_x86_64_jit_access_tests${_t}
+            LABELS cpu;x86-64
+            TIMEOUT 300
+        )
         # The sizes a host sets for the code buffer and the lookup cache are
         # checked in a release build, and a bad one stops the process with a
         # message.
@@ -815,6 +853,19 @@ if(TARGET uml_x86_64_jit)
         uml_add_unit_test(
             NAME x86-64-jit-address-size${_n}
             COMMAND uml_x86_64_jit_address_size_tests${_t}
+            LABELS cpu;x86-64
+        )
+        # REP STOS and REP MOVS against their element-by-element definition,
+        # with faults between elements and fills over translated code.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_string_tests${_t}
+            x86_64_jit_string_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-string${_n}
+            COMMAND uml_x86_64_jit_string_tests${_t}
             LABELS cpu;x86-64
         )
         # FS and GS limits in compatibility mode, over one engine so that the

@@ -12,12 +12,14 @@
 
 #include <atomic>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <os/lock.h>
 #include <shared_mutex>
 #include <span>
 #include <type_traits>
@@ -56,9 +58,19 @@ class CodeChangeRing final {
 public:
 #if DARWIN_UML_X86_64_JIT || (DARWIN_UML_X86_64_GUEST && UML_MEMORY_ALLOCATION_TESTING)
 	static constexpr std::size_t capacity = DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY;
+	/* The x86-64 JIT keeps its translations when it falls behind the ring,
+	 * so this history also marks which guest pages changed. */
+	static constexpr std::size_t page_marks = 8192;
 #else
 	static constexpr std::size_t capacity = 1024;
+	static constexpr std::size_t page_marks = 0;
 #endif
+	/* The marks cover the changes past this sequence. An address space
+	 * that changes less never writes, and so never pays for, them. */
+	static constexpr std::uint64_t marks_floor = capacity / 2;
+	/* A wider change marks every page instead of each of its own. */
+	static constexpr std::uint64_t widest_marked_change =
+		std::uint64_t{2048} * DARWIN_UML_GUEST_PAGE_SIZE;
 
 	CodeChangeRing()
 		: storage_{static_cast<std::byte *>(
@@ -72,25 +84,85 @@ public:
 	CodeChangeRing(const CodeChangeRing &) = delete;
 	CodeChangeRing &operator=(const CodeChangeRing &) = delete;
 
+	/* Whether writers take turns, so that a change is counted only once its
+	 * record and marks are written (the record protocol, below). The x86-64
+	 * JIT, which keeps the page marks, throws compiled code away at a record
+	 * it finds half written; elsewhere nothing is worth making a writer
+	 * wait, and a guest's compiler writes code all the time. */
+#if UML_MEMORY_ALLOCATION_TESTING
+	/* Tests run both forms in one build. */
+	bool writers_take_turns = page_marks != 0;
+#else
+	static constexpr bool writers_take_turns = page_marks != 0;
+#endif
+
+	/* The writers' turn, which CodeChangePublication takes. It is a leaf:
+	 * nothing else is locked or allocated while it is held. */
+	void lock_writers() noexcept { os_unfair_lock_lock(&writers_); }
+	void unlock_writers() noexcept { os_unfair_lock_unlock(&writers_); }
+
+	/* From here on the history tells no reader what changed: each one the
+	 * count has moved past retires everything. Before the count moves. */
+	void lose_history() noexcept
+	{
+		history_lost_.store(true, std::memory_order_release);
+	}
+	[[nodiscard]] bool history_lost() const noexcept
+	{
+		return history_lost_.load(std::memory_order_acquire);
+	}
+
 	/* Commit object lifetimes only in the Apple host page being written.
 	 * Readers and competing writers may conservatively miss a record
 	 * while the first writer initializes that page. */
 	[[nodiscard]] CodeChangeRecord *record(std::size_t index, bool write) noexcept
 	{
-		const auto page = index / records_per_page;
-		auto *bytes = storage_ + page * host_page_bytes;
-		auto &state = states_[page];
-		auto phase = state.load(std::memory_order_acquire);
-		if (phase == cold && write &&
-		    state.compare_exchange_strong(phase, initializing, std::memory_order_acq_rel)) {
-			new (bytes) Page{};
-			state.store(ready, std::memory_order_release);
-			phase = ready;
+		return element<Page>(index / records_per_page,
+			index % records_per_page, write);
+	}
+
+	/* Marks the pages of a change, for its writer. */
+	void mark(std::uint64_t address, std::uint64_t length,
+		std::uint64_t sequence) noexcept
+	{
+		if constexpr (page_marks != 0) {
+			if (length == 0 || length > widest_marked_change) {
+				all_marked_.store(sequence, std::memory_order_relaxed);
+				return;
+			}
+			if (sequence <= marks_floor)
+				return;
+			const auto first = address / DARWIN_UML_GUEST_PAGE_SIZE;
+			const auto count = (address % DARWIN_UML_GUEST_PAGE_SIZE + length +
+				DARWIN_UML_GUEST_PAGE_SIZE - 1) / DARWIN_UML_GUEST_PAGE_SIZE;
+			for (std::uint64_t index = 0; index < count; ++index)
+				mark_of(first + index, true)->store(
+					sequence, std::memory_order_relaxed);
 		}
-		if (phase != ready)
-			return nullptr;
-		return &(*std::launder(reinterpret_cast<Page *>(bytes)))[
-			index % records_per_page];
+	}
+
+	/* Whether the marks say which pages changed after `sequence`. The
+	 * caller has read the count with acquire order, which covers the marks
+	 * of every change it counts; a later one only marks more. */
+	[[nodiscard]] bool marks_answer(std::uint64_t sequence) const noexcept
+	{
+		return page_marks != 0 && writers_take_turns &&
+			sequence >= marks_floor && !history_lost() &&
+			all_marked_.load(std::memory_order_relaxed) <= sequence;
+	}
+
+	/* Whether the page at `address` may have changed after `sequence`:
+	 * pages share marks, so an unchanged one can say yes. */
+	[[nodiscard]] bool page_marked_after(
+		std::uint64_t address, std::uint64_t sequence) noexcept
+	{
+		if constexpr (page_marks != 0) {
+			const auto *mark = mark_of(address / DARWIN_UML_GUEST_PAGE_SIZE,
+				false);
+			return mark != nullptr &&
+				mark->load(std::memory_order_relaxed) > sequence;
+		}
+		return true;
 	}
 
 #if UML_MEMORY_ALLOCATION_TESTING
@@ -104,15 +176,64 @@ private:
 	static constexpr std::size_t host_page_bytes = 16U * 1024U;
 	static constexpr std::size_t records_per_page =
 		host_page_bytes / sizeof(CodeChangeRecord);
-	static constexpr std::size_t pages =
+	static constexpr std::size_t record_pages =
 		(capacity + records_per_page - 1) / records_per_page;
+	static constexpr std::size_t marks_per_page =
+		host_page_bytes / sizeof(std::atomic_uint64_t);
+	static constexpr std::size_t mark_pages = page_marks / marks_per_page;
+	static constexpr std::size_t pages = record_pages + mark_pages;
 	static constexpr std::size_t storage_bytes = pages * host_page_bytes;
 	using Page = std::array<CodeChangeRecord, records_per_page>;
-	static_assert(std::is_trivially_destructible_v<Page>);
-	enum Phase : std::uint8_t { cold, initializing, ready };
+	using MarkPage = std::array<std::atomic_uint64_t, marks_per_page>;
+	static_assert(std::is_trivially_destructible_v<Page> &&
+		std::is_trivially_destructible_v<MarkPage>);
+	static_assert(page_marks % marks_per_page == 0);
+
+	/* Element `index` of the storage's host page `page`, which holds a
+	 * `Contents`. Null while no writer has reached that page. */
+	template<typename Contents>
+	[[nodiscard]] typename Contents::value_type *element(
+		std::size_t page, std::size_t index, bool write) noexcept
+	{
+		auto *bytes = storage_ + page * host_page_bytes;
+		auto &state = states_[page];
+		auto phase = state.load(std::memory_order_acquire);
+		if (phase == cold && write &&
+		    state.compare_exchange_strong(phase, initializing,
+			    std::memory_order_acq_rel)) {
+			new (bytes) Contents{};
+			state.store(ready, std::memory_order_release);
+			phase = ready;
+		}
+		if (phase != ready)
+			return nullptr;
+		return &(*std::launder(reinterpret_cast<Contents *>(bytes)))[index];
+	}
+
+	[[nodiscard]] std::atomic_uint64_t *mark_of(
+		std::uint64_t page, bool write) noexcept
+	{
+		/* Fibonacci hashing: neighbouring pages and regions that lie a
+		 * power of two apart both spread. */
+		constexpr auto shift = 64 - std::countr_zero(page_marks);
+		const auto slot = static_cast<std::size_t>(
+			(page * 0x9e3779b97f4a7c15ULL) >> shift);
+		return element<MarkPage>(record_pages + slot / marks_per_page,
+			slot % marks_per_page, write);
+	}
+
 	std::byte *const storage_;
+	enum Phase : std::uint8_t { cold, initializing, ready };
 	std::array<std::atomic<Phase>, pages> states_{};
+	os_unfair_lock writers_ = OS_UNFAIR_LOCK_INIT;
+	/* The sequence of the last change that could have touched any page. */
+	std::atomic_uint64_t all_marked_{};
+	std::atomic_bool history_lost_{};
 };
+
+/* Set while this thread publishes a code change. Atomic, so that a signal
+ * handler on the thread may read it. */
+inline thread_local std::atomic_bool publishing_code_change{};
 
 struct GenerationState final {
 #if DARWIN_UML_X86_64_GUEST
@@ -161,11 +282,8 @@ struct GenerationState final {
 	 * behind retires exactly the translations covering them instead of every
 	 * translation it holds.
 	 *
-	 * The records are a sequence-stamped ring rather than a locked queue: a
-	 * writer is a guest code write inside translated execution, so it cannot
-	 * afford a lock every vCPU contends for, and a reader that finds the stamp
-	 * it wanted missing or moved simply retires everything, which is the
-	 * answer it would have had without a history at all. The stamp holds the
+	 * The records are a sequence-stamped ring that its readers take no lock
+	 * on (the record protocol, below). The stamp holds the
 	 * sequence of a sealed record, 0 before the first one, or
 	 * code_change_claimed while a writer holds the record. The fields are
 	 * relaxed atomics because a reader copies them while the next lap's writer
@@ -204,27 +322,39 @@ static_assert(sizeof(CodeChangeRecord) ==
 static_assert((CodeChangeRing::capacity & (CodeChangeRing::capacity - 1U)) == 0,
 	"the ring index masks the sequence");
 
-/* The record protocol. A publication reserves its sequences, then claims,
- * fills and seals one record for each, so a reader either sees the whole
- * record or sees a stamp that is not the one it asked for. A stale record
- * cannot impersonate a live one: sequences never repeat, and the ring index is
- * the sequence itself.
+/* The record protocol. A publication claims, fills and seals one record for
+ * each change's sequence, so a reader, which checks the stamp on both sides of
+ * its copy, takes a whole record or none. A stale record cannot impersonate a
+ * live one: sequences never repeat, and the ring index is the sequence itself.
  *
- * A record has one writer at a time. The claim is a compare-and-swap of the
- * stamp from a sealed older sequence (or the zero of a record never written)
- * to code_change_claimed, which no sequence equals. A writer that was reserved
- * a whole lap before a newer one finds a newer stamp, or a claim, and loses:
- * it writes nothing, so it can neither overwrite the newer record nor have its
- * own fields read under the newer stamp.
+ * The claim puts code_change_claimed, which no sequence equals, in the stamp
+ * before a field changes.
  *
- * A lost record is never stamped, so a reader that needs it finds another
- * stamp and retires everything, which is the answer it has when no history
- * exists. Only a reader more than a lap behind could need the record of a
- * writer that lost to a newer stamp, and the counter already sent it to retire
- * everything. The reservation precedes the claim, so the counter says a change
- * happened whether or not its record was kept. Nothing waits: a writer that
- * finds the record claimed loses, which costs the readers of its range only a
- * whole-space answer. */
+ * Where writers do not take turns, a publication reserves its sequences by
+ * moving the count and then writes their records, and nothing waits. A reader
+ * that arrives in between finds a counted change without its record and
+ * retires everything. There the claim is a compare-and-swap of the stamp from
+ * a sealed older sequence (or the zero of a record never written): a writer
+ * that finds a newer stamp or a claim, which only one reserved a whole lap
+ * ago or in another such writer's way can, loses and writes nothing, and a
+ * reader that needs its record retires everything.
+ *
+ * Where they do (writers_take_turns), a writer takes the ring's turn, writes
+ * records and page marks, and only then moves the count, past all of its
+ * sequences at once. Only that writer writes records meanwhile, so its claim
+ * is a plain store. The move releases records and marks, and the turn's
+ * release and acquire put those of every earlier writer before them, so each
+ * sequence a reader saw counted has a sealed record. A sequence published
+ * without a record keeps another stamp, which sends its readers to the page
+ * marks. A publication that has returned is in the count.
+ *
+ * Nothing asks for a turn it holds: the kernel does not preempt its own code,
+ * and nothing it runs in an interrupt, which can land on a writer's thread,
+ * publishes a change. That is a rule of another code base, and the lock ends
+ * the process that breaks it, so a publication that finds its thread already
+ * publishing takes no turn: it writes nothing, loses the history and counts
+ * its changes. The count only ever moves by additions, so a writer whose turn
+ * it interrupted cannot move it back. */
 inline constexpr std::uint64_t code_change_claimed = ~std::uint64_t{0};
 
 [[nodiscard]] inline std::uint64_t reserve_code_changes(
@@ -254,6 +384,16 @@ inline constexpr std::uint64_t code_change_claimed = ~std::uint64_t{0};
 	return false;
 }
 
+/* The claim of the writer with the turn, which no other writer contends. */
+inline void claim_code_change_in_turn(
+	CodeChangeRing &ring, std::uint64_t sequence) noexcept
+{
+	ring.record(code_change_index(sequence), true)->sequence.store(
+		code_change_claimed, std::memory_order_relaxed);
+	/* The claim is visible before any field is written. */
+	std::atomic_thread_fence(std::memory_order_release);
+}
+
 inline void fill_code_change(CodeChangeRing &ring, std::uint64_t sequence,
 	const CodeChangeRange &range) noexcept
 {
@@ -269,7 +409,7 @@ inline void seal_code_change(
 		sequence, std::memory_order_release);
 }
 
-/* Whether the record of a reserved sequence was kept. */
+/* Whether the record of a sequence was kept. */
 inline bool publish_reserved_code_change(CodeChangeRing &ring,
 	std::uint64_t sequence, const CodeChangeRange &range) noexcept
 {
@@ -280,11 +420,87 @@ inline bool publish_reserved_code_change(CodeChangeRing &ring,
 	return true;
 }
 
+/* One writer's turn: the changes it adds are counted when it ends. */
+class CodeChangePublication final {
+public:
+	CodeChangePublication(
+		std::atomic_uint64_t &changes, CodeChangeRing &ring) noexcept
+		: changes_{changes}, ring_{ring},
+		  within_{publishing_code_change.load(std::memory_order_relaxed)}
+	{
+		if (within_)
+			return;
+		publishing_code_change.store(true, std::memory_order_relaxed);
+		/* A handler on this thread sees the flag before the turn is taken. */
+		std::atomic_signal_fence(std::memory_order_seq_cst);
+		ring_.lock_writers();
+		/* Only the writer with the turn writes records. */
+		last_ = changes_.load(std::memory_order_relaxed);
+	}
+
+	~CodeChangePublication()
+	{
+		if (within_)
+			ring_.lose_history();
+		changes_.fetch_add(added_, std::memory_order_release);
+		if (within_)
+			return;
+		ring_.unlock_writers();
+		std::atomic_signal_fence(std::memory_order_seq_cst);
+		publishing_code_change.store(false, std::memory_order_relaxed);
+	}
+
+	CodeChangePublication(const CodeChangePublication &) = delete;
+	CodeChangePublication &operator=(const CodeChangePublication &) = delete;
+
+	/* The sequence the next change takes, of a writer with the turn. */
+	[[nodiscard]] std::uint64_t next_sequence() const noexcept
+	{
+		return last_ + added_ + 1;
+	}
+
+	/* One change, with the record its readers replay. */
+	void add(const CodeChangeRange &range) noexcept
+	{
+		const auto sequence = next_sequence();
+		++added_;
+		if (within_)
+			return;
+		claim_code_change_in_turn(ring_, sequence);
+		fill_code_change(ring_, sequence, range);
+		seal_code_change(ring_, sequence);
+		ring_.mark(range.address, range.length, sequence);
+	}
+
+	/* One change with no record, only its pages marked: a batch too wide
+	 * to replay. */
+	void add_unrecorded(const CodeChangeRange &range) noexcept
+	{
+		const auto sequence = next_sequence();
+		++added_;
+		if (!within_)
+			ring_.mark(range.address, range.length, sequence);
+	}
+
+private:
+	std::atomic_uint64_t &changes_;
+	CodeChangeRing &ring_;
+	const bool within_;
+	std::uint64_t last_{};
+	std::uint64_t added_{};
+};
+
 inline void publish_code_changes(std::atomic_uint64_t &changes,
 	CodeChangeRing &ring, std::span<const CodeChangeRange> ranges) noexcept
 {
 	if (ranges.empty())
 		return;
+	if (ring.writers_take_turns) {
+		CodeChangePublication publication{changes, ring};
+		for (const auto &range : ranges)
+			publication.add(range);
+		return;
+	}
 	const auto first = reserve_code_changes(changes, ranges.size());
 	for (std::size_t index = 0; index < ranges.size(); ++index)
 		(void)publish_reserved_code_change(ring, first + index,
@@ -304,13 +520,26 @@ inline void publish_code_change(GenerationState &state,
 	publish_code_changes(state, {&range, 1});
 }
 
-/* A batch too wide to describe advances the counter and stamps nothing, which
- * tells every reader of that span to retire everything exactly once. */
-inline void publish_untracked_code_changes(
-	GenerationState &state, std::size_t count) noexcept
+/* For a reader the ranges cannot serve: marks in `changed` each of the
+ * `count` guest pages that may have changed after `sequence`, and returns how
+ * many it marked, or -1 when the history cannot tell them apart and the
+ * caller has to retire everything. A marked page may be unchanged; one that
+ * changed is never left unmarked. */
+[[nodiscard]] inline int code_pages_changed_since(
+	const std::atomic_uint64_t &changes, CodeChangeRing &ring,
+	std::uint64_t sequence, const std::uint64_t *pages, std::size_t count,
+	std::uint8_t *changed) noexcept
 {
-	if (count != 0)
-		state.code_changes.fetch_add(count, std::memory_order_release);
+	/* The marks of every change counted here are visible from here on. */
+	(void)changes.load(std::memory_order_acquire);
+	if (!ring.marks_answer(sequence))
+		return -1;
+	int marked = 0;
+	for (std::size_t index = 0; index < count; ++index) {
+		changed[index] = ring.page_marked_after(pages[index], sequence);
+		marked += changed[index];
+	}
+	return marked;
 }
 
 /* The ranges changed after `sequence`, or -1 when the ring no longer describes
@@ -326,7 +555,7 @@ inline void publish_untracked_code_changes(
 	if (sequence >= current)
 		return 0;
 	if (current - sequence > capacity ||
-	    current - sequence > CodeChangeRing::capacity)
+	    current - sequence > CodeChangeRing::capacity || ring.history_lost())
 		return -1;
 	std::size_t count = 0;
 	for (auto wanted = sequence + 1; wanted <= current; ++wanted) {

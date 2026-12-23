@@ -187,6 +187,13 @@ struct Interval final {
 	std::uint64_t underruns{};
 	std::uint64_t throttle_ns{};
 	std::uint64_t raise_ns{};
+	std::uint64_t jit_made{};
+	std::uint64_t jit_placed{};
+	std::uint64_t jit_evicted{};
+	std::uint64_t jit_wrapped{};
+	std::uint64_t jit_lost{};
+	std::uint64_t jit_kept{};
+	std::uint64_t jit_timed_ns{};
 };
 
 /* One checkpoint's figures in MiB, as the history keeps them. */
@@ -299,17 +306,27 @@ Text &figure(Text &text, bool known, std::uint64_t value) noexcept
 
 constexpr std::uint64_t nanoseconds_per_millisecond = 1'000'000;
 
+/* A count in thousands, rounded up, so that any of it shows. */
+constexpr std::uint64_t thousands(std::uint64_t count) noexcept
+{
+	return count / 1000 + (count % 1000 != 0);
+}
+
 /* "h SECONDS ... OTHER SPAN FRAMES GAP THERMAL PRESSURE COMPRESSED INTERNAL
  * RELIEFS SHED RENEWALS LARGEST CPU VCPU PERF MHZ ENERGY UNDERRUNS
- * THROTTLE/RAISE": the
+ * THROTTLE/RAISE MADE PLACED EVICTED WRAPPED LOST JITMS": the
  * figures in MiB, milliseconds and counts; the CPU times in milliseconds; PERF
  * the percent of the CPU time spent on performance cores; MHZ the cycles per
  * CPU second; ENERGY in millijoules; UNDERRUNS the host output's underruns,
  * both playback streams' added (platform/audio_figures.hpp); THROTTLE/RAISE the
  * milliseconds in the row's
  * time that the application held the vCPUs down and that it raised them
- * (platform/background_figures.hpp), as one word. The row of the older history
- * sums its window. */
+ * (platform/background_figures.hpp), as one word. The x86-64 JIT's figures
+ * (platform/x86_jit_figures.hpp) are MADE and PLACED, the units in thousands
+ * rounded up, EVICTED, WRAPPED and LOST, the address spaces dropped and the
+ * code buffers' wraps, and JITMS, the milliseconds of vCPU time in making and
+ * placing; "-" without that JIT, or without a store to time. The row of the
+ * older history sums its window. */
 Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 {
 	text.text("h ").number(entry.seconds)
@@ -363,6 +380,15 @@ Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 	} else {
 		text.text(" -");
 	}
+	const bool jit = has(RunFigures::x86_jit);
+	figure(text, jit, thousands(run.jit_made));
+	figure(text, jit, thousands(run.jit_placed));
+	figure(text, jit, run.jit_evicted);
+	figure(text, jit, run.jit_wrapped);
+	figure(text, jit, run.jit_lost);
+	figure(text, jit, thousands(run.jit_kept));
+	figure(text, has(RunFigures::x86_jit_time),
+		run.jit_timed_ns / nanoseconds_per_millisecond);
 	return text.text("\n");
 }
 
@@ -490,6 +516,22 @@ Interval interval_between(const RunFigures &now, const RunFigures &before,
 		interval.throttle_ns = delta(now.throttle_ns, before.throttle_ns);
 		interval.raise_ns = delta(now.raise_ns, before.raise_ns);
 	}
+	if (both(RunFigures::x86_jit)) {
+		interval.known |= RunFigures::x86_jit;
+		interval.jit_made = delta(now.jit_made, before.jit_made);
+		interval.jit_placed = delta(now.jit_placed, before.jit_placed);
+		interval.jit_evicted = delta(now.jit_evicted, before.jit_evicted);
+		interval.jit_wrapped = delta(now.jit_wrapped, before.jit_wrapped);
+		interval.jit_lost = delta(now.jit_lost, before.jit_lost);
+		interval.jit_kept = delta(now.jit_kept, before.jit_kept);
+		/* The time is a total from before the first engine too, so the
+		 * reading before needs no store of its own. */
+		if ((now.sources & RunFigures::x86_jit_time) != 0) {
+			interval.known |= RunFigures::x86_jit_time;
+			interval.jit_timed_ns =
+				delta(now.jit_timed_ns, before.jit_timed_ns);
+		}
+	}
 	return interval;
 }
 
@@ -513,6 +555,13 @@ void add(Interval &total, const Interval &part) noexcept
 	total.underruns += part.underruns;
 	total.throttle_ns += part.throttle_ns;
 	total.raise_ns += part.raise_ns;
+	total.jit_made += part.jit_made;
+	total.jit_placed += part.jit_placed;
+	total.jit_evicted += part.jit_evicted;
+	total.jit_wrapped += part.jit_wrapped;
+	total.jit_lost += part.jit_lost;
+	total.jit_kept += part.jit_kept;
+	total.jit_timed_ns += part.jit_timed_ns;
 }
 
 /* A row of the history and which kind it is. */
@@ -684,10 +733,24 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 					figures.jit_link_recycles,
 					jit_link_recycles_at_begin)))
 				.text("\n");
+		if ((figures.sources & RunFigures::x86_jit) != 0 &&
+		    figures.jit_vcpus != 0)
+			text.text("jit-plan vcpus ")
+				.number(figures.jit_vcpus)
+				.text(" spaces ")
+				.number(figures.jit_spaces)
+				.text(" buffer-kib ")
+				.number(figures.jit_buffer_kib)
+				.text(" store-kib ")
+				.number(figures.jit_store_kib)
+				.text(" region-mib ")
+				.number(figures.jit_region_mib)
+				.text("\n");
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
-			"perf mhz energy underruns throttle/raise\n");
+			"perf mhz energy underruns throttle/raise made placed evicted "
+			"wrapped lost kept jitms\n");
 		Row rows[history_rows];
 		const std::size_t count = collect_rows(rows);
 		for (std::size_t n = first_row_that_fits(rows, count,
