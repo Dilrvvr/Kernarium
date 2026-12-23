@@ -221,8 +221,10 @@ _start:
 
 	.code32
 compat_start:
+	/* A null ES would leave each instruction to run on its own. */
 	movl $0x2b, %eax
 	movl %eax, %ds
+	movl %eax, %es
 
 	.irp op, shl, shr, sar
 	each_register replaced, \op

@@ -716,7 +716,7 @@ iretll:	0	0	2
 iretqq:	0	1	4
 ja:mem	0	0	2
 ja:rel	0	4	0
-jae:mem	0	0	1
+jae:mem	0	0	2
 jae:rel	0	6	0
 jbb:mem	0	0	2
 jbb:rel	0	6	0
@@ -736,7 +736,7 @@ jmpq:mem	0	2	1
 jmpq:rel	0	1	0
 jne:mem	0	0	15
 jne:rel	0	25	0
-jno:mem	0	0	3
+jno:mem	0	0	2
 jno:rel	0	5	0
 jnp:mem	0	0	1
 jnp:rel	0	5	0
@@ -890,7 +890,7 @@ movl:r32,fs	0	0	4
 movl:r32,fs:0x20a10020	0	0	1
 movl:r32,gs	0	0	2
 movl:r32,mem	0	0	26
-movl:r32,r32	0	0	19
+movl:r32,r32	0	0	20
 movl:r32,rel	0	1	0
 movl:r32,ss	0	0	3
 movl:rel,r32	0	1	0
