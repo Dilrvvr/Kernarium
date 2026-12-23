@@ -170,6 +170,9 @@ struct GraphicsWaitSnapshot final {
      * renderer's ring threads may have come or gone. */
     std::uint32_t venusContexts {};
     std::uint64_t venusRingChanges {};
+    /* Venus contexts that were destroyed and still wait for a command of one
+     * of their rings, and so keep their memory. */
+    std::uint32_t venusEndingContexts {};
     std::uint64_t longCalls {};
     /* The call, or the fences, were being written for as long as the reader
      * looked: what it holds of that part is not to be used. */
@@ -532,6 +535,9 @@ public:
         result.venusRingChanges =
             venusRingChanges_.load(std::memory_order_acquire);
         result.venusContexts = venusContexts_.load(std::memory_order_relaxed);
+        const auto ending =
+            endingContextsSource_.load(std::memory_order_acquire);
+        result.venusEndingContexts = ending != nullptr ? ending() : 0U;
         result.longCalls = longTotal_.load(std::memory_order_acquire);
         return result;
     }
@@ -610,6 +616,16 @@ public:
     [[nodiscard]] RingFiguresSource ringFiguresSource() const noexcept
     {
         return ringFiguresSource_.load(std::memory_order_acquire);
+    }
+
+    /* Where the count of ending Venus contexts is read from, set and cleared
+     * like the ring figures' source.  It never blocks and may be called from
+     * any thread. */
+    using EndingContextsSource = std::uint32_t (*)() noexcept;
+
+    void setEndingContextsSource(EndingContextsSource source) noexcept
+    {
+        endingContextsSource_.store(source, std::memory_order_release);
     }
 
     /* The figures of at most `max` ring threads, as many as there are; none
@@ -796,6 +812,7 @@ private:
     std::atomic<std::uint32_t> venusContexts_ {0};
     std::atomic<std::uint64_t> venusRingChanges_ {0};
     std::atomic<RingFiguresSource> ringFiguresSource_ {nullptr};
+    std::atomic<EndingContextsSource> endingContextsSource_ {nullptr};
 
     std::atomic<std::uint64_t> reclaimCount_ {0};
     std::atomic<std::uint64_t> reclaimTotalNs_ {0};
