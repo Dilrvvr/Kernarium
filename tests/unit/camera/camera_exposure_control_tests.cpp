@@ -2690,7 +2690,8 @@ void everyMoveOfTheBiasStartsFromTheExposureOfTheLock()
     const ExposureReading lockedAt = lockedPreview(camera);
     for (const float stops : {1.0f, 2.0f, 8.0f, -8.0f, 3.0f}) {
         camera.biasTo(stops);
-        (void)camera.until(CameraControlState::locked);
+        const auto moved = camera.until(CameraControlState::locked);
+        require(!within1Percent(productOf(moved.reading), productOf(lockedAt)), "each move moves the exposure");
     }
     camera.biasTo(0.0f);
     const auto back = camera.until(CameraControlState::locked);
