@@ -248,6 +248,14 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-ramdisk-licences
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_deckarium_ramdisk_licences.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
 # scripts/check-embedded-artifacts.py --deckarium-image.
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-embedded-image

@@ -1,0 +1,2156 @@
+util-linux 2.41.5, as built into Deckarium's x86-64 boot ramdisk.
+The package's licence files come first, then the notices of the source
+files linked into the ramdisk's programs.
+
+==== README.licensing ====
+
+The project util-linux doesn't use the same license for all of the code.
+There is code under:
+
+   * GPL-1.0-or-later   - GNU General Public License version 1, or any later version
+
+   * GPL-2.0-only       - GNU General Public License version 2
+
+   * GPL-2.0-or-later   - GNU General Public License version 2, or any later version
+
+   * GPL-3.0-or-later   - GNU General Public License version 3, or any later version
+
+   * LGPL-2.1-or-later  - GNU Lesser General Public License 2.1 or any later version
+
+   * MIT                - MIT License
+
+   * BSD-2-Clause       - Simplified BSD License
+
+   * BSD-3-Clause       - BSD 3-Clause "New" or "Revised" License
+
+   * BSD-4-Clause-UC    - BSD 4-Clause University of California-Specific
+
+   * EUPL-1.2           - European Union Public Licence version 1.2
+
+   * Public Domain
+
+Please, check the source code for more details. A license is usually at the start
+of each source file.
+
+The ./COPYING file (GPL-2.0-or-later) is the default license for code without
+an explicitly defined license.
+
+==== libblkid/COPYING ====
+
+This library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later
+version.
+
+The complete text of the license is available in the
+../Documentation/licenses/COPYING.LGPL-2.1-or-later file.
+
+==== Documentation/licenses/COPYING.LGPL-2.1-or-later ====
+
+                  GNU LESSER GENERAL PUBLIC LICENSE
+                       Version 2.1, February 1999
+
+ Copyright (C) 1991, 1999 Free Software Foundation, Inc.
+ 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+[This is the first released version of the Lesser GPL.  It also counts
+ as the successor of the GNU Library Public License, version 2, hence
+ the version number 2.1.]
+
+                            Preamble
+
+  The licenses for most software are designed to take away your
+freedom to share and change it.  By contrast, the GNU General Public
+Licenses are intended to guarantee your freedom to share and change
+free software--to make sure the software is free for all its users.
+
+  This license, the Lesser General Public License, applies to some
+specially designated software packages--typically libraries--of the
+Free Software Foundation and other authors who decide to use it.  You
+can use it too, but we suggest you first think carefully about whether
+this license or the ordinary General Public License is the better
+strategy to use in any particular case, based on the explanations below.
+
+  When we speak of free software, we are referring to freedom of use,
+not price.  Our General Public Licenses are designed to make sure that
+you have the freedom to distribute copies of free software (and charge
+for this service if you wish); that you receive source code or can get
+it if you want it; that you can change the software and use pieces of
+it in new free programs; and that you are informed that you can do
+these things.
+
+  To protect your rights, we need to make restrictions that forbid
+distributors to deny you these rights or to ask you to surrender these
+rights.  These restrictions translate to certain responsibilities for
+you if you distribute copies of the library or if you modify it.
+
+  For example, if you distribute copies of the library, whether gratis
+or for a fee, you must give the recipients all the rights that we gave
+you.  You must make sure that they, too, receive or can get the source
+code.  If you link other code with the library, you must provide
+complete object files to the recipients, so that they can relink them
+with the library after making changes to the library and recompiling
+it.  And you must show them these terms so they know their rights.
+
+  We protect your rights with a two-step method: (1) we copyright the
+library, and (2) we offer you this license, which gives you legal
+permission to copy, distribute and/or modify the library.
+
+  To protect each distributor, we want to make it very clear that
+there is no warranty for the free library.  Also, if the library is
+modified by someone else and passed on, the recipients should know
+that what they have is not the original version, so that the original
+author's reputation will not be affected by problems that might be
+introduced by others.
+
+  Finally, software patents pose a constant threat to the existence of
+any free program.  We wish to make sure that a company cannot
+effectively restrict the users of a free program by obtaining a
+restrictive license from a patent holder.  Therefore, we insist that
+any patent license obtained for a version of the library must be
+consistent with the full freedom of use specified in this license.
+
+  Most GNU software, including some libraries, is covered by the
+ordinary GNU General Public License.  This license, the GNU Lesser
+General Public License, applies to certain designated libraries, and
+is quite different from the ordinary General Public License.  We use
+this license for certain libraries in order to permit linking those
+libraries into non-free programs.
+
+  When a program is linked with a library, whether statically or using
+a shared library, the combination of the two is legally speaking a
+combined work, a derivative of the original library.  The ordinary
+General Public License therefore permits such linking only if the
+entire combination fits its criteria of freedom.  The Lesser General
+Public License permits more lax criteria for linking other code with
+the library.
+
+  We call this license the "Lesser" General Public License because it
+does Less to protect the user's freedom than the ordinary General
+Public License.  It also provides other free software developers Less
+of an advantage over competing non-free programs.  These disadvantages
+are the reason we use the ordinary General Public License for many
+libraries.  However, the Lesser license provides advantages in certain
+special circumstances.
+
+  For example, on rare occasions, there may be a special need to
+encourage the widest possible use of a certain library, so that it becomes
+a de-facto standard.  To achieve this, non-free programs must be
+allowed to use the library.  A more frequent case is that a free
+library does the same job as widely used non-free libraries.  In this
+case, there is little to gain by limiting the free library to free
+software only, so we use the Lesser General Public License.
+
+  In other cases, permission to use a particular library in non-free
+programs enables a greater number of people to use a large body of
+free software.  For example, permission to use the GNU C Library in
+non-free programs enables many more people to use the whole GNU
+operating system, as well as its variant, the GNU/Linux operating
+system.
+
+  Although the Lesser General Public License is Less protective of the
+users' freedom, it does ensure that the user of a program that is
+linked with the Library has the freedom and the wherewithal to run
+that program using a modified version of the Library.
+
+  The precise terms and conditions for copying, distribution and
+modification follow.  Pay close attention to the difference between a
+"work based on the library" and a "work that uses the library".  The
+former contains code derived from the library, whereas the latter must
+be combined with the library in order to run.
+
+                  GNU LESSER GENERAL PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. This License Agreement applies to any software library or other
+program which contains a notice placed by the copyright holder or
+other authorized party saying it may be distributed under the terms of
+this Lesser General Public License (also called "this License").
+Each licensee is addressed as "you".
+
+  A "library" means a collection of software functions and/or data
+prepared so as to be conveniently linked with application programs
+(which use some of those functions and data) to form executables.
+
+  The "Library", below, refers to any such software library or work
+which has been distributed under these terms.  A "work based on the
+Library" means either the Library or any derivative work under
+copyright law: that is to say, a work containing the Library or a
+portion of it, either verbatim or with modifications and/or translated
+straightforwardly into another language.  (Hereinafter, translation is
+included without limitation in the term "modification".)
+
+  "Source code" for a work means the preferred form of the work for
+making modifications to it.  For a library, complete source code means
+all the source code for all modules it contains, plus any associated
+interface definition files, plus the scripts used to control compilation
+and installation of the library.
+
+  Activities other than copying, distribution and modification are not
+covered by this License; they are outside its scope.  The act of
+running a program using the Library is not restricted, and output from
+such a program is covered only if its contents constitute a work based
+on the Library (independent of the use of the Library in a tool for
+writing it).  Whether that is true depends on what the Library does
+and what the program that uses the Library does.
+
+  1. You may copy and distribute verbatim copies of the Library's
+complete source code as you receive it, in any medium, provided that
+you conspicuously and appropriately publish on each copy an
+appropriate copyright notice and disclaimer of warranty; keep intact
+all the notices that refer to this License and to the absence of any
+warranty; and distribute a copy of this License along with the
+Library.
+
+  You may charge a fee for the physical act of transferring a copy,
+and you may at your option offer warranty protection in exchange for a
+fee.
+
+  2. You may modify your copy or copies of the Library or any portion
+of it, thus forming a work based on the Library, and copy and
+distribute such modifications or work under the terms of Section 1
+above, provided that you also meet all of these conditions:
+
+    a) The modified work must itself be a software library.
+
+    b) You must cause the files modified to carry prominent notices
+    stating that you changed the files and the date of any change.
+
+    c) You must cause the whole of the work to be licensed at no
+    charge to all third parties under the terms of this License.
+
+    d) If a facility in the modified Library refers to a function or a
+    table of data to be supplied by an application program that uses
+    the facility, other than as an argument passed when the facility
+    is invoked, then you must make a good faith effort to ensure that,
+    in the event an application does not supply such function or
+    table, the facility still operates, and performs whatever part of
+    its purpose remains meaningful.
+
+    (For example, a function in a library to compute square roots has
+    a purpose that is entirely well-defined independent of the
+    application.  Therefore, Subsection 2d requires that any
+    application-supplied function or table used by this function must
+    be optional: if the application does not supply it, the square
+    root function must still compute square roots.)
+
+These requirements apply to the modified work as a whole.  If
+identifiable sections of that work are not derived from the Library,
+and can be reasonably considered independent and separate works in
+themselves, then this License, and its terms, do not apply to those
+sections when you distribute them as separate works.  But when you
+distribute the same sections as part of a whole which is a work based
+on the Library, the distribution of the whole must be on the terms of
+this License, whose permissions for other licensees extend to the
+entire whole, and thus to each and every part regardless of who wrote
+it.
+
+Thus, it is not the intent of this section to claim rights or contest
+your rights to work written entirely by you; rather, the intent is to
+exercise the right to control the distribution of derivative or
+collective works based on the Library.
+
+In addition, mere aggregation of another work not based on the Library
+with the Library (or with a work based on the Library) on a volume of
+a storage or distribution medium does not bring the other work under
+the scope of this License.
+
+  3. You may opt to apply the terms of the ordinary GNU General Public
+License instead of this License to a given copy of the Library.  To do
+this, you must alter all the notices that refer to this License, so
+that they refer to the ordinary GNU General Public License, version 2,
+instead of to this License.  (If a newer version than version 2 of the
+ordinary GNU General Public License has appeared, then you can specify
+that version instead if you wish.)  Do not make any other change in
+these notices.
+
+  Once this change is made in a given copy, it is irreversible for
+that copy, so the ordinary GNU General Public License applies to all
+subsequent copies and derivative works made from that copy.
+
+  This option is useful when you wish to copy part of the code of
+the Library into a program that is not a library.
+
+  4. You may copy and distribute the Library (or a portion or
+derivative of it, under Section 2) in object code or executable form
+under the terms of Sections 1 and 2 above provided that you accompany
+it with the complete corresponding machine-readable source code, which
+must be distributed under the terms of Sections 1 and 2 above on a
+medium customarily used for software interchange.
+
+  If distribution of object code is made by offering access to copy
+from a designated place, then offering equivalent access to copy the
+source code from the same place satisfies the requirement to
+distribute the source code, even though third parties are not
+compelled to copy the source along with the object code.
+
+  5. A program that contains no derivative of any portion of the
+Library, but is designed to work with the Library by being compiled or
+linked with it, is called a "work that uses the Library".  Such a
+work, in isolation, is not a derivative work of the Library, and
+therefore falls outside the scope of this License.
+
+  However, linking a "work that uses the Library" with the Library
+creates an executable that is a derivative of the Library (because it
+contains portions of the Library), rather than a "work that uses the
+library".  The executable is therefore covered by this License.
+Section 6 states terms for distribution of such executables.
+
+  When a "work that uses the Library" uses material from a header file
+that is part of the Library, the object code for the work may be a
+derivative work of the Library even though the source code is not.
+Whether this is true is especially significant if the work can be
+linked without the Library, or if the work is itself a library.  The
+threshold for this to be true is not precisely defined by law.
+
+  If such an object file uses only numerical parameters, data
+structure layouts and accessors, and small macros and small inline
+functions (ten lines or less in length), then the use of the object
+file is unrestricted, regardless of whether it is legally a derivative
+work.  (Executables containing this object code plus portions of the
+Library will still fall under Section 6.)
+
+  Otherwise, if the work is a derivative of the Library, you may
+distribute the object code for the work under the terms of Section 6.
+Any executables containing that work also fall under Section 6,
+whether or not they are linked directly with the Library itself.
+
+  6. As an exception to the Sections above, you may also combine or
+link a "work that uses the Library" with the Library to produce a
+work containing portions of the Library, and distribute that work
+under terms of your choice, provided that the terms permit
+modification of the work for the customer's own use and reverse
+engineering for debugging such modifications.
+
+  You must give prominent notice with each copy of the work that the
+Library is used in it and that the Library and its use are covered by
+this License.  You must supply a copy of this License.  If the work
+during execution displays copyright notices, you must include the
+copyright notice for the Library among them, as well as a reference
+directing the user to the copy of this License.  Also, you must do one
+of these things:
+
+    a) Accompany the work with the complete corresponding
+    machine-readable source code for the Library including whatever
+    changes were used in the work (which must be distributed under
+    Sections 1 and 2 above); and, if the work is an executable linked
+    with the Library, with the complete machine-readable "work that
+    uses the Library", as object code and/or source code, so that the
+    user can modify the Library and then relink to produce a modified
+    executable containing the modified Library.  (It is understood
+    that the user who changes the contents of definitions files in the
+    Library will not necessarily be able to recompile the application
+    to use the modified definitions.)
+
+    b) Use a suitable shared library mechanism for linking with the
+    Library.  A suitable mechanism is one that (1) uses at run time a
+    copy of the library already present on the user's computer system,
+    rather than copying library functions into the executable, and (2)
+    will operate properly with a modified version of the library, if
+    the user installs one, as long as the modified version is
+    interface-compatible with the version that the work was made with.
+
+    c) Accompany the work with a written offer, valid for at
+    least three years, to give the same user the materials
+    specified in Subsection 6a, above, for a charge no more
+    than the cost of performing this distribution.
+
+    d) If distribution of the work is made by offering access to copy
+    from a designated place, offer equivalent access to copy the above
+    specified materials from the same place.
+
+    e) Verify that the user has already received a copy of these
+    materials or that you have already sent this user a copy.
+
+  For an executable, the required form of the "work that uses the
+Library" must include any data and utility programs needed for
+reproducing the executable from it.  However, as a special exception,
+the materials to be distributed need not include anything that is
+normally distributed (in either source or binary form) with the major
+components (compiler, kernel, and so on) of the operating system on
+which the executable runs, unless that component itself accompanies
+the executable.
+
+  It may happen that this requirement contradicts the license
+restrictions of other proprietary libraries that do not normally
+accompany the operating system.  Such a contradiction means you cannot
+use both them and the Library together in an executable that you
+distribute.
+
+  7. You may place library facilities that are a work based on the
+Library side-by-side in a single library together with other library
+facilities not covered by this License, and distribute such a combined
+library, provided that the separate distribution of the work based on
+the Library and of the other library facilities is otherwise
+permitted, and provided that you do these two things:
+
+    a) Accompany the combined library with a copy of the same work
+    based on the Library, uncombined with any other library
+    facilities.  This must be distributed under the terms of the
+    Sections above.
+
+    b) Give prominent notice with the combined library of the fact
+    that part of it is a work based on the Library, and explaining
+    where to find the accompanying uncombined form of the same work.
+
+  8. You may not copy, modify, sublicense, link with, or distribute
+the Library except as expressly provided under this License.  Any
+attempt otherwise to copy, modify, sublicense, link with, or
+distribute the Library is void, and will automatically terminate your
+rights under this License.  However, parties who have received copies,
+or rights, from you under this License will not have their licenses
+terminated so long as such parties remain in full compliance.
+
+  9. You are not required to accept this License, since you have not
+signed it.  However, nothing else grants you permission to modify or
+distribute the Library or its derivative works.  These actions are
+prohibited by law if you do not accept this License.  Therefore, by
+modifying or distributing the Library (or any work based on the
+Library), you indicate your acceptance of this License to do so, and
+all its terms and conditions for copying, distributing or modifying
+the Library or works based on it.
+
+  10. Each time you redistribute the Library (or any work based on the
+Library), the recipient automatically receives a license from the
+original licensor to copy, distribute, link with or modify the Library
+subject to these terms and conditions.  You may not impose any further
+restrictions on the recipients' exercise of the rights granted herein.
+You are not responsible for enforcing compliance by third parties with
+this License.
+
+  11. If, as a consequence of a court judgment or allegation of patent
+infringement or for any other reason (not limited to patent issues),
+conditions are imposed on you (whether by court order, agreement or
+otherwise) that contradict the conditions of this License, they do not
+excuse you from the conditions of this License.  If you cannot
+distribute so as to satisfy simultaneously your obligations under this
+License and any other pertinent obligations, then as a consequence you
+may not distribute the Library at all.  For example, if a patent
+license would not permit royalty-free redistribution of the Library by
+all those who receive copies directly or indirectly through you, then
+the only way you could satisfy both it and this License would be to
+refrain entirely from distribution of the Library.
+
+If any portion of this section is held invalid or unenforceable under any
+particular circumstance, the balance of the section is intended to apply,
+and the section as a whole is intended to apply in other circumstances.
+
+It is not the purpose of this section to induce you to infringe any
+patents or other property right claims or to contest validity of any
+such claims; this section has the sole purpose of protecting the
+integrity of the free software distribution system which is
+implemented by public license practices.  Many people have made
+generous contributions to the wide range of software distributed
+through that system in reliance on consistent application of that
+system; it is up to the author/donor to decide if he or she is willing
+to distribute software through any other system and a licensee cannot
+impose that choice.
+
+This section is intended to make thoroughly clear what is believed to
+be a consequence of the rest of this License.
+
+  12. If the distribution and/or use of the Library is restricted in
+certain countries either by patents or by copyrighted interfaces, the
+original copyright holder who places the Library under this License may add
+an explicit geographical distribution limitation excluding those countries,
+so that distribution is permitted only in or among countries not thus
+excluded.  In such case, this License incorporates the limitation as if
+written in the body of this License.
+
+  13. The Free Software Foundation may publish revised and/or new
+versions of the Lesser General Public License from time to time.
+Such new versions will be similar in spirit to the present version,
+but may differ in detail to address new problems or concerns.
+
+Each version is given a distinguishing version number.  If the Library
+specifies a version number of this License which applies to it and
+"any later version", you have the option of following the terms and
+conditions either of that version or of any later version published by
+the Free Software Foundation.  If the Library does not specify a
+license version number, you may choose any version ever published by
+the Free Software Foundation.
+
+  14. If you wish to incorporate parts of the Library into other free
+programs whose distribution conditions are incompatible with these,
+write to the author to ask for permission.  For software which is
+copyrighted by the Free Software Foundation, write to the Free
+Software Foundation; we sometimes make exceptions for this.  Our
+decision will be guided by the two goals of preserving the free status
+of all derivatives of our free software and of promoting the sharing
+and reuse of software generally.
+
+                            NO WARRANTY
+
+  15. BECAUSE THE LIBRARY IS LICENSED FREE OF CHARGE, THERE IS NO
+WARRANTY FOR THE LIBRARY, TO THE EXTENT PERMITTED BY APPLICABLE LAW.
+EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT HOLDERS AND/OR
+OTHER PARTIES PROVIDE THE LIBRARY "AS IS" WITHOUT WARRANTY OF ANY
+KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE
+LIBRARY IS WITH YOU.  SHOULD THE LIBRARY PROVE DEFECTIVE, YOU ASSUME
+THE COST OF ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
+
+  16. IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN
+WRITING WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MAY MODIFY
+AND/OR REDISTRIBUTE THE LIBRARY AS PERMITTED ABOVE, BE LIABLE TO YOU
+FOR DAMAGES, INCLUDING ANY GENERAL, SPECIAL, INCIDENTAL OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF THE USE OR INABILITY TO USE THE
+LIBRARY (INCLUDING BUT NOT LIMITED TO LOSS OF DATA OR DATA BEING
+RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD PARTIES OR A
+FAILURE OF THE LIBRARY TO OPERATE WITH ANY OTHER SOFTWARE), EVEN IF
+SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGES.
+
+                     END OF TERMS AND CONDITIONS
+
+           How to Apply These Terms to Your New Libraries
+
+  If you develop a new library, and you want it to be of the greatest
+possible use to the public, we recommend making it free software that
+everyone can redistribute and change.  You can do so by permitting
+redistribution under these terms (or, alternatively, under the terms of the
+ordinary General Public License).
+
+  To apply these terms, attach the following notices to the library.  It is
+safest to attach them to the start of each source file to most effectively
+convey the exclusion of warranty; and each file should have at least the
+"copyright" line and a pointer to where the full notice is found.
+
+    <one line to give the library's name and a brief idea of what it does.>
+    Copyright (C) <year>  <name of author>
+
+    This library is free software; you can redistribute it and/or
+    modify it under the terms of the GNU Lesser General Public
+    License as published by the Free Software Foundation; either
+    version 2.1 of the License, or (at your option) any later version.
+
+    This library is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+    Lesser General Public License for more details.
+
+    You should have received a copy of the GNU Lesser General Public
+    License along with this library; if not, write to the Free Software
+    Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+Also add information on how to contact you by electronic and paper mail.
+
+You should also get your employer (if you work as a programmer) or your
+school, if any, to sign a "copyright disclaimer" for the library, if
+necessary.  Here is a sample; alter the names:
+
+  Yoyodyne, Inc., hereby disclaims all copyright interest in the
+  library `Frob' (a library for tweaking knobs) written by James Random Hacker.
+
+  <signature of Ty Coon>, 1 April 1990
+  Ty Coon, President of Vice
+
+That's all there is to it!
+
+==== libuuid/COPYING ====
+
+This library is free software; you can redistribute it and/or
+modify it under the terms of the Modified BSD License.
+
+The complete text of the license is available in the
+../Documentation/licenses/COPYING.BSD-3-Clause file.
+
+==== Documentation/licenses/COPYING.BSD-3-Clause ====
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+
+==== Documentation/licenses/COPYING.BSD-2-Clause ====
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==== Documentation/licenses/COPYING.MIT ====
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==== Notices in source files ====
+
+---- include/all-io.h ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+Written by Karel Zak <kzak@redhat.com>
+           Petr Uzel <petr.uzel@suse.cz>
+
+---- include/blkdev.h, lib/blkdev.c, lib/buffer.c ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+Written by Karel Zak <kzak@redhat.com>
+
+---- include/buffer.h, include/closestream.h, include/crc32.h, include/crc32c.h,
+include/debug.h, include/debugobj.h, include/env.h, include/fileutils.h,
+include/iso9660.h, include/md5.h, include/minix.h, include/path.h, include/pt-bsd.h,
+include/pt-mbr.h, include/pt-sgi.h, include/pt-sun.h, include/sha1.h, include/sha256.h,
+include/strutils.h ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+---- include/c.h ----
+
+Fundamental C definitions.
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+---- include/canonicalize.h ----
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU Library Public License as published by
+the Free Software Foundation; either version 2, or (at your option)
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Library Public License for more details.
+
+---- include/cctype.h ----
+
+Character handling in C locale.
+
+These functions work like the corresponding functions in <ctype.h>,
+except that they have the C (POSIX) locale hardwired, whereas the
+<ctype.h> functions' behaviour depends on the current locale set via
+setlocale.
+
+Copyright (C) 2000-2003, 2006, 2008-2023 Free Software Foundation, Inc.
+
+This file is free software: you can redistribute it and/or modify
+it under the terms of the GNU Lesser General Public License as
+published by the Free Software Foundation; either version 2.1 of the
+License, or (at your option) any later version.
+
+This file is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+---- include/cpuset.h ----
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- include/cpuset.h ----
+
+Fallback for old or obscure libcs without dynamically allocated cpusets
+
+The following macros are based on code from glibc.
+
+The GNU C Library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+
+---- include/crc64.h ----
+
+SPDX-License-Identifier: MIT
+
+This file is licensed under the MIT License.
+
+---- include/encode.h ----
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+This file may be distributed under the terms of the
+GNU Lesser General Public License.
+
+---- include/list.h ----
+
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+Copyright (C) 1999-2008 by Theodore Ts'o
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+(based on list.h from e2fsprogs)
+Merge sort based on kernel's implementation.
+
+---- include/mbsalign.h ----
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+Align/Truncate a string in a given screen width
+Copyright (C) 2009-2010 Free Software Foundation, Inc.
+Copyright (C) 2010-2013 Karel Zak <kzak@redhat.com>
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by the
+Free Software Foundation, either version 2.1 of the License, or (at your
+option) any later version.
+
+---- include/randutils.h ----
+
+SPDX-License-Identifier: BSD-3-Clause
+
+---- include/sha1.h ----
+
+SHA-1 in C
+By Steve Reid <steve@edmweb.com>
+100% Public Domain
+
+---- include/strv.h ----
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+---- include/sysfs.h, lib/sysfs.c ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+Written by Karel Zak <kzak@redhat.com> [2011]
+
+---- include/xxhash.h ----
+
+SPDX-License-Identifier: BSD-2-Clause
+
+xxHash - Extremely Fast Hash algorithm
+Header File
+Copyright (C) 2012-2020 Yann Collet
+
+BSD 2-Clause License (https://www.opensource.org/licenses/bsd-license.php)
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+     copyright notice, this list of conditions and the following disclaimer
+     in the documentation and/or other materials provided with the
+     distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+You can contact the author at:
+  - xxHash homepage: https://www.xxhash.com
+  - xxHash source repository: https://github.com/Cyan4973/xxHash
+
+---- lib/canonicalize.c ----
+
+canonicalize.c -- canonicalize pathname by removing symlinks
+
+This file may be distributed under the terms of the
+GNU Lesser General Public License.
+
+Copyright (C) 2009-2013 Karel Zak <kzak@redhat.com>
+
+---- lib/cpuset.c ----
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+Terminology:
+
+	cpuset	- (libc) cpu_set_t data structure represents set of CPUs
+	cpumask	- string with hex mask (e.g. "0x00000001")
+	cpulist - string with CPU ranges (e.g. "0-3,5,7,8")
+
+Based on code from taskset.c and Linux kernel.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+Copyright (C) 2010 Karel Zak <kzak@redhat.com>
+
+---- lib/crc32.c ----
+
+COPYRIGHT (C) 1986 Gary S. Brown.  You may use this program, or
+code or tables extracted from it, as desired without restriction.
+
+First, the polynomial itself and its table of feedback terms.  The
+polynomial is
+X^32+X^26+X^23+X^22+X^16+X^12+X^11+X^10+X^8+X^7+X^5+X^4+X^2+X^1+X^0
+
+Note that we take it "backwards" and put the highest-order term in
+the lowest-order bit.  The X^32 term is "implied"; the LSB is the
+X^31 term, etc.  The X^0 term (usually shown as "+1") results in
+the MSB being 1.
+
+Note that the usual hardware shift register implementation, which
+is what we're using (we're merely optimizing it by doing eight-bit
+chunks at a time) shifts bits into the lowest-order term.  In our
+implementation, that means shifting towards the right.  Why do we
+do it this way?  Because the calculated CRC must be transmitted in
+order from highest-order term to lowest-order term.  UARTs transmit
+characters in order from LSB to MSB.  By storing the CRC this way,
+we hand it to the UART in the order low-byte to high-byte; the UART
+sends each low-bit to high-bit; and the result is transmission bit
+by bit from highest- to lowest-order term without requiring any bit
+shuffling on our part.  Reception works similarly.
+
+The feedback terms table consists of 256, 32-bit entries.  Notes
+
+    The table can be generated at runtime if desired; code to do so
+    is shown later.  It might not be obvious, but the feedback
+    terms simply represent the results of eight shift/xor opera-
+    tions for all combinations of data and CRC register values.
+
+    The values must be right-shifted by eight bits by the "updcrc"
+    logic; the shift must be unsigned (bring in zeroes).  On some
+    hardware you could probably optimize the shift in assembler by
+    using byte-swap instructions.
+    polynomial $edb88320
+
+---- lib/crc32c.c ----
+
+-
+COPYRIGHT (C) 1986 Gary S. Brown.  You may use this program, or
+code or tables extracted from it, as desired without restriction.
+
+---- lib/crc64.c ----
+
+SPDX-License-Identifier: MIT
+
+---- lib/crc64.c ----
+
+Library: libcrc
+File:    src/crc64.c
+Author:  Lammert Bies
+
+This file is licensed under the MIT License as stated below
+
+Copyright (c) 2016 Lammert Bies
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Description
+-----------
+The source file contains the routines which are needed to
+calculate a 64 bit CRC value of a sequence of bytes.
+
+---- lib/encode.c ----
+
+Based on code from libblkid,
+
+Copyright (C) 2008 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+Copyright (C) 2020 Pali Rohár <pali.rohar@gmail.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- lib/env.c ----
+
+environ[] array cleanup code and getenv() wrappers
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+---- lib/fileutils.c ----
+
+This code is in the public domain; do with it what you wish.
+
+Copyright (C) 2012 Sami Kerola <kerolasa@iki.fi>
+Copyright (C) 2012-2024 Karel Zak <kzak@redhat.com>
+
+---- lib/mbsalign.c ----
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+Align/Truncate a string in a given screen width
+Copyright (C) 2009-2010 Free Software Foundation, Inc.
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by the
+Free Software Foundation, either version 2.1 of the License, or (at your
+option) any later version.
+
+Written by Pádraig Brady.
+
+---- lib/md5.c ----
+
+This code implements the MD5 message-digest algorithm.
+The algorithm is due to Ron Rivest.  This code was
+written by Colin Plumb in 1993, no copyright is claimed.
+This code is in the public domain; do with it what you wish.
+
+Equivalent code is available from RSA Data Security, Inc.
+This code has been tested against that, and is equivalent,
+except that you don't need to include two pages of legalese
+with every copy.
+
+To compute the message digest of a chunk of bytes, declare an
+MD5Context structure, pass it to MD5Init, call MD5Update as
+needed on buffers full of bytes, and then call MD5Final, which
+will fill a supplied 16-byte array with the digest.
+
+---- lib/path.c ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+Written by Karel Zak <kzak@redhat.com> [2018]
+
+
+Simple functions to access files. Paths can be globally prefixed to read
+data from an alternative source (e.g. a /proc dump for regression tests).
+
+The paths is possible to format by printf-like way for functions with "f"
+postfix in the name (e.g. readf, openf, ... ul_path_readf_u64()).
+
+The ul_path_read_* API is possible to use without path_cxt handler. In this
+case is not possible to use global prefix and printf-like formatting.
+
+---- lib/randutils.c ----
+
+SPDX-License-Identifier: BSD-3-Clause
+
+General purpose random utilities. Based on libuuid code.
+
+This code is free software; you can redistribute it and/or modify it under
+the terms of the Modified BSD License. The complete text of the license is
+available in the Documentation/licenses/COPYING.BSD-3-Clause file.
+
+---- lib/sha1.c ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+SHA-1 in C by Steve Reid <steve@edmweb.com>
+100% Public Domain
+
+Test Vectors (from FIPS PUB 180-1)
+1) "abc": A9993E36 4706816A BA3E2571 7850C26C 9CD0D89D
+2) "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq":  84983E44 1C3BD26E BAAE4AA1 F95129E5 E54670F1
+3) A million repetitions of "a":  34AA973C D4C4DAA4 F61EEB2B DBAD2731 6534016F
+
+---- lib/sha256.c ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+public domain sha256 crypt implementation
+
+original sha crypt design: http://people.redhat.com/drepper/SHA-crypt.txt
+in this implementation at least 32bit int is assumed,
+key length is limited, the $5$ prefix is mandatory, '\n' and ':' is rejected
+in the salt and rounds= setting must contain a valid iteration count,
+on error "*" is returned.
+
+---- lib/sha256.c ----
+
+public domain sha256 implementation based on fips180-3
+
+---- lib/strutils.c ----
+
+No copyright is claimed.  This code is in the public domain; do with
+it what you wish.
+
+Authors: Karel Zak <kzak@redhat.com> [2010]
+         Davidlohr Bueso <dave@gnu.org> [2010]
+
+---- lib/strv.c ----
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+Copyright (C) 2010 Lennart Poettering
+Copyright (C) 2015-2022 Karel Zak <kzak@redhat.com>
+
+This is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by
+the Free Software Foundation; either version 2.1 of the License, or
+(at your option) any later version.
+
+
+Copyright (C) 2015 Karel Zak <kzak@redhat.com>
+   Modified the original version from systemd project for util-linux.
+
+---- lib/xxhash.c ----
+
+SPDX-License-Identifier: BSD-2-Clause
+
+xxHash - Extremely Fast Hash algorithm
+Copyright (C) 2012-2020 Yann Collet
+
+BSD 2-Clause License (https://www.opensource.org/licenses/bsd-license.php)
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+     copyright notice, this list of conditions and the following disclaimer
+     in the documentation and/or other materials provided with the
+     distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+You can contact the author at:
+  - xxHash homepage: https://www.xxhash.com
+  - xxHash source repository: https://github.com/Cyan4973/xxHash
+
+---- libblkid/src/blkid.h.in ----
+
+blkid.h - Interface for libblkid, a library to identify block devices
+
+Copyright (C) 2001 Andreas Dilger
+Copyright (C) 2003 Theodore Ts'o
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+This library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+
+This library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public
+License along with this library; if not, write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+---- libblkid/src/blkidP.h ----
+
+blkidP.h - Internal interfaces for libblkid
+
+Copyright (C) 2001 Andreas Dilger
+Copyright (C) 2003 Theodore Ts'o
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/cache.c ----
+
+cache.c - allocation/initialization/free routines for cache
+
+Copyright (C) 2001 Andreas Dilger
+Copyright (C) 2003 Theodore Ts'o
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/config.c ----
+
+config.c - blkid.conf routines
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/dev.c ----
+
+dev.c - allocation/initialization/free routines for dev
+
+Copyright (C) 2001 Andreas Dilger
+Copyright (C) 2003 Theodore Ts'o
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/devname.c ----
+
+devname.c - get a dev by its device inode name
+
+Copyright (C) Andries Brouwer
+Copyright (C) 1999, 2000, 2001, 2002, 2003 Theodore Ts'o
+Copyright (C) 2001 Andreas Dilger
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/devno.c ----
+
+devno.c - find a particular device by its device number (major/minor)
+
+Copyright (C) 2000, 2001, 2003 Theodore Ts'o
+Copyright (C) 2001 Andreas Dilger
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/init.c ----
+
+Copyright (C) 2008-2013 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/aix.c ----
+
+aix partitions
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/atari.c ----
+
+atari partitions parsing code
+
+Copyright (C) 2018 Vaclav Dolezal <vdolezal@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+Based on Linux kernel implementation and atari-fdisk
+
+---- libblkid/src/partitions/bsd.c ----
+
+BSD/OSF partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+Inspired by fdisk, partx, Linux kernel, libparted and openbsd header files.
+
+---- libblkid/src/partitions/dos.c ----
+
+MS-DOS partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+Inspired by fdisk, partx, Linux kernel and libparted.
+
+---- libblkid/src/partitions/gpt.c ----
+
+EFI GPT partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+This code is not copy & past from any other implementation.
+
+For more information about GPT start your study at:
+http://en.wikipedia.org/wiki/GUID_Partition_Table
+http://technet.microsoft.com/en-us/library/cc739412(WS.10).aspx
+
+---- libblkid/src/partitions/mac.c ----
+
+mac partitions parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/minix.c ----
+
+Minix partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/partitions.c ----
+
+partitions - partition tables parsing
+
+Copyright (C) 2008-2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/sgi.c ----
+
+sgi partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/solaris_x86.c ----
+
+Solaris x86 partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/sun.c ----
+
+sun (solaris-sparc) partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/ultrix.c ----
+
+uktrix partition parsing code
+
+Copyright (C) 2010 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/partitions/unixware.c ----
+
+unixware partition parsing code
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+
+The interesting information about unixware PT:
+  - Linux kernel / partx
+  - vtoc(7) SCO UNIX command man page
+  - evms source code (http://evms.sourceforge.net/)
+  - vxtools source code (http://martin.hinner.info/fs/vxfs/)
+
+---- libblkid/src/probe.c ----
+
+Low-level libblkid probing API
+
+Copyright (C) 2008-2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/read.c ----
+
+read.c - read the blkid cache from disk, to avoid scanning all devices
+
+Copyright (C) 2001, 2003 Theodore Y. Ts'o
+Copyright (C) 2001 Andreas Dilger
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/resolve.c ----
+
+resolve.c - resolve names and tags into specific devices
+
+Copyright (C) 2001, 2003 Theodore Ts'o.
+Copyright (C) 2001 Andreas Dilger
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/save.c ----
+
+save.c - write the cache struct to disk
+
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2003 Theodore Ts'o
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/superblocks/adaptec_raid.c, libblkid/src/superblocks/ddf_raid.c,
+libblkid/src/superblocks/highpoint_raid.c, libblkid/src/superblocks/hpfs.c,
+libblkid/src/superblocks/isw_raid.c, libblkid/src/superblocks/jmicron_raid.c,
+libblkid/src/superblocks/linux_raid.c, libblkid/src/superblocks/lsi_raid.c,
+libblkid/src/superblocks/netware.c, libblkid/src/superblocks/promise_raid.c,
+libblkid/src/superblocks/squashfs.c, libblkid/src/superblocks/ufs.c,
+libblkid/src/superblocks/via_raid.c ----
+
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+Inspired by libvolume_id by
+    Kay Sievers <kay.sievers@vrfy.org>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/apfs.c ----
+
+Copyright (C) 2018 Harry Mallon <hjmallon@gmail.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/bcache.c ----
+
+Copyright (C) 2013 Rolf Fokkens <rolf@fokkens.nl>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+Based on code fragments from bcache-tools by Kent Overstreet:
+http://evilpiepirate.org/git/bcache-tools.git
+
+---- libblkid/src/superblocks/befs.c ----
+
+Copyright (C) 2010 Jeroen Oortwijn <oortwijn@gmail.com>
+
+Partly based on the Haiku BFS driver by
+    Axel Dörfler <axeld@pinc-software.de>
+
+Also inspired by the Linux BeFS driver by
+    Will Dyson <will_dyson@pobox.com>, et al.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/bfs.c ----
+
+Copyright (C) 2009 Red Hat, Inc.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/bitlocker.c ----
+
+Copyright (C) 2018 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/bluestore.c ----
+
+Copyright (C) 2018 by Kenneth Van Alstyne <kvanals@kvanals.org>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+
+Ceph BlueStore is one of the supported storage
+methods for Object Storage Devices (OSDs).
+This is used to detect the backing block devices
+used for these types of OSDs in a Ceph Cluster.
+
+---- libblkid/src/superblocks/btrfs.c ----
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/cramfs.c, libblkid/src/superblocks/jfs.c,
+libblkid/src/superblocks/swap.c, libblkid/src/superblocks/vfat.c ----
+
+Copyright (C) 1999 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/cs_fvault2.c ----
+
+Copyright (C) 2022 Milan Broz <gmazyland@gmail.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/drbd.c ----
+
+Copyright (C) 2009 by Bastian Friedrich <bastian.friedrich@collax.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+defines, structs taken from drbd source; file names represent drbd source
+files.
+
+---- libblkid/src/superblocks/drbdmanage.c ----
+
+Copyright (C) 2015 by Philipp Marek <philipp.marek@linbit.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+DRBD is a blocklevel replication solution in the Linux kernel,
+upstream since 2.6.33. (See http://drbd.linbit.com/)
+DRBDmanage is a configuration frontend that assists in
+creating/deleting/modifying DRBD resources across multiple machines
+(a DRBDmanage "cluster"); this file detects its control volume,
+which is replicated (via DRBD 9) on some of the nodes.
+
+---- libblkid/src/superblocks/drbdproxy_datalog.c ----
+
+Copyright (C) 2011 by Philipp Marek <philipp.marek@linbit.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/erofs.c ----
+
+Copyright (C) 2020 Gao Xiang
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License
+
+https://docs.kernel.org/filesystems/erofs.html
+
+---- libblkid/src/superblocks/exfat.c ----
+
+Copyright (C) 2010 Andrew Nayenko <resver@gmail.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/exfs.c ----
+
+Copyright (C) 1999 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+Copyright (C) 2013 Eric Sandeen <sandeen@redhat.com>
+Copyright (C) 2017 Hewlett Packard Enterprise Development LP
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/ext.c, libblkid/src/superblocks/ocfs.c,
+libblkid/src/superblocks/reiserfs.c, libblkid/src/superblocks/romfs.c ----
+
+Copyright (C) 1999, 2001 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/f2fs.c ----
+
+Copyright (C) 2013 Alejandro Martinez Ruiz <alex@nowcomputing.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License
+
+---- libblkid/src/superblocks/gfs.c, libblkid/src/superblocks/vxfs.c, libblkid/src/verify.c ----
+
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/hfs.c ----
+
+Copyright (C) 2004-2008 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/iso9660.c ----
+
+Copyright (C) 1999 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+Inspired also by libvolume_id by
+    Kay Sievers <kay.sievers@vrfy.org>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/luks.c ----
+
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+Copyright (C) 2018-2024 Milan Broz <gmazyland@gmail.com>
+
+Inspired by libvolume_id by
+    Kay Sievers <kay.sievers@vrfy.org>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/lvm.c ----
+
+Copyright (C) 1999 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+Copyright (C) 2012 Milan Broz <gmazyland@gmail.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/minix.c ----
+
+Copyright (C) 1999 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008-2013 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/mpool.c ----
+
+Copyright (C) 2016 Micron Technology, Inc.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/nilfs.c ----
+
+Copyright (C) 2010 by Jiro SEKIBA <jir@unicus.jp>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License
+
+---- libblkid/src/superblocks/ntfs.c ----
+
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/nvidia_raid.c, libblkid/src/superblocks/silicon_raid.c ----
+
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+Copyright (C) 2005 Kay Sievers <kay.sievers@vrfy.org>
+
+Inspired by libvolume_id by
+    Kay Sievers <kay.sievers@vrfy.org>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/refs.c ----
+
+Copyright (C) 2013 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/stratis.c ----
+
+Copyright (C) 2018 Tony Asleson <tasleson@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/superblocks.c ----
+
+superblocks.c - reads information from filesystem and raid superblocks
+
+Copyright (C) 2008-2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/superblocks.h ----
+
+Copyright (C) 2008-2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/sysv.c ----
+
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+
+This is written from scratch according to Linux kernel fs/sysv/super.c file.
+It seems that sysv probing code in libvolume_id and also in the original
+blkid is useless.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/ubi.c ----
+
+Copyright (C) 2017 Rafał Miłecki <rafal@milecki.pl>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/ubifs.c ----
+
+Copyright (C) 2009 Corentin Chary <corentincj@iksaif.net>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/udf.c ----
+
+Copyright (C) 1999 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+Copyright (C) 2014-2017 Pali Rohár <pali.rohar@gmail.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/vdo.c ----
+
+Copyright (C) 2017 Red Hat, Inc.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/vmfs.c ----
+
+Copyright (C) 2009 Mike Hommey <mh@glandium.org>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/xfs.c ----
+
+Copyright (C) 1999 by Andries Brouwer
+Copyright (C) 1999, 2000, 2003 by Theodore Ts'o
+Copyright (C) 2001 by Andreas Dilger
+Copyright (C) 2004 Kay Sievers <kay.sievers@vrfy.org>
+Copyright (C) 2008 Karel Zak <kzak@redhat.com>
+Copyright (C) 2013 Eric Sandeen <sandeen@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/zfs.c ----
+
+Copyright (C) 2009-2010 by Andreas Dilger <adilger@sun.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/superblocks/zonefs.c ----
+
+Copyright (C) 2020 Western Digital Corporation or its affiliates.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License
+
+---- libblkid/src/tag.c ----
+
+tag.c - allocation/initialization/free routines for tag structs
+
+Copyright (C) 2001 Andreas Dilger
+Copyright (C) 2003 Theodore Ts'o
+
+%Begin-Header%
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+%End-Header%
+
+---- libblkid/src/topology/dm.c ----
+
+device-mapper (dm) topology
+-- this is fallback for old systems where the topology information is not
+   exported by sysfs
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/topology/evms.c ----
+
+Evms topology
+-- this is fallback for old systems where the topology information is not
+   exported by sysfs
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/topology/ioctl.c ----
+
+ioctl based topology -- gathers topology information
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/topology/lvm.c ----
+
+lvm topology
+-- this is fallback for old systems where the topology information is not
+   exported by sysfs
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/topology/md.c ----
+
+Linux Software RAID (md) topology
+-- this is fallback for old systems where the topology information is not
+   exported by sysfs
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/topology/sysfs.c ----
+
+sysfs based topology -- gathers topology information from Linux sysfs
+
+Copyright (C) 2009 Karel Zak <kzak@redhat.com>
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+For more information see Linux kernel Documentation/ABI/testing/sysfs-block.
+
+---- libblkid/src/topology/topology.c ----
+
+topology - gathers information about device topology
+
+Copyright 2009 Red Hat, Inc.  All rights reserved.
+
+This file may be redistributed under the terms of the
+GNU Lesser General Public License.
+
+---- libblkid/src/version.c ----
+
+version.c --- Return the version of the blkid library
+
+Copyright (C) 2004 Theodore Ts'o.
+
+%Begin-Header%
+This file may be redistributed under the terms of the GNU Lesser General
+Public License.
+%End-Header%
+
+---- libuuid/src/clear.c ----
+
+clear.c -- Clear a UUID
+
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/gen_uuid.c ----
+
+gen_uuid.c --- generate a DCE-compatible uuid
+
+Copyright (C) 1996, 1997, 1998, 1999 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/isnull.c ----
+
+isnull.c --- Check whether or not the UUID is null
+
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/pack.c ----
+
+Internal routine for packing UUIDs
+
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/parse.c ----
+
+parse.c --- UUID parsing
+
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/unpack.c ----
+
+Internal routine for unpacking UUID
+
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/unparse.c ----
+
+unparse.c -- convert a UUID to string
+
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/uuid.h ----
+
+Public include file for the UUID library
+
+Copyright (C) 1996, 1997, 1998 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
+
+---- libuuid/src/uuidP.h ----
+
+uuid.h -- private header file for uuids
+
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+%Begin-Header%
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+%End-Header%
