@@ -180,6 +180,7 @@ const char queuedKey = 0;
 std::atomic<int> startDelayMilliseconds {};
 std::atomic<std::uint64_t> engineStarts {};
 std::atomic<std::uint64_t> engineStartsOnDeviceThread {};
+std::atomic<std::uint64_t> enginePrepares {};
 // How many periods the player held, since it last stopped, when last played.
 std::atomic<std::uint64_t> queuedAtLastPlay {};
 // The periods each player holds and has not consumed, each with its buffer,
@@ -503,6 +504,16 @@ void installRouteHooks()
 
     // The output node is AVAudioNode's method; the override is the output
     // node's own.
+    Method prepare =
+        class_getInstanceMethod([AVAudioEngine class], @selector(prepare));
+    using Prepare = void (*)(id, SEL);
+    static const auto prepareOriginal =
+        reinterpret_cast<Prepare>(method_getImplementation(prepare));
+    method_setImplementation(prepare, imp_implementationWithBlock(^(id engine) {
+        ++enginePrepares;
+        prepareOriginal(engine, @selector(prepare));
+    }));
+
     Method format = class_getInstanceMethod(
         [AVAudioNode class], @selector(outputFormatForBus:));
     using Format = AVAudioFormat* (*)(id, SEL, AVAudioNodeBus);
@@ -5905,6 +5916,41 @@ void theFiguresSayInterruptedWhenARestartIsInterrupted()
     heldPauseEnd();
 }
 
+// A route change that comes while the output holds no session, as the one the
+// session's own category change posts once a recording has ended, prepares
+// nothing: preparing may activate the session, which nothing would then give
+// back.
+void aRouteChangeWithoutTheSessionPreparesNothing()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the stream opens");
+    (void)stream.window(300ms, 600ms);
+    const auto gone = deactivations.load();
+    stream.close();
+    stream.settleRelease();
+    check(deactivations.load() == gone + 1, "the session is given back");
+
+    const auto prepared = enginePrepares.load();
+    const auto taken = activations.load();
+    const auto starts = engineStarts.load();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:AVAudioSessionRouteChangeNotification
+                      object:[AVAudioSession sharedInstance]];
+    stream.idle(500ms);
+    check(enginePrepares.load() == prepared && activations.load() == taken &&
+            engineStarts.load() == starts,
+        "a route change with no session held prepares and starts nothing",
+        std::to_string(enginePrepares.load() - prepared) + " prepares, " +
+            std::to_string(activations.load() - taken) + " activations, " +
+            std::to_string(engineStarts.load() - starts) + " starts");
+    check(stream.recover(), "the guest starts its stream again");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "and it plays", seen.text());
+    stream.close();
+}
+
 // Nothing these programs play is heard, and the render path runs all the same:
 // the player renders what the hook left of the guest's periods, which is
 // silence, into a mixer whose output gain is zero (silent_output.hpp).
@@ -6671,6 +6717,7 @@ int main(int argc, char** argv)
         {"anAppThatLeftBeforeTheActivationTakesNothing", anAppThatLeftBeforeTheActivationTakesNothing},
         {"anAppThatLeftIsAskedNothingBeforeTheActivation", anAppThatLeftIsAskedNothingBeforeTheActivation},
         {"theFiguresSayInterruptedWhenARestartIsInterrupted", theFiguresSayInterruptedWhenARestartIsInterrupted},
+        {"aRouteChangeWithoutTheSessionPreparesNothing", aRouteChangeWithoutTheSessionPreparesNothing},
         {"theOutputRendersAndSendsOutSilence", theOutputRendersAndSendsOutSilence},
         {"theSoundFiguresSayWhatHappened", theSoundFiguresSayWhatHappened},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},

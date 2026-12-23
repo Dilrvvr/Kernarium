@@ -1265,7 +1265,13 @@ public:
                 // replaced when the output starts, not prepared again.
                 health_.configurationChanged(
                     engineChanged, claim_.good(), outputRouteUp(engine_));
-                if (mayPrepareEngine(health_.stale(), retryWaiting(), claim_.good()))
+#if TARGET_OS_IPHONE
+                const bool sessionHeld = claim_.good();
+#else
+                // There is no session for preparing to activate.
+                constexpr bool sessionHeld = true;
+#endif
+                if (mayPrepareEngine(health_.stale(), sessionHeld))
                     [engine_ prepare];
                 // A stream that stopped for good after a failure stays
                 // failed, so that no period is held for a player that does
@@ -2917,15 +2923,6 @@ private:
                 fault("a period could not be queued");
             }
         }
-    }
-
-    // The wait that pays a debt (FrontRetry) is under way.
-    [[nodiscard]] bool retryWaiting() const noexcept {
-#if TARGET_OS_IPHONE
-        return routeWait_.retrying();
-#else
-        return false;
-#endif
     }
 
     [[nodiscard]] std::size_t stream() const noexcept
