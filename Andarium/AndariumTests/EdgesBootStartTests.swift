@@ -524,6 +524,69 @@ final class EdgesBootStartTests {
         #expect(rig.model.runEnd.result == -1)
     }
 
+    /// A runtime that cannot be loaded is a damaged copy, and no guest runs.
+    @Test func aRuntimeThatCannotBeLoadedIsReadAsADamagedCopy() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        rig.runtime.loadRuntimeOverride = { false }
+        rig.model.start(.normal)
+        layOut(rig, width: rig.size.width, height: rig.size.height)
+        #expect(await eventually(15) { rig.model.phase == .failed })
+        #expect(rig.model.runEnd.cause == .damagedApp && rig.model.runEnd.beforeRuntime, "\(rig.model.runEnd)")
+        #expect(!rig.gate.hasBegun && !armed(rig))
+    }
+
+    /// The loader's refusal of the kernel, 126, is a damaged copy only where the boot never passed its start: how far
+    /// it got is read when the run ends.
+    @Test(arguments: [(BootMilestone.starting, StartCause.damagedApp as StartCause?), (.kernelRunning, nil)])
+    func aRunsEndIsReadByHowFarItsBootGot(reached: BootMilestone, cause: StartCause?) async throws {
+        let rig = try runtimeRig(gate: RunGate(result: 126))
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        rig.model.bootTracker.reach(reached, atSeconds: 1)
+        rig.gate.release()
+        #expect(await eventually(15) { rig.model.phase == .failed })
+        #expect(rig.model.runEnd.cause == cause, "\(rig.model.runEnd)")
+    }
+
+    /// A start the runtime could not prepare ran nothing: it leaves no mark against the screen's shape, and it puts
+    /// back the root choices the person's action changed. A root image that cannot be used runs nothing either, and
+    /// what the run decides about root stands. A guest that ran keeps both, also where the restart in place that
+    /// followed it could not be prepared.
+    @Test(arguments: [
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED), false, true, true),
+        (Int32(126), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE), false, true, false),
+        (Int32(1), false, false, false),
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), true, false, false),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE), true, false, false),
+    ])
+    func aStartThatCouldNotBePreparedLeavesNoMarkAndPutsRootBack(
+        result: Int32, restarted: Bool, markCleared: Bool, rootPutBack: Bool
+    ) async throws {
+        let rig = try runtimeRig(gate: RunGate(result: result))
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        rig.model.guest?.root.attention = .failedStart
+        let asTheCardFoundIt = rig.model.guest?.root
+        rig.model.tryRootAgain()
+        layOut(rig, width: rig.size.width, height: rig.size.height)
+        try #require(await eventually(15) { rig.gate.hasBegun }, "the guest's run never began")
+        #expect(armed(rig))
+        if restarted {
+            rig.runtime.guestRestarted(.began(restart: 1))
+            try #require(rig.model.edgesBootToldAtStart && armed(rig), "the restart is told the shape as the start was")
+        }
+        rig.gate.release()
+        #expect(await eventually(15) { rig.model.phase == .failed })
+        #expect(armed(rig) != markCleared, "\(result), restarted \(restarted)")
+        #expect(
+            (rig.model.guest?.root == asTheCardFoundIt) == rootPutBack,
+            "\(result), restarted \(restarted): \(String(describing: rig.model.guest?.root))")
+    }
+
     /// The space watch begins with the boot: where the disk fills while Android is not up, the first reading
     /// the watch takes pauses the guest, and the screen is the one a run's low space has. (The start found room:
     /// the model's own reading is roomy, the runtime's is not.)

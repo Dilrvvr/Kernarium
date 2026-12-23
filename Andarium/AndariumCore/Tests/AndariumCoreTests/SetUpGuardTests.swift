@@ -614,13 +614,15 @@ struct SetUpGuardTests {
         #expect(SetUpRefusal.incompleteStorage.actions == [.repair, .erase, .notNow])
         #expect(SetUpRefusal.unreadableFolder.actions == [.tryAgain, .notNow])
         #expect(SetUpRefusal.firstReleaseDisk.actions == [.erase, .notNow])
-        for refusal in [SetUpRefusal.incompleteStorage, .unreadableFolder, .firstReleaseDisk] {
+        #expect(SetUpRefusal.unreadableSettings.actions == [.repair, .erase, .notNow])
+        for refusal in [SetUpRefusal.incompleteStorage, .unreadableFolder, .firstReleaseDisk, .unreadableSettings] {
             #expect(refusal.actions.last == .notNow)
         }
     }
 
     @Test func theRefusalsOfferRepairOnlyForIncompleteStorage() {
         #expect(SetUpRefusal.incompleteStorage.offersRepair)
+        #expect(SetUpRefusal.unreadableSettings.offersRepair)
         #expect(!SetUpRefusal.firstReleaseDisk.offersRepair)
         #expect(!SetUpRefusal.unreadableFolder.offersRepair)
     }
