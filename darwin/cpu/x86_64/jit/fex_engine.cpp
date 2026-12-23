@@ -2,6 +2,7 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 
 #include "code_memory.hpp"
+#include "string_elements.hpp"
 #include "translated_code_store.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_digest.hpp"
@@ -1743,6 +1744,14 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 		save_progress();
 		return std::uint64_t{1};
 	};
+	/* A chunk's pages refuse at the element the instruction is at, which
+	 * downwards is not the chunk's low end: the address the memory was
+	 * asked for, and records, is not the one to report. */
+	const auto fail_element = [&](std::uint64_t address, MemoryAccess access) {
+		record_fault(*frame, {address, access}, at);
+		save_progress();
+		return std::uint64_t{1};
+	};
 	/* Stops before elements that would store into the running unit's code,
 	 * with the progress made, as between elements. */
 	const auto code_write = [&] {
@@ -1788,15 +1797,30 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 			chunk = std::min(chunk, room(src_address));
 		chunk = std::min<std::uint64_t>(chunk, std::max<std::uint64_t>(check_bytes / element, 1));
 		if (chunk == 0) {
-			/* An element straddling a page boundary moves on its own,
-			 * through the address space's checked copy. */
+			/* One element, of which an operand straddles a page boundary.
+			 * That one moves through the address space's checked copy; the
+			 * other, in one page, is loaded or stored whole. */
 			std::array<std::byte, 8> bytes{};
-			if (copy && !read_guest(space.mode, memory, src_address, std::span{bytes.data(), element}))
+			if (copy && room(src_address) != 0) {
+				const auto *src = memory.atomic_pointer(src_address, element, MemoryAccess::read);
+				if (src == nullptr)
+					return fail_element(src_address, MemoryAccess::read);
+				move_element(bytes.data(), src, element);
+			} else if (copy && !read_guest(space.mode, memory, src_address, std::span{bytes.data(), element})) {
 				return fail(src_address, MemoryAccess::read);
+			}
+			std::byte *dest = nullptr;
+			if (room(dest_address) != 0) {
+				dest = memory.atomic_pointer(dest_address, element, MemoryAccess::write);
+				if (dest == nullptr)
+					return fail_element(dest_address, MemoryAccess::write);
+			}
 			if (store_ends_unit(space, memory, dest_address, element))
 				return code_write();
-			if (!write_guest(space.mode, memory, dest_address,
-					std::span<const std::byte>{copy ? bytes.data() : value.data(), element}))
+			const auto *moved = copy ? bytes.data() : value.data();
+			if (dest != nullptr)
+				move_element(dest, moved, element);
+			else if (!write_guest(space.mode, memory, dest_address, std::span{moved, element}))
 				return fail(dest_address, MemoryAccess::write);
 			publish_store(space, memory, dest_address, element);
 			const auto step = backward ? -static_cast<std::int64_t>(element) : static_cast<std::int64_t>(element);
@@ -1809,33 +1833,49 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 		}
 		const auto bytes = chunk * element;
 		const auto low_dest = backward ? dest_address + element - bytes : dest_address;
-		auto *dest = memory.atomic_pointer(low_dest, bytes, MemoryAccess::write);
-		if (dest == nullptr)
-			return fail(backward ? dest_address : low_dest, MemoryAccess::write);
-		if (store_ends_unit(space, memory, low_dest, bytes))
-			return code_write();
+		/* The source first: x86 loads an element before it stores it, so
+		 * where both operands refuse, the fault is the load's, and the
+		 * destination's pages are not asked for. */
+		const std::byte *src = nullptr;
 		if (copy) {
 			const auto low_src = backward ? src_address + element - bytes : src_address;
-			auto *src = memory.atomic_pointer(low_src, bytes, MemoryAccess::read);
+			src = memory.atomic_pointer(low_src, bytes, MemoryAccess::read);
 			if (src == nullptr)
-				return fail(backward ? src_address : low_src, MemoryAccess::read);
-			/* Overlap in the direction of travel repeats a pattern on x86;
-			 * otherwise the copy is a plain move. */
-			const bool repeats = backward ? (dest < src && dest + bytes > src) : (dest > src && dest < src + bytes);
-			if (!repeats) {
+				return fail_element(src_address, MemoryAccess::read);
+		}
+		auto *dest = memory.atomic_pointer(low_dest, bytes, MemoryAccess::write);
+		if (dest == nullptr)
+			return fail_element(dest_address, MemoryAccess::write);
+		if (store_ends_unit(space, memory, low_dest, bytes))
+			return code_write();
+		/* Overlap in the direction of travel repeats a pattern on x86. */
+		const bool repeats =
+			copy && (backward ? (dest < src && dest + bytes > src) : (dest > src && dest < src + bytes));
+		if (copy && !repeats) {
+			if (element == 1)
 				std::memmove(dest, src, bytes);
-			} else if (!backward) {
-				for (std::uint64_t index = 0; index < bytes; ++index)
-					dest[index] = src[index];
-			} else {
-				for (std::uint64_t index = bytes; index-- > 0;)
-					dest[index] = src[index];
-			}
-		} else if (element == 1) {
-			std::memset(dest, std::to_integer<int>(value[0]), bytes);
+			else
+				with_element_type(element, [&](auto type) {
+					copy_apart<decltype(type)>(dest, src, bytes, backward);
+				});
+		} else if (copy && dest != (backward ? src - element : src + element)) {
+			with_element_type(element, [&](auto type) {
+				copy_repeating<decltype(type)>(dest, src, chunk, backward);
+			});
 		} else {
-			for (std::uint64_t index = 0; index < chunk; ++index)
-				std::memcpy(dest + index * element, value.data(), element);
+			/* STOS, or a copy whose pattern is one element long: each is a
+			 * fill, the copy's with the first element it reads. */
+			auto filler = op.Value;
+			if (copy)
+				with_element_type(element, [&](auto type) {
+					filler = load_element<decltype(type)>(backward ? src + bytes - element : src);
+				});
+			if (element == 1)
+				std::memset(dest, static_cast<std::uint8_t>(filler), bytes);
+			else
+				with_element_type(element, [&](auto type) {
+					fill_elements<decltype(type)>(dest, filler, chunk);
+				});
 		}
 		/* Published once the elements have landed. */
 		if (space.stores_publish(memory, low_dest))

@@ -855,6 +855,19 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_address_size_tests${_t}
             LABELS cpu;x86-64
         )
+        # REP STOS and REP MOVS against their element-by-element definition,
+        # with faults between elements and fills over translated code.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_string_tests${_t}
+            x86_64_jit_string_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-string${_n}
+            COMMAND uml_x86_64_jit_string_tests${_t}
+            LABELS cpu;x86-64
+        )
         # FS and GS limits in compatibility mode, over one engine so that the
         # translations of earlier descriptors are still there.
         uml_add_x86_64_test_binary(
