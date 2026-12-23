@@ -1776,6 +1776,46 @@ void clearThenADispatch(World& world) {
     drop(mine);
 }
 
+/* A clear of a level of a texture waits, and a blit that would write the whole
+ * level follows under a condition that fails: the clear is still made. */
+void clearThenAConditionalBlit(World& world) {
+    world.first();
+    const GLuint source = texture(green);
+    GLuint from = 0;
+    glCreateFramebuffers(1, &from);
+    glNamedFramebufferTexture(from, GL_COLOR_ATTACHMENT0, source, 0);
+    GLuint query = 0;
+    glGenQueries(1, &query);
+    glBeginQuery(GL_SAMPLES_PASSED, query);
+    glEndQuery(GL_SAMPLES_PASSED);
+    for (const GLint level : {1, 0}) {
+        GLuint mine = 0;
+        glCreateTextures(GL_TEXTURE_2D, 1, &mine);
+        glTextureStorage2D(mine, level + 1, GL_RGBA8, extent << level, extent << level);
+        glBindFramebuffer(GL_FRAMEBUFFER, world.firstTarget);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mine, level);
+        drawColour(world, redColour);
+        glFinish();
+        clearColour(blueColour);
+        glBeginConditionalRender(query, GL_QUERY_WAIT);
+        glBlitNamedFramebuffer(from, world.firstTarget, 0, 0, extent, extent, 0, 0, extent, extent,
+            GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glEndConditionalRender();
+        Picture got{};
+        glReadPixels(0, 0, extent, extent, GL_RGBA, GL_UNSIGNED_BYTE, got.data());
+        Picture wanted{};
+        wanted.fill(blue);
+        expectPicture(got, wanted,
+            level == 1 ? "a clear of level 1 was lost under a conditional blit"
+                       : "a clear of level 0 was lost under a conditional blit");
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        drop(mine);
+    }
+    glDeleteQueries(1, &query);
+    glDeleteFramebuffers(1, &from);
+    drop(source);
+}
+
 /* A depth clear waits, a scissored blit between two other framebuffers
  * follows, and a draw that uses no depth: the clear is still made. */
 void depthClearThenABlitElsewhere(World& world) {
@@ -2108,6 +2148,7 @@ constexpr Row rows[]{
         clearThenATextureClearOfALayer},
     {"a depth clear after an invalidate, copied before a draw", invalidatedThenCleared},
     {"a clear of an attachment that compute has bound, then a dispatch", clearThenADispatch},
+    {"a clear of an attachment, then a conditional blit that fails", clearThenAConditionalBlit},
     {"a depth clear that waits, a scissored blit elsewhere, a draw without depth test",
         depthClearThenABlitElsewhere},
     {"a storage buffer invalidated after its replacement, written behind a dispatch",

@@ -18,10 +18,10 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
-index c50f25033631bc6aac7f994609612ddb587932d0..0ff9eb8a21f36b97ec152656951fe5e2b1843cf6 100644
+index 87659042e1766d78602c8bcbb91993c5be628916..7f284958bb9fe9a7f3199b63b69894c39f5c8758 100644
 --- a/src/gallium/drivers/zink/zink_blit.c
 +++ b/src/gallium/drivers/zink/zink_blit.c
-@@ -592,6 +592,8 @@ zink_blit(struct pipe_context *pctx,
+@@ -595,6 +595,8 @@ zink_blit(struct pipe_context *pctx,
        ctx->rp_clears_enabled = rp_clears_enabled;
        ctx->clears_enabled = clears_enabled;
     }
@@ -30,7 +30,7 @@ index c50f25033631bc6aac7f994609612ddb587932d0..0ff9eb8a21f36b97ec152656951fe5e2
     if (ctx->unordered_blitting) {
        zink_batch_no_rp(ctx);
        ctx->in_rp = in_rp;
-@@ -599,7 +601,6 @@ zink_blit(struct pipe_context *pctx,
+@@ -602,7 +604,6 @@ zink_blit(struct pipe_context *pctx,
        ctx->gfx_pipeline_state.dirty |= (ctx->gfx_pipeline_state.rp_state != rp_state);
        ctx->gfx_pipeline_state.rp_state = rp_state;
        ctx->rp_changed = rp_changed;

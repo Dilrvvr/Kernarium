@@ -22,21 +22,25 @@ open without depth was not started again and the clear was lost. Say in
 the record that depth is partly cleared, before the two records are
 compared.
 
+A write that a render condition can skip covers nothing: a drawn blit,
+since zink starts conditional rendering with every render pass while a
+condition is set, and a texture clear made by CmdClearAttachments.
+
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_blit.c     | 44 +++---------
- src/gallium/drivers/zink/zink_clear.c    | 88 +++++++++---------------
+ src/gallium/drivers/zink/zink_blit.c     | 47 +++---------
+ src/gallium/drivers/zink/zink_clear.c    | 93 ++++++++++--------------
  src/gallium/drivers/zink/zink_clear.h    |  7 +-
  src/gallium/drivers/zink/zink_context.c  | 21 ++++--
  src/gallium/drivers/zink/zink_context.h  |  3 -
  src/gallium/drivers/zink/zink_resource.c |  6 +-
- 6 files changed, 62 insertions(+), 107 deletions(-)
+ 6 files changed, 70 insertions(+), 107 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
-index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..c50f25033631bc6aac7f994609612ddb587932d0 100644
+index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..87659042e1766d78602c8bcbb91993c5be628916 100644
 --- a/src/gallium/drivers/zink/zink_blit.c
 +++ b/src/gallium/drivers/zink/zink_blit.c
-@@ -20,13 +20,11 @@ apply_dst_clears(struct zink_context *ctx, const struct pipe_blit_info *info, bo
+@@ -20,13 +20,14 @@ apply_dst_clears(struct zink_context *ctx, const struct pipe_blit_info *info, bo
  {
     if (util_format_get_mask(info->dst.format) != info->mask) {
        /* need to flush z/s clears before doing single-aspect blit to avoid data loss */
@@ -48,14 +52,17 @@ index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..c50f25033631bc6aac7f994609612ddb
 -   } else
 -      zink_fb_clears_apply_or_discard(ctx, info->dst.resource, zink_rect_from_box(&info->dst.box), info->dst.box.z, info->dst.box.depth, discard_only);
 +      zink_fb_clears_apply_region(ctx, info->dst.resource, info->dst.level, zink_rect_from_box(&info->dst.box), info->dst.box.z, info->dst.box.depth);
-+   } else if (!info->scissor_enable) {
++   } else if (!info->scissor_enable && !(discard_only && ctx->render_condition_active)) {
 +      zink_fb_clears_apply_or_discard(ctx, info->dst.resource, info->dst.level, zink_rect_from_box(&info->dst.box), info->dst.box.z, info->dst.box.depth, discard_only);
 +   }
-+   /* a scissored blit discards nothing: it runs as a render pass, which has the waiting clears applied */
++   /* a scissored blit discards nothing, nor does a drawn one (discard_only) under
++    * a condition, which skips its draw whether the blit asked for it or not: both
++    * run as a render pass, which has the waiting clears applied
++    */
  }
  
  static bool
-@@ -70,7 +68,7 @@ blit_resolve(struct zink_context *ctx, const struct pipe_blit_info *info, bool n
+@@ -70,7 +71,7 @@ blit_resolve(struct zink_context *ctx, const struct pipe_blit_info *info, bool n
  
  
     apply_dst_clears(ctx, info, false);
@@ -64,7 +71,7 @@ index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..c50f25033631bc6aac7f994609612ddb
  
     if (zink_screen(ctx->base.screen)->driver_workarounds.general_layout) {
        zink_resource_image_transfer_dst_barrier(ctx, dst, info->dst.level, &info->dst.box, false);
-@@ -303,7 +301,7 @@ blit_native(struct zink_context *ctx, const struct pipe_blit_info *info, bool ne
+@@ -303,7 +304,7 @@ blit_native(struct zink_context *ctx, const struct pipe_blit_info *info, bool ne
     assert(region.dstOffsets[0].z != region.dstOffsets[1].z);
  
     apply_dst_clears(ctx, info, false);
@@ -73,7 +80,7 @@ index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..c50f25033631bc6aac7f994609612ddb
  
     if (zink_screen(ctx->base.screen)->driver_workarounds.general_layout) {
        zink_resource_image_transfer_dst_barrier(ctx, dst, info->dst.level, &info->dst.box, false);
-@@ -408,7 +406,7 @@ zink_blit(struct pipe_context *pctx,
+@@ -408,7 +409,7 @@ zink_blit(struct pipe_context *pctx,
     /* every path below reads a swapchain source from the image the readback picks */
     struct pipe_blit_info src_info = *info;
     if (src->obj->dt) {
@@ -82,7 +89,7 @@ index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..c50f25033631bc6aac7f994609612ddb
        needs_present_readback = zink_kopper_acquire_readback(ctx, src, &use_src);
        /* no image to read from */
        if (zink_is_swapchain(use_src) && !zink_kopper_acquire(ctx, use_src, UINT64_MAX))
-@@ -463,7 +461,7 @@ zink_blit(struct pipe_context *pctx,
+@@ -463,7 +464,7 @@ zink_blit(struct pipe_context *pctx,
      * flush all pending clears anyway
      */
     apply_dst_clears(ctx, info, true);
@@ -91,7 +98,7 @@ index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..c50f25033631bc6aac7f994609612ddb
     unsigned rp_clears_enabled = ctx->rp_clears_enabled;
     unsigned clears_enabled = ctx->clears_enabled;
  
-@@ -746,27 +744,3 @@ zink_blit_region_fills(struct u_rect region, unsigned width, unsigned height)
+@@ -746,27 +747,3 @@ zink_blit_region_fills(struct u_rect region, unsigned width, unsigned height)
  
     return true;
  }
@@ -120,19 +127,24 @@ index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..c50f25033631bc6aac7f994609612ddb
 -           intersect.x1 == c.x1 && intersect.y1 == c.y1;
 -}
 diff --git a/src/gallium/drivers/zink/zink_clear.c b/src/gallium/drivers/zink/zink_clear.c
-index c8a24cedfd2e58d276a674dae904abfc723a48eb..8009fd9dfcdebaa1de3282fb7be48c3bd9eadc62 100644
+index c8a24cedfd2e58d276a674dae904abfc723a48eb..05f0d2603e597fdc73b5a74aa3fa303b63ea7296 100644
 --- a/src/gallium/drivers/zink/zink_clear.c
 +++ b/src/gallium/drivers/zink/zink_clear.c
-@@ -510,6 +510,8 @@ zink_clear_texture_dynamic(struct pipe_context *pctx,
+@@ -510,6 +510,13 @@ zink_clear_texture_dynamic(struct pipe_context *pctx,
        if (!ctx->in_rp)
           zink_batch_rp(ctx);
     } else {
-+      /* a clear that still waits for the framebuffer comes before this one */
-+      zink_fb_clears_apply_or_discard(ctx, pres, level, zink_rect_from_box(box), box->z, box->depth, false);
++      /* a clear that still waits for the framebuffer comes before this one; it is
++       * not dropped where a condition can skip this write: CmdClearAttachments
++       */
++      if (ctx->render_condition_active && !full_clear)
++         zink_fb_clears_apply_region(ctx, pres, level, zink_rect_from_box(box), box->z, box->depth);
++      else
++         zink_fb_clears_apply_or_discard(ctx, pres, level, zink_rect_from_box(box), box->z, box->depth, false);
        zink_blit_barriers(ctx, NULL, res, full_clear);
        cmdbuf = zink_get_cmdbuf(ctx, NULL, res);
        if (cmdbuf == ctx->bs->cmdbuf && ctx->in_rp)
-@@ -736,8 +738,7 @@ zink_fb_clear_reset(struct zink_context *ctx, unsigned i)
+@@ -736,8 +743,7 @@ zink_fb_clear_reset(struct zink_context *ctx, unsigned i)
  static bool
  fb_depth_intersects(const struct pipe_surface *psurf, int z, int depth)
  {
@@ -142,7 +154,7 @@ index c8a24cedfd2e58d276a674dae904abfc723a48eb..8009fd9dfcdebaa1de3282fb7be48c3b
  }
  
  void
-@@ -756,25 +757,6 @@ zink_fb_clears_apply(struct zink_context *ctx, struct pipe_resource *pres, int z
+@@ -756,25 +762,6 @@ zink_fb_clears_apply(struct zink_context *ctx, struct pipe_resource *pres, int z
     }
  }
  
@@ -168,7 +180,7 @@ index c8a24cedfd2e58d276a674dae904abfc723a48eb..8009fd9dfcdebaa1de3282fb7be48c3b
  void
  zink_clear_apply_conditionals(struct zink_context *ctx)
  {
-@@ -801,71 +783,69 @@ zink_clear_apply_conditionals(struct zink_context *ctx)
+@@ -801,71 +788,69 @@ zink_clear_apply_conditionals(struct zink_context *ctx)
  }
  
  static void
