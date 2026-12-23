@@ -313,7 +313,9 @@ class AutomationPolicyTests(unittest.TestCase):
         self.assertFalse(self.said["a late result is written"])
         self.assertTrue(self.said["a result in time is written"])
         self.assertTrue(self.said["held from its arrival"])
-        self.assertIn("whether state took effect is not known", self.said["no count without keys"]["error"])
+        self.assertIn(
+            "whether state took effect is not known", self.said["no count without keys"]["error"]
+        )
         self.assertFalse(self.said["no count without keys"]["ok"])
 
     def test_stop_and_a_waiting_command_are_answered_while_one_runs(self) -> None:
@@ -371,7 +373,12 @@ class AutomationPolicyTests(unittest.TestCase):
 
     def test_the_host_answers_from_another_thread(self) -> None:
         host = HOST.read_text()
-        for call in ("AutomationAnswers()", "answers.overdue(", "answers.waiting(", "answers.end()"):
+        for call in (
+            "AutomationAnswers()",
+            "answers.overdue(",
+            "answers.waiting(",
+            "answers.end()",
+        ):
             with self.subTest(call=call):
                 self.assertIn(call, host)
 
