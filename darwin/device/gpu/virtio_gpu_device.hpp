@@ -297,8 +297,8 @@ public:
      * not ready. */
     [[nodiscard]] bool rendererHasPendingWork() noexcept;
     [[nodiscard]] bool rendererHasWaitingQueries() noexcept;
-    /* A flush of a Virgl scanout whose texture the GPU has not finished
-     * writing does not wait for the GPU: the display keeps the
+    /* A flush of a Virgl scanout whose texture a context's driver thread has
+     * not finished producing does not wait for it: the display keeps the
      * picture it has, and the flushed one is shown by the first
      * pollPendingScanout() that finds the texture ready. The flushes that
      * come meanwhile add to it, and a change of the scanout drops it. */

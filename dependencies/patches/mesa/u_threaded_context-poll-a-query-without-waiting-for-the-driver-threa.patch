@@ -25,10 +25,10 @@ into.
  3 files changed, 55 insertions(+), 7 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0066a50f8 100644
+index c35ee1285d8a5f2bc98a82ffc726b00553fa1220..bbf1354582f681d776d476fadfa56a75346e631f 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -1882,12 +1882,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
+@@ -1963,12 +1963,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
     call->tc = tc;
     call->query = query;
  
@@ -47,7 +47,7 @@ index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0
  static bool
  tc_get_query_result(struct pipe_context *_pipe,
                      struct pipe_query *query, bool wait,
-@@ -1896,7 +1901,26 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1977,7 +1982,26 @@ tc_get_query_result(struct pipe_context *_pipe,
     struct threaded_context *tc = threaded_context(_pipe);
     struct threaded_query *tq = threaded_query(query);
     struct pipe_context *pipe = tc->pipe;
@@ -75,7 +75,7 @@ index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0
  
     if (!flushed) {
        tc_sync_msg(tc, wait ? "wait" : "nowait");
-@@ -1909,7 +1933,9 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1990,7 +2014,9 @@ tc_get_query_result(struct pipe_context *_pipe,
        tc_clear_driver_thread(tc);
  
     if (success) {
@@ -86,7 +86,7 @@ index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0
        if (list_is_linked(&tq->head_unflushed)) {
           /* This is safe because it can only happen after we sync'd. */
           list_del(&tq->head_unflushed);
-@@ -4696,6 +4722,8 @@ struct tc_flush_call {
+@@ -4780,6 +4806,8 @@ struct tc_flush_call {
     unsigned flags;
     struct pipe_fence_handle *fence;
     struct threaded_context *tc;
@@ -95,7 +95,7 @@ index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0
  };
  
  static void
-@@ -4735,6 +4763,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
+@@ -4819,6 +4847,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
     screen->fence_reference(screen, &p->fence, NULL);
  
     tc_flush_queries(p->tc);
@@ -104,7 +104,7 @@ index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0
  
     return call_size(tc_flush_call);
  }
-@@ -4791,6 +4821,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+@@ -4875,6 +4905,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
        } else {
           p = tc_add_call(tc, TC_CALL_flush, tc_flush_call);
           p->tc = tc;
@@ -112,7 +112,7 @@ index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0
        }
        p->fence = fence ? *fence : NULL;
        p->flags = flags | TC_FLUSH_ASYNC;
-@@ -4815,6 +4846,7 @@ out_of_memory:
+@@ -4899,6 +4930,7 @@ out_of_memory:
  
     if (!deferred) {
        tc_flush_queries(tc);
@@ -121,7 +121,7 @@ index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0
        tc->query_ended = false;
     }
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
-index 52bc35dbef0399d49d60019234456166141308b9..6b6774eb565f9290acec1cda023a5056b99e95ea 100644
+index 9c26615552cabdeda3c0486f070c1651f0088bb0..bf0ffb06bf1c6137fa4208fc2f0c8922910de281 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.h
 +++ b/src/gallium/auxiliary/util/u_threaded_context.h
 @@ -469,6 +469,14 @@ struct threaded_query {
@@ -139,7 +139,7 @@ index 52bc35dbef0399d49d60019234456166141308b9..6b6774eb565f9290acec1cda023a5056
  };
  
  struct tc_call_base {
-@@ -676,6 +684,11 @@ struct threaded_context {
+@@ -680,6 +688,11 @@ struct threaded_context {
     unsigned ubo_alignment;
  
     struct list_head unflushed_queries;
