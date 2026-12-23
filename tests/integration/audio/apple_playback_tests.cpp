@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "period_clock.hpp"
 #include "playback_sink.hpp"
+#include "silent_output.hpp"
 
 #include <poll.h>
 
@@ -193,6 +194,8 @@ void lowLatencyPlayback(uml::audio::PlaybackSink& sink, uml::audio::PeriodClock&
 
 int main()
 {
+    // The Mac's speakers play nothing; the output's path renders as it did.
+    silenceAudioOutput();
     try {
         const auto clock = uml::audio::makePeriodClock();
         auto sink = uml::audio::makeApplePlaybackSink(clock);

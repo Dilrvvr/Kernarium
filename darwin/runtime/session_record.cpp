@@ -5,6 +5,7 @@
 #include "fixed_text.hpp"
 #include "guest_memory_budget.hpp"
 #include "platform/apple/os_process_entitlements.hpp"
+#include "platform/audio_figures.hpp"
 #include "platform/host_environment.hpp"
 #include "platform/host_wait.hpp"
 
@@ -229,6 +230,8 @@ struct HistoryEntry final {
 os_unfair_lock history_lock = OS_UNFAIR_LOCK_INIT;
 HistoryEntry recent[memory_history_recent];
 HistoryEntry older[memory_history_older];
+/* Where the last memory slot's "sound" line stands, 0 while it has none. */
+std::size_t sound_line_offset{};
 std::uint64_t checkpoints_taken{};
 std::size_t older_kept{};
 /* The reading the next row is measured from (previous_valid), when it was
@@ -457,6 +460,7 @@ void forget_history() noexcept
 	malloc_in_use = 0;
 	previous_valid = false;
 	stride_total = {};
+	sound_line_offset = 0;
 	os_unfair_lock_unlock(&history_lock);
 }
 
@@ -635,8 +639,9 @@ Text &sound_value(
  * ages in seconds before the checkpoint. Numbers and the host's own words. */
 void sound_line(Text &text, const ::uml::platform::SoundFigures &sound) noexcept
 {
-	static constexpr std::array<std::string_view, 7> states{"none",
-		"stopped", "paused", "held", "muted", "failed", "playing"};
+	static constexpr std::array<std::string_view, 9> states{"none",
+		"stopped", "paused", "held", "muted", "failed", "playing",
+		"interrupted", "waiting"};
 	static constexpr std::array<std::string_view, 4> calls{
 		"none", "category", "activate", "deactivate"};
 	static constexpr std::array<std::string_view, 3> categories{
@@ -663,7 +668,7 @@ void sound_line(Text &text, const ::uml::platform::SoundFigures &sound) noexcept
 		sound_value(text, "for", output.seconds >= 0, output.seconds);
 	}
 	if (sound.refusedSeconds < 0) {
-		text.text(" refused -\n");
+		text.text(" refused -");
 		return;
 	}
 	text.text(" refused ").text(sound_word(calls, sound.call)).text(" ")
@@ -671,7 +676,17 @@ void sound_line(Text &text, const ::uml::platform::SoundFigures &sound) noexcept
 		.text(sound_word(categories, sound.category)).text(" ")
 		.text(sound_word(modes, sound.mode));
 	sound_value(text, "ago", true, sound.refusedSeconds);
-	text.text("\n");
+}
+
+/* The line in the bytes it always takes, so that a change can rewrite it where
+ * it stands. */
+void padded_sound_line(char (&line)[session_sound_line_bytes],
+	const ::uml::platform::SoundFigures &sound) noexcept
+{
+	Text text{line, sizeof(line) - 1};
+	sound_line(text, sound);
+	std::memset(line + text.size(), ' ', sizeof(line) - 1 - text.size());
+	line[sizeof(line) - 1] = '\n';
 }
 
 /* The memory slot: the format line, then the process's footprint, its peak
@@ -683,6 +698,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 {
 	static char slot[memory_slot_size];
 	os_unfair_lock_lock(&history_lock);
+	sound_line_offset = 0;
 	Text text{slot, sizeof(slot) - 1};
 	const std::int64_t at = now();
 	text.text("uml-session 9\nmemory at ").number(at);
@@ -811,8 +827,12 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 				.text(" region-mib ")
 				.number(figures.jit_region_mib)
 				.text("\n");
-		if ((figures.sources & RunFigures::sound) != 0)
-			sound_line(text, figures.sound_figures);
+		if ((figures.sources & RunFigures::sound) != 0) {
+			char line[session_sound_line_bytes];
+			padded_sound_line(line, figures.sound_figures);
+			sound_line_offset = text.size();
+			text.text({line, sizeof(line)});
+		}
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
@@ -1383,25 +1403,74 @@ void write_camera_slot(int descriptor) noexcept
 	} while (written < 0 && errno == EINTR);
 }
 
-/* Waits one checkpoint interval inside libsystem_kernel alone: the thread
- * fence defers a thread inside libsystem_c (nanosleep, usleep) on every pass,
- * and so never holds this uml-* thread. */
-void wait_for_next_checkpoint() noexcept
+/* Signalled when what the sound does changes (platform/audio_figures.hpp).
+ * Made before the thread that waits on it, and never destroyed. */
+semaphore_t checkpoint_wake{};
+
+void wake_for_sound() noexcept
+{
+	(void)semaphore_signal(checkpoint_wake);
+}
+
+/* The "sound" line of the last memory slot, rewritten where it stands with
+ * what the sound does now. */
+void rewrite_sound_line(int descriptor) noexcept
+{
+	static char line[session_sound_line_bytes];
+	os_unfair_lock_lock(&history_lock);
+	if (descriptor >= 0 && sound_line_offset != 0) {
+		padded_sound_line(line, ::uml::platform::soundFigures());
+		ssize_t written;
+		do {
+			written = pwrite(descriptor, line, sizeof(line),
+				static_cast<off_t>(sound_line_offset));
+		} while (written < 0 && errno == EINTR);
+	}
+	os_unfair_lock_unlock(&history_lock);
+}
+
+/* Waits inside libsystem_kernel alone: the thread fence defers a thread inside
+ * libsystem_c (nanosleep, usleep) on every pass, and so never holds this uml-*
+ * thread. True when the sound changed first, false at `due`. */
+bool wait_for_sound_until(std::uint64_t due) noexcept
 {
 	mach_timebase_info_data_t base{};
 	(void)mach_timebase_info(&base);
-	const std::uint64_t deadline = mach_absolute_time() +
-		static_cast<std::uint64_t>(memory_checkpoint_interval_ms) *
-		1000000ULL * base.denom / base.numer;
-	while (mach_wait_until(deadline) == KERN_ABORTED) {
+	while (checkpoint_wake != MACH_PORT_NULL) {
+		const std::uint64_t now = mach_absolute_time();
+		if (now >= due)
+			return false;
+		const std::uint64_t left = (due - now) * base.numer / base.denom;
+		const mach_timespec_t span{
+			static_cast<unsigned>(left / 1000000000ULL),
+			static_cast<clock_res_t>(left % 1000000000ULL)};
+		const kern_return_t waited =
+			semaphore_timedwait(checkpoint_wake, span);
+		if (waited == KERN_SUCCESS)
+			return true;
+		if (waited == KERN_OPERATION_TIMED_OUT)
+			return false;
+		if (waited != KERN_ABORTED)
+			break;
 	}
+	while (mach_wait_until(due) == KERN_ABORTED) {
+	}
+	return false;
 }
 
 void *checkpoint_memory(void *) noexcept
 {
 	(void)pthread_setname_np("uml-session-record");
+	mach_timebase_info_data_t base{};
+	(void)mach_timebase_info(&base);
 	for (;;) {
-		wait_for_next_checkpoint();
+		const std::uint64_t due = mach_absolute_time() +
+			static_cast<std::uint64_t>(memory_checkpoint_interval_ms) *
+			1000000ULL * base.denom / base.numer;
+		while (wait_for_sound_until(due))
+			if (session_open.load(std::memory_order_acquire))
+				rewrite_sound_line(record_descriptor.load(
+					std::memory_order_acquire));
 		if (session_open.load(std::memory_order_acquire))
 			checkpoint_session_memory();
 	}
@@ -1426,6 +1495,9 @@ void start_checkpoints() noexcept
 		(void)pthread_attr_setdetachstate(&attributes,
 			PTHREAD_CREATE_DETACHED);
 		(void)pthread_attr_setstacksize(&attributes, 64 * 1024);
+		if (semaphore_create(mach_task_self(), &checkpoint_wake,
+			    SYNC_POLICY_FIFO, 0) == KERN_SUCCESS)
+			::uml::platform::setSoundObserver(&wake_for_sound);
 		if (pthread_create(&thread, &attributes, checkpoint_memory,
 			    nullptr) != 0)
 			checkpoint_thread_started.store(false);

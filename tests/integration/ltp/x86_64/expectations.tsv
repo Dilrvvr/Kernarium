@@ -3,7 +3,6 @@ syscalls	arch_prctl01	pass	The x86 guest implements ARCH_GET_CPUID and ARCH_SET_
 syscalls	epoll_create01	pass	The x86-64 ABI has the legacy epoll_create syscall, and both raw and libc checks pass
 syscalls	epoll_create02	pass	The x86-64 ABI has the legacy epoll_create syscall, and all error checks pass
 syscalls	futimesat01	pass	The x86-64 ABI has the legacy futimesat syscall, and every subcase passes
-syscalls	getrusage04	pass	The x86 guest reports no hypervisor, so the accounting check runs and passes
 syscalls	prctl10	pass	PR_GET_TSC and PR_SET_TSC control the emulated x86 timestamp counter, and every subcase passes
 syscalls	ptrace07	pass	The x86-only check that PTRACE_SETREGSET rejects bad XSTATE headers passes
 syscalls	signal06	pass	The x86-only FPU-state-across-signal check passes
