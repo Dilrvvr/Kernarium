@@ -44,11 +44,15 @@ PLAIN_OPTIONS = ("-gamepadui",)
 # Words of the kernel command line, which the app never passes, let one image be timed both ways:
 # `kernarium.deck=0` starts the client without the handheld's options, `kernarium.oobe=1` or `=0` shows
 # or leaves out the first-start pages whatever the data disk says, and `kernarium.affinity=0` leaves every
-# program on every vCPU while a game runs. Any other value is no switch.
+# program on every vCPU. `kernarium.webgroup=0` does so only while no game runs, and
+# `kernarium.webgroup.early=1` groups Steam's programs from its first web helper on rather than from its
+# first page. Any other value is no switch.
 CMDLINE = Path("/proc/cmdline")
 DECK_SWITCH = "kernarium.deck"
 OOBE_SWITCH = "kernarium.oobe"
 AFFINITY_SWITCH = "kernarium.affinity"
+WEB_GROUP_SWITCH = "kernarium.webgroup"
+WEB_EARLY_SWITCH = "kernarium.webgroup.early"
 # The client shows its first-start pages only in its test mode, and in that mode it does not remember
 # having shown them. The supervisor does: it passes this option until FIRST_START_RECORD exists, and writes
 # the record when the client says in its web helper log that the pages are complete.
@@ -919,10 +923,13 @@ def session_environment(home: Path) -> dict[str, str]:
     return environment
 
 
-# While Steam runs a game, the game has vCPUs that neither the sound nor the rest of the session takes turns
-# on. The game is everything below the `reaper` that Steam starts each game under; the sound is the processes
-# of these units; the rest is what else is in the session's control group. The system's own services run as
-# root and stay as they are.
+# A vCPU keeps translated code of its own, and programs that take turns on one push each other's code out of
+# it. While no game runs, Steam's web helpers, which draw its pages, therefore have vCPUs that nothing else of
+# the person's takes turns on. While Steam runs a game, the game has vCPUs that neither the sound nor the rest
+# of the session does. The game is everything below the `reaper` that Steam starts each game under; the sound
+# is the processes of these units; the rest is what else is in the session's control group. The system's own
+# services run as root and stay as they are.
+WEB_HELPER = b"steamwebhelper"  # how the name of every one of them begins
 STEAM_APP = 769  # the id by which Gamescope knows Steam's own windows
 SOUND_UNITS = frozenset({b"pipewire.service", b"pipewire-pulse.service", b"wireplumber.service"})
 # Processes are gone over again until no thread needs a change, so that one begun during a pass is found, but
@@ -941,6 +948,15 @@ def cpu_layout(cpus: set[int]) -> tuple[frozenset[int], frozenset[int], frozense
     return frozenset(ordered[:-2]), frozenset(ordered[-2:-1]), rest
 
 
+def cpu_groups(cpus: set[int]) -> tuple[frozenset[int], frozenset[int]] | None:
+    """The vCPUs of the web helpers and of all else while no game runs; None below four, where nothing is bound."""
+    ordered = sorted(cpus)
+    if len(ordered) < 4:
+        return None
+    web = (2 * len(ordered) + 1) // 3  # two thirds, to the nearest
+    return frozenset(ordered[:web]), frozenset(ordered[web:])
+
+
 def proc_file(path: str) -> bytes:
     """A file of /proc, empty when its process has ended. Read with few calls: every process is looked at."""
     try:
@@ -953,11 +969,20 @@ def proc_file(path: str) -> bytes:
         return b""
 
 
-def game_reapers(proc: Path = Path("/proc")) -> set[tuple[int, int]]:
-    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time)."""
+def scan(proc: Path = Path("/proc")) -> tuple[set[tuple[int, int]], set[int]]:
+    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time), and the web helpers.
+
+    One name is read for each process: this is what a wake costs while nothing changes.
+    """
     found = set()
+    webs = set()
     for name in os.listdir(proc):
-        if not name.isdigit() or proc_file(f"{proc}/{name}/comm") != b"reaper\n":
+        if not name.isdigit():
+            continue
+        comm = proc_file(f"{proc}/{name}/comm")
+        if comm.startswith(WEB_HELPER):
+            webs.add(int(name))
+        if comm != b"reaper\n":
             continue
         words = proc_file(f"{proc}/{name}/cmdline").split(b"\0")
         words = words[: words.index(b"--")] if b"--" in words else words
@@ -966,7 +991,7 @@ def game_reapers(proc: Path = Path("/proc")) -> set[tuple[int, int]]:
         with suppress(OSError, ValueError, IndexError):
             if os.stat(f"{proc}/{name}").st_uid == os.getuid():
                 found.add((int(name), process_stat(int(name), proc)[2]))
-    return found
+    return found, webs
 
 
 def session_tree(reapers: list[int], proc: Path = Path("/proc")) -> tuple[set[int], list[int], list[int], list[int]]:
@@ -1142,20 +1167,40 @@ class GameScreen:
 
 
 class Affinity:
-    """Keeps game, sound and rest on vCPUs of their own while Steam runs a game: one `tick` at each wake.
+    """Keeps programs on vCPUs of their own: one `tick` at each wake.
+
+    While no game runs, Steam's web helpers have about two thirds of the vCPUs and everything else of the
+    person's the others, once the client's first page stands (or from its first web helper). A helper that
+    Steam starts later is moved at the next wake; what such a helper starts begins on its vCPUs.
 
     A game is bound when its `reaper` appears, and not again: a thread that it places itself later stays
-    where it is. The sound and the rest are bound when the game comes to the front. While Steam or its
-    overlay is in front the rest, which then has the most to do, has every vCPU again.
+    where it is. All else has every vCPU while the game starts. The sound and the rest are bound when the
+    game comes to the front. While Steam or its overlay is in front the rest, which then has the most to do,
+    has every vCPU again.
     """
 
-    def __init__(self, cpus: set[int], screen: GameScreen, proc: Path = Path("/proc")) -> None:
+    def __init__(
+        self,
+        cpus: set[int],
+        screen: GameScreen,
+        proc: Path = Path("/proc"),
+        *,
+        groups: bool = True,
+        early: bool = False,
+    ) -> None:
         self.every = frozenset(cpus)
         self.layout = cpu_layout(cpus)
+        self.groups = cpu_groups(cpus) if groups else None
+        self.early = early
         self.screen = screen
         self.proc = proc
         self.reapers: set[tuple[int, int]] = set()
         self.apart = False
+        self.stands = False  # the client's first page
+        self.webs: set[int] | None = None  # the web helpers of the grouping in force, None without one
+
+    def page_stands(self) -> None:
+        self.stands = True
 
     def tick(self) -> None:
         if self.layout is None:
@@ -1168,19 +1213,41 @@ class Affinity:
             self.layout = None
 
     def look(self) -> None:
-        reapers = game_reapers(self.proc)
+        reapers, webs = scan(self.proc)
         if not reapers:
             if self.reapers:
-                self.release()
+                self.free()
+            self.group(webs)
             return
         game = self.layout[0]
         if new := [pid for pid, _ in reapers - self.reapers]:
+            if self.webs is not None:
+                self.free()  # a game starts with all else on every vCPU
             self.settle(lambda: place(sorted(session_tree(new, self.proc)[0]), game, proc=self.proc))
         self.reapers = reapers
         front = self.screen.game_in_front()
         if front != self.apart:
             self.apart = front
             self.settle(self.move)
+
+    def group(self, webs: set[int]) -> None:
+        """While no game runs: the web helpers on their vCPUs, all else of the person's on the others."""
+        if self.groups is None:
+            return
+        if self.webs is None:
+            if not (webs if self.early else self.stands):
+                return
+            self.settle(lambda: self.part(webs))
+        elif new := webs - self.webs:
+            self.settle(lambda: place(sorted(new), self.groups[0], proc=self.proc))
+        self.webs = webs
+
+    def part(self, webs: set[int]) -> bool:
+        """One pass over every process of the person."""
+        web, others = self.groups
+        mine = session_tree([], self.proc)[3]
+        changed = place([pid for pid in mine if pid in webs], web, proc=self.proc)
+        return place([pid for pid in mine if pid not in webs], others, proc=self.proc) or changed
 
     def move(self) -> bool:
         """One pass: sound and rest away from the game while it is in front, else the rest everywhere."""
@@ -1194,6 +1261,11 @@ class Affinity:
         return place(others, rest, proc=self.proc) or changed
 
     def release(self) -> None:
+        """As `free`, and forget the client: the next one has yet to show its page."""
+        self.free()
+        self.stands = False
+
+    def free(self) -> None:
         """Give every vCPU back to each thread of this user that has one of the masks set here.
 
         Not only to the session's: Steam runs a game in a group of its own, and what outlives a game is
@@ -1201,15 +1273,16 @@ class Affinity:
         """
         if self.layout is None:
             return
+        given = (*self.layout, *cpu_groups(self.every))
 
-        def free() -> bool:
-            return place(session_tree([], self.proc)[3], self.every, self.layout, self.proc)
+        def back() -> bool:
+            return place(session_tree([], self.proc)[3], self.every, given, self.proc)
 
         try:
-            self.settle(free)
+            self.settle(back)
         except Exception as error:  # noqa: BLE001 - the end of a session goes on
             print(f"Kernarium: programs keep their vCPUs: {error!r}", flush=True)
-        self.reapers, self.apart = set(), False
+        self.reapers, self.apart, self.webs = set(), False, None
 
     @staticmethod
     def settle(step) -> None:
@@ -1226,7 +1299,12 @@ def session_affinity() -> Affinity | None:
         cpus = os.sched_getaffinity(0)
     except (AttributeError, OSError):
         return None
-    affinity = Affinity(cpus, GameScreen())
+    affinity = Affinity(
+        cpus,
+        GameScreen(),
+        groups=kernel_switch(WEB_GROUP_SWITCH) is not False,
+        early=kernel_switch(WEB_EARLY_SWITCH) is True,
+    )
     # A supervisor that was killed leaves the sound, which outlives its session, where it had put it.
     affinity.release()
     return affinity
@@ -1356,6 +1434,8 @@ def run_session() -> int:
                     first_visible = not ready_reported
                     ready_reported = True
                     mark_client(True)
+                    if affinity is not None:
+                        affinity.page_stands()
                     if first_visible:
                         reporter.close()
                         stages.queue("steam-ready")

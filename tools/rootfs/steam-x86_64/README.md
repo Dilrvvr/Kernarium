@@ -446,14 +446,16 @@ takes, and no entry of the settings leaves it on.
   their AGP1 protocol on vsock port 5558. Only the host CID can connect.
   Host HID descriptors and reports create the guest controllers, and HID output
   reports return to the host for rumble. The relay carries its Apache-2.0 notice.
-- **Game and vCPUs.** While Steam runs a game, the game, which is everything
-  below Steam's `reaper SteamLaunch AppId=`, is kept off the vCPUs left to the
-  others. While it is in front, the sound and the rest of the session are bound
-  to those: with six or more vCPUs the sound to the last but one and the rest to
-  the last, with four or five both to the last; below four nothing is bound.
-  While Steam or its overlay is in front the rest of the session has every vCPU
-  again and the sound keeps its own, and when the last game ends everything has
-  every vCPU. `kernarium.affinity=0` on the kernel command line turns this off.
+- **vCPUs.** With four vCPUs or more the supervisor keeps apart programs that
+  would push each other's translated code out of a vCPU. While no game runs,
+  Steam's web helpers have about two thirds of the vCPUs and the person's other
+  programs the rest, from the client's first page on. A game, which is
+  everything below Steam's `reaper SteamLaunch AppId=`, is kept off the last
+  vCPU or two, and while it is in front the sound and the rest of the session
+  are bound to those. While Steam or its overlay is in front of a game the rest
+  has every vCPU again and the sound keeps its own. `kernarium.affinity=0` on
+  the kernel command line turns all of this off, and `kernarium.webgroup=0`
+  only the grouping without a game.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
   that has not left 4 seconds after it, before systemd powers the machine off.
