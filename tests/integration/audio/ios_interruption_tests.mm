@@ -2426,6 +2426,7 @@ void aSecondOutputMadeDuringAnInterruptionJoinsIt()
     check(seen.muted(), "an interruption mutes the first output", seen.text());
 
     const auto mark = activations.load();
+    const auto prepared = enginePrepares.load();
     Stream second({}, uml::audio::PlaybackOutput::second);
     check(second.open(), "the second output opens during the interruption");
     seen = second.window(500ms, 3000ms);
@@ -2433,6 +2434,9 @@ void aSecondOutputMadeDuringAnInterruptionJoinsIt()
         "an output made during an interruption asks for no session",
         seen.text() + ", " + std::to_string(activations.load() - mark) +
             " activation(s)");
+    check(enginePrepares.load() == prepared,
+        "and prepares no engine, which may activate the session",
+        std::to_string(enginePrepares.load() - prepared) + " prepares");
     check(second.healthy(), "the second output failed no period");
 
     // The interrupter lets go, and the system advises resuming: both play.
@@ -3663,12 +3667,16 @@ void thePausedModePlaysNothingAndHoldsNoSession()
     // A stream the guest starts while paused takes no session either.
     guest.close();
     auto taken = activations.load();
+    const auto prepared = enginePrepares.load();
     check(guest.open(), "the guest's stream opens while paused");
     seen = guest.window(300ms, 1500ms);
     check(seen.scheduled == 0 && seen.nominal(),
         "a stream that starts while paused plays nothing at the guest's rate",
         seen.text());
     check(activations.load() == taken, "and takes no audio session");
+    check(enginePrepares.load() == prepared,
+        "and prepares no engine, which may activate the session",
+        std::to_string(enginePrepares.load() - prepared) + " prepares");
     check(guest.errors() == 0, "and fails no period");
 
     // The pause ends under a running stream: it plays again, from the session
