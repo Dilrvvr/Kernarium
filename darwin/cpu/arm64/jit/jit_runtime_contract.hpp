@@ -180,10 +180,12 @@ unpack_jit_result(std::uint64_t result) noexcept {
 enum class JitRelocationKind : std::uint8_t {
   direct_link,
   indirect_link,
+  /* A BL to the AArch32 cold routine's copy in the translation's slab. */
+  cold_routine,
 };
 
 struct JitRelocation final {
-  /* Index of the low half of the 64-bit literal pool slot. */
+  /* Index of the low half of the 64-bit literal pool slot, or of the BL. */
   std::size_t word{};
   /* Translation key (translation_key()) the pointer is resolved from: the
    * branch target for a direct link, the branch source for an indirect one.

@@ -302,6 +302,11 @@ void Arm64Emitter::call_preserving_flags(const void *function) {
     emit(0xd63f'0200U);
   }
 
+void Arm64Emitter::branch_link_on_store(JitRelocationKind kind) {
+    relocations_.push_back({words_.size(), 0, kind});
+    emit(0xd421'4640U); // brk #0xa32
+  }
+
 void Arm64Emitter::jump_preserving_flags(const void *function) {
     load_stable_pointer(16, callable_address(function));
     emit(0xd61f'0200U); // br x16
@@ -462,7 +467,8 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
     if (!valid_)
       return {};
     for (const auto &entry : patches_) {
-      if (entry.label >= labels_.size() || labels_[entry.label] == unbound)
+      if (entry.label >= labels_.size() ||
+          labels_[entry.label] >= unbound_referenced)
         return {};
       const auto target = static_cast<std::int64_t>(labels_[entry.label]);
       const auto source = static_cast<std::int64_t>(entry.word);
@@ -589,6 +595,8 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
 
 void Arm64Emitter::patch(Label label, BranchKind kind, std::uint32_t instruction) {
     patches_.push_back({words_.size(), label, kind});
+    if (label < labels_.size() && labels_[label] == unbound)
+      labels_[label] = unbound_referenced;
     emit(instruction);
   }
 

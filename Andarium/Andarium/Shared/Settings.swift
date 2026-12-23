@@ -76,6 +76,8 @@ struct SessionSettingsSheet: View {
     @State private var addToHomeOpen = false
     /// The Port forwarding page is pushed.
     @State private var portForwardingOpen = false
+    /// VoiceOver's focus on the ADB over network switch, taken there when the alert's button asked for it.
+    @AccessibilityFocusState private var adbSwitchFocused: Bool
 
     init(large: Bool, voiceOver: Bool = false) {
         self.voiceOver = voiceOver
@@ -113,9 +115,16 @@ struct SessionSettingsSheet: View {
                     #endif
                 }
                 .task {
-                    guard let target = model.sessionPreset.settingsScroll else { return }
+                    let asked = model.settingsScrollRequest
+                    guard let target = asked ?? model.sessionPreset.settingsScroll else { return }
+                    model.settingsScrollRequest = nil
                     try? await Task.sleep(for: .milliseconds(500))
                     proxy.scrollTo(target, anchor: .top)
+                    // The ADB over network alert's button brought the person here: VoiceOver goes to the switch.
+                    guard asked == "developer" else { return }
+                    // The focus can move only to a row VoiceOver has been told of.
+                    try? await Task.sleep(for: .milliseconds(300))
+                    adbSwitchFocused = true
                 }
                 .task {
                     // A launch argument of the preview opens the page directly.
@@ -547,6 +556,18 @@ struct SessionSettingsSheet: View {
                 }
             }
             .disabled(!session.adb && !model.adbOverNetworkAvailable)
+            .accessibilityFocused($adbSwitchFocused)
+            // Recovery has no boot of Android for the choice to act at.
+            if !recoverySession {
+                Toggle(isOn: Binding(get: { model.keepsAdbOverNetwork }, set: { model.setKeepAdbOverNetwork($0) })) {
+                    Text(
+                        "Start with Android",
+                        comment: "The switch under ADB over network: turn ADB over network on each time Android starts."
+                    )
+                }
+                // With USB debugging off it could only be cleared again.
+                .disabled(!model.keepsAdbOverNetwork && !model.adbOverNetworkAvailable)
+            }
             if recoverySession {
                 Picker("Access", selection: Binding(
                     get: { session.recoveryAdbScope },
@@ -591,9 +612,23 @@ struct SessionSettingsSheet: View {
                 // Off, the line under Access has said who can connect.
                 if session.adb { Text("ADB over network turns off when Recovery restarts or stops.") }
             } else if session.adb {
-                Text("Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off.")
+                if model.keepsAdbOverNetwork {
+                    Text(
+                        "Android asks before a new computer or app connects. ADB over network turns on each time Android starts until USB debugging or Start with Android is turned off.",
+                        comment:
+                            "Under ADB over network while it is on and Start with Android is on. ADB over network and Start with Android are the switches above; USB debugging is Android's setting."
+                    )
+                } else {
+                    Text(
+                        "Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off."
+                    )
+                }
             } else if !model.adbOverNetworkAvailable {
                 Text("Turn on USB debugging in Android\u{2019}s Developer options first.")
+            } else if model.keepsAdbOverNetwork {
+                Text(
+                    "Lets a computer on your network, or an app on this device, connect with adb. ADB over network turns on each time Android starts until USB debugging or Start with Android is turned off.",
+                    comment: "Under ADB over network while it is off and Start with Android is on.")
             } else {
                 Text("Lets a computer on your network, or an app on this device, connect with adb.")
             }
