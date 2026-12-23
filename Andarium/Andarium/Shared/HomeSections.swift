@@ -244,9 +244,11 @@ struct SystemSection: View {
         }
     }
 
-    /// "6 vCPUs · 2.5 GiB".
+    /// "6 vCPUs · 2.5 GiB". Where no size of memory fits, the guest has none and the row says the processors
+    /// alone: a start then says why on the failure screen.
     static func summary(of guest: Guest) -> String {
-        MixedDirectionText.line([CountWords.vcpus(guest.cores), Formats.size(mib: guest.memoryMiB)])
+        MixedDirectionText.line(
+            [CountWords.vcpus(guest.cores)] + (guest.memoryMiB > 0 ? [Formats.size(mib: guest.memoryMiB)] : []))
     }
 }
 

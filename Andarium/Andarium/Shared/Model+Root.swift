@@ -93,10 +93,17 @@ extension AppModel {
     private var currentRootRecord: SessionRecord? { driver?.currentSessionRecord() }
 
     /// The run of a start with root ended: a restart loop before Android booted
-    /// is a failed start, and so is a kernel's error exit the record shows; a
-    /// stop by the person before it is a stopped one. Whether the boot used
-    /// the Magisk ramdisk is the record's word.
+    /// is a failed start, and so is a kernel's error exit the record shows, and
+    /// a root image the runtime could not use; a stop by the person before it
+    /// is a stopped one. Whether the boot used the Magisk ramdisk is the
+    /// record's word.
     func rootRunEnded(_ end: RunEnd) {
+        // A root image the runtime could not use ends before the runtime begins
+        // a record of the boot, and its own result says so.
+        if end.cause == .rootImage {
+            applyRootFallback()
+            return
+        }
         guard let record = currentRootRecord, record.ramdisk == .root else { return }
         let booted = bootTracker.isReady
         if RootFallbackRule.endedBeforeBoot(end, bootCompleted: booted) || RootFallbackRule.endedBeforeBoot(record) {
