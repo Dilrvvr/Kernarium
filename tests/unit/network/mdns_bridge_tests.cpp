@@ -765,8 +765,11 @@ void aHostileRecordIsNotBelieved() {
     guest.answer_address({192, 0, 2, 20});
     /* A TXT too large, one whose lengths run past its end, an empty one: each
      * is told as an empty TXT, and the service stays visible. */
-    Bytes huge(8000, 'x');
-    huge[0] = 250;
+    Bytes huge;
+    for (int string = 0; string < 10; ++string) {
+        huge.push_back(199);
+        huge.insert(huge.end(), 199, 'x');
+    }
     guest.answer_txt(huge);
     guest.advance(mdns::settle);
     auto replies = guest.replies();
