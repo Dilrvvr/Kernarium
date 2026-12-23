@@ -12,6 +12,8 @@
  *   segment of a call's return went before the call came back;
  * - a return into a unit that the callee rewrote runs the new code;
  * - a unit at the top of the compat32 address space goes with its page;
+ * - a unit that the pool gave up is placed from the translated code files
+ *   again, not translated again;
  * - nothing of a space that goes, or of code that changes, is found again,
  *   also with a second vCPU at work in the same address space;
  * - the pool takes more only while it fills within a second of the thread's
@@ -19,18 +21,24 @@
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/translated_code_files.hpp"
+#include "cpu/x86_64/jit/translated_code_files_config.hpp"
+#include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "platform/apple/host_features.hpp"
 
 #include "jit_flat_memory.hpp"
 
+#include <stdlib.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -105,10 +113,22 @@ private:
 	std::size_t used_{};
 };
 
+/* Flat memory whose executable pages keep one stamp, as the translated store
+ * asks of memory. */
+class StampedMemory final : public uml::testing::FlatMemory {
+public:
+	bool extended_code_page_stamp(std::uint64_t address, void *,
+		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
+	{
+		stamp = {};
+		return is_executable(address);
+	}
+};
+
 /* One address space: code in two regions, both writable, a page of data and
  * a stack. */
 struct Guest final {
-	uml::testing::FlatMemory memory;
+	StampedMemory memory;
 	std::byte *code{};
 	std::byte *far{};
 
@@ -528,6 +548,82 @@ void a_unit_at_the_top_of_the_compat32_space_goes_with_its_page()
 	expect(run() == 2, "a change of the last page left the unit");
 }
 
+/* A folder for translated code files, removed with it. */
+struct Folder final {
+	Folder()
+	{
+		auto name = (std::filesystem::temp_directory_path() / "uml-pool.XXXXXX").string();
+		if (mkdtemp(name.data()) != nullptr)
+			path = name;
+	}
+	~Folder()
+	{
+		std::error_code ignored;
+		if (!path.empty())
+			std::filesystem::remove_all(path, ignored);
+	}
+	Folder(const Folder &) = delete;
+	Folder &operator=(const Folder &) = delete;
+	std::string path;
+};
+
+/* One engine writes a program's units to the files; a second one, whose store
+ * holds nothing in memory and whose pool is shorter than the program, places
+ * every unit from the files, and again each time the pool gave it up. */
+void a_unit_the_pool_gave_up_comes_back_from_the_files()
+{
+	constexpr unsigned blocks = 512;
+	const Folder folder;
+	expect(!folder.path.empty(), "no folder for the files");
+	jit::TranslatedFilesConfig files;
+	files.directory = folder.path;
+	arc4random_buf(files.key.data(), files.key.size());
+	files.flush_interval = std::chrono::seconds{60};
+	files.image = {1, 2, 3, 4};
+	Guest guest;
+	write_chain(guest, blocks, false);
+	/* What the front end translated and the files were handed. */
+	const auto translated = [](const jit::TranslatedCodeStore &store) {
+		const auto counts = store.files()->counts();
+		return counts.appended + counts.known + counts.refused + counts.dropped;
+	};
+	{
+		jit::TranslatedCodeStore store{&files};
+		expect(store.files() != nullptr, "the store took no folder");
+		if (store.files() == nullptr)
+			return;
+		store.files()->wait_open();
+		auto options = pool(1024 * 1024);
+		options.translated_store = &store;
+		Machine machine{options};
+		const auto result = machine.run(guest.memory, 1);
+		expect(result.finished && result.eax == blocks, "the first engine's run");
+		expect(translated(store) >= blocks, "the files took too few units");
+		store.files()->flush();
+	}
+	jit::TranslatedCodeStore store{&files};
+	expect(store.files() != nullptr, "the next store took no folder");
+	if (store.files() == nullptr)
+		return;
+	store.files()->wait_open();
+	auto options = pool(64 * 1024);
+	options.translated_store = &store;
+	Machine machine{options};
+	std::uint64_t placed = 0;
+	for (unsigned pass = 0; pass != 3; ++pass) {
+		const auto result = machine.run(guest.memory, 1);
+		expect(result.finished && result.eax == blocks, "a run from the files");
+		const auto placements = machine.engine.diagnostics().translated_code_placements;
+		expect(placements >= placed + blocks / 2,
+			"pass " + std::to_string(pass) + " placed " +
+				std::to_string(placements - placed) + " units from the files");
+		placed = placements;
+	}
+	expect(machine.engine.code_buffer_wraps() != 0, "no segment was given up");
+	expect(store.files()->counts().hits >= placed, "a unit came from elsewhere");
+	expect(translated(store) == 0, "a unit that the files hold was translated again");
+}
+
 void spin(std::uint64_t nanoseconds)
 {
 	const auto now = [] {
@@ -595,6 +691,7 @@ int main()
 	spaces_rest_while_another_vcpu_registers_code();
 	a_step_at_a_time_runs_the_same_program();
 	a_unit_at_the_top_of_the_compat32_space_goes_with_its_page();
+	a_unit_the_pool_gave_up_comes_back_from_the_files();
 	the_pool_grows_only_while_it_fills_quickly();
 	if (failures != 0) {
 		std::printf("%d failures\n", failures);
