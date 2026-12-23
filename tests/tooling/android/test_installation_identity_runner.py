@@ -828,9 +828,9 @@ class DexReader:
         assert tries == 0 and debug == 0
         return (registers, ins, outs), list(struct.unpack_from(f"<{size}H", self.data, offset + 16))
 
-    def class_methods(self) -> dict[str, tuple[int, int]]:
-        """Method name to (access flags, code offset), for the one class."""
-        offset = self.class_defs[0][6]
+    def class_methods(self, index: int = 0) -> dict[str, tuple[int, int]]:
+        """Method name to (access flags, code offset), for one class (the first by default)."""
+        offset = self.class_defs[index][6]
         sizes = []
         for _ in range(4):
             value, offset = uleb128(self.data, offset)

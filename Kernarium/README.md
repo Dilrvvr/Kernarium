@@ -232,7 +232,9 @@ automation variants instead:
   `KERNARIUM_ANDROID_ADB_AUTH=0`, and only when `KERNARIUM_HOST_FORWARD` is
   unset or loopback-only (because disabling auth grants an unauthenticated
   shell; the user network gives the guest no path to host loopback,
-  [`darwin/README.md`](../darwin/README.md#user-network)).
+  [`darwin/README.md`](../darwin/README.md#user-network)). Only this variant
+  also reads `KERNARIUM_LOCAL_DISCOVERY`, a comma-separated list of DNS
+  service types for which the guest's local discovery is on.
 
 Every Simulator runtime (and never a device runtime, enforced by packaging and
 Andarium's archive check) reads `KERNARIUM_AUDIO_OUTPUT=null|host` so Simulator
@@ -456,6 +458,11 @@ an idle-sleep assertion. A manual start reports success once the watch adopts
 the host and sees its heartbeat advance. Status reports the time since the
 last inferred human approval for that device.
 Reload the watch with no manual start in flight.
+
+The automation host looks which application is in front and then presses, and
+a switch between the two sends that press to the other application: never put
+anything into its `keys`, `type` or `key` that must not appear in another
+application.
 
 Script options live in each script's `--help` or header. Three non-obvious
 rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
