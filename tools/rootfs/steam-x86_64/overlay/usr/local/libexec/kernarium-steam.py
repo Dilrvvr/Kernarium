@@ -923,6 +923,7 @@ def session_environment(home: Path) -> dict[str, str]:
 # on. The game is everything below the `reaper` that Steam starts each game under; the sound is the processes
 # of these units; the rest is what else is in the session's control group. The system's own services run as
 # root and stay as they are.
+STEAM_APP = 769  # the id by which Gamescope knows Steam's own windows
 SOUND_UNITS = frozenset({b"pipewire.service", b"pipewire-pulse.service", b"wireplumber.service"})
 # Processes are gone over again until no thread needs a change, so that one begun during a pass is found, but
 # no more often than this.
@@ -952,20 +953,19 @@ def proc_file(path: str) -> bytes:
         return b""
 
 
-def game_reapers(proc: Path = Path("/proc")) -> dict[tuple[int, int], int]:
-    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time): N."""
-    found = {}
+def game_reapers(proc: Path = Path("/proc")) -> set[tuple[int, int]]:
+    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time)."""
+    found = set()
     for name in os.listdir(proc):
         if not name.isdigit() or proc_file(f"{proc}/{name}/comm") != b"reaper\n":
             continue
         words = proc_file(f"{proc}/{name}/cmdline").split(b"\0")
         words = words[: words.index(b"--")] if b"--" in words else words
-        app = next((word[6:] for word in words if word.startswith(b"AppId=")), b"")
-        if b"SteamLaunch" not in words or not app.isdigit():
+        if b"SteamLaunch" not in words or not any(word.startswith(b"AppId=") for word in words):
             continue
         with suppress(OSError, ValueError, IndexError):
             if os.stat(f"{proc}/{name}").st_uid == os.getuid():
-                found[int(name), process_stat(int(name), proc)[2]] = int(app) & 0xFFFFFFFF
+                found.add((int(name), process_stat(int(name), proc)[2]))
     return found
 
 
@@ -1089,7 +1089,8 @@ class GameScreen:
             self.xlib.XNextEvent(self.display, event)
 
     def value(self, window: int, name: str) -> int | None:
-        """The first value of a window's 32-bit property, None without one."""
+        """The first value of a window's 32-bit property, None without one. Only whether it is zero or
+        Steam's id is read, so the sign that Xlib gives the top bit does not matter."""
         import ctypes
 
         if name not in self.atoms:
@@ -1104,8 +1105,7 @@ class GameScreen:
         try:
             if status or form.value != 32 or not count.value:
                 return None
-            # Xlib hands 32 bits over as a long, with the top bit as its sign.
-            return ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0] & 0xFFFFFFFF
+            return ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0]
         finally:
             self.xlib.XFree(data)
 
@@ -1125,12 +1125,15 @@ class GameScreen:
         finally:
             self.xlib.XFree(children)
 
-    def game_in_front(self, apps: set[int]) -> bool:
-        """Whether a window of one of `apps` is in front and no overlay of Steam takes its input."""
+    def game_in_front(self) -> bool:
+        """Whether a window of an app other than Steam is in front and no overlay takes its input.
+
+        Asked while a game runs. The id in front need not be the one that the game's `reaper` names: a
+        game added by hand is focused under another one."""
         if not self.connect():
             return False
         self.drain()
-        if self.value(self.root, "GAMESCOPE_FOCUSED_APP") not in apps:
+        if self.value(self.root, "GAMESCOPE_FOCUSED_APP") in (None, 0, STEAM_APP):
             return False
         return not any(
             self.value(window, "STEAM_OVERLAY") and self.value(window, "STEAM_INPUT_FOCUS")
@@ -1151,7 +1154,7 @@ class Affinity:
         self.layout = cpu_layout(cpus)
         self.screen = screen
         self.proc = proc
-        self.reapers: dict[tuple[int, int], int] = {}
+        self.reapers: set[tuple[int, int]] = set()
         self.apart = False
 
     def tick(self) -> None:
@@ -1171,10 +1174,10 @@ class Affinity:
                 self.release()
             return
         game = self.layout[0]
-        if new := [pid for pid, _ in reapers.keys() - self.reapers.keys()]:
+        if new := [pid for pid, _ in reapers - self.reapers]:
             self.settle(lambda: place(sorted(session_tree(new, self.proc)[0]), game, proc=self.proc))
         self.reapers = reapers
-        front = self.screen.game_in_front(set(reapers.values()))
+        front = self.screen.game_in_front()
         if front != self.apart:
             self.apart = front
             self.settle(self.move)
@@ -1206,7 +1209,7 @@ class Affinity:
             self.settle(free)
         except Exception as error:  # noqa: BLE001 - the end of a session goes on
             print(f"Kernarium: programs keep their vCPUs: {error!r}", flush=True)
-        self.reapers, self.apart = {}, False
+        self.reapers, self.apart = set(), False
 
     @staticmethod
     def settle(step) -> None:

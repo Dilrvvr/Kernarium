@@ -119,10 +119,10 @@ class Screen:
 
     def __init__(self) -> None:
         self.front = False
-        self.asked: list[set[int]] = []
+        self.asked = 0
 
-    def game_in_front(self, apps: set[int]) -> bool:
-        self.asked.append(set(apps))
+    def game_in_front(self) -> bool:
+        self.asked += 1
         return self.front
 
 
@@ -209,7 +209,7 @@ class Binding(Case):
         self.desktop()
         self.tick(front=True)
         self.assertEqual(self.guest.calls, [])
-        self.assertEqual(self.screen.asked, [])
+        self.assertEqual(self.screen.asked, 0)
 
     def test_a_game_is_what_is_below_a_reaper_of_steam_not_a_name(self) -> None:
         self.desktop()
@@ -227,7 +227,7 @@ class Binding(Case):
         self.assert_masks(tree, {0, 1, 2, 3})
         # A web helper is never the game, and neither is anything else of the desktop.
         self.assert_masks((*DESKTOP, *SOUND, 40, 41, 42, 43, 44), EVERY)
-        self.assertEqual(self.screen.asked, [{440}])
+        self.assertEqual(self.screen.asked, 1)
 
     def test_a_reaper_of_another_user_is_not_a_game(self) -> None:
         self.desktop()
@@ -347,7 +347,6 @@ class Binding(Case):
         self.tick()
         self.assert_masks(second, {0, 1, 2, 3})
         self.assert_masks(DESKTOP, {5})
-        self.assertEqual(self.screen.asked[-1], {570})
         self.guest.end(*second)
         self.tick()
         self.assert_masks((*DESKTOP, *SOUND), EVERY)
@@ -502,37 +501,21 @@ class Server:
 
 
 class InFront(unittest.TestCase):
-    def test_the_focused_app_is_one_of_the_games_and_no_overlay_takes_input(self) -> None:
+    def test_an_app_other_than_steam_is_focused_and_no_overlay_takes_input(self) -> None:
         overlay = {"STEAM_OVERLAY": 1, "STEAM_INPUT_FOCUS": 0}
         cases = (
             ("the game", 440, {2: overlay}, True),
+            # A game added by hand is focused under an id that is not the one its reaper names.
+            ("an id above 31 bits", 0x8000_0005, {2: overlay}, True),
             ("Steam", 769, {2: overlay}, False),
-            ("another program", 570, {}, False),
+            ("no app", 0, {}, False),
             ("nothing", None, {}, False),
             ("the overlay takes input", 440, {2: overlay | {"STEAM_INPUT_FOCUS": 1}}, False),
             ("a window of Steam that takes input", 440, {2: {"STEAM_INPUT_FOCUS": 1}}, True),
         )
         for what, focused, windows, front in cases:
             with self.subTest(what=what):
-                self.assertIs(Server(focused, windows).screen.game_in_front({440}), front)
-
-    def test_an_app_id_is_the_32_bits_of_the_atom(self) -> None:
-        # Xlib hands a 32-bit value with its top bit set over as a negative long.
-        held = (ctypes.c_ulong * 1)(0xFFFF_FFFF_8000_0005)
-
-        class Xlib:
-            def XGetWindowProperty(self, *arguments):
-                width, count, data = arguments[8]._obj, arguments[9]._obj, arguments[11]._obj
-                width.value, count.value, data.value = 32, 1, ctypes.addressof(held)
-                return 0
-
-            def XFree(self, _data) -> None:
-                pass
-
-        screen = launcher.GameScreen()
-        screen.xlib, screen.display = Xlib(), 1
-        screen.atoms = {"GAMESCOPE_FOCUSED_APP": 7}
-        self.assertEqual(screen.value(1, "GAMESCOPE_FOCUSED_APP"), 0x8000_0005)
+                self.assertIs(Server(focused, windows).screen.game_in_front(), front)
 
     def test_neither_a_closed_window_nor_a_lost_server_ends_the_process(self) -> None:
         xlib = mock.MagicMock()
@@ -553,13 +536,7 @@ class InFront(unittest.TestCase):
     def test_without_a_server_nothing_is_in_front(self) -> None:
         screen = launcher.GameScreen()
         with mock.patch.object(ctypes, "CDLL", side_effect=OSError("no libX11")):
-            self.assertIs(screen.game_in_front({440}), False)
-
-    def test_a_game_added_by_hand_has_the_same_id_on_both_sides(self) -> None:
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        guest = Guest(directory)
-        guest.reaper(30, 1, 0x8000_0005)
-        self.assertEqual(list(launcher.game_reapers(guest.proc).values()), [0x8000_0005])
+            self.assertIs(screen.game_in_front(), False)
 
 
 class Recorded:
