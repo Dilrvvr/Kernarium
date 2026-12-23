@@ -764,7 +764,15 @@ void aSessionChangedBehindItsBackIsSetAgain()
     setsOnceAfter("a media-services reset is set again once",
         AVAudioSessionCategorySoloAmbient, AVAudioSessionModeDefault, 0);
     setsOnceAfter("another mode is set again once",
-        AVAudioSessionCategoryPlayback, AVAudioSessionModeMoviePlayback, 0);
+        AVAudioSessionCategoryPlayback, AVAudioSessionModeSpokenAudio, 0);
+    // The picture-in-picture window's mode is one the output plays in.
+    changeSession(AVAudioSessionCategoryPlayback,
+        AVAudioSessionModeMoviePlayback, 0);
+    const int beforeMovie = categoryCalls.load();
+    (void)uml::audio::session::acquire(Client::playback);
+    check(categoryCalls.load() == beforeMovie,
+        "the window's movie mode is kept",
+        "calls " + std::to_string(categoryCalls.load() - beforeMovie));
     setsOnceAfter("other options are set again once",
         AVAudioSessionCategoryPlayback, AVAudioSessionModeDefault,
         AVAudioSessionCategoryOptionMixWithOthers);
