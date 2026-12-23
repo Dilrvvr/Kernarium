@@ -24,22 +24,23 @@ to a workqueue, as it does on native arm64.
 
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- lib/crc/Kconfig    |  3 +-
+ lib/crc/Kconfig    |  4 ++-
  lib/crc/Makefile   |  3 ++
  lib/crc/um/crc32.h | 82 ++++++++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 87 insertions(+), 1 deletion(-)
+ 3 files changed, 88 insertions(+), 1 deletion(-)
  create mode 100644 lib/crc/um/crc32.h
 
 diff --git a/lib/crc/Kconfig b/lib/crc/Kconfig
-index cca228879bb5a6800dcd723127ca685a07e9e3aa..d34ccb7b638db4933abfd9816bd2004681169118 100644
+index cca228879bb5a6800dcd723127ca685a07e9e3aa..84d92c145a4597f70c71c3f8a8694223c3a94015 100644
 --- a/lib/crc/Kconfig
 +++ b/lib/crc/Kconfig
-@@ -87,7 +87,8 @@ config CRC64_ARCH
+@@ -87,7 +87,9 @@ config CRC64_ARCH
  
  config CRC_OPTIMIZATIONS
  	bool "Enable optimized CRC implementations" if EXPERT
 -	depends on !UML
-+	# UML on an arm64 host has its own CRC32 routines in um/crc32.h.
++	# UML on an arm64 host has its own CRC32 routines in um/crc32.h, whose
++	# instructions Armv8.1 makes mandatory.
 +	depends on !UML || UML_ARM64
  	default y
  	help
