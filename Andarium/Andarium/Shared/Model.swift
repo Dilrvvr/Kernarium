@@ -3184,6 +3184,9 @@ final class AppModel {
     /// The device search's row shows, so its permission is watched.
     @ObservationIgnored
     var localDiscoveryRowShown = false
+    /// Andarium is in the background, where nothing is watched.
+    @ObservationIgnored
+    var localDiscoveryInBackground = false
     /// The runtime's check at the latest return to the front, which a test waits for.
     @ObservationIgnored
     var portForwardingCheck: Task<Void, Never>?

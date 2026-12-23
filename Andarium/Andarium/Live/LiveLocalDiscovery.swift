@@ -13,10 +13,26 @@ final class LiveLocalDiscovery: LocalDiscoverySource {
     private let hand: (String) -> Int32
     /// The list last handed over, for a runtime that is loaded after it.
     private var wanted: String?
-    private var browser: NWBrowser?
+    /// Starts looking for a type and returns what ends the search. The states
+    /// are the browser's, reported on the main queue.
+    typealias Browse = (_ type: String, _ state: @escaping @Sendable (NWBrowser.State) -> Void) -> () -> Void
+    private let browse: Browse
+    private var endSearch: (() -> Void)?
+    /// The number of the search in force: what an ended one still had to say is
+    /// dropped.
+    private var search = 0
 
-    init(hand: @escaping (String) -> Int32 = { kernarium_runtime_loader_set_local_discovery($0) }) {
+    init(
+        hand: @escaping (String) -> Int32 = { kernarium_runtime_loader_set_local_discovery($0) },
+        browse: @escaping Browse = { type, state in
+            let browser = NWBrowser(for: .bonjour(type: type, domain: nil), using: .tcp)
+            browser.stateUpdateHandler = state
+            browser.start(queue: .main)
+            return { browser.cancel() }
+        }
+    ) {
         self.hand = hand
+        self.browse = browse
     }
 
     func setLocalDiscovery(types: [String]) {
@@ -37,18 +53,23 @@ final class LiveLocalDiscovery: LocalDiscoverySource {
 
     func watchLocalNetwork(type: String, refused: @escaping @MainActor (Bool) -> Void) {
         stopWatchingLocalNetwork()
-        let browser = NWBrowser(for: .bonjour(type: type, domain: nil), using: .tcp)
-        browser.stateUpdateHandler = { state in
-            guard let answer = Self.refusal(state) else { return }
-            Task { @MainActor in refused(answer) }
+        let current = search
+        endSearch = browse(type) { [weak self] state in
+            MainActor.assumeIsolated {
+                guard let self, self.search == current, let answer = Self.refusal(state) else { return }
+                refused(answer)
+            }
         }
-        self.browser = browser
-        browser.start(queue: .global(qos: .userInitiated))
     }
 
     func stopWatchingLocalNetwork() {
-        browser?.cancel()
-        browser = nil
+        search += 1
+        endSearch?()
+        endSearch = nil
+    }
+
+    isolated deinit {
+        endSearch?()
     }
 
     /// Whether a browser's state says that iOS refuses the local network; nil
@@ -57,7 +78,11 @@ final class LiveLocalDiscovery: LocalDiscoverySource {
         switch state {
         case .ready: false
         case .waiting(let error), .failed(let error):
-            if case .dns(let code) = error, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) { true } else { nil }
+            if case .dns(let code) = error, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) {
+                true
+            } else {
+                nil
+            }
         default: nil
         }
     }

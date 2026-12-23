@@ -3004,6 +3004,7 @@ final class LiveRuntime: RuntimeDriver {
                 $0.media.audio?.sync()
                 #endif
                 $0.stylus?.release()
+                $0.model?.localDiscoveryEnteredBackground()
                 $0.pause.didEnterBackground()
                 $0.inBackground = true
                 $0.updateAndroidTurnWatch()

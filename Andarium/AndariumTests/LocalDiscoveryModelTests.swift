@@ -157,6 +157,75 @@ struct LocalDiscoveryModelTests {
         #expect(handed.last?.isEmpty == true, "an empty list switches the search off")
     }
 
+    @Test func nothingIsWatchedInTheBackgroundAndTheRowTellsTheTruthOnTheReturn() {
+        let (model, _, source) = running(on: true)
+        source.refuses = true
+        model.localDiscoveryRowAppeared()
+        #expect(model.session.localNetworkRefused)
+        model.applicationActive = false
+        #expect(source.watching, "iOS's own question takes the focus, and the search that asked it stays")
+        model.localDiscoveryEnteredBackground()
+        #expect(!source.watching, "nothing looks for devices behind the screen")
+        model.localDiscoveryRowDisappeared()
+        model.localDiscoveryRowAppeared()
+        #expect(!source.watching, "nor does a row that is drawn there")
+        // Allowed in Settings, then back.
+        source.refuses = false
+        model.applicationActive = true
+        #expect(source.watching && !model.session.localNetworkRefused)
+    }
+
+    /// The browsers a played iOS has been asked for.
+    @MainActor
+    private final class Browsers {
+        private(set) var types: [String] = []
+        private(set) var states: [@Sendable (NWBrowser.State) -> Void] = []
+        private(set) var ended = 0
+        func live() -> LiveLocalDiscovery {
+            LiveLocalDiscovery(
+                hand: { _ in 0 },
+                browse: { type, state in
+                    self.types.append(type)
+                    self.states.append(state)
+                    return { self.ended += 1 }
+                })
+        }
+    }
+
+    /// What a browser's thread says reaches the main actor in its turn.
+    private func delivered() async {
+        for _ in 0..<4 { await Task.yield() }
+    }
+
+    @Test func anAnswerCountsOnlyFromTheSearchInForce() async {
+        let browsers = Browsers()
+        let live = browsers.live()
+        var answers: [Bool] = []
+        live.watchLocalNetwork(type: "_ipp._tcp") { answers.append($0) }
+        live.watchLocalNetwork(type: "_ipp._tcp") { answers.append($0) }
+        #expect(browsers.types == ["_ipp._tcp", "_ipp._tcp"] && browsers.ended == 1)
+        // The replaced browser had its refusal on the way.
+        browsers.states[0](.waiting(.dns(-65570)))
+        await delivered()
+        #expect(answers.isEmpty)
+        browsers.states[1](.ready)
+        await delivered()
+        #expect(answers == [false])
+        live.stopWatchingLocalNetwork()
+        browsers.states[1](.waiting(.dns(-65570)))
+        await delivered()
+        #expect(answers == [false] && browsers.ended == 2, "a stopped search says nothing")
+    }
+
+    @Test func theSearchEndsWithItsSource() async {
+        let browsers = Browsers()
+        var live: LiveLocalDiscovery? = browsers.live()
+        live?.watchLocalNetwork(type: "_ipp._tcp") { _ in }
+        live = nil
+        await delivered()
+        #expect(browsers.ended == 1)
+    }
+
     @Test func iOSsRefusalIsReadFromTheBrowsersState() {
         let denied = NWError.dns(-65570)
         #expect(LiveLocalDiscovery.refusal(.waiting(denied)) == true)
