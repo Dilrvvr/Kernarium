@@ -538,6 +538,22 @@ public:
     {
         if (context_ == nullptr)
             throw std::bad_alloc {};
+#if KERNARIUM_AUTOMATION_ADB_AUTH
+        /* Only the automation Android runtime lets a launch have the guest's
+         * multicast DNS questions answered, for the service types it names
+         * (Kernarium/README.md). The release runtime leaves that off. */
+        const char* discovery = std::getenv("KERNARIUM_LOCAL_DISCOVERY");
+        if (discovery != nullptr && discovery[0] != '\0') {
+            const int error = uml_slirp_net_set_discovery(context_, discovery);
+            if (error != 0) {
+                uml_slirp_net_destroy(context_);
+                context_ = nullptr;
+                throw std::runtime_error(
+                    "invalid Kernarium local-discovery types: " +
+                    std::to_string(error));
+            }
+        }
+#endif
         const char* forwarding = std::getenv("KERNARIUM_HOST_FORWARD");
         if (forwarding != nullptr && forwarding[0] != '\0') {
             const int error = uml_slirp_net_add_forward(context_, forwarding);
