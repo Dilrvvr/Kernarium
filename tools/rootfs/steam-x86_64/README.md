@@ -273,7 +273,8 @@ languages is compiled. Each program the desktop's session and launchers run is
 an executable file, the Flathub remote is Flatpak's own definition with
 Flathub's address and key, and each font file has the glyphs of its script
 (its character map is read). Each layer that the Vulkan Loader settings turn
-off is the one its manifest in the image names.
+off is named, at the absolute path the settings give, by a manifest the loader
+takes, and no entry of the settings leaves it on.
 
 - **Devices.** The system image is `ubd0` and the data disk `ubd1`.
 - **Storage.** The EROFS root stays read-only. The data disk is a raw GPT disk
@@ -372,7 +373,9 @@ off is the one its manifest in the image names.
 - **Crashes.** A program that crashes leaves no dump, as on the Debian image:
   `/etc/sysctl.d/50-coredump.conf` has the name of the file systemd-coredump
   ships, so it replaces it, and sets the kernel's own `core` pattern instead of
-  the pipe to `systemd-coredump`.
+  the pipe to `systemd-coredump`. The two session units, `steam-shutdown.service`
+  and the user's service manager (`user.conf.d`) set the core limit to zero, so
+  that no program of a session can write a core file.
 - **User database.** `systemd-userdbd` is masked: every user and group is in
   `/etc/passwd` and `/etc/group`, and its socket would start it at the first
   lookup of nsswitch's `systemd` entry.
@@ -443,6 +446,23 @@ off is the one its manifest in the image names.
   their AGP1 protocol on vsock port 5558. Only the host CID can connect.
   Host HID descriptors and reports create the guest controllers, and HID output
   reports return to the host for rumble. The relay carries its Apache-2.0 notice.
+- **vCPUs.** With four vCPUs or more the supervisor keeps apart programs that
+  would push each other's translated code out of a vCPU. While no game runs,
+  Steam's web helpers have about two thirds of the vCPUs and the person's other
+  programs the rest, from the client's first web helper on, except in a start
+  that shows the first-start pages. A game, which is everything below Steam's
+  `reaper SteamLaunch AppId=`, is placed away from the last vCPU or two. While a
+  window of an app other than Steam is in front and no overlay takes its input,
+  the sound and the rest of the session are bound to those last vCPUs, a sound
+  service that restarts too. While Steam or its overlay is in front of a game
+  the rest has every vCPU again and the sound keeps its own. An X server that
+  has not answered for two seconds frees everything until it answers again. The
+  image binds nobody else: the supervisor moves a thread only while it has what
+  the supervisor gave it or what it inherited of that and, every half minute,
+  one that has gone back to an earlier such mask short of all vCPUs, so a thread
+  that chooses other vCPUs keeps them. `kernarium.affinity=0` on the kernel
+  command line turns all of this off, and `kernarium.webgroup=0` only the
+  grouping without a game.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
   that has not left 4 seconds after it, before systemd powers the machine off.
@@ -547,7 +567,12 @@ sans-serif, so that Latin, Greek and Cyrillic never come from the Japanese,
 Korean or Chinese font's full-width forms while Hangul, kana and Han still do.
 The Steam launcher copies it to `~/.config/fontconfig/conf.d`, the one place
 Steam's own runtime reads, at each start of the client, and replaces a copy
-there only when its text is one an image shipped: an edited one stays.
+there only when its text is one an image shipped: an edited one stays. A rule
+that stops shipping has its copy removed on the same terms.
+A second rule (`overlay/usr/share/uml-steam/fontconfig/56-kernarium-font-cache.conf`),
+copied the same way, keeps that runtime's font list in `~/.cache/fontconfig`:
+its containers are new at each start of a Windows game, which would otherwise
+read every font file again.
 A Vulkan Loader settings file
 (`overlay/etc/vulkan/loader_settings.d/vk_loader_settings.json`) turns
 Gamescope's WSI layer off for Steam's own UI processes (`steam`,

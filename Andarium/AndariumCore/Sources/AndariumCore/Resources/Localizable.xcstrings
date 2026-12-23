@@ -1335,6 +1335,95 @@
         }
       }
     },
+    "Andarium stopped on an error of its own while Android was running. Sending feedback helps fix it." : {
+      "comment" : "Home's card after Andarium itself crashed while Android was running, above its Send feedback button.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "توقف Andarium بسبب خطأ خاص به أثناء تشغيل Android. يساعد إرسال الملاحظات في إصلاح هذا الخطأ."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium wurde wegen eines eigenen Fehlers beendet, während Android lief. Dein Feedback hilft, den Fehler zu beheben."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium se detuvo debido a un error propio mientras Android estaba en ejecución. Enviar comentarios ayuda a solucionarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium s’est arrêté à cause d’une erreur interne pendant l’exécution d’Android. Envoyer des commentaires aide à corriger cette erreur."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの実行中に、Andarium自身のエラーで停止しました。フィードバックを送信すると、問題の修正に役立ちます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android가 실행되는 동안 Andarium이 자체 오류로 중단되었습니다. 피드백을 보내면 문제를 해결하는 데 도움이 됩니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium zatrzymało się z powodu własnego błędu, gdy Android był uruchomiony. Wysłanie opinii pomaga naprawić ten błąd."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium parou por um erro próprio enquanto o Android estava em execução. Enviar feedback ajuda a corrigir o problema."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работа Andarium прервалась из‑за его собственной ошибки, когда Android был запущен. Ваш отзыв поможет исправить эту ошибку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, Android çalışırken kendi hatası nedeniyle durdu. Geri bildirim göndermek bu hatanın giderilmesine yardımcı olur."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium зупинився через власну помилку, поки працював Android. Ваш відгук допоможе виправити цю помилку."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium đã dừng do lỗi của chính ứng dụng khi Android đang chạy. Gửi phản hồi sẽ giúp khắc phục lỗi này."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android运行期间，Andarium因自身错误而停止。发送反馈有助于修复此问题。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android執行期間，Andarium因自身錯誤而停止。傳送回饋有助於修正此問題。"
+          }
+        }
+      }
+    },
     "Andarium stopped unexpectedly" : {
       "comment" : "Title of Home's card after Andarium ended while Android was running, with no known cause.",
       "localizations" : {
@@ -1952,6 +2041,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android可能被部分遮住"
+          }
+        }
+      }
+    },
+    "Android may get less memory or fail to start. Update Andarium in AltStore PAL." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "قد يحصل Android على ذاكرة أقل أو يتعذر بدؤه. يلزم تحديث Andarium من AltStore PAL."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android erhält eventuell weniger Arbeitsspeicher oder startet nicht. Aktualisiere Andarium in AltStore PAL."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que Android tenga menos memoria o que no se inicie. Actualiza Andarium en AltStore PAL."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android risque de recevoir moins de mémoire ou de ne pas démarrer. Mettez à jour Andarium dans AltStore PAL."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが使えるメモリが少なくなったり、Androidが起動しなかったりすることがあります。AltStore PALでAndariumをアップデートしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android에서 사용할 수 있는 메모리가 줄어들거나 Android가 시작되지 않을 수 있습니다. AltStore PAL에서 Andarium을 업데이트하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android może dostać mniej pamięci lub się nie uruchomić. Uaktualnij Andarium w AltStore PAL."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android pode receber menos memória ou não iniciar. Atualize o Andarium no AltStore PAL."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android может получить меньше памяти или не запуститься. Обновите Andarium в AltStore PAL."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android daha az bellek alabilir veya başlamayabilir. Andarium’u AltStore PAL üzerinden güncelleyin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android може отримати менше памʼяті або не запуститися. Оновіть Andarium в AltStore PAL."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android có thể nhận được ít bộ nhớ hơn hoặc không khởi động được. Hãy cập nhật Andarium trong AltStore PAL."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android可能获得较少内存，或者无法启动。请在AltStore PAL中更新Andarium。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android可能獲得較少記憶體，或者無法啟動。請在AltStore PAL中更新Andarium。"
           }
         }
       }
@@ -5779,6 +5956,95 @@
         }
       }
     },
+    "Repair keeps your data and writes new settings, or erase the virtual machine to start over." : {
+      "comment" : "Text of the alert at launch when the virtual machine's settings file cannot be read. Repair and Erase Virtual Machine are its buttons.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«إصلاح» يحتفظ ببياناتك ويكتب إعدادات جديدة، أو يمكن مسح الجهاز الافتراضي للبدء من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„Reparieren“ behält deine Daten bei und erstellt neue Einstellungen. Oder lösche die virtuelle Maschine, um neu zu beginnen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar conserva tus datos y escribe una configuración nueva. También puedes borrar la máquina virtual para empezar de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« Réparer » conserve vos données et écrit de nouveaux réglages. Vous pouvez aussi effacer la machine virtuelle pour repartir de zéro."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“修復”でデータを保持したまま新しい設定を書き込むか、仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘복구’를 사용하여 데이터를 유지하고 새로운 설정을 기록하거나, 가상 머신을 지우고 처음부터 시작하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przycisk Napraw zachowuje Twoje dane i zapisuje nowe ustawienia. Możesz też wymazać maszynę wirtualną, aby zacząć od nowa."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar mantém seus dados e grava novas configurações. Você também pode apagar a máquina virtual para começar do zero."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кнопка «Исправить» сохранит данные и запишет новые настройки. Или сотрите виртуальную машину, чтобы начать заново."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Onar” verilerinizi korur ve yeni ayarlar yazar; isterseniz sanal makineyi silip baştan da başlayabilirsiniz."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«Виправити» зберігає ваші дані й записує нові налаштування. Або зітріть віртуальну машину, щоб почати спочатку."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sửa chữa sẽ giữ lại dữ liệu của bạn và ghi cài đặt mới, hoặc bạn có thể xóa máy ảo để bắt đầu lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“修复”会保留你的数据并写入新设置。你也可以抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「修復」會保留你的資料並寫入新設定。你也可以清除虛擬機器以重新開始。"
+          }
+        }
+      }
+    },
     "Repairing virtual machine" : {
       "comment" : "Title of the busy overlay while Repair writes new settings.",
       "localizations" : {
@@ -6604,6 +6870,270 @@
         }
       }
     },
+    "The app running Andarium lacks this capability, leaving no room for the virtual machine. Install Andarium on its own, or sign the host app with it." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التطبيق الذي يشغّل Andarium لا يتضمن هذه الإمكانية، لذا لا يوجد متسع للجهاز الافتراضي. يمكن تثبيت Andarium بشكل مستقل، أو توقيع التطبيق المضيف بهذه الإمكانية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App, in der Andarium läuft, hat diese Berechtigung nicht. Daher ist kein Platz für die virtuelle Maschine vorhanden. Installiere Andarium als eigene App oder signiere die Host-App mit dieser Berechtigung."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app que ejecuta Andarium no tiene esta función, así que no hay espacio para la máquina virtual. Instala Andarium por separado o firma la app anfitriona con esta función."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app qui exécute Andarium n’a pas cette fonctionnalité ; il n’y a donc pas assez de place pour la machine virtuelle. Installez Andarium séparément ou signez l’app hôte avec cette fonctionnalité."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumを実行しているアプリにこの機能がないため、仮想マシンを動かす余地がありません。Andariumを単独でインストールするか、この機能を含めてホストアプリに署名してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium을 실행하는 앱에 이 기능이 없어서 가상 머신을 위한 공간을 확보할 수 없습니다. Andarium을 단독으로 설치하거나 이 기능을 포함하여 호스트 앱에 서명하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacja, w której działa Andarium, nie ma tego uprawnienia, więc brakuje miejsca na maszynę wirtualną. Zainstaluj Andarium jako osobną aplikację lub podpisz z tym uprawnieniem aplikację, w której teraz działa."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O app que executa o Andarium não tem este recurso, por isso não há espaço para a máquina virtual. Instale o Andarium separadamente ou assine o app host com este recurso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У приложения, в котором работает Andarium, нет этой функции, поэтому для виртуальной машины нет места. Установите Andarium отдельно или подпишите с этой функцией приложение‑контейнер."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’u çalıştıran uygulamada bu özellik yok, bu yüzden sanal makineye yer kalmıyor. Andarium’u ayrı bir uygulama olarak yükleyin veya onu çalıştıran uygulamayı bu özelliği ekleyerek imzalayın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програма, яка запускає Andarium, не має цієї можливості, тому для віртуальної машини немає місця. Інсталюйте Andarium окремо або підпишіть із цією можливістю програму-контейнер."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng đang chạy Andarium không có tính năng này nên không đủ chỗ cho máy ảo. Hãy cài đặt Andarium như một ứng dụng riêng hoặc ký ứng dụng chủ với tính năng này."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行Andarium的应用缺少此功能，因此没有足够的空间运行虚拟机。请单独安装Andarium，或在为宿主应用签名时加入此功能。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "執行Andarium的應用程式缺少此功能，因此沒有足夠的空間執行虛擬機器。請單獨安裝Andarium，或在簽署該應用程式時加入此功能。"
+          }
+        }
+      }
+    },
+    "The app running Andarium lacks this capability, so Android gets less memory. Install Andarium on its own, or sign the host app with it." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التطبيق الذي يشغّل Andarium لا يتضمن هذه الإمكانية، لذا يحصل Android على ذاكرة أقل. يمكن تثبيت Andarium بشكل مستقل، أو توقيع التطبيق المضيف بهذه الإمكانية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App, in der Andarium läuft, hat diese Berechtigung nicht. Daher erhält Android weniger Arbeitsspeicher. Installiere Andarium als eigene App oder signiere die Host-App mit dieser Berechtigung."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app que ejecuta Andarium no tiene esta función, así que Android tiene menos memoria. Instala Andarium por separado o firma la app anfitriona con esta función."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app qui exécute Andarium n’a pas cette fonctionnalité ; Android reçoit donc moins de mémoire. Installez Andarium séparément ou signez l’app hôte avec cette fonctionnalité."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumを実行しているアプリにこの機能がないため、Androidが使えるメモリが少なくなります。Andariumを単独でインストールするか、この機能を含めてホストアプリに署名してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium을 실행하는 앱에 이 기능이 없어서 Android에서 사용할 수 있는 메모리가 줄어듭니다. Andarium을 단독으로 설치하거나 이 기능을 포함하여 호스트 앱에 서명하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacja, w której działa Andarium, nie ma tego uprawnienia, więc Android dostaje mniej pamięci. Zainstaluj Andarium jako osobną aplikację lub podpisz z tym uprawnieniem aplikację, w której teraz działa."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O app que executa o Andarium não tem este recurso, por isso o Android recebe menos memória. Instale o Andarium separadamente ou assine o app host com este recurso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У приложения, в котором работает Andarium, нет этой функции, поэтому Android получает меньше памяти. Установите Andarium отдельно или подпишите с этой функцией приложение‑контейнер."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’u çalıştıran uygulamada bu özellik yok, bu yüzden Android daha az bellek alıyor. Andarium’u ayrı bir uygulama olarak yükleyin veya onu çalıştıran uygulamayı bu özelliği ekleyerek imzalayın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програма, яка запускає Andarium, не має цієї можливості, тому Android отримує менше памʼяті. Інсталюйте Andarium окремо або підпишіть із цією можливістю програму-контейнер."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng đang chạy Andarium không có tính năng này nên Android nhận được ít bộ nhớ hơn. Hãy cài đặt Andarium như một ứng dụng riêng hoặc ký ứng dụng chủ với tính năng này."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行Andarium的应用缺少此功能，因此Android可用的内存会变少。请单独安装Andarium，或在为宿主应用签名时加入此功能。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "執行Andarium的應用程式缺少此功能，因此Android可用的記憶體會變少。請單獨安裝Andarium，或在簽署該應用程式時加入此功能。"
+          }
+        }
+      }
+    },
+    "The app running Andarium lacks this capability, so the virtual machine couldn’t start. See How to fix to install Andarium on its own or sign the host app with it." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التطبيق الذي يشغّل Andarium لا يتضمن هذه الإمكانية، لذا تعذر بدء الجهاز الافتراضي. يمكن الاطلاع على «كيفية الإصلاح» لتثبيت Andarium بشكل مستقل أو توقيع التطبيق المضيف بهذه الإمكانية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App, in der Andarium läuft, hat diese Berechtigung nicht. Daher konnte die virtuelle Maschine nicht gestartet werden. Unter „Lösung anzeigen“ erfährst du, wie du Andarium als eigene App installierst oder die Host-App mit dieser Berechtigung signierst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app que ejecuta Andarium no tiene esta función, así que no se pudo iniciar la máquina virtual. Consulta Cómo solucionarlo para instalar Andarium por separado o firmar la app anfitriona con esta función."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app qui exécute Andarium n’a pas cette fonctionnalité ; la machine virtuelle n’a donc pas pu démarrer. Consultez « Comment y remédier » pour installer Andarium séparément ou signer l’app hôte avec cette fonctionnalité."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumを実行しているアプリにこの機能がないため、仮想マシンを起動できませんでした。“対処方法”を確認して、Andariumを単独でインストールするか、この機能を含めてホストアプリに署名してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium을 실행하는 앱에 이 기능이 없어서 가상 머신을 시작할 수 없습니다. Andarium을 단독으로 설치하거나 이 기능을 포함하여 호스트 앱에 서명하려면 ‘해결 방법’을 참조하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacja, w której działa Andarium, nie ma tego uprawnienia, więc nie można było uruchomić maszyny wirtualnej. Przycisk Jak to naprawić pokazuje, jak zainstalować Andarium jako osobną aplikację lub podpisać z tym uprawnieniem aplikację, w której teraz działa."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O app que executa o Andarium não tem este recurso, por isso não foi possível iniciar a máquina virtual. Veja Como resolver para instalar o Andarium separadamente ou assinar o app host com este recurso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У приложения, в котором работает Andarium, нет этой функции, поэтому виртуальную машину не удалось запустить. Нажмите «Как исправить», чтобы узнать, как установить Andarium отдельно или подписать с этой функцией приложение‑контейнер."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’u çalıştıran uygulamada bu özellik olmadığı için sanal makine başlatılamadı. Andarium’u ayrı bir uygulama olarak yüklemek veya onu çalıştıran uygulamayı bu özelliği ekleyerek imzalamak için “Nasıl giderilir” seçeneğine bakın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програма, яка запускає Andarium, не має цієї можливості, тому віртуальну машину не вдалося запустити. Відкрийте «Як виправити», щоб інсталювати Andarium окремо або підписати із цією можливістю програму-контейнер."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng đang chạy Andarium không có tính năng này nên không thể khởi động máy ảo. Hãy xem Cách khắc phục để cài đặt Andarium như một ứng dụng riêng hoặc ký ứng dụng chủ với tính năng này."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行Andarium的应用缺少此功能，因此虚拟机无法启动。请查看“如何解决”，了解如何单独安装Andarium，或在为宿主应用签名时加入此功能。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "執行Andarium的應用程式缺少此功能，因此虛擬機器無法啟動。請查看「如何解決」，瞭解如何單獨安裝Andarium，或在簽署該應用程式時加入此功能。"
+          }
+        }
+      }
+    },
     "The virtual machine cannot start from %@: its name has a space, comma, colon or quotation mark." : {
       "localizations" : {
         "ar" : {
@@ -6781,180 +7311,356 @@
         }
       }
     },
-    "The virtual machine couldn’t get %@ of memory. See How to fix to install Andarium again with this capability. Or close Andarium in the App Switcher, reopen it and lower memory with Edit under Virtual machine." : {
-      "comment" : "The text of the end screen when the virtual machine could not start with the memory it has because this copy of Andarium was installed without a capability its memory needs, and a smaller memory is offered. The title above it, \"Installed without ...\", names the capability; \"this capability\" is that one. \"How to fix\" is the label of the button below it, and is translated as that button is. %@ is the memory, such as 2.5 GiB.",
+    "The virtual machine couldn’t get %@ of memory inside this host app. See How to fix, or reopen the app and lower memory with Edit under Virtual machine." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ⁨%@⁩ من الذاكرة. يمكن الاطلاع على «كيفية الإصلاح» لإعادة تثبيت Andarium بهذه الإمكانية. أو يمكن إغلاق Andarium من مُبدِّل التطبيقات، ثم فتحه من جديد وخفض الذاكرة من «تعديل» ضمن «الجهاز الافتراضي»."
+            "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ⁨%@⁩ من الذاكرة داخل هذا التطبيق المضيف. يمكن الاطلاع على «كيفية الإصلاح»، أو فتح التطبيق المضيف من جديد وخفض الذاكرة من «تعديل» ضمن «الجهاز الافتراضي»."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Für die virtuelle Maschine waren keine %@ Arbeitsspeicher verfügbar. Unter „Lösung anzeigen“ erfährst du, wie du Andarium mit dieser Berechtigung erneut installierst. Oder schließe Andarium im App-Umschalter, öffne es erneut und verringere den Arbeitsspeicher mit „Bearbeiten“ unter „Virtuelle Maschine“."
+            "value" : "In dieser Host-App waren für die virtuelle Maschine keine %@ Arbeitsspeicher verfügbar. Tippe auf „Lösung anzeigen“ oder öffne die Host-App erneut und verringere den Arbeitsspeicher mit „Bearbeiten“ unter „Virtuelle Maschine“."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La máquina virtual no pudo obtener %@ de memoria. Consulta Cómo solucionarlo para volver a instalar Andarium con esta función. O cierra Andarium desde el selector de apps, vuelve a abrirlo y reduce la memoria en Máquina virtual › Editar."
+            "value" : "La máquina virtual no pudo obtener %@ de memoria dentro de esta app anfitriona. Consulta Cómo solucionarlo, o vuelve a abrir la app anfitriona y reduce la memoria en Máquina virtual › Editar."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La machine virtuelle n’a pas pu obtenir %@ de mémoire. Consultez « Comment y remédier » pour réinstaller Andarium avec cette fonctionnalité. Ou fermez Andarium dans le sélecteur d’app, rouvrez l’app et réduisez la mémoire avec Modifier sous Machine virtuelle."
+            "value" : "La machine virtuelle n’a pas pu obtenir %@ de mémoire dans cette app hôte. Consultez « Comment y remédier », ou rouvrez l’app hôte et réduisez la mémoire avec Modifier sous Machine virtuelle."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンに%@のメモリを確保できませんでした。“対処方法”を確認して、この機能を含めてAndariumを再インストールしてください。または、AppスイッチャーでAndariumを終了してから開き直し、“仮想マシン”の“編集”でメモリを下げてください。"
+            "value" : "このホストアプリの中では、仮想マシンに%@のメモリを確保できませんでした。“対処方法”を確認するか、ホストアプリを開き直して、“仮想マシン”の“編集”でメモリを下げてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "가상 머신에 %@의 메모리를 할당할 수 없습니다. 이 기능을 포함하여 Andarium을 다시 설치하려면 ‘해결 방법’을 참조하십시오. 또는 앱 전환기에서 Andarium을 종료하고 다시 연 다음, ‘가상 머신’ 아래의 ‘편집’에서 메모리를 줄이십시오."
+            "value" : "이 호스트 앱에서는 가상 머신에 %@의 메모리를 할당할 수 없습니다. ‘해결 방법’을 참조하거나, 호스트 앱을 다시 열고 ‘가상 머신’ 아래의 ‘편집’에서 메모리를 줄이십시오."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Maszyna wirtualna nie mogła otrzymać %@ pamięci. Przycisk Jak to naprawić pokazuje, jak zainstalować Andarium ponownie z tym uprawnieniem. Możesz też zamknąć Andarium na ekranie zmiany aplikacji, otworzyć je ponownie i zmniejszyć pamięć przyciskiem Edytuj w sekcji Maszyna wirtualna."
+            "value" : "Maszyna wirtualna nie mogła otrzymać %@ pamięci w aplikacji, w której działa Andarium. Stuknij w Jak to naprawić albo otwórz tę aplikację ponownie i zmniejsz pamięć przyciskiem Edytuj w sekcji Maszyna wirtualna."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A máquina virtual não conseguiu obter %@ de memória. Veja Como resolver para instalar o Andarium novamente com este recurso. Ou feche o Andarium no Seletor de Apps, abra-o de novo e diminua a memória com Editar em Máquina virtual."
+            "value" : "A máquina virtual não conseguiu obter %@ de memória neste app host. Veja Como resolver, ou abra o app host de novo e diminua a memória com Editar em Máquina virtual."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Виртуальная машина не смогла получить %@ памяти. Нажмите «Как исправить», чтобы узнать, как заново установить Andarium с этой функцией. Или закройте Andarium в переключателе приложений, откройте снова и уменьшите память кнопкой «Изменить» в разделе «Виртуальная машина»."
+            "value" : "Виртуальная машина не смогла получить %@ памяти внутри этого приложения‑контейнера. Нажмите «Как исправить» или откройте приложение‑контейнер снова и уменьшите память кнопкой «Изменить» в разделе «Виртуальная машина»."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sanal makine %@ bellek alamadı. Andarium’u bu özellikle yeniden yüklemek için “Nasıl giderilir” seçeneğine bakın. Ya da Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın ve Sanal makine bölümündeki “Düzenle” ile belleği azaltın."
+            "value" : "Sanal makine, Andarium’u çalıştıran uygulamanın içinde %@ bellek alamadı. “Nasıl giderilir” seçeneğine bakın ya da o uygulamayı yeniden açıp Sanal makine bölümündeki “Düzenle” ile belleği azaltın."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Віртуальна машина не змогла отримати %@ памʼяті. Відкрийте «Як виправити», щоб інсталювати Andarium знову з цією можливістю. Або закрийте Andarium у перемикачі програм, відкрийте знову й зменште памʼять кнопкою «Редагувати» в розділі «Віртуальна машина»."
+            "value" : "Віртуальна машина не змогла отримати %@ памʼяті в цій програмі-контейнері. Перегляньте «Як виправити» або знову відкрийте програму-контейнер і зменште памʼять кнопкою «Редагувати» в розділі «Віртуальна машина»."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Máy ảo không nhận được %@ bộ nhớ. Hãy xem Cách khắc phục để cài đặt lại Andarium với tính năng này. Hoặc đóng Andarium trong Bộ chuyển đổi ứng dụng, mở lại rồi giảm bộ nhớ bằng nút Sửa trong mục Máy ảo."
+            "value" : "Máy ảo không nhận được %@ bộ nhớ trong ứng dụng chủ này. Hãy xem Cách khắc phục, hoặc mở lại ứng dụng chủ rồi giảm bộ nhớ bằng nút Sửa trong mục Máy ảo."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机未能获取%@内存。请查看“如何解决”，重新安装Andarium并保留此功能。也可以在App切换器中关闭Andarium后重新打开，再使用“虚拟机”下的“编辑”降低内存。"
+            "value" : "虚拟机在此宿主应用中未能获取%@内存。请查看“如何解决”，或重新打开宿主应用，然后使用“虚拟机”下的“编辑”降低内存。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器未能取得%@記憶體。請查看「如何解決」，重新安裝Andarium並保留此功能。也可以在App切換器中關閉Andarium後重新打開，再使用「虛擬機器」下的「編輯」降低記憶體。"
+            "value" : "虛擬機器在執行Andarium的應用程式中未能取得%@記憶體。請查看「如何解決」，或重新打開該應用程式，然後使用「虛擬機器」下的「編輯」降低記憶體。"
           }
         }
       }
     },
-    "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability." : {
-      "comment" : "The text of the end screen when the virtual machine could not start because this copy of Andarium was installed without a capability its memory needs, and no smaller memory is offered. The title above it, \"Installed without ...\", names the capability; \"this capability\" is that one. \"How to fix\" is the label of the button below it, and is translated as that button is.",
+    "The virtual machine couldn’t get %@ of memory. Close Andarium in the App Switcher, open it again and lower memory with Edit under Virtual machine. Or see How to fix to install Andarium again with its memory capability. Your virtual machine is erased if you delete Andarium first." : {
+      "comment" : "The text of the end screen when the virtual machine could not start with the memory it has because this copy of Andarium was installed without a capability its memory needs, and a smaller memory is offered. The title above it, \"Installed without ...\", names the capability; \"its memory capability\" is that one. \"How to fix\" is the label of the button below it, and is translated as that button is. The last sentence warns that deleting the app before installing it erases the virtual machine. %@ is the memory, such as 2.5 GiB.",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ذاكرة كافية للبدء. يمكن الاطلاع على «كيفية الإصلاح» لإعادة تثبيت Andarium بهذه الإمكانية."
+            "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ⁨%@⁩ من الذاكرة. يمكن إغلاق Andarium من مُبدِّل التطبيقات، ثم فتحه من جديد وخفض الذاكرة من «تعديل» ضمن «الجهاز الافتراضي». أو يمكن الاطلاع على «كيفية الإصلاح» لتثبيت Andarium مرة أخرى مع إمكانية الذاكرة الخاصة به. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Für die virtuelle Maschine war nicht genug Arbeitsspeicher zum Starten verfügbar. Unter „Lösung anzeigen“ erfährst du, wie du Andarium mit dieser Berechtigung erneut installierst."
+            "value" : "Für die virtuelle Maschine waren keine %@ Arbeitsspeicher verfügbar. Schließe Andarium im App-Umschalter, öffne es erneut und verringere den Arbeitsspeicher mit „Bearbeiten“ unter „Virtuelle Maschine“. Oder sieh unter „Lösung anzeigen“ nach, wie du Andarium mit der Berechtigung für mehr Arbeitsspeicher erneut installierst. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La máquina virtual no pudo obtener memoria suficiente para iniciarse. Consulta Cómo solucionarlo para volver a instalar Andarium con esta función."
+            "value" : "La máquina virtual no pudo obtener %@ de memoria. Cierra Andarium desde el selector de apps, vuelve a abrirlo y reduce la memoria en Máquina virtual › Editar. O consulta Cómo solucionarlo para volver a instalar Andarium con su función de memoria. Si antes eliminas Andarium, se borrará la máquina virtual."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La machine virtuelle n’a pas pu obtenir assez de mémoire pour démarrer. Consultez « Comment y remédier » pour réinstaller Andarium avec cette fonctionnalité."
+            "value" : "La machine virtuelle n’a pas pu obtenir %@ de mémoire. Fermez Andarium dans le sélecteur d’app, rouvrez l’app et réduisez la mémoire avec Modifier sous Machine virtuelle. Ou consultez « Comment y remédier » pour installer de nouveau Andarium avec sa fonctionnalité de mémoire. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンを起動するのに十分なメモリを確保できませんでした。“対処方法”を確認して、この機能を含めてAndariumを再インストールしてください。"
+            "value" : "仮想マシンに%@のメモリを確保できませんでした。AppスイッチャーでAndariumを終了してから開き直し、“仮想マシン”の“編集”でメモリを下げてください。または、“対処方法”を確認して、メモリ関連の機能を含めてAndariumをもう一度インストールしてください。先にAndariumを削除すると、仮想マシンも消去されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "가상 머신을 시작하는 데 필요한 메모리를 할당할 수 없습니다. 이 기능을 포함하여 Andarium을 다시 설치하려면 ‘해결 방법’을 참조하십시오."
+            "value" : "가상 머신에 %@의 메모리를 할당할 수 없습니다. 앱 전환기에서 Andarium을 종료하고 다시 연 다음, ‘가상 머신’ 아래의 ‘편집’에서 메모리를 줄이십시오. 또는 메모리 관련 기능을 포함하여 Andarium을 다시 설치하려면 ‘해결 방법’을 참조하십시오. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Maszyna wirtualna nie mogła otrzymać dość pamięci, aby się uruchomić. Przycisk Jak to naprawić pokazuje, jak zainstalować Andarium ponownie z tym uprawnieniem."
+            "value" : "Maszyna wirtualna nie mogła otrzymać %@ pamięci. Zamknij Andarium na ekranie zmiany aplikacji, otwórz je ponownie i zmniejsz pamięć przyciskiem Edytuj w sekcji Maszyna wirtualna. Przycisk Jak to naprawić pokazuje też, jak zainstalować Andarium ponownie z uprawnieniem dotyczącym pamięci. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A máquina virtual não conseguiu obter memória suficiente para iniciar. Veja Como resolver para instalar o Andarium novamente com este recurso."
+            "value" : "A máquina virtual não conseguiu obter %@ de memória. Feche o Andarium no Seletor de Apps, abra-o de novo e diminua a memória com Editar em Máquina virtual. Ou veja Como resolver para instalar o Andarium novamente com o recurso de memória. Se você apagar o Andarium antes, a máquina virtual também será apagada."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Виртуальная машина не смогла получить достаточно памяти для запуска. Нажмите «Как исправить», чтобы узнать, как заново установить Andarium с этой функцией."
+            "value" : "Виртуальная машина не смогла получить %@ памяти. Закройте Andarium в переключателе приложений, откройте снова и уменьшите память кнопкой «Изменить» в разделе «Виртуальная машина». Или нажмите «Как исправить», чтобы узнать, как еще раз установить Andarium с функцией для работы с памятью. Если сначала удалить Andarium, виртуальная машина будет стерта."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sanal makine başlamak için yeterli bellek alamadı. Andarium’u bu özellikle yeniden yüklemek için “Nasıl giderilir” seçeneğine bakın."
+            "value" : "Sanal makine %@ bellek alamadı. Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın ve Sanal makine bölümündeki “Düzenle” ile belleği azaltın. Ya da Andarium’u bellek özelliğiyle yeniden yüklemek için “Nasıl giderilir” seçeneğine bakın. Önce Andarium’u silerseniz sanal makine de silinir."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Віртуальна машина не змогла отримати достатньо памʼяті для запуску. Відкрийте «Як виправити», щоб інсталювати Andarium знову з цією можливістю."
+            "value" : "Віртуальна машина не змогла отримати %@ памʼяті. Закрийте Andarium у перемикачі програм, відкрийте знову й зменште памʼять кнопкою «Редагувати» в розділі «Віртуальна машина». Або відкрийте «Як виправити», щоб інсталювати Andarium знову з можливістю для роботи з памʼяттю. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Máy ảo không nhận được đủ bộ nhớ để khởi động. Hãy xem Cách khắc phục để cài đặt lại Andarium với tính năng này."
+            "value" : "Máy ảo không nhận được %@ bộ nhớ. Hãy đóng Andarium trong Bộ chuyển đổi ứng dụng, mở lại rồi giảm bộ nhớ bằng nút Sửa trong mục Máy ảo. Hoặc xem Cách khắc phục để cài đặt lại Andarium với tính năng về bộ nhớ. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机未能获取足够内存，无法启动。请查看“如何解决”，重新安装Andarium并保留此功能。"
+            "value" : "虚拟机未能获取%@内存。请在App切换器中关闭Andarium后重新打开，再使用“虚拟机”下的“编辑”降低内存。也可以查看“如何解决”，再次安装Andarium并保留其内存相关功能。如果先删除Andarium，虚拟机也会被抹掉。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器未能取得足夠記憶體，無法啟動。請查看「如何解決」，重新安裝Andarium並保留此功能。"
+            "value" : "虛擬機器未能取得%@記憶體。請在App切換器中關閉Andarium後重新打開，再使用「虛擬機器」下的「編輯」降低記憶體。也可以查看「如何解決」，再次安裝Andarium並保留其記憶體相關功能。如果先刪除Andarium，虛擬機器也會被清除。"
+          }
+        }
+      }
+    },
+    "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with its memory capability. Your virtual machine is erased if you delete Andarium first." : {
+      "comment" : "The text of the end screen when the virtual machine could not start because this copy of Andarium was installed without a capability its memory needs, and no smaller memory is offered. The title above it, \"Installed without ...\", names the capability; \"its memory capability\" is that one. \"How to fix\" is the label of the button below it, and is translated as that button is. The last sentence warns that deleting the app before installing it erases the virtual machine.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ذاكرة كافية للبدء. يمكن الاطلاع على «كيفية الإصلاح» لتثبيت Andarium مرة أخرى مع إمكانية الذاكرة الخاصة به. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für die virtuelle Maschine war nicht genug Arbeitsspeicher zum Starten verfügbar. Unter „Lösung anzeigen“ erfährst du, wie du Andarium mit der Berechtigung für mehr Arbeitsspeicher erneut installierst. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La máquina virtual no pudo obtener memoria suficiente para iniciarse. Consulta Cómo solucionarlo para volver a instalar Andarium con su función de memoria. Si antes eliminas Andarium, se borrará la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La machine virtuelle n’a pas pu obtenir assez de mémoire pour démarrer. Consultez « Comment y remédier » pour installer de nouveau Andarium avec sa fonctionnalité de mémoire. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを起動するのに十分なメモリを確保できませんでした。“対処方法”を確認して、メモリ関連の機能を含めてAndariumをもう一度インストールしてください。先にAndariumを削除すると、仮想マシンも消去されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신을 시작하는 데 필요한 메모리를 할당할 수 없습니다. 메모리 관련 기능을 포함하여 Andarium을 다시 설치하려면 ‘해결 방법’을 참조하십시오. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maszyna wirtualna nie mogła otrzymać dość pamięci, aby się uruchomić. Przycisk Jak to naprawić pokazuje, jak zainstalować Andarium ponownie z uprawnieniem dotyczącym pamięci. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A máquina virtual não conseguiu obter memória suficiente para iniciar. Veja Como resolver para instalar o Andarium novamente com o recurso de memória. Se você apagar o Andarium antes, a máquina virtual também será apagada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина не смогла получить достаточно памяти для запуска. Нажмите «Как исправить», чтобы узнать, как еще раз установить Andarium с функцией для работы с памятью. Если сначала удалить Andarium, виртуальная машина будет стерта."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine başlamak için yeterli bellek alamadı. Andarium’u bellek özelliğiyle yeniden yüklemek için “Nasıl giderilir” seçeneğine bakın. Önce Andarium’u silerseniz sanal makine de silinir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Віртуальна машина не змогла отримати достатньо памʼяті для запуску. Відкрийте «Як виправити», щоб інсталювати Andarium знову з можливістю для роботи з памʼяттю. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo không nhận được đủ bộ nhớ để khởi động. Hãy xem Cách khắc phục để cài đặt lại Andarium với tính năng về bộ nhớ. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机未能获取足够内存，无法启动。请查看“如何解决”，再次安装Andarium并保留其内存相关功能。如果先删除Andarium，虚拟机也会被抹掉。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬機器未能取得足夠記憶體，無法啟動。請查看「如何解決」，再次安裝Andarium並保留其記憶體相關功能。如果先刪除Andarium，虛擬機器也會被清除。"
+          }
+        }
+      }
+    },
+    "The virtual machine couldn’t get enough memory to start. Update Andarium in AltStore PAL, or install it again. Your virtual machine is erased if you delete Andarium first." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ذاكرة كافية للبدء. يلزم تحديث Andarium من AltStore PAL أو تثبيته مرة أخرى. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für die virtuelle Maschine war nicht genug Arbeitsspeicher zum Starten verfügbar. Aktualisiere Andarium in AltStore PAL oder installiere es erneut. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La máquina virtual no pudo obtener memoria suficiente para iniciarse. Actualiza Andarium en AltStore PAL o vuelve a instalarlo. Si antes eliminas Andarium, se borrará la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La machine virtuelle n’a pas pu obtenir assez de mémoire pour démarrer. Mettez à jour ou installez de nouveau Andarium dans AltStore PAL. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを起動するのに十分なメモリを確保できませんでした。AltStore PALでAndariumをアップデートするか、もう一度インストールしてください。先にAndariumを削除すると、仮想マシンも消去されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신을 시작하는 데 필요한 메모리를 할당할 수 없습니다. AltStore PAL에서 Andarium을 업데이트하거나 다시 설치하십시오. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maszyna wirtualna nie mogła otrzymać dość pamięci, aby się uruchomić. Uaktualnij Andarium w AltStore PAL lub zainstaluj je ponownie. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A máquina virtual não conseguiu obter memória suficiente para iniciar. Atualize o Andarium no AltStore PAL ou instale-o novamente. Se você apagar o Andarium antes, a máquina virtual também será apagada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина не смогла получить достаточно памяти для запуска. Обновите Andarium в AltStore PAL или установите его еще раз. Если сначала удалить Andarium, виртуальная машина будет стерта."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine başlamak için yeterli bellek alamadı. Andarium’u AltStore PAL üzerinden güncelleyin veya yeniden yükleyin. Önce Andarium’u silerseniz sanal makine de silinir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Віртуальна машина не змогла отримати достатньо памʼяті для запуску. Оновіть Andarium в AltStore PAL або інсталюйте знову. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máy ảo không nhận được đủ bộ nhớ để khởi động. Hãy cập nhật Andarium trong AltStore PAL hoặc cài đặt lại. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机未能获取足够内存，无法启动。请在AltStore PAL中更新或再次安装Andarium。如果先删除Andarium，虚拟机也会被抹掉。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬機器未能取得足夠記憶體，無法啟動。請在AltStore PAL中更新或再次安裝Andarium。如果先刪除Andarium，虛擬機器也會被清除。"
           }
         }
       }
@@ -9451,6 +10157,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "虛擬機器記憶體偏高"
+          }
+        }
+      }
+    },
+    "Virtual machine settings can’t be read" : {
+      "comment" : "Title of the alert at launch when the virtual machine's settings file cannot be read.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يمكن قراءة إعدادات الجهاز الافتراضي"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einstellungen der virtuellen Maschine nicht lesbar"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede leer la configuración de la máquina virtual"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire les réglages de la machine virtuelle"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンの設定を読み取れません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신의 설정을 읽을 수 없음"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać ustawień maszyny wirtualnej"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível ler as configurações da máquina virtual"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удается прочитать настройки виртуальной машины"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine ayarları okunamıyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося прочитати налаштування віртуальної машини"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc cài đặt của máy ảo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取虚拟机设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取虛擬機器設定"
           }
         }
       }

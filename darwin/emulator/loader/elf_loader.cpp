@@ -5,6 +5,7 @@
 #include "kernel_signal_scope.hpp"
 #include "kernel_threads.hpp"
 #include "kernel_waits.hpp"
+#include "uml/emulator.h"
 #include "uml_elf64.h"
 
 #include <libkern/OSCacheControl.h>
@@ -25,6 +26,13 @@
 #include <vector>
 
 namespace {
+
+/* What the loader returns for a kernel it does not run. An image that cannot
+ * be loaded is refused; a host that would not give what the load needs is its
+ * own failure, after which a caller tries again rather than replaces the
+ * image. */
+constexpr int refused_image = 126;
+constexpr int refused_by_host = -UML_EMULATOR_RUNTIME_ERROR;
 
 /* A reason the loader refuses a kernel: said on the standard error and kept
  * for the record of the run that it ends (note_loader_failure), whose reader
@@ -542,7 +550,7 @@ private:
 	if (image == nullptr || image_size < sizeof(uml_elf64_ehdr) ||
 	    reinterpret_cast<uintptr_t>(image) % alignof(uml_elf64_ehdr) != 0) {
 		loader_failed("UML ELF: invalid AArch64 ET_DYN image\n");
-		return 126;
+		return refused_image;
 	}
 	const auto *bytes = static_cast<const unsigned char *>(image);
 	const auto *header = static_cast<const uml_elf64_ehdr *>(image);
@@ -559,14 +567,14 @@ private:
 	    !range_inside(image_size, header->phoff,
 		static_cast<uint64_t>(header->phnum) * header->phentsize)) {
 		loader_failed("UML ELF: invalid AArch64 ET_DYN image\n");
-		return 126;
+		return refused_image;
 	}
 	const auto *programs = reinterpret_cast<const uml_elf64_phdr *>(
 		bytes + header->phoff);
 	const size_t page_size = static_cast<size_t>(getpagesize());
 	if ((load_bias & (page_size - 1U)) != 0U) {
 		loader_failed("UML ELF: load bias is not host-page aligned\n");
-		return 126;
+		return refused_image;
 	}
 	/* The image is the signed carrier when it is the process's own
 	 * __TEXT,__uml_elf section and host-page aligned: its executable pages
@@ -582,7 +590,7 @@ private:
 	if (!carrier) {
 		loader_failed(
 			"UML ELF: image does not match the signed kernel carrier\n");
-		return 126;
+		return refused_image;
 	}
 #endif
 	uintptr_t minimum = UINTPTR_MAX;
@@ -603,7 +611,7 @@ private:
 		    !checked_add(segment_begin, program.memsz, segment_end) ||
 		    !align_up(segment_end, page_size, page_end)) {
 			loader_failed("UML ELF: invalid load segment\n");
-			return 126;
+			return refused_image;
 		}
 		const auto page_begin = align_down(segment_begin, page_size);
 		minimum = std::min(minimum, page_begin);
@@ -613,7 +621,7 @@ private:
 	if (segments.empty() || maximum <= minimum ||
 	    maximum - minimum > SIZE_MAX) {
 		loader_failed("UML ELF: image has no valid loadable segments\n");
-		return 126;
+		return refused_image;
 	}
 	uintptr_t entry_address;
 	if (!runtime_address(load_bias, header->entry, entry_address) ||
@@ -621,7 +629,7 @@ private:
 	    !loaded_range_inside(segments, entry_address,
 		sizeof(uint32_t), UML_PF_X)) {
 		loader_failed("UML ELF: entry point is outside executable segments\n");
-		return 126;
+		return refused_image;
 	}
 
 	/* The whole ET_DYN image is biased as one unit, preserving the UML
@@ -644,7 +652,7 @@ private:
 			static_cast<unsigned long long>(maximum),
 			static_cast<unsigned long long>(window_start),
 			static_cast<unsigned long long>(window_end));
-		return 126;
+		return refused_image;
 	}
 	const size_t reservation_length = maximum - minimum;
 	void *mapped = in_window ?
@@ -655,7 +663,7 @@ private:
 	Reservation reservation{mapped, reservation_length, in_window};
 	if (mapped == MAP_FAILED) {
 		loader_failed("UML ELF mmap: %s\n", strerror(errno));
-		return 126;
+		return refused_by_host;
 	}
 	if (reinterpret_cast<uintptr_t>(mapped) != minimum) {
 		loader_failed(
@@ -665,7 +673,7 @@ private:
 			static_cast<unsigned long long>(maximum),
 			static_cast<unsigned long long>(
 				reinterpret_cast<uintptr_t>(mapped)));
-		return 126;
+		return refused_by_host;
 	}
 
 	const size_t page_count = reservation_length / page_size;
@@ -694,15 +702,19 @@ private:
 			    !align_up(file_end, page_size, source_end)) {
 				loader_failed(
 					"UML ELF: signed text segment is not immutable\n");
-				return 126;
+				return refused_image;
 			}
 			const auto source_begin = align_down(
 				static_cast<uintptr_t>(program.offset), page_size);
 			if (source_end > image_size || source_end - source_begin !=
-				end - start ||
-			    remap_signed_executable(start, end - start,
+				end - start) {
+				loader_failed(
+					"UML ELF: signed text is outside the image\n");
+				return refused_image;
+			}
+			if (remap_signed_executable(start, end - start,
 				bytes + source_begin) != 0)
-				return 126;
+				return refused_by_host;
 		} else {
 			uintptr_t write_begin = start;
 			uintptr_t write_end = end;
@@ -722,7 +734,7 @@ private:
 			    mprotect(reinterpret_cast<void *>(write_begin),
 				write_end - write_begin, PROT_READ | PROT_WRITE) != 0) {
 				loader_failed("UML ELF mprotect load: %s\n", strerror(errno));
-				return 126;
+				return refused_by_host;
 			}
 			const uintptr_t destination = start +
 				(program.vaddr & (page_size - 1U));
@@ -744,7 +756,7 @@ private:
 		const auto last_page = (end - minimum) / page_size;
 		if (last_page > page_count) {
 			loader_failed("UML ELF: segment page range is invalid\n");
-			return 126;
+			return refused_image;
 		}
 		for (size_t page = first_page; page < last_page; ++page)
 			page_protections[page] |= segment_protection(program.flags);
@@ -761,14 +773,14 @@ private:
 		    program.vaddr % alignof(uml_elf64_dyn) != 0 ||
 		    program.filesz > SIZE_MAX) {
 			loader_failed("UML ELF: invalid dynamic segment\n");
-			return 126;
+			return refused_image;
 		}
 		uintptr_t address;
 		if (!runtime_address(load_bias, program.vaddr, address) ||
 		    !loaded_range_inside(segments, address,
 			static_cast<size_t>(program.filesz))) {
 			loader_failed("UML ELF: dynamic segment is outside loaded data\n");
-			return 126;
+			return refused_image;
 		}
 		dynamic = reinterpret_cast<const uml_elf64_dyn *>(address);
 		dynamic_count = program.filesz / sizeof(uml_elf64_dyn);
@@ -789,7 +801,7 @@ private:
 		    apply_relocations(load_bias, info, info.jmprel,
 			info.jmprel_count,
 			segments) != 0)
-			return 126;
+			return refused_image;
 	}
 
 	const auto entry_page =
@@ -804,18 +816,18 @@ private:
 		if (page == entry_page && (protection & PROT_EXEC) == 0) {
 			loader_failed(
 				"UML ELF: entry page cannot be made executable safely\n");
-			return 126;
+			return refused_image;
 		}
 		if ((protection & PROT_EXEC) != 0)
 			sys_icache_invalidate(reinterpret_cast<void *>(address), page_size);
 		if (mprotect(reinterpret_cast<void *>(address), page_size,
 			protection) != 0) {
 			loader_failed("UML ELF mprotect final: %s\n", strerror(errno));
-			return 126;
+			return refused_by_host;
 		}
 	}
 	if (reject_writable_executable_regions(minimum, maximum) != 0)
-		return 126;
+		return refused_by_host;
 	const auto entry = reinterpret_cast<int (*)(int, char **, char **)>(
 		entry_address);
 	/* The kernel leaves its signal handlers and interval timer installed
@@ -840,6 +852,6 @@ extern "C" int uml_elf_run(const void *image, size_t image_size,
 			window_end, argc, argv, envp, entering, context);
 	} catch (...) {
 		loader_failed("UML ELF: loader allocation or host failure\n");
-		return 126;
+		return refused_by_host;
 	}
 }

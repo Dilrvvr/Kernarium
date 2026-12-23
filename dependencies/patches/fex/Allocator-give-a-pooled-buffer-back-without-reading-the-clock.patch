@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:22:59 +0900
+Subject: [PATCH] Allocator: give a pooled buffer back without reading the
+ clock
+
+Every translation gives back and reclaims the decoder, IR and code
+buffers, and each of those read the steady clock two or three times. The
+disown now only marks the buffer used, and the pool dates the mark when
+it next looks for buffers to take back. A buffer is taken back after it
+has been idle for the same duration, measured from the look that last
+saw it used. The retirement period of the client wrapper reads the clock
+once in 64 uses.
+
+A buffer is therefore taken back up to one look later than before, and
+threads that compile at once may hold a second one for that long.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../FEXCore/Utils/ThreadPoolAllocator.h       | 22 +++++++++++++++----
+ 1 file changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+index 00b91762d746e0fc07001fa7fcaa333f54071b0f..355480c8fd3bb82492fa792b6a191201a4f1e650 100644
+--- a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
++++ b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+@@ -71,10 +71,14 @@ public:
+     void* Ptr;
+     size_t Size;
+     std::atomic<std::chrono::time_point<ClockType>> LastUsed;
++    // Set when the client disowns the buffer and cleared by the pool when it
++    // looks, which then dates LastUsed: giving a buffer back reads no clock.
++    std::atomic<bool> Used {};
+     BufferOwnedFlag* CurrentClientOwnedFlag {};
+   };
+   // Ensure that the atomic objects of MemoryBuffer are lock free
+   static_assert(decltype(MemoryBuffer::LastUsed) {}.is_always_lock_free, "Oops, needs to be lock free");
++  static_assert(decltype(MemoryBuffer::Used) {}.is_always_lock_free, "Oops, needs to be lock free");
+   static_assert(std::remove_pointer<decltype(MemoryBuffer::CurrentClientOwnedFlag)>::type {}.is_always_lock_free, "Oops, needs to be lock "
+                                                                                                                   "free");
+ 
+@@ -143,7 +147,7 @@ public:
+   void DisownBuffer(ContainerType::iterator Buffer) {
+     // Client still owns the buffer but isn't using it
+     // Allows us to claim it back if necessary
+-    (*Buffer)->LastUsed.store(ClockType::now(), std::memory_order_relaxed);
++    (*Buffer)->Used.store(true, std::memory_order_relaxed);
+     (*Buffer)->CurrentClientOwnedFlag->store(ClientFlags::FLAG_DISOWNED);
+   }
+ 
+@@ -169,8 +173,6 @@ public:
+     }
+ 
+     // If we managed to change the flag from DISOWNED to OWNED then we have successfully reclaimed
+-    // Finish setting up state
+-    (*Buffer)->LastUsed.store(ClockType::now(), std::memory_order_relaxed);
+     return Buffer;
+   }
+ 
+@@ -223,6 +225,10 @@ protected:
+         // 2) Needs to still be last used beyond our time threshold
+         // 3) Only take the oldest buffer
+         if ((*it)->CurrentClientOwnedFlag->load() == ClientFlags::FLAG_DISOWNED) {
++          // A buffer used since the last look counts as used now.
++          if ((*it)->Used.exchange(false, std::memory_order_relaxed)) {
++            (*it)->LastUsed.store(Now, std::memory_order_relaxed);
++          }
+           auto UsedTime = (*it)->LastUsed.load(std::memory_order_relaxed);
+           if ((Now - UsedTime) >= DURATION) {
+             ClientFlags Expected = ClientFlags::FLAG_DISOWNED;
+@@ -299,6 +305,8 @@ protected:
+   }
+ 
+   void UnclaimBufferImpl(ContainerType::iterator Buffer) {
++    (*Buffer)->Used.store(false, std::memory_order_relaxed);
++    (*Buffer)->LastUsed.store(ClockType::now(), std::memory_order_relaxed);
+     (*Buffer)->CurrentClientOwnedFlag = nullptr;
+     UnclaimedBuffers.emplace_back(*Buffer);
+     ClaimedBuffers.erase(Buffer);
+@@ -578,6 +586,11 @@ public:
+     // Disowning = cheap, unclaiming = expensive
+     ThreadAllocator.DisownBuffer(Info);
+ 
++    // The clock is read once in ClockSampling uses, so a period ends up to
++    // that many uses late.
++    if (++CountPer % ClockSampling != 0) {
++      return;
++    }
+     auto Now = std::chrono::steady_clock::now();
+     if ((Now - Previous) >= std::chrono::duration(std::chrono::milliseconds(PeriodMS))) {
+       if (CountPer < PeriodFrequency) {
+@@ -587,7 +600,6 @@ public:
+       CountPer = 0;
+       Previous = Now;
+     }
+-    ++CountPer;
+   }
+ 
+   /**
+@@ -616,6 +628,8 @@ private:
+   FEXCore::Utils::IntrusivePooledAllocator::BufferOwnedFlag ClientOwnedFlag {FEXCore::Utils::IntrusivePooledAllocator::ClientFlags::FLAG_FREE};
+ 
+   // Threshold counting
++  static constexpr uint64_t ClockSampling = 64;
++  static_assert(ClockSampling < PeriodFrequency, "a sampled count has to be able to reach the frequency");
+   uint64_t CountPer {};
+   std::chrono::steady_clock::time_point Previous;
+ };

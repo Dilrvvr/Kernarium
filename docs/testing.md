@@ -49,8 +49,9 @@ Rules every test follows:
   tracked.
 
 `repository-environment-portability` scans tracked and new unignored files for
-private host/account values, private addresses, `Claude-Session:` trailers, and
-Apple signing identifiers. Add site tokens to `UML_PORTABILITY_DENYLIST` (or
+private host/account values, private addresses, `Claude-Session:` trailers, Apple
+signing identifiers, and Xcode builds outside the validated list. Add site
+tokens to `UML_PORTABILITY_DENYLIST` (or
 `${XDG_CONFIG_HOME:-$HOME/.config}/linux-um-darwin/portability-denylist`);
 reviewed exceptions live in
 `tests/tooling/cmake/environment-portability-allow.tsv` (unused entries fail).
@@ -451,8 +452,8 @@ reporting with no `avc` denial.
 The Deckarium repository, checked out at the ignored `Deckarium/`, registers its
 tests here when it is present. `deckarium-core` checks the JIT card and gamepad
 layout in the Swift package.
-`deckarium-localization` checks the String Catalog's Japanese and Chinese text
-and the project's language list.
+`deckarium-localization` checks the String Catalogs' translations and the
+project's language list.
 `kernarium-image-boot` and `image-data-disk` check the runtime's image boot
 request and its data disk. `rootfs-steam-data-disk-golden` checks the disk
 fixtures against the image producer.

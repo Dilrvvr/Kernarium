@@ -126,11 +126,19 @@ struct HomeView: View {
             Text(KeyStoreWords.words(for: pending.refusal).body)
         }
         .alert(StartSpaceWords.title, isPresented: $model.startBlocked) {
+            // Snapshots hold space: where there are some, managing them is the way to more.
+            if !model.snapshots.isEmpty {
+                Button(SnapshotWords.manageAccessibility) {
+                    model.sheet = model.machines == nil ? .snapshots : .profiles
+                }
+            }
             Button("OK", role: .cancel) {}
         } message: {
-            Text(StartSpaceWords.message(
-                neededBytes: model.startBlockedNeededBytes, freeBytes: model.host.freeStorageBytes,
-                device: model.host.name).keepingTogether)
+            Text(
+                SnapshotWords.lowSpaceText(
+                    hasSnapshots: !model.snapshots.isEmpty,
+                    startReserve: Formats.size(bytes: model.startBlockedNeededBytes), device: model.host.name
+                ).keepingTogether)
         }
         .alert(StorageSizeWords.largest(gib: model.largestStorageGiB), isPresented: $model.largestStorageSizeShowing) {
             Button("OK", role: .cancel) {}
@@ -402,9 +410,16 @@ struct HomeView: View {
                     onClose: { withAnimation { model.notice = nil } }
                 )
             case .sessionEnded(let ended):
+                let asking = model.offersSendFeedback ? ended.textAskingForFeedback : nil
                 NoticeCard(
                     symbol: "exclamationmark.triangle.fill", color: .orange,
-                    title: ended.title, text: ended.text,
+                    title: ended.title, text: asking ?? ended.text,
+                    action: asking.map { _ in
+                        NoticeAction(
+                            label: String(localized: "Send feedback", table: "Feedback"),
+                            identifier: "home-crash-send-feedback",
+                            perform: { model.openSendFeedback() })
+                    },
                     onClose: { withAnimation { model.notice = nil } }
                 )
             }
@@ -436,6 +451,10 @@ struct HomeView: View {
                 .accessibilitySortPriority(-2)
             }
             StartButton()
+            if model.carriesNoSystem {
+                NoSystemNote()
+                    .accessibilityIdentifier("home-start-blocked")
+            }
         }
         .frame(maxWidth: wide ? 520 : .infinity)
         .padding(.horizontal, 16)
@@ -575,6 +594,20 @@ struct IconTile: View {
     }
 }
 
+/// Why Start and Set up virtual machine are off in a copy that carries no system: the alert at launch says it once,
+/// this stays.
+private struct NoSystemNote: View {
+    var body: some View {
+        Text(
+            "Install Andarium again to set up a virtual machine. Any existing virtual machine is erased if you delete Andarium first."
+        )
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// First launch: there is no guest yet.
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
@@ -588,6 +621,7 @@ struct WelcomeView: View {
         column
             .scrollsWhenTall(
                 always: model.machines != nil || model.entitlementNoticeShowing != nil || !model.host.runsGuestGraphics
+                    || model.carriesNoSystem
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onCardHalf(.welcome)
@@ -631,6 +665,12 @@ struct WelcomeView: View {
             .buttonStyle(.glassProminent)
             .disabled(!model.host.runsGuestGraphics || model.carriesNoSystem)
             .padding(.top, 28)
+            if model.carriesNoSystem {
+                NoSystemNote()
+                    .frame(maxWidth: 400)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("welcome-setup-blocked")
+            }
             // A first start can be of another profile: the way to the others.
             ProfileLaunchCapsule()
                 .frame(maxWidth: 400)

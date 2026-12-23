@@ -87,6 +87,43 @@ uml_add_unit_test(NAME kernarium-restart-loop
     LABELS kernarium
 )
 
+# Which result a run whose Android disks or boot could not be prepared gives.
+if(TARGET UML::AndroidBoot)
+    add_executable(uml_kernarium_start_failure_tests start_failure_tests.cpp)
+    target_include_directories(
+        uml_kernarium_start_failure_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+            ${PROJECT_SOURCE_DIR}/darwin/api/include
+            ${PROJECT_SOURCE_DIR}/darwin/device
+    )
+    target_link_libraries(uml_kernarium_start_failure_tests PRIVATE UML::AndroidBoot)
+    uml_add_unit_test(NAME kernarium-start-failure
+        COMMAND uml_kernarium_start_failure_tests
+        LABELS kernarium
+    )
+
+    # The same results from the runtime's preparation of the disks and camera
+    # budget, on the release the block tests assemble.
+    add_executable(uml_kernarium_android_preparation_tests android_preparation_tests.cpp)
+    target_include_directories(
+        uml_kernarium_android_preparation_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+            ${PROJECT_SOURCE_DIR}/darwin
+            ${PROJECT_SOURCE_DIR}/darwin/api/include
+            ${PROJECT_SOURCE_DIR}/darwin/device
+    )
+    target_link_libraries(uml_kernarium_android_preparation_tests PRIVATE UML::AndroidBoot)
+    add_dependencies(uml_kernarium_android_preparation_tests uml_android_release_fixture)
+    uml_add_unit_test(NAME kernarium-android-preparation
+        COMMAND
+            uml_kernarium_android_preparation_tests
+            ${PROJECT_BINARY_DIR}/tests/unit/block/android-release-fixture
+        LABELS kernarium
+    )
+endif()
+
 # The application's hold of the guest's GPU requests as the runtime runs it, over
 # the real request gate, camera control and run loop: the camera's wait within
 # what the edge leaves, the edge's bound meeting the hold that waits, and a
@@ -271,6 +308,19 @@ target_include_directories(
 uml_add_unit_test(NAME kernarium-guest-language
     COMMAND uml_kernarium_guest_language_tests
         ${PROJECT_SOURCE_DIR}/tests/unit/andarium/fixtures/language-tags.txt
+    LABELS kernarium
+)
+
+# The folder and key an x86-64 JIT run keeps its translations with across app
+# starts (runtime API 72): what a request states, what is dropped, and the
+# descriptor the emulator reads the key from.
+add_executable(uml_kernarium_translations_tests translations_tests.cpp)
+target_include_directories(
+    uml_kernarium_translations_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/Kernarium/Runtime ${PROJECT_SOURCE_DIR}/darwin
+)
+uml_add_unit_test(NAME kernarium-translations
+    COMMAND uml_kernarium_translations_tests
     LABELS kernarium
 )
 

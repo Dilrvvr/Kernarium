@@ -21,6 +21,9 @@ PAMName=login
 # Without that one capability in the bounding set no process of the session holds any, and the
 # setuid helpers (FUSE for AppImage files, sudo) keep the rest.
 CapabilityBoundingSet=~CAP_WAKE_ALARM
+# The image keeps no crash dumps: a crash of Steam's helpers left a file of tens of megabytes on the data
+# disk each time. Soft and hard limit are both zero, so no program of the session can raise it.
+LimitCORE=0
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 WorkingDirectory=~
 TTYPath=/dev/tty1

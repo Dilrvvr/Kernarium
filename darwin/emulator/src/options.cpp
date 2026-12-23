@@ -28,6 +28,10 @@ constexpr std::string_view gadget_cache_budget_prefix{
 constexpr std::string_view guest_hibernation_prefix{"--guest-hibernation="};
 constexpr std::string_view memory_limit_prefix{"--memory-limit="};
 constexpr std::string_view session_record_prefix{"--session-record="};
+constexpr std::string_view x86_code_cache_prefix{"--x86-code-cache="};
+constexpr std::string_view x86_code_cache_key_prefix{"--x86-code-cache-key-fd="};
+constexpr std::string_view jit_device_prefix{"--jit-device="};
+constexpr std::string_view execution_engine_prefix{"--execution-engine="};
 namespace {
 
 [[nodiscard]] bool has_argument(
@@ -44,6 +48,17 @@ namespace {
 	return std::ranges::any_of(arguments, [&](const auto &argument) {
 		return argument.starts_with(prefix);
 	});
+}
+
+/* The descriptor a key option names, above the standard streams, or -1. */
+[[nodiscard]] int key_descriptor(std::string_view argument) noexcept
+{
+	const auto text = argument.substr(x86_code_cache_key_prefix.size());
+	const auto *end = text.data() + text.size();
+	int result{-1};
+	const auto parsed = std::from_chars(text.data(), end, result);
+	return parsed.ec == std::errc{} && parsed.ptr == end && result >= 3 ?
+		result : -1;
 }
 
 /* What the kernel will make of the command line these arguments become. UML
@@ -366,12 +381,32 @@ unsigned default_application_guest_cpu_count() noexcept
 }
 
 unsigned launch_guest_cpu_count(
-	const std::vector<std::string> &arguments) noexcept
+	const std::vector<std::string> &arguments,
+	bool reproduces_a_device) noexcept
 {
 	for (const auto &argument : arguments)
 		if (argument.starts_with("ncpus="))
 			return guest_cpu_count(arguments);
-	return default_application_guest_cpu_count();
+	const auto host = default_application_guest_cpu_count();
+	if (!reproduces_a_device)
+		return host;
+	/* The engine and the device the last statement of each names; the
+	 * x86-64 product's engine is the gadgets unless stated. */
+	std::string_view engine;
+	const auto *device = &::uml::runtime::x86_jit_device::default_device;
+	for (std::size_t index = 0; index < arguments.size(); ++index) {
+		const std::string_view argument{arguments[index]};
+		if (argument.starts_with(execution_engine_prefix))
+			engine = argument.substr(execution_engine_prefix.size());
+		else if (argument == "--execution-engine" &&
+			 index + 1 < arguments.size())
+			engine = arguments[++index];
+		else if (argument.starts_with(jit_device_prefix))
+			if (const auto *named = ::uml::runtime::x86_jit_device::find(
+				    argument.substr(jit_device_prefix.size())))
+				device = named;
+	}
+	return engine == "jit" ? std::min(device->vcpus, host) : host;
 }
 
 std::size_t configured_guest_memory_bytes(
@@ -401,7 +436,8 @@ bool argument_count_fits(int argc) noexcept
 }
 
 EmulatorOptions prepare_emulator_options(
-	int argc, const char *const argv[], std::string_view rootfs)
+	int argc, const char *const argv[], std::string_view rootfs,
+	bool reproduces_a_device)
 {
 	EmulatorOptions prepared;
 	/* Keep the final argc representable by the fixed-width kernel entry ABI
@@ -495,6 +531,15 @@ EmulatorOptions prepare_emulator_options(
 			}
 			continue;
 		}
+		if (argument.starts_with(jit_device_prefix)) {
+			prepared.jit_device = ::uml::runtime::x86_jit_device::find(
+				argument.substr(jit_device_prefix.size()));
+			if (prepared.jit_device == nullptr) {
+				prepared.valid = false;
+				return prepared;
+			}
+			continue;
+		}
 		if (argument.starts_with(memory_limit_prefix)) {
 			const std::string quantity{argument.substr(
 				memory_limit_prefix.size())};
@@ -511,6 +556,24 @@ EmulatorOptions prepare_emulator_options(
 			prepared.session_record_path =
 				argument.substr(session_record_prefix.size());
 			if (prepared.session_record_path.empty()) {
+				prepared.valid = false;
+				return prepared;
+			}
+			continue;
+		}
+		if (argument.starts_with(x86_code_cache_prefix)) {
+			prepared.x86_code_cache_path =
+				argument.substr(x86_code_cache_prefix.size());
+			if (!prepared.x86_code_cache_path.starts_with('/')) {
+				prepared.valid = false;
+				return prepared;
+			}
+			continue;
+		}
+		if (argument.starts_with(x86_code_cache_key_prefix)) {
+			prepared.x86_code_cache_key_fd =
+				key_descriptor(std::string_view{argument});
+			if (prepared.x86_code_cache_key_fd < 0) {
 				prepared.valid = false;
 				return prepared;
 			}
@@ -554,6 +617,10 @@ EmulatorOptions prepare_emulator_options(
 			continue;
 		}
 		prepared.arguments.emplace_back(argument);
+	}
+	if (prepared.x86_code_cache_path.empty() != (prepared.x86_code_cache_key_fd < 0)) {
+		prepared.valid = false;
+		return prepared;
 	}
 	if (prepared.arguments.empty())
 		prepared.arguments.emplace_back("uml-darwin");
@@ -629,15 +696,37 @@ EmulatorOptions prepare_emulator_options(
 		const auto limit = static_cast<std::size_t>(
 			::uml::platform::prospective_process_memory_limit_bytes(
 				prepared.memory_limit_bytes));
-		prepared.jit_cache_budget = limit == 0 ?
-			prepared.guest_memory_bytes / 2U :
-			::uml::runtime::guest_memory::jit_cache_budget(
-				prepared.guest_memory_bytes, limit,
-				prepared.guest_cpus,
-				DARWIN_UML_X86_64_USERSPACE_ONLY != 0 &&
-					DARWIN_UML_X86_64_JIT != 0);
+		if (prepared.jit_device != nullptr ||
+		    (reproduces_a_device &&
+			    prepared.engine == ::uml::runtime::ExecutionEngine::jit)) {
+			prepared.jit_cache_budget =
+				::uml::runtime::x86_jit_device::cache_budget(
+					prepared.guest_memory_bytes,
+					prepared.jit_device, limit,
+					prepared.guest_cpus);
+		} else {
+			prepared.jit_cache_budget = limit == 0 ?
+				prepared.guest_memory_bytes / 2U :
+				::uml::runtime::guest_memory::jit_cache_budget(
+					prepared.guest_memory_bytes, limit,
+					prepared.guest_cpus,
+					DARWIN_UML_X86_64_USERSPACE_ONLY != 0 &&
+						DARWIN_UML_X86_64_JIT != 0);
+		}
 	}
 	return prepared;
+}
+
+int x86_code_cache_key_descriptor(int argc, const char *const argv[]) noexcept
+{
+	int result{-1};
+	for (int index = 0; index < argc; ++index) {
+		const std::string_view argument{
+			argv[index] == nullptr ? "" : argv[index]};
+		if (argument.starts_with(x86_code_cache_key_prefix))
+			result = key_descriptor(argument);
+	}
+	return result;
 }
 
 } // namespace uml::emulator

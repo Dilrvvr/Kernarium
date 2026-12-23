@@ -19,6 +19,9 @@ projections. The static root EditorConfig supplies editing hints.
 [AOT artifact](../../docs/architecture.md#ahead-of-time-code), and other
 byte-pinned inputs. `shell-dialects.tsv` gives the dialect of sourced scripts.
 The [lint tools prefix](../../dependencies/README.md) owns the tool versions.
+`scripts/check-formatting.py` lists the validated Xcode builds; the Swift
+formatting and Apple metadata checks fail under another, and
+`repository-environment-portability` refuses a build named anywhere else.
 
 Lint baselines count findings by rule, normalized diagnostic and source
 line. Moving an unchanged finding or renaming its file preserves its

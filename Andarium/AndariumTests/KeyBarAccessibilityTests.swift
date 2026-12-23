@@ -676,25 +676,31 @@ struct KeyBarAccessibilityTests {
         #expect(model.session.keyBarFocusOnVolume)
         land(on: settings)
         #expect(!model.session.keyBarFocusOnVolume)
-        // Settings closed over the bar: the request is made. The notice with no element, which the system
-        // posts before every landing, is no landing; the system's focus on Android's screen afterwards is the
-        // person's, and ends it.
+        // Settings closed over the bar: the request is made, and the bar names the key. The notice with no
+        // element, which the system posts before every landing, is no landing; a landing on Android's screen
+        // after the ask is the person's, and ends it.
         let display = NSObject()
         display.accessibilityLabel = ScreenReaderWords.displayLabel
-        model.session.reader.focusReturn.closing(canAsk: true)
-        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        func ask() {
+            model.session.reader.focusReturn.closing(canAsk: true)
+            #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        }
+        ask()
+        #expect(
+            await ScreenTree.eventuallyTrue { model.session.reader.focusReturn.state == .named },
+            "the bar did not name the key")
         landOnNothing()
         #expect(model.session.reader.focusReturn.asking)
         land(on: display)
         #expect(!model.session.reader.focusReturn.asking)
-        // Another close, ended by the key's own landing.
-        model.session.reader.focusReturn.closing(canAsk: true)
-        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        // Another close, ended by the key's own landing. The bar, which saw no update in between, is named here.
+        ask()
+        model.settingsKeyAsked()
         land(on: settings)
         #expect(!model.session.reader.focusReturn.asking)
         // And the person's landing on another key ends one as well.
-        model.session.reader.focusReturn.closing(canAsk: true)
-        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        ask()
+        model.settingsKeyAsked()
         land(on: volume)
         #expect(!model.session.reader.focusReturn.asking)
         #expect(model.session.keyBarFocusOnVolume)

@@ -141,6 +141,17 @@ grows the Android data disk to the requested capacity (never shrinking it) and
 attaches exactly the system and data disks
 ([static disk contract](../android/lineage-24/README.md#static-disk-and-boot-contract)).
 
+An Android run that cannot prepare its disks or its boot says why where a
+person can act on it:
+`KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` (the host has no room for
+the data disk), `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE` (the data
+disk cannot be used), `KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY`
+(the live cameras would hold the whole GPU budget),
+`KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE` (root was asked for and the
+release's root boot image cannot be booted) and
+`KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED` (the release or the embedded kernel
+is missing or damaged).
+
 ## Guest boot
 
 A Linux run boots the embedded base ramdisk
@@ -149,6 +160,14 @@ per-run `/init` and `/boot.env` segment written to the temp directory and
 removed on exit. `/init` mounts the read-only rootfs on `ubd0` beneath a fresh
 sparse ext4 overlay (`kernarium-overlay.ext4`) on `ubd1` and switches root into
 `/sbin/init` (`graphical.target`).
+
+A run on the x86-64 JIT keeps its translations across app starts when the boot
+request states an absolute folder and a 32-byte key (runtime API 72,
+`x86_translation_directory` and `x86_translation_key`). The application owns
+both: it keeps the folder out of backups and the key in storage only it reads,
+and deletes them with the data they came from. The files are a cache, and a
+run that opens the folder marks it
+([x86-64 JIT](../darwin/cpu/x86_64/jit/README.md#translated-code-store)).
 
 The runtime edits no image and types nothing on the console: accounts, groups,
 display-manager policy, and networking belong to the image (carried by KDE,
@@ -213,7 +232,9 @@ automation variants instead:
   `KERNARIUM_ANDROID_ADB_AUTH=0`, and only when `KERNARIUM_HOST_FORWARD` is
   unset or loopback-only (because disabling auth grants an unauthenticated
   shell; the user network gives the guest no path to host loopback,
-  [`darwin/README.md`](../darwin/README.md#user-network)).
+  [`darwin/README.md`](../darwin/README.md#user-network)). Only this variant
+  also reads `KERNARIUM_LOCAL_DISCOVERY`, a comma-separated list of DNS
+  service types for which the guest's local discovery is on.
 
 Every Simulator runtime (and never a device runtime, enforced by packaging and
 Andarium's archive check) reads `KERNARIUM_AUDIO_OUTPUT=null|host` so Simulator
@@ -437,6 +458,11 @@ an idle-sleep assertion. A manual start reports success once the watch adopts
 the host and sees its heartbeat advance. Status reports the time since the
 last inferred human approval for that device.
 Reload the watch with no manual start in flight.
+
+The automation host looks which application is in front and then presses, and
+a switch between the two sends that press to the other application: never put
+anything into its `keys`, `type` or `key` that must not appear in another
+application.
 
 Script options live in each script's `--help` or header. Three non-obvious
 rules: `package-ios-frameworks.sh` overwrites one shared output directory, so

@@ -51,8 +51,11 @@ RULES = {
     "android/lineage-24/patches; an outside contributor's own patches are "
     "allowed series by series, on their From: line only (patches of carried "
     "upstream content elsewhere keep their authors and are not scanned)",
+    "R8": "xcode-build: an Xcode build named outside the validated list: a listed "
+    "build number anywhere, or any Apple build number on a line that says Xcode "
+    "or Build version",
 }
-ALLOWLIST_RULES = ("R1", "R2", "R3", "R4", "R7")
+ALLOWLIST_RULES = ("R1", "R2", "R3", "R4", "R7", "R8")
 ALLOWLIST_REASONS = (
     "guest-image path",
     "recorded provenance of an accepted artifact",
@@ -60,6 +63,7 @@ ALLOWLIST_REASONS = (
     "external upstream content",
     "project signing identity",
     "outside contributor's own patch",
+    "validated Xcode build list",
 )
 # R3: bundle identifiers inside these namespaces are not site-specific.
 PROJECT_NAMESPACES = ("org.linux-um-darwin.", "com.example.", "org.example.")
@@ -114,6 +118,12 @@ REMOTE_PLACEHOLDERS = frozenset(
     {"user", "host", "hostname", "username", "remote", "server", "example"}
 )
 REMOTE_FORGES = frozenset({"git", "hg", "svn"})
+
+# R8: an Apple build number, and the words that make one an Xcode build.
+APPLE_BUILD = re.compile(r"\d{2}[A-Z]\d{1,5}[a-z]?(?!\w)")
+XCODE_CONTEXT = re.compile(r"xcode|build version", re.IGNORECASE)
+XCODE_BUILD_LIST = Path(__file__).resolve().parents[3] / "scripts/check-formatting.py"
+LISTED_XCODE_BUILDS: set[str] = set()
 
 SIGNING_FILE = re.compile(r"\.(?:pbxproj|xcconfig)$")
 JSON_PROJECT_FILE = re.compile(r"\.xcproj$")
@@ -492,8 +502,29 @@ def scan_sessions(scan: FileScan) -> None:
         scan.add("R6", match.start())
 
 
+def listed_xcode_builds() -> set[str]:
+    """The build numbers of this repository's validated list, read once."""
+    if not LISTED_XCODE_BUILDS:
+        from runpy import run_path
+
+        builds = run_path(str(XCODE_BUILD_LIST))["XCODE_BUILDS"]
+        LISTED_XCODE_BUILDS.update(build for _, build in builds)
+    return LISTED_XCODE_BUILDS
+
+
+def scan_xcode_builds(scan: FileScan) -> None:
+    text = scan.text
+    for match in APPLE_BUILD.finditer(text):
+        start = match.start()
+        if start and re.match(r"\w", text[start - 1]):
+            continue
+        if match.group(0) in listed_xcode_builds() or XCODE_CONTEXT.search(scan.line_of(start)[1]):
+            scan.add("R8", start)
+
+
 def scan_rules(scan: FileScan) -> None:
     scan_sessions(scan)
+    scan_xcode_builds(scan)
     scan_host_paths(scan)
     scan_addresses(scan)
     scan_endpoints(scan)

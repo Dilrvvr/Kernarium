@@ -3689,6 +3689,18 @@ void stillStream(Rig& rig, std::uint32_t stream, std::uint32_t camera, std::uint
     }
 }
 
+// A device that reserved for a smaller still (a camera attached since, on the next start) offers none it would refuse.
+void testAReservedStillSizeBoundsWhatTheCamerasOffer()
+{
+    RigOptions options;
+    options.use.largestStillPixels = 2016 * 1512;
+    Rig rig(options);
+    rig.create(1, 0, stillKind);
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, 4032, 3024)) == VIRTIO_VIDEO_RESP_ERR_INVALID_PARAMETER,
+            "a still larger than the reservation is not offered");
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, 2016, 1512)) == VIRTIO_VIDEO_RESP_OK_NODATA, "one within it is");
+}
+
 // While a video is stabilized the host scales a photo up and encodes it, which the capture is charged for; a photo with a
 // RAW is not scaled and is not charged. The smallest tier's budget holds the largest of either, without RAW too.
 void testTheLargestStillsDuringAStabilizedVideoAreAdmitted()
@@ -5177,6 +5189,7 @@ int main()
     testStillsAreAdmittedByTheBytesTheyCost();
     testTheLargestStillsDuringAStabilizedVideoAreAdmitted();
     testAnOversizedStillFailsItsCapture();
+    testAReservedStillSizeBoundsWhatTheCamerasOffer();
     testAFileWithinTheGuestsBufferIsTaken();
     testARefusedChangeLeavesTheCaptureChargedUntilItStops();
     testARateChangeOfARunningVideoIsOneStartAndNoRestart();

@@ -17,7 +17,7 @@ struct WhatsNewSheetTests {
     private static let host = HostDevice(
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
         freeStorageBytes: 40_000_000_000, idiom: .phone, hasHaptics: true, hasCompass: false, hasCamera: true,
-        memoryEntitlements: .notApplicable)
+        memoryEntitlements: .notApplicable, installation: .standalone)
 
     /// A model that has launched build 19's notes for an update from build 16, with no reading of the screen
     /// yet, as the launch finds it.

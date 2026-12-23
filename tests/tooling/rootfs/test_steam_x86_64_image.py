@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import calendar
 import contextlib
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -260,30 +259,6 @@ def installer_binary(extra: bytes = b"") -> bytes:
     data[:6] = b"\x7fELF\x02\x01"
     data[18:20] = AMD64.to_bytes(2, "little")
     return bytes(data) + extra
-
-
-def fake_xlib(pointer: tuple[int, int], size: tuple[int, int] = (1280, 720), display: int = 1):
-    """A libX11 stand-in that holds the pointer at `pointer` and records its warps."""
-    warps: list[tuple[int, int]] = []
-
-    def query_pointer(_display, _window, *replies):
-        replies[2]._obj.value, replies[3]._obj.value = pointer
-        return 1
-
-    lib = types.SimpleNamespace(
-        XOpenDisplay=lambda name: display,
-        XDefaultScreen=lambda _display: 0,
-        XDisplayWidth=lambda _display, _screen: size[0],
-        XDisplayHeight=lambda _display, _screen: size[1],
-        XRootWindow=lambda _display, _screen: 7,
-        XQueryPointer=query_pointer,
-        XWarpPointer=lambda _display, _source, _window, *rest: warps.append(tuple(rest[-2:])),
-        XSync=lambda _display, _discard: 1,
-        XCloseDisplay=lambda _display: warps.append(("closed",)),
-    )
-    for function in vars(lib).values():
-        function.restype = function.argtypes = None
-    return lib, warps
 
 
 def write_package(
@@ -2045,9 +2020,106 @@ class ImageAudit(unittest.TestCase):
                 write(manifest, layer_manifest(WSI_LAYER))
         # A manifest may also list several layers.
         manifest.write_text(
-            json.dumps({"layers": [{"name": "VK_LAYER_other"}, {"name": WSI_LAYER}]})
+            json.dumps(
+                {
+                    "file_format_version": "1.0.0",
+                    "layers": [
+                        {"name": "VK_LAYER_other", "type": "GLOBAL"},
+                        {"name": WSI_LAYER, "type": "INSTANCE", "library_arch": "64"},
+                    ],
+                }
+            )
         )
         self.audit()
+
+    def test_a_layer_manifest_the_loader_passes_over_names_no_layer(self) -> None:
+        manifest = self.root / WSI_MANIFEST
+        layer = {"name": WSI_LAYER, "type": "GLOBAL"}
+        version = {"file_format_version": "1.0.0"}
+        for name, content, message in (
+            ("no format version", {"layer": layer}, "not a layer manifest"),
+            ("an empty list", {**version, "layers": [], "layer": layer}, "does not name"),
+            ("a device layer", {**version, "layer": {**layer, "type": "DEVICE"}}, "does not name"),
+            ("no type", {**version, "layer": {"name": WSI_LAYER}}, "does not name"),
+            ("32-bit", {**version, "layer": {**layer, "library_arch": "32"}}, "does not name"),
+            (
+                "another width",
+                {**version, "layer": {**layer, "library_arch": "arm64"}},
+                "does not name",
+            ),
+            ("a number", {"file_format_version": 1, "layer": layer}, "not a layer manifest"),
+            ("empty", {"file_format_version": "", "layer": layer}, "not a layer manifest"),
+            ("version 2", {"file_format_version": "2.0.0", "layer": layer}, "not a layer manifest"),
+            ("two numbers", {"file_format_version": "1.0", "layer": layer}, "not a layer manifest"),
+        ):
+            with self.subTest(name):
+                manifest.write_text(json.dumps(content))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    image.check_layer_settings(self.root)
+
+    def test_a_layer_manifest_behind_a_link_is_read_as_the_guest_reads_it(self) -> None:
+        manifest = self.root / WSI_MANIFEST
+        target = "usr/share/gamescope/layer.json"
+        write(self.root / target, layer_manifest(WSI_LAYER))
+        manifest.unlink()
+        manifest.symlink_to("/" + target)
+        image.check_layer_settings(self.root)
+        # A folder that is one may be left again.
+        manifest.unlink()
+        manifest.symlink_to("/usr/share/gamescope/../gamescope/layer.json")
+        image.check_layer_settings(self.root)
+        for led in (
+            manifest.name,
+            # The system resolves these to nothing, though the names would reach the file.
+            "/no_such_folder/../" + target,
+            f"/{target}/../layer.json",
+            f"/{target}/",
+            f"/{target}/.",
+        ):
+            with self.subTest(led):
+                manifest.unlink()
+                manifest.symlink_to(led)
+                with self.assertRaisesRegex(RuntimeError, "no manifest"):
+                    image.check_layer_settings(self.root)
+
+    def test_loader_settings_give_an_absolute_manifest_path_for_each_layer_turned_off(self) -> None:
+        settings = self.root / image.VULKAN_LOADER_SETTINGS
+        config = json.loads(settings.read_text())
+        # An entry that only sets the logging lists no layer.
+        config["settings_array"].append({"app_keys": ["/usr/bin/other"], "stderr_log": ["error"]})
+        settings.write_text(json.dumps(config))
+        image.check_layer_settings(self.root)
+        for path, message in (
+            (WSI_MANIFEST, "no absolute manifest path"),
+            (None, "no absolute manifest path"),
+            (f"/{WSI_MANIFEST}/", "no manifest"),
+        ):
+            with self.subTest(path=path):
+                config["settings_array"][0]["layers"][0]["path"] = path
+                settings.write_text(json.dumps(config))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    image.check_layer_settings(self.root)
+
+    def test_loader_settings_leave_no_layer_on_that_they_turn_off(self) -> None:
+        settings = self.root / image.VULKAN_LOADER_SETTINGS
+        shipped = json.loads(settings.read_text())
+        other = {"name": "VK_LAYER_other", "path": "/usr/share/other.json", "control": "on"}
+        config = json.loads(settings.read_text())
+        config["settings_array"][0]["layers"].append(other)
+        settings.write_text(json.dumps(config))
+        image.check_layer_settings(self.root)
+        for control in ("on", "auto"):
+            layer = {**other, "name": WSI_LAYER, "control": control}
+            for place in ("beside it", "in another entry"):
+                with self.subTest(control=control, place=place):
+                    config = json.loads(json.dumps(shipped))
+                    if place == "beside it":
+                        config["settings_array"][0]["layers"].insert(0, layer)
+                    else:
+                        config["settings_array"].append({"layers": [layer]})
+                    settings.write_text(json.dumps(config))
+                    with self.assertRaisesRegex(RuntimeError, "also leave on a layer"):
+                        image.check_layer_settings(self.root)
 
     def test_loader_settings_that_turn_no_layer_off_are_refused(self) -> None:
         settings = self.root / image.VULKAN_LOADER_SETTINGS
@@ -3121,6 +3193,24 @@ class Overlay(unittest.TestCase):
         ]
         self.assertEqual(lines, ["kernel.core_pattern=core"])
 
+    def test_the_sessions_give_their_programs_no_core_to_write(self) -> None:
+        """A core limit above zero in a session leaves a dump behind: the pattern alone does not prevent it."""
+        for unit, section, setting in (
+            (SESSION_UNIT, "Service", "LimitCORE"),
+            ("etc/systemd/system/kernarium-desktop.service", "Service", "LimitCORE"),
+            ("etc/systemd/system/steam-shutdown.service", "Service", "LimitCORE"),
+            # PipeWire and WirePlumber are services of the user's manager.
+            ("etc/systemd/user.conf.d/10-kernarium-no-core.conf", "Manager", "DefaultLimitCORE"),
+        ):
+            with self.subTest(unit):
+                body = (
+                    (OVERLAY / unit).read_text().split(f"\n[{section}]\n", 1)[1].split("\n[", 1)[0]
+                )
+                self.assertEqual(
+                    [line for line in body.splitlines() if "LimitCORE" in line.split("#")[0]],
+                    [f"{setting}=0"],
+                )
+
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
         self.assertIn('KERNEL=="uinput"', rules)
@@ -3337,25 +3427,6 @@ class Overlay(unittest.TestCase):
         for unit in units:
             if not unit.startswith("systemd-") and unit != "NetworkManager.service":
                 self.assertTrue((OVERLAY / "etc/systemd/system" / unit).is_file(), unit)
-
-    def test_a_parked_pointer_is_moved_to_the_middle_and_another_is_left_alone(self) -> None:
-        for pointer, expected in (
-            ((1279, 719), [(640, 360), ("closed",)]),
-            ((300, 200), [("closed",)]),
-        ):
-            library, warps = fake_xlib(pointer)
-            with (
-                self.subTest(pointer=pointer),
-                mock.patch.object(ctypes, "CDLL", return_value=library),
-            ):
-                session_launcher.centre_parked_pointer()
-            self.assertEqual(warps, expected)
-
-    def test_a_missing_display_is_not_an_error(self) -> None:
-        library, warps = fake_xlib((1279, 719), display=0)
-        with mock.patch.object(ctypes, "CDLL", return_value=library):
-            session_launcher.centre_parked_pointer()
-        self.assertEqual(warps, [])
 
     def test_the_launcher_asks_for_the_pointer_only_after_big_picture_is_visible(self) -> None:
         source = (OVERLAY / LAUNCHER).read_text()
@@ -3648,6 +3719,32 @@ class FontRule(unittest.TestCase):
             self.assertTrue(session_launcher.install_font_rule(home, self.RULE))
             copy = home / session_launcher.USER_FONT_RULES / self.RULE.name
             self.assertEqual(copy.read_bytes(), self.RULE.read_bytes())
+
+
+class FontCacheRule(unittest.TestCase):
+    """The fontconfig rule that keeps the font list of Steam's runtime in the person's home."""
+
+    RULE = OVERLAY / "usr/share/uml-steam/fontconfig/56-kernarium-font-cache.conf"
+
+    def test_the_rule_names_the_persons_cache_and_nothing_else(self) -> None:
+        root = ElementTree.parse(self.RULE).getroot()
+        self.assertEqual(root.tag, "fontconfig")
+        (cachedir,) = root
+        self.assertEqual(
+            (cachedir.tag, cachedir.get("prefix"), cachedir.text), ("cachedir", "xdg", "fontconfig")
+        )
+
+    def test_the_launcher_knows_it_for_the_images_own_and_looks_where_the_image_has_it(
+        self,
+    ) -> None:
+        self.assertIn(session_launcher.FONT_RULE_MARK, self.RULE.read_text())
+        self.assertEqual(
+            session_launcher.FONT_CACHE_RULE, Path("/") / self.RULE.relative_to(OVERLAY)
+        )
+
+    def test_it_is_no_rule_of_the_images_own_configuration(self) -> None:
+        # fc-cache of the image would otherwise write the system's list into the home of whoever runs it.
+        self.assertFalse(list((OVERLAY / "etc/fonts").rglob(self.RULE.name)))
 
 
 class SessionLauncher(unittest.TestCase):
@@ -4497,6 +4594,38 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(len(self.commands), 2)
         self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
 
+    def test_each_start_of_the_client_gives_its_runtime_the_font_cache_rule(self) -> None:
+        text = FontCacheRule.RULE.read_text()
+        rule = self.directory / "image" / FontCacheRule.RULE.name
+        write(rule, text)
+        self.enterContext(mock.patch.object(session_launcher, "FONT_CACHE_RULE", rule))
+        installed = self.directory / session_launcher.USER_FONT_RULES / rule.name
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(installed.read_text(), text)
+
+    def test_each_start_of_the_client_finds_both_font_rules_in_place(self) -> None:
+        installed = [self.font_rule()]
+        cache = self.directory / "image" / FontCacheRule.RULE.name
+        write(cache, FontCacheRule.RULE.read_text())
+        self.enterContext(mock.patch.object(session_launcher, "FONT_CACHE_RULE", cache))
+        installed.append(self.directory / session_launcher.USER_FONT_RULES / cache.name)
+        self.signed_in()
+        found: list[list[bool]] = []
+        start = session_launcher.start
+
+        def starting(argv, **options):
+            found.append([rule.is_file() for rule in installed])
+            for rule in installed:
+                rule.unlink(missing_ok=True)  # the next start must place it again
+            return start(argv, **options)
+
+        self.runs = [{"visible_after": 1, "polls": 4, "code": 42}, {"visible_after": 1}]
+        with mock.patch.object(session_launcher, "start", starting):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(found, [[True, True], [True, True]])
+
     def test_a_font_rule_that_cannot_be_placed_does_not_hold_the_client_back(self) -> None:
         self.font_rule()
         self.signed_in()
@@ -4551,14 +4680,78 @@ class SessionLauncher(unittest.TestCase):
                 self.assertFalse(session_launcher.install_font_rule(self.directory))
                 self.assertEqual(installed.read_bytes(), text.encode())
 
-    def test_the_digests_of_earlier_rules_are_digests(self) -> None:
-        for digest in session_launcher.EARLIER_FONT_RULES:
-            self.assertRegex(digest, r"[0-9a-f]{64}")
-            self.assertNotEqual(
+    # The SHA-256 of each text a font rule has had, oldest first, by the rule's name. A new text adds a line
+    # and keeps the earlier ones, which a person's folder may still hold. A rule that stops shipping keeps
+    # its entry.
+    FONT_RULE_DIGESTS = {
+        "55-kernarium-noto-sans-first.conf": (
+            "39042eb849f688c4a76539ff6afaad55cbb8f4acd3ddb9e618ed2d3c8719b9cd",
+        ),
+        "56-kernarium-font-cache.conf": (
+            "03971f08a797792636af991a26031ef2440f5f1fa142deca3b2d9e614be52130",
+        ),
+    }
+
+    def test_a_changed_or_retired_font_rule_lists_the_texts_it_replaces(self) -> None:
+        shipped = {
+            rule.name: hashlib.sha256(rule.read_bytes()).hexdigest()
+            for rule in (FontRule.RULE, FontCacheRule.RULE)
+        }
+        for name, digest in shipped.items():
+            self.assertEqual(
+                self.FONT_RULE_DIGESTS[name][-1],
                 digest,
-                hashlib.sha256(FontRule.RULE.read_bytes()).hexdigest(),
-                "this is the current text",
+                f"{name} changed: add its digest to FONT_RULE_DIGESTS, keep the earlier ones, and"
+                " list the one it replaces in EARLIER_FONT_RULES (kernarium-steam.py)",
             )
+        retired = set(self.FONT_RULE_DIGESTS) - set(shipped)
+        self.assertEqual(
+            sorted(session_launcher.RETIRED_FONT_RULES),
+            sorted(retired),
+            "a copy of a rule that no longer ships would stay in a person's folder",
+        )
+        # A text that came back is the current one again, and no earlier one.
+        replaced = {
+            digest
+            for name, digests in self.FONT_RULE_DIGESTS.items()
+            for digest in digests
+            if digest != shipped.get(name)
+        }
+        self.assertEqual(session_launcher.EARLIER_FONT_RULES, replaced)
+        for digests in self.FONT_RULE_DIGESTS.values():
+            for digest in digests:
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_a_retired_rule_is_removed_where_its_text_is_one_an_image_shipped(self) -> None:
+        directory = self.directory / session_launcher.USER_FONT_RULES
+        name = "50-kernarium-retired.conf"
+        copy = directory / name
+        text = "<fontconfig/>\n"
+        self.enterContext(mock.patch.object(session_launcher, "RETIRED_FONT_RULES", (name,)))
+        self.enterContext(
+            mock.patch.object(
+                session_launcher,
+                "EARLIER_FONT_RULES",
+                frozenset({hashlib.sha256(text.encode()).hexdigest()}),
+            )
+        )
+        session_launcher.remove_retired_font_rules(self.directory)
+        self.assertFalse(directory.exists(), "nothing is made for a rule that is not there")
+        write(copy, text + "<!-- mine -->\n")
+        session_launcher.remove_retired_font_rules(self.directory)
+        self.assertTrue(copy.is_file(), "an edited copy is the person's")
+        theirs = self.directory / "theirs.conf"
+        write(theirs, text)
+        copy.unlink()
+        copy.symlink_to(theirs)
+        session_launcher.remove_retired_font_rules(self.directory)
+        self.assertTrue(copy.is_symlink() and theirs.is_file(), "a link is the person's")
+        copy.unlink()
+        write(copy, text)
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertFalse(copy.exists(), "each start of the client removes it")
 
     def test_a_rule_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
         installed = self.font_rule()
@@ -4658,8 +4851,14 @@ class SessionLauncher(unittest.TestCase):
             self.assertTrue(session_launcher.install_vulkan_loader_settings(self.directory))
         self.assertEqual(installed.read_text(), self.VULKAN_SETTINGS_TEXT)
         installed.unlink()
-        installed.symlink_to(self.directory / "theirs.json")
-        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        # The link leads to a text that would be replaced if it were followed.
+        theirs = self.directory / "theirs.json"
+        write(theirs, edited)
+        installed.symlink_to(theirs)
+        with mock.patch.object(
+            session_launcher, "EARLIER_VULKAN_LOADER_SETTINGS", frozenset({digest})
+        ):
+            self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
         self.assertTrue(installed.is_symlink())
 
     def test_each_start_of_the_client_finds_the_vulkan_loader_settings_in_place(self) -> None:
@@ -4692,19 +4891,32 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(len(self.commands), 1)
         self.assertFalse(installed.exists())
 
+    def test_a_vulkan_settings_folder_that_cannot_be_made_does_not_hold_the_client_back(
+        self,
+    ) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        write(self.directory / ".config", "a file where the folder would be\n")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse(installed.exists())
+
     def test_a_vulkan_settings_file_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
         installed = self.vulkan_settings()
         installed.parent.mkdir(parents=True)
         earlier = self.VULKAN_SETTINGS_TEXT.replace('"1.0.1"', '"1.0.0"')
         digest = hashlib.sha256(earlier.encode()).hexdigest()
+        theirs = self.directory / "theirs.json"
         for name, make in (
             ("a file of their own", lambda: installed.write_text("{}\n")),
             (
                 "the shipped text, edited",
-                lambda: installed.write_text(earlier.replace("off", "on")),
+                lambda: installed.write_text(self.VULKAN_SETTINGS_TEXT.replace("off", "on")),
             ),
             ("an earlier text, edited", lambda: installed.write_text(earlier + " ")),
-            ("a link", lambda: installed.symlink_to(self.directory / "theirs.json")),
+            # The link leads to an earlier text, which would be replaced if it were followed.
+            ("a link", lambda: (write(theirs, earlier), installed.symlink_to(theirs))),
             ("a folder", lambda: installed.mkdir()),
         ):
             with (
@@ -4734,13 +4946,13 @@ class SessionLauncher(unittest.TestCase):
             " ones, and list the one it replaces in EARLIER_VULKAN_LOADER_SETTINGS"
             " (kernarium-steam.py)",
         )
-        replaced = frozenset(self.VULKAN_SETTINGS_DIGESTS[:-1])
-        self.assertLessEqual(
-            replaced - {current},
+        # A text that came back is the current one again, and no earlier one.
+        replaced = frozenset(self.VULKAN_SETTINGS_DIGESTS[:-1]) - {current}
+        self.assertEqual(
             session_launcher.EARLIER_VULKAN_LOADER_SETTINGS,
+            replaced,
             "a copy of an earlier text in a person's folder would shadow the image's file",
         )
-        self.assertLessEqual(session_launcher.EARLIER_VULKAN_LOADER_SETTINGS, replaced)
         for digest in self.VULKAN_SETTINGS_DIGESTS:
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
@@ -9077,6 +9289,34 @@ class Licences(unittest.TestCase):
         link.symlink_to("LICENSE")
         with self.assertRaisesRegex(ValueError, "linked: link loop"):
             licences.package_files(self.root, self.package("linked"))
+
+    def test_a_licence_link_the_system_resolves_to_nothing_names_no_file(self) -> None:
+        write(self.root / "usr/share/licenses/common/Artistic", "artistic\n")
+        write_package(
+            self.root,
+            "linked",
+            "1-1",
+            ["usr/share/licenses/linked/LICENSE"],
+            licences=("custom:linked",),
+        )
+        link = self.root / "usr/share/licenses/linked/LICENSE"
+        link.parent.mkdir(parents=True)
+        for target in (
+            "/no_such_folder/../usr/share/licenses/common/Artistic",
+            "../common/Artistic/",
+            "../common/Artistic/../Artistic",
+        ):
+            with self.subTest(target=target):
+                link.unlink(missing_ok=True)
+                link.symlink_to(target)
+                self.assertEqual(licences.package_files(self.root, self.package("linked")), [])
+                self.assertEqual(image.leads_to(self.root, "usr/share/licenses/linked/LICENSE"), "")
+        # A search folder of a program may be written with a "/" of its own and need not exist.
+        self.assertEqual(image.leads_to(self.root, "/usr/no_such_folder//libx.so"), "")
+        self.assertEqual(
+            image.leads_to(self.root, "/usr/share//licenses/common/Artistic"),
+            "usr/share/licenses/common/Artistic",
+        )
 
     def test_a_licence_file_is_followed_through_at_most_forty_links(self) -> None:
         write(self.root / "usr/share/licenses/common/Artistic", "artistic\n")

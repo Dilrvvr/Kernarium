@@ -182,6 +182,12 @@ public:
      * reported, when construction fails. */
     [[nodiscard]] virtual bool startBoot(unsigned restarts, bool retry) = 0;
 
+    /* The result of the run when the last startBoot returned false. */
+    [[nodiscard]] virtual int startBootFailure() noexcept
+    {
+        return -UML_EMULATOR_RUNTIME_ERROR;
+    }
+
     /* Brackets each entry, including retries with a fresh boot. */
     virtual void setRunAttemptActive(bool) {}
 
@@ -360,7 +366,7 @@ private:
             if (restarts != 0 && !detail::waitForRelease(machine, timing))
                 return 0;
             if (!machine.startBoot(restarts, attempt != 0))
-                return -UML_EMULATOR_RUNTIME_ERROR;
+                return machine.startBootFailure();
             /* A hold or stop can arrive during construction. */
             if ((restarts != 0 && !detail::waitForRelease(machine, timing)) ||
                 machine.stopRequested()) {

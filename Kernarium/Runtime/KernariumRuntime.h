@@ -23,8 +23,19 @@
  * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
  * adds android_language at the end of the boot request; 69 adds
  * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
- * 70 adds settle_for_termination at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 70U
+ * 70 adds settle_for_termination at the end of the table; 71 returns the data
+ * disk results for an Android guest and adds the camera GPU memory, root
+ * image and damaged system results; 72 adds x86_translation_directory and
+ * x86_translation_key at the end of the boot request, and the file a run that
+ * opened the folder leaves there. */
+#define KERNARIUM_RUNTIME_API_VERSION 72U
+
+/* The size of kernarium_runtime_boot.x86_translation_key. */
+#define KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES 32U
+
+/* The empty file a run makes in the translation folder when it opens it, before
+ * it reads anything there. */
+#define KERNARIUM_RUNTIME_TRANSLATION_OPENED_FILE "translated.opened"
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -351,7 +362,23 @@ enum {
  * the device after every other device of every boot of the run, in either guest
  * flavour. Zero, and a request whose struct_size does not cover the field, add
  * nothing, and the guest's devices and kernel command line are exactly what they
- * were without the field. */
+ * were without the field.
+ *
+ * x86_translation_directory and x86_translation_key (runtime API 72) keep the
+ * x86-64 JIT's finished translations in files across app starts: an absolute
+ * folder that the runtime may create, and the
+ * KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES bytes of a key that only the
+ * application knows. The key authenticates every file, so another key, or
+ * another build, reads nothing back. The files are a cache the application may
+ * delete at any time, and they are not to be backed up. The runtime reads both
+ * only from a request whose struct_size covers them and only for a run on the
+ * x86-64 JIT; both null states none. It holds no copy of the key after the
+ * request is read. What is not valid (only one of the two, a folder that is not
+ * an absolute path) is dropped with a line on stderr: the folder never fails a
+ * boot. Restarts of the run keep what the first boot was given. An application
+ * that counts the starts a folder may have ended removes
+ * KERNARIUM_RUNTIME_TRANSLATION_OPENED_FILE once its guest is ready, and finds
+ * it at the next start after a run that did not get there. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;
@@ -390,6 +417,8 @@ typedef struct kernarium_runtime_boot {
     const char* seed_path;
     uint32_t data_layout;
     const char* android_language;
+    const char* x86_translation_directory;
+    const uint8_t* x86_translation_key;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -439,12 +468,24 @@ typedef int (*kernarium_runtime_run_function)(
 
 enum {
     /* The host ran out of space or storage quota creating or growing the
-     * image boot's data disk. No guest was started. */
+     * image boot's or the Android guest's data disk. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE = -103,
-    /* The image boot's data disk could not be prepared or was in use.
-     * This includes growth on a volume without file cloning. No guest
-     * was started. */
+    /* The image boot's or the Android guest's data disk could not be prepared
+     * or was in use. This includes growth of an image boot's disk on a volume
+     * without file cloning. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE = -104,
+    /* The live cameras would hold the whole GPU budget, so the Android guest
+     * was not started. Turning the camera off, or a smaller guest, lets it
+     * start. */
+    KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY = -106,
+    /* The Android run asked for root and the release's root boot image is
+     * absent or not one the host boots. */
+    KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE = -107,
+    /* What the runtime boots is damaged, so nothing was started: its embedded
+     * kernel is empty, or the Android release's system disk, partition layout
+     * or kernel command line is missing or not one the host boots. Only a
+     * whole copy of the application mends it. */
+    KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED = -108,
     /* The disk's data layout differs from the image's. No guest was started. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH = -105,
     /* An x86-64 image run left the process's guest claimed. Reopen the app

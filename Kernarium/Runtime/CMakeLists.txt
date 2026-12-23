@@ -102,6 +102,7 @@ add_library(
     KernariumPortForwardGate.hpp
     KernariumRestartLoop.hpp
     KernariumStylus.hpp
+    KernariumTranslations.hpp
     KernariumVcpuQos.hpp
     KernariumRuntime.h
     KernariumRuntime.mm

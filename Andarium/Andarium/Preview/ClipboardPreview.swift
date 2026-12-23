@@ -31,6 +31,6 @@ extension AppModel {
     /// The card of a copy made on this device, up and not timed: a screen of the preview holds still.
     func previewClipboardOffer() {
         clipboardOfferNumber += 1
-        clipboardOffer = ClipboardOffer(id: clipboardOfferNumber)
+        clipboardOffer = ClipboardOffer(id: clipboardOfferNumber, saidAt: .now)
     }
 }
