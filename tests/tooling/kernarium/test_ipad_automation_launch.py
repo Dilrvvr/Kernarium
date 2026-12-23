@@ -305,11 +305,13 @@ class ActivationTests(unittest.TestCase):
 # The operations that act through the application, with arguments that parse.
 ACTING = {
     "tap": ["--id", "home-jit-turn-on"],
+    "double-tap": ["--x", "10", "--y", "20"],
     "wait": ["--id", "home-jit-status"],
     "exists": ["--label", "Start"],
     "drag": ["10", "20", "30", "40"],
     "type": ["text"],
     "key": ["return"],
+    "keys": ["tab", "return"],
     "tree": [],
 }
 # The operations that leave the application alone, or name it to start it.
@@ -421,9 +423,15 @@ class ActingTests(unittest.TestCase):
         for application in applications:
             for name, arguments in ACTING.items():
                 with self.subTest(application=application, name=name):
-                    status, sent, _ = self.run_operation(
+                    status, sent, errors = self.run_operation(
                         name, arguments, application=application, state=1
                     )
+                    ours = not application or application[1].startswith("com.imxieyi.")
+                    if name in automation.PRESSING_COMMANDS and not ours:
+                        # these press only with one of our own applications
+                        self.assertEqual((status, sent), (automation.EXIT_FAILED, []))
+                        self.assertIn("one of our own applications", errors)
+                        continue
                     self.assertEqual(status, 0)
                     self.assertEqual(sent, [name])
 
@@ -832,6 +840,19 @@ class BeforeCommandScopeTests(unittest.TestCase):
             automation.require_before_command()
         automation.armed_before_command = ""
         automation.require_before_command()
+
+
+class RunFileTests(unittest.TestCase):
+    def test_the_run_file_of_the_last_sdk_is_the_last_by_number(self) -> None:
+        names = [
+            f"KernariumAutomation_iphoneos{sdk}-arm64.xctestrun"
+            for sdk in ("100.0", "27.10", "27.2", "99.0", "27.3")
+        ]
+        ordered = sorted((Path("/x") / name for name in names), key=automation.run_file_order)
+        self.assertEqual(
+            [path.name.split("iphoneos")[1].split("-")[0] for path in ordered],
+            ["27.2", "27.3", "27.10", "99.0", "100.0"],
+        )
 
 
 if __name__ == "__main__":

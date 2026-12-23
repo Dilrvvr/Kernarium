@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:46:57 +0900
+Subject: [PATCH] Embedding: place the software TLB below the thread state
+
+Each access loaded the table's address from the thread state before
+indexing it. Allocate the table together with the state, directly below
+it, and reach an entry from the state register.
+
+The embedder allocates the table, so this change goes in together with
+the host's.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/Core.cpp        | 31 ++++++++++++++++---
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 12 ++++---
+ FEXCore/include/FEXCore/Core/CoreState.h      |  8 ++++-
+ 3 files changed, 42 insertions(+), 9 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 37306729d7930945cd2b7749ba50eb357c59423c..765974f343cf56e3033b96bb419f1718ed4f28b8 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -76,6 +76,8 @@ $end_info$
+ #include <type_traits>
+ #include <unistd.h>
+ #include <unordered_map>
++#include <memory>
++#include <new>
+ #include <utility>
+ #include <xxhash.h>
+ 
+@@ -436,9 +438,24 @@ FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Cor
+   if (LiveThreads.fetch_add(1) != 0 && HasFixedSize()) {
+     ERROR_AND_DIE_FMT("A context whose code buffer has a fixed size serves one thread");
+   }
+-  FEXCore::Core::InternalThreadState* Thread = new FEXCore::Core::InternalThreadState {
+-    .CTX = this,
+-  };
++  FEXCore::Core::InternalThreadState* Thread {};
++  if (Embedded) {
++    // The host's software TLB lies directly below the state. Its pages that no
++    // access uses stay untouched.
++    void* const Memory = FEXCore::Allocator::VirtualAlloc(FEXCore::Core::EMBEDDER_TLB_BYTES + sizeof(*Thread));
++    if (Memory == nullptr || Memory == reinterpret_cast<void*>(-1)) {
++      LiveThreads.fetch_sub(1);
++      return nullptr;
++    }
++    Thread = ::new (static_cast<uint8_t*>(Memory) + FEXCore::Core::EMBEDDER_TLB_BYTES) FEXCore::Core::InternalThreadState {
++      .CTX = this,
++    };
++    Thread->CurrentFrame->Embedder.TLB = reinterpret_cast<uint64_t>(Thread);
++  } else {
++    Thread = new FEXCore::Core::InternalThreadState {
++      .CTX = this,
++    };
++  }
+   FEXCore::Allocator::VirtualName("FEXMem_ThreadState", Thread, sizeof(*Thread));
+ 
+   // Copy over the new thread state to the new object
+@@ -465,7 +482,13 @@ void ContextImpl::DestroyThread(FEXCore::Core::InternalThreadState* Thread) {
+   LiveThreads.fetch_sub(1);
+   FEXCore::Allocator::VirtualProtect(&Thread->InterruptFaultPage, sizeof(Thread->InterruptFaultPage),
+                                      Allocator::ProtectOptions::Read | Allocator::ProtectOptions::Write);
+-  delete Thread;
++  if (Embedded) {
++    std::destroy_at(Thread);
++    FEXCore::Allocator::VirtualFree(reinterpret_cast<uint8_t*>(Thread) - FEXCore::Core::EMBEDDER_TLB_BYTES,
++                                    FEXCore::Core::EMBEDDER_TLB_BYTES + sizeof(*Thread));
++  } else {
++    delete Thread;
++  }
+ }
+ 
+ #ifndef _WIN32
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index 090c8814845091a08a3d25ab6365b77552838465..3cdda3c93af5f385a335dde9e5a1593a072deeed 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -66,11 +66,15 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Addres
+   constexpr uint32_t PageBits = 12;
+   const bool Write = (Flags & (Core::EMBEDDER_ACCESS_WRITE | Core::EMBEDDER_ACCESS_ATOMIC | Core::EMBEDDER_ACCESS_READ_WRITE)) != 0;
+ 
+-  // Flags are live across every access, so nothing here may set NZCV.
+-  ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.TLB));
++  // Flags are live across every access, so nothing here may set NZCV. The TLB
++  // lies below the thread state, so STATE gives the entry's address: entry I is
++  // the (I + 1)th below it.
++  constexpr int32_t FrameOffset = offsetof(FEXCore::Core::InternalThreadState, BaseFrameState);
++  constexpr int32_t EntryBytes = sizeof(Core::EmbedderTLBEntry);
++  static_assert(FrameOffset % 8 == 0 && FrameOffset + EntryBytes <= 512, "the first entry is out of LDP's reach");
+   ubfx(ARMEmitter::Size::i64Bit, TMP2, Address, PageBits, Core::EMBEDDER_TLB_BITS);
+-  add(ARMEmitter::Size::i64Bit, TMP1, TMP1, TMP2, ARMEmitter::ShiftType::LSL, 5);
+-  ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP3, TMP1, Write ? 16 : 0);
++  sub(ARMEmitter::Size::i64Bit, TMP1, STATE, TMP2, ARMEmitter::ShiftType::LSL, 5);
++  ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP3, TMP1, (Write ? 16 : 0) - EntryBytes - FrameOffset);
+ 
+   // The entry of the first byte's page must also name the last byte's page,
+   // so an access that leaves its page always takes the host path. Atomic and
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index 9bae6bc90f2fd81433eac8fd59086869a8a9b5bb..aef9464064c660e448063a16efbc5f1a50726dfd 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -377,6 +377,11 @@ struct EmbedderTLBEntry {
+ };
+ static_assert(sizeof(EmbedderTLBEntry) == 32);
+ constexpr uint32_t EMBEDDER_TLB_BITS = 14;
++// The table lies directly below the state of an embedded context's thread, so
++// that translated code reaches an entry from the state register alone.
++// Embedder.TLB is the table's end; the entry of guest page P is
++// TLB[-1 - (P & ((1 << EMBEDDER_TLB_BITS) - 1))].
++constexpr size_t EMBEDDER_TLB_BYTES = sizeof(EmbedderTLBEntry) << EMBEDDER_TLB_BITS;
+ 
+ enum EmbedderExitReason : uint32_t {
+   EMBEDDER_EXIT_NONE = 0,
+@@ -730,7 +735,8 @@ struct CpuStateFrame {
+   // State an embedding host shares with the code it runs. Only used when the
+   // context was created with embedding enabled.
+   struct alignas(16) EmbedderStateStruct {
+-    // Host software TLB: EmbedderTLBEntry[1 << EMBEDDER_TLB_BITS].
++    // The end of the host's software TLB, which CreateThread places below the
++    // thread state (EMBEDDER_TLB_BYTES).
+     uint64_t TLB {};
+     // Guest instructions this dispatch may still start. A block whose entry
+     // would take it below zero exits instead, with RIP at the block.
