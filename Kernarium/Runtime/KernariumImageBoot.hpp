@@ -59,6 +59,13 @@ inline constexpr std::size_t maximumPathLength = PATH_MAX;
 /* The longest init path. */
 inline constexpr std::size_t maximumInitLength = 255;
 
+/* A runtime built with no kernel can boot nothing: its system is damaged.
+ * 0 where the embedded kernel has `bytes`. */
+[[nodiscard]] constexpr int kernelRefusal(std::size_t bytes)
+{
+    return bytes == 0 ? static_cast<int>(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED) : 0;
+}
+
 /* The lifetime claim, which can survive an error or host stop, is the
  * authority on whether an image app can try again in the same process. */
 [[nodiscard]] constexpr int sessionResult(int status, bool processSpent)

@@ -5,10 +5,10 @@ import Foundation
 import Testing
 @testable import Andarium
 
-/// What a launch says of a problem it finds before anything can start: a copy of Andarium with no system (C02)
-/// and a virtual machine whose settings cannot be read (C03). Both open with the same alert today; the rows
-/// pin what else each leaves behind, so that a change of words or routing shows. The real launch runs on a
-/// folder and a defaults database of the test's own.
+/// What a launch says of a problem it finds before anything can start: a copy of Andarium with no system (C02,
+/// card K01) and a virtual machine whose settings cannot be read (C03, card K03, the alert with Repair, Erase
+/// and Not Now). The rows pin what else each leaves behind, so that a change of words or routing shows. The
+/// real launch runs on a folder and a defaults database of the test's own.
 @Suite(.serialized)
 @MainActor
 final class LaunchProblemTests {
@@ -44,23 +44,25 @@ final class LaunchProblemTests {
 
     // MARK: C02: no system
 
-    @Test func aCopyWithNoSystemFolderSaysItCarriesNoSystemAndOffersNoStart() throws {
+    private static let missingFiles =
+        "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
+
+    @Test func aCopyWithNoSystemFolderSaysItIsMissingFilesAndOffersNoStart() throws {
         let (entry, _) = try launch()
         let model = entry.makeModel(systemFolder: nil)
         #expect(model.alert?.title == Self.title)
-        #expect(model.alert?.message == "This copy of Andarium does not carry a system.")
+        #expect(model.alert?.message == Self.missingFiles)
         #expect(model.carriesNoSystem, "Start and Set up virtual machine are off")
         #expect(model.driver == nil, "no runtime was made")
     }
 
-    @Test func aCopyWhoseSystemCannotBeReadSaysWhatIsWrongAndOffersNoStart() throws {
+    @Test func aCopyWhoseSystemCannotBeReadSaysTheSameAndOffersNoStart() throws {
         let (entry, _) = try launch()
         let empty = root.appendingPathComponent("empty-system", isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         let model = entry.makeModel(systemFolder: empty)
         #expect(model.alert?.title == Self.title)
-        let message = try #require(model.alert?.message)
-        #expect(message.hasPrefix("This copy of Andarium does not carry a usable system: "), "\(message)")
+        #expect(model.alert?.message == Self.missingFiles)
         #expect(model.carriesNoSystem)
         #expect(model.driver == nil)
     }
@@ -75,17 +77,51 @@ final class LaunchProblemTests {
 
     // MARK: C03: settings that cannot be read
 
-    @Test func aVirtualMachineWhoseSettingsCannotBeReadOpensWithTheIncompleteAlertAndNoGuest() throws {
-        let (entry, machine) = try launch()
-        let settings = GuestLocations(directory: machine.directory).settings
+    private func brokenSettings(_ machine: VirtualMachine) throws {
         try FileManager.default.createDirectory(at: machine.directory, withIntermediateDirectories: true)
-        try Data("{ not settings".utf8).write(to: settings)
+        try Data("{ not settings".utf8).write(to: GuestLocations(directory: machine.directory).settings)
+    }
+
+    private func holds(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        return condition()
+    }
+
+    @Test func aVirtualMachineWhoseSettingsCannotBeReadOffersRepairAndErase() throws {
+        let (entry, machine) = try launch()
+        try brokenSettings(machine)
         let model = entry.makeModel()
-        #expect(model.alert?.title == Self.title)
-        let message = try #require(model.alert?.message)
-        #expect(message.hasPrefix("The virtual machine’s settings could not be read: "), "\(message)")
-        #expect(model.guest == nil, "Welcome follows, whose Set up repairs the settings")
+        #expect(model.alert == nil, "\(String(describing: model.alert))")
+        #expect(
+            model.incompleteStorage
+                == IncompleteStorage(refusal: .unreadableSettings, guest: Guest.fresh(on: model.host)))
+        #expect(model.guest == nil, "no settings, no virtual machine yet")
         #expect(!model.carriesNoSystem, "the system is there: only the settings are not")
         #expect(model.driver is LiveRuntime)
+    }
+
+    /// Repair writes new settings and opens Home, and the next launch finds them.
+    @Test func repairingUnreadableSettingsOpensTheVirtualMachineAgain() async throws {
+        let (entry, machine) = try launch()
+        try brokenSettings(machine)
+        let model = entry.makeModel()
+        let pending = try #require(model.incompleteStorage)
+        model.repairIncompleteStorage(pending)
+        #expect(await holds { model.guest != nil && model.busy == nil }, "\(String(describing: model.alert))")
+        #expect(model.incompleteStorage == nil)
+        #expect(model.alert == nil, "\(String(describing: model.alert))")
+        let again = entry.makeModel()
+        #expect(again.incompleteStorage == nil)
+        #expect(again.guest != nil, "the new settings are read")
+    }
+
+    @Test func erasingFromUnreadableSettingsAsksFirst() async throws {
+        let (entry, machine) = try launch()
+        try brokenSettings(machine)
+        let model = entry.makeModel()
+        model.eraseIncompleteStorage()
+        #expect(await holds { model.confirmingErase })
+        #expect(model.incompleteStorage == nil)
     }
 }

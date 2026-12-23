@@ -25,9 +25,13 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/clonefile.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -38,6 +42,10 @@ namespace android = uml::android;
 namespace fs = std::filesystem;
 using uml::testing::require;
 using uml::testing::requireThrows;
+
+/* The error the next disk clone is refused with, as a full host refuses it;
+ * 0 lets it through. */
+int cloneError = 0;
 
 constexpr std::uint64_t sectorSize = android::sectorSize;
 constexpr std::uint64_t mebibyte = android::mebibyte;
@@ -185,6 +193,18 @@ std::vector<std::byte> aroundMisc(const android::Layout &layout,
 	const auto misc = readRange(disk, miscOffset(layout) - mebibyte, 3U * mebibyte);
 	bytes.insert(bytes.end(), misc.begin(), misc.end());
 	return bytes;
+}
+
+template <typename Operation>
+void requireDataDiskFailure(android::DataDiskFailure failure, Operation &&operation)
+{
+	try {
+		std::forward<Operation>(operation)();
+	} catch (const android::DataDiskError &error) {
+		require(error.failure() == failure, "the disk's failure is the wrong one");
+		return;
+	}
+	require(false, "the preparation accepted the disk");
 }
 
 fs::path newDataDisk(const android::Layout &layout, const fs::path &directory,
@@ -401,6 +421,85 @@ void testSystemDisk(const Fixture &fixture, const fs::path &directory)
 	writeText(layoutPath, layoutText);
 	(void)android::Storage{release, data};
 	fs::remove(data);
+}
+
+/* What of a release is damaged says so (SystemImageError), so that a host
+ * tells a copy of its application that is not whole from a failure of the
+ * machine or of the data disk. */
+void testDamagedRelease(const Fixture &fixture, const fs::path &directory)
+{
+	const auto data = newDataDisk(fixture.layout, directory);
+	const auto release = copyRelease(fixture, directory, "damaged");
+	const auto system = release / android::releaseSystemDisk;
+	const auto moved = release / "guest/system.moved";
+	const auto layoutPath = release / android::releaseLayout;
+	const auto commandLine = release / android::releaseCommandLine;
+	const auto layoutText = readText(layoutPath);
+	const auto damaged = [&](const char *what) {
+		requireThrows<android::SystemImageError>(
+			[&] { (void)android::Storage{release, data}; }, what);
+	};
+
+	flipByte(system, 450);
+	damaged("a system disk whose tables differ");
+	flipByte(system, 450);
+	fs::rename(system, moved);
+	damaged("a release without its system disk");
+	fs::rename(moved, system);
+	writeText(layoutPath, "[]");
+	damaged("a layout that does not parse");
+	fs::remove(layoutPath);
+	damaged("a release without its layout");
+	requireThrows<android::SystemImageError>(
+		[&] { (void)android::readReleaseLayout(release); });
+	writeText(layoutPath, layoutText);
+
+	const android::Storage storage{release, data};
+	const auto initBoot = fixture.layout.systemPartition("init_boot");
+	flipByte(system, initBoot.offset);
+	requireThrows<android::SystemImageError>(
+		[&] { (void)storage.selectBoot(android::BootMode::normal); },
+		"a boot partition that is no boot image");
+	flipByte(system, initBoot.offset);
+	writeText(commandLine, "quiet\n");
+	requireThrows<android::SystemImageError>(
+		[&] { (void)android::readKernelCommandLine(commandLine, {}); },
+		"a command line that names no boot device");
+	fs::remove(commandLine);
+	requireThrows<android::SystemImageError>(
+		[&] { (void)android::readKernelCommandLine(commandLine, {}); },
+		"a release without its command line");
+
+	/* The data disk is not the release's, and a process out of descriptors
+	 * says nothing of either. */
+	const auto saidOfTheRelease = [](auto &&step) {
+		try {
+			step();
+		} catch (const android::SystemImageError &) {
+			return true;
+		} catch (const std::exception &) {
+			return false;
+		}
+		require(false, "the step was expected to fail");
+		return false;
+	};
+	struct rlimit limit {};
+	require(getrlimit(RLIMIT_NOFILE, &limit) == 0);
+	const int next = dup(STDERR_FILENO);
+	require(next >= 0 && close(next) == 0);
+	struct rlimit none = limit;
+	none.rlim_cur = static_cast<rlim_t>(next);
+	require(setrlimit(RLIMIT_NOFILE, &none) == 0);
+	const bool outOfDescriptors = saidOfTheRelease(
+		[&] { (void)android::readReleaseLayout(release); });
+	require(setrlimit(RLIMIT_NOFILE, &limit) == 0);
+	require(!outOfDescriptors,
+		"a process out of descriptors reads as a damaged release");
+	fs::remove(data);
+	require(!saidOfTheRelease(
+			[&] { (void)android::Storage{release, data}; }),
+		"a missing data disk reads as a damaged release");
+	fs::remove_all(release);
 }
 
 /* ---------------------------------------------------------- data disk */
@@ -657,8 +756,10 @@ void testDataDiskGrow(const Fixture &fixture, const fs::path &directory)
 	requireThrows([&] { android::growDataDisk(layout, path, 7); });
 	requireThrows([&] { android::growDataDisk(layout, path, 6); });
 	requireThrows([&] { android::growDataDisk(layout, path, 129); });
-	/* A request beyond the template's range still fails, and the disk stays. */
-	requireThrows([&] { (void)android::prepareDataDisk(layout, path, 129); });
+	/* A request beyond the template's range still fails, and the disk stays.
+	 * It is the request's fault, not the disk's. */
+	requireThrows<std::invalid_argument>(
+		[&] { (void)android::prepareDataDisk(layout, path, 129); });
 	require(android::validateDataDisk(layout, path) == 7);
 	require(entryCount(directory) == 1);
 
@@ -699,6 +800,27 @@ void testDataDiskGrow(const Fixture &fixture, const fs::path &directory)
 	requireThrows([&] { android::growDataDisk(layout, damaged, 6); });
 	require(fs::file_size(damaged) == 4U * gibibyte);
 	fs::remove(damaged);
+
+	/* What the preparation could not do says why: a host with no room for the
+	 * grow, and a disk that is damaged. */
+	const auto full = directory / "full.img";
+	android::createDataDisk(layout, full, 4);
+	for (const int error : {ENOSPC, EDQUOT}) {
+		cloneError = error;
+		requireDataDiskFailure(android::DataDiskFailure::noSpace,
+			[&] { (void)android::prepareDataDisk(layout, full, 6); });
+		cloneError = 0;
+		require(fs::file_size(full) == 4U * gibibyte);
+		require(android::validateDataDisk(layout, full) == 4);
+	}
+	cloneError = EIO;
+	requireDataDiskFailure(android::DataDiskFailure::unusable,
+		[&] { (void)android::prepareDataDisk(layout, full, 6); });
+	cloneError = 0;
+	flipByte(full, sectorSize + 20U);
+	requireDataDiskFailure(android::DataDiskFailure::unusable,
+		[&] { (void)android::prepareDataDisk(layout, full, 0); });
+	fs::remove(full);
 	fs::remove(path);
 }
 
@@ -859,10 +981,11 @@ void testRootBootImage(const Fixture &fixture, const fs::path &directory)
 	 * recovery is not asked for it. */
 	require(!storage.carriesRoot());
 	require(storage.selectBoot(android::BootMode::normal).ramdiskFile.empty());
-	requireThrows([&] {
+	requireThrows<android::RootImageError>([&] {
 		(void)storage.selectBoot(android::BootMode::normal, android::RootMode::on);
 	});
-	requireThrows([&] { (void)storage.selectRestartBoot(android::RootMode::on); });
+	requireThrows<android::RootImageError>(
+		[&] { (void)storage.selectRestartBoot(android::RootMode::on); });
 	requireThrows([&] {
 		(void)storage.selectBoot(android::BootMode::normal,
 					 static_cast<android::RootMode>(7));
@@ -922,7 +1045,7 @@ void testRootBootImage(const Fixture &fixture, const fs::path &directory)
 	requestCommand(layout, data, "");
 
 	const auto refuse = [&] {
-		requireThrows([&] {
+		requireThrows<android::RootImageError>([&] {
 			(void)storage.selectBoot(android::BootMode::normal, android::RootMode::on);
 		});
 		/* The stock boot never reads the root image. */
@@ -1800,6 +1923,18 @@ void testUbdPath()
 
 } // namespace
 
+extern "C" int fclonefileat(int source, int targetDirectory, const char *target,
+			    uint32_t flags)
+{
+	if (cloneError != 0) {
+		errno = cloneError;
+		return -1;
+	}
+	static const auto real = reinterpret_cast<decltype(&fclonefileat)>(
+		dlsym(RTLD_NEXT, "fclonefileat"));
+	return real(source, targetDirectory, target, flags);
+}
+
 int main(int argc, char *argv[])
 {
 	if (argc != 2) {
@@ -1821,6 +1956,7 @@ int main(int argc, char *argv[])
 	testLayoutParsing(fixture);
 	testLayoutRefusals(fixture);
 	testSystemDisk(fixture, fresh("system"));
+	testDamagedRelease(fixture, fresh("damaged"));
 	testDataDiskCreate(fixture, fresh("create"));
 	testDataDiskValidation(fixture, fresh("validate"));
 	testDataDiskGrow(fixture, fresh("grow"));

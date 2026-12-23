@@ -318,6 +318,24 @@ struct StartHandoverTests {
         hold.release()
     }
 
+    /// What the files' preparation threw decides the failure screen's card: a
+    /// full volume, or files that could not be prepared.
+    @Test func aPreparationThatFailsSaysWhatItMet() async throws {
+        let rows: [(CocoaError.Code, StartCause)] = [
+            (.fileWriteOutOfSpace, .noSpace), (.fileWriteUnknown, .unpreparedFiles),
+        ]
+        for (code, cause) in rows {
+            let rig = try rig()
+            defer { try? FileManager.default.removeItem(at: rig.directory) }
+            rig.runtime.prepareFilesOverride = { _ in throw CocoaError(code) }
+            rig.model.start(.normal)
+            layOut(rig.runtime)
+            try #require(await until { rig.model.phase == .failed })
+            #expect(rig.model.runEnd.cause == cause, "\(code)")
+            #expect(rig.model.runEnd.beforeRuntime, "\(code)")
+        }
+    }
+
     @Test func whatChangesTheFilesWaitsForAPreparationThatWasStopped() async throws {
         let rig = try rig()
         defer { try? FileManager.default.removeItem(at: rig.directory) }
