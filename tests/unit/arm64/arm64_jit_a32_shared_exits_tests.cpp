@@ -1149,6 +1149,93 @@ void kept_frame_needs_what_loads_it() {
     fail(Isa::a32, 0, "kept_frame", "a frame that needs nothing was refused");
 }
 
+/* A block that has changed vector registers runs a memory access: the access
+ * is served, or leaves for the slow helper, with every changed register
+ * written back, as single-stepping does. The changed registers are one, three,
+ * four (more than one word of the record holds), seven and all sixteen Q
+ * registers. The accesses are a load and a store that are served, one that
+ * faults, one that crosses a page (the helper runs it and the block goes on,
+ * reading the registers from CpuState) and a vector load that crosses into an
+ * unmapped page, whose record also names the crossing path.
+ * Mutants: the routine writes nothing back; it writes a register to the wrong
+ * place; it reads the list from the crossing word; a list ends after one
+ * word. */
+void dirty_vectors_at_a_site(unsigned long generation) {
+  struct Access final {
+    const char *name;
+    std::uint32_t arm;
+    std::array<std::uint16_t, 2> thumb;
+    unsigned thumb_units;
+    std::uint32_t address;
+    bool faults;
+    std::uint32_t fault_address;
+  };
+  /* vadd.i32 qN, qN, qN. T32 differs from A32 in the upper byte alone. */
+  constexpr std::array<std::uint32_t, 16> add_q{
+      0xf220'0840U, 0xf222'2842U, 0xf224'4844U, 0xf226'6846U,
+      0xf228'8848U, 0xf22a'a84aU, 0xf22c'c84cU, 0xf22e'e84eU,
+      0xf260'08e0U, 0xf262'28e2U, 0xf264'48e4U, 0xf266'68e6U,
+      0xf268'88e8U, 0xf26a'a8eaU, 0xf26c'c8ecU, 0xf26e'e8eeU};
+  constexpr std::uint32_t page = static_cast<std::uint32_t>(guest_page);
+  constexpr std::uint32_t end = data_base + data_pages * page;
+  const Access accesses[] = {
+      {"ldr r4, [r1]", 0xe591'4000U, {0x680c}, 1, data_base + 64U, false, 0},
+      {"str r4, [r1]", 0xe581'4000U, {0x600c}, 1, data_base + 64U, false, 0},
+      {"ldr r4, [r1] unmapped", 0xe591'4000U, {0x680c}, 1, unmapped, true, unmapped},
+      {"ldr r4, [r1] crossing", 0xe591'4000U, {0x680c}, 1, data_base + page - 2U, false, 0},
+      {"vld1.8 {d20, d21}, [r1] crossing", 0xf461'4a0fU, {0xf961, 0x4a0f}, 2,
+       data_base + page - 8U, false, 0},
+      {"vld1.8 {d20, d21}, [r1] into unmapped", 0xf461'4a0fU, {0xf961, 0x4a0f}, 2,
+       end - 8U, true, end},
+  };
+  Fixture fixture{generation, 2, data_pages};
+  const auto memory = data_image();
+  std::size_t offset = 0x40;
+  for (const auto isa : both) {
+    for (const unsigned dirty : {1U, 3U, 4U, 7U, 16U}) {
+      for (const auto &access : accesses) {
+        /* vadd.i32 qN, qN, qN for N below `dirty`, the access, the move that
+         * shows the block went on, and svc #0. */
+        std::size_t at = offset;
+        for (unsigned q = 0; q < dirty; ++q) {
+          const std::uint32_t arm = add_q[q];
+          if (isa == Isa::a32) {
+            fixture.code32(at, {arm});
+            at += 4;
+          } else {
+            fixture.code16(at, {static_cast<std::uint16_t>(0xef00U | (arm >> 16 & 0xffU)),
+                                static_cast<std::uint16_t>(arm)});
+            at += 4;
+          }
+        }
+        if (isa == Isa::a32) {
+          fixture.code32(at, {access.arm, 0xe3a0'7001U, 0xef00'0000U});
+        } else {
+          if (access.thumb_units == 1) {
+            fixture.code16(at, {access.thumb[0], 0x2701, 0xdf00});
+          } else {
+            fixture.code16(at, {access.thumb[0], access.thumb[1], 0x2701, 0xdf00});
+          }
+        }
+        auto start = start_of(isa, key_at(isa, code_base + static_cast<std::uint32_t>(offset)));
+        start.registers[1] = access.address;
+        const std::string what =
+            std::to_string(dirty) + " changed registers, " + access.name;
+        const auto run = match_the_control(fixture, isa, offset, "dirty_vectors",
+                                           what, start, memory);
+        const auto reason =
+            access.faults ? ExitReason::memory_fault : ExitReason::system_call;
+        if (run.reason != reason ||
+            (access.faults && run.fault_address != access.fault_address) ||
+            (!access.faults && run.retired != dirty + 3U))
+          fail(isa, offset, "dirty_vectors",
+               what + ": the run does not end as the row says");
+        offset += 0x80;
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1174,6 +1261,7 @@ int main(int argc, char **argv) {
   ROW(table_branch_faults_match_the_control(0x1a32'0b0b));
   ROW(it_block_fault_resumes(0x1a32'0b0c));
   ROW(high_pc_through_the_slow_tail(0x1a32'0b0d));
+  ROW(dirty_vectors_at_a_site(0x1a32'0b0f));
   ROW(kept_frame_needs_what_loads_it());
 #undef ROW
   std::puts("arm64-jit-a32-shared-exits: ok");

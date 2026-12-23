@@ -440,11 +440,30 @@ void ordinary_block_in_the_product_arena() {
   require(in_product == 0, "the product arena holds an ordinary block");
 }
 
+/* A memory site with a changed vector register calls the shared cold routine:
+ * the translation keeps no slow path of its own for it. */
+void dirty_vector_site_shares_the_cold_path() {
+  const std::array<std::uint32_t, 3> code{
+      0xf220'0840U,  // vadd.i32 q0, q0, q0
+      0xe591'4000U,  // ldr r4, [r1]
+      0xef00'0000U}; // svc #0
+  A32Compiler compiler{nullptr, direct_record, false, indirect_record};
+  const auto result = compiler.compile(
+      {.key = aarch32::a32_key(0x1000), .bytes = std::as_bytes(std::span{code})});
+  require(reason(compiler.counts(), SiteReason::dirty_vector) == 1,
+          "the site has a changed vector register");
+  // cold_words: TLB, crossing, float, then one slot per kind of cold path,
+  // of which the second is the slow helper's.
+  require(result.translation.cold_words[4] == 0,
+          "the edge has no slow path of its own");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   require(argc == 2, "expected AArch32 corpus path");
   ordinary_block_in_the_product_arena();
+  dirty_vector_site_shares_the_cold_path();
   eligibility_and_exits();
   the_loop_probe_counts_no_exits();
   block_shapes();

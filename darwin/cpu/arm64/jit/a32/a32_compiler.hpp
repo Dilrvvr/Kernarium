@@ -443,6 +443,11 @@ private:
   [[nodiscard]] bool emit_shared_site(const TranslationColdPath &path);
   [[nodiscard]] bool shares_cold_path(const ColdPath &cold) const noexcept;
   [[nodiscard]] std::uint32_t cold_record_flags(const ColdPath &cold) const;
+  /* The vector slots of `mask` that hold a guest register, and the record's
+   * words that list them. */
+  [[nodiscard]] std::uint32_t
+  bound_vector_slots(std::uint32_t mask) const noexcept;
+  void emit_cold_record_vectors(std::uint32_t mask);
   void emit_crossing_cold(const CrossingColdPath &path);
 #if UML_JIT_MEASUREMENT
   /* Where a translation compiled to count links counts what it executes

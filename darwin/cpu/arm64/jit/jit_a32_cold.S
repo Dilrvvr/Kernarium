@@ -97,7 +97,9 @@ Lslow:
 3:	tbz	w11, #UML_A32_COLD_NZCV, 4f
 	mrs	x16, nzcv
 	str	w16, [x15, #UML_GADGET_CPU_NZCV]
-4:	ldp	w10, w2, [x9, #4]
+4:	tbnz	w11, #UML_A32_COLD_VECTORS, Lvectors
+Lvectors_done:
+	ldp	w10, w2, [x9, #4]
 	UML_A32_STORE_KEPT
 	UML_A32_KEY x3, x10, w11
 	str	x3, [x15, #UML_GADGET_CPU_PC]
@@ -106,6 +108,34 @@ Lslow:
 	mov	x1, x14
 	bl	_uml_arm64_jit_a32_execute_in_block
 	b	_uml_arm64_jit_a32_leave
+
+	/* The changed vector registers that the record lists (from x9 + 12,
+	 * past the crossing word where there is one) are written back to
+	 * CpuState. The store for the register that host index n of
+	 * resident_vector_hosts holds is the n-th pair of Lstore_vector. */
+Lvectors:
+	add	x10, x9, #12
+	tbz	w11, #UML_A32_COLD_CROSSING, 5f
+	add	x10, x10, #4
+5:	ldr	w8, [x10], #4
+	and	w0, w8, #0x7fffffff
+6:	ubfx	w1, w0, #0, #UML_A32_COLD_VECTOR_SLOT_BITS
+	cbz	w1, 7f
+	ubfx	w2, w0, #UML_A32_COLD_VECTOR_SLOT_BITS, #(UML_A32_COLD_VECTOR_ENTRY_BITS - UML_A32_COLD_VECTOR_SLOT_BITS)
+	add	x2, x15, x2, lsl #4
+	adr	x16, Lstore_vector
+	add	x16, x16, x1, lsl #3
+	sub	x16, x16, #8
+	blr	x16
+	lsr	w0, w0, #UML_A32_COLD_VECTOR_ENTRY_BITS
+	b	6b
+7:	tbnz	w8, #31, 5b
+	b	Lvectors_done
+Lstore_vector:
+	.irp	host, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+	str	q\host, [x2, #UML_GADGET_CPU_V0]
+	ret
+	.endr
 
 	/* The path for a crossing access takes the guest address in x8. */
 Lcrossing:

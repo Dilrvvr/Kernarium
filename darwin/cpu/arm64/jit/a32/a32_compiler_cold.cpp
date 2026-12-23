@@ -67,6 +67,7 @@ void A32Compiler::emit_cold_paths() {
       emit(1U << UML_A32_COLD_NO_SITE | cold_record_flags(cold));
       emit(block_[cold.index].pc);
       emit(block_[cold.index].inst.word);
+      emit_cold_record_vectors(cold.dirty_vectors);
       continue;
     }
     set_exit_gpr_mask(cold.dirty_gprs);

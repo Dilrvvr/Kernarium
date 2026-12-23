@@ -200,8 +200,8 @@ void A32Compiler::emit_crossing_cold(const CrossingColdPath &path) {
 
 bool A32Compiler::shares_cold_path(const ColdPath &cold) const noexcept {
   return shared_cold_paths_ && cold.kind == ColdPath::Kind::slow &&
-         !cold.scratch_window && cold.dirty_vectors == 0U &&
-         cold.pending_count == 0U && gprs_in_kept_hosts(cold.dirty_gprs) &&
+         !cold.scratch_window && cold.pending_count == 0U &&
+         gprs_in_kept_hosts(cold.dirty_gprs) &&
          cold.index < (std::size_t{1} << (UML_A32_COLD_PACKED_BITS - 8));
 }
 
@@ -209,8 +209,39 @@ std::uint32_t A32Compiler::cold_record_flags(const ColdPath &cold) const {
   return (thumb_ ? 1U << UML_A32_COLD_THUMB : 0U) |
          (cold.flags == GuestFlagsState::host_dirty ? 1U << UML_A32_COLD_NZCV
                                                     : 0U) |
+         (bound_vector_slots(cold.dirty_vectors) != 0U
+              ? 1U << UML_A32_COLD_VECTORS
+              : 0U) |
          static_cast<std::uint32_t>(cold.index) << 8U |
          block_[cold.index].it;
+}
+
+std::uint32_t
+A32Compiler::bound_vector_slots(std::uint32_t mask) const noexcept {
+  for (auto rest = mask; rest != 0U; rest &= rest - 1U) {
+    const auto slot = static_cast<unsigned>(std::countr_zero(rest));
+    if (vector_slots_[slot].guest == unbound_guest)
+      mask &= ~(std::uint32_t{1} << slot);
+  }
+  return mask;
+}
+
+void A32Compiler::emit_cold_record_vectors(std::uint32_t mask) {
+  static_assert(resident_vector_hosts.size() <
+                (std::size_t{1} << UML_A32_COLD_VECTOR_SLOT_BITS));
+  mask = bound_vector_slots(mask);
+  while (mask != 0U) {
+    std::uint32_t word = 0;
+    for (unsigned entry = 0;
+         entry < UML_A32_COLD_VECTOR_ENTRIES && mask != 0U; ++entry) {
+      const auto slot = static_cast<unsigned>(std::countr_zero(mask));
+      mask &= mask - 1U;
+      word |= ((slot + 1U) | vector_slots_[slot].guest
+                                 << UML_A32_COLD_VECTOR_SLOT_BITS)
+              << (entry * UML_A32_COLD_VECTOR_ENTRY_BITS);
+    }
+    emit(word | (mask != 0U ? 1U << 31U : 0U));
+  }
 }
 
 bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
@@ -245,6 +276,7 @@ bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
   emit(block_[cold.index].inst.word);
   if (crosses)
     emitter_.emit_distance(path.crossing);
+  emit_cold_record_vectors(cold.dirty_vectors);
   return true;
 }
 
