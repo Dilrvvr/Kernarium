@@ -18,7 +18,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  1 file changed, 14 insertions(+)
 
 diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
-index 99bd3a4da228bbfc634b6bcb6ad28ea3b8750583..8fd11a20f839c8612f997414d2ad9a34562e6884 100644
+index 76b5fef19e83c11b338f037aa14230660f2dbf24..6dbe1a1022c40e89a99c76fc62e3ca7d9adc8d97 100644
 --- a/src/gallium/drivers/zink/zink_draw.cpp
 +++ b/src/gallium/drivers/zink/zink_draw.cpp
 @@ -1,4 +1,7 @@
@@ -29,7 +29,7 @@ index 99bd3a4da228bbfc634b6bcb6ad28ea3b8750583..8fd11a20f839c8612f997414d2ad9a34
  #include "zink_compiler.h"
  #include "zink_context.h"
  #include "zink_descriptors.h"
-@@ -1339,6 +1342,17 @@ zink_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+@@ -1327,6 +1330,17 @@ zink_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
        zink_rebind_all_images(ctx);
     }
  

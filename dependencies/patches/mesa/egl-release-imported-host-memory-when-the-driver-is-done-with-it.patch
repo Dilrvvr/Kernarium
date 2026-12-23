@@ -503,7 +503,7 @@ index 98031583ba6687636af702973f0ebffd0fc92830..3f65ec7a1406c61d8bd8635f47a84412
        /* if nothing can save us, abort */
        if (screen->abort_on_hang && !p_atomic_read_relaxed(&screen->robust_ctx_count))
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index 711d05228715f9cb96227adea958f364d753f7db..19e6f6db25d1f1dbd3c378425c7e6289e5985d24 100644
+index ad04ac135742066cdb6e75090e7246f8559f8d59..7d621fb688fe94d3d7bac2f3313abcf0d65ee6dd 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
 @@ -729,6 +729,12 @@ struct zink_bo {
