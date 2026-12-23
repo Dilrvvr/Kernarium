@@ -13,6 +13,7 @@
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 #include "cpu/arm64/jit/jit_compile_arena.hpp"
 #include "cpu/arm64/jit/jit_emitter.hpp"
+#include "memory/tlb.hpp"
 
 #include <array>
 #include <cstdio>
@@ -489,6 +490,45 @@ void read_only_page(unsigned long generation) {
       e.regs = start;
       e.regs.r[4] = first;
       check(fixture, isa, offset, "read_only_page", start, e);
+    }
+  }
+}
+
+/* A store never takes the displaced read translation. The page is readable
+ * and not writable, and the read of a page a table apart has moved its read
+ * translation beside the table when the store misses. */
+void displaced_read_does_not_serve_a_store(unsigned long generation) {
+  constexpr std::uint32_t alias =
+      read_only + static_cast<std::uint32_t>(::uml::memory::tlb_entry_count * guest_page);
+  Fixture fixture{generation, 2, 2};
+  fill_data(fixture, 2);
+  fixture.map_code_alias(read_only);
+  fixture.map_data_alias(alias, 0);
+  for (const auto isa : both) {
+    for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+      const std::vector<Insn> program = {ldr(4, 1), ldr(6, 2), str(5, 1), svc()};
+      place(fixture, isa, offset, program);
+      Regs start = initial();
+      start.r[1] = read_only + static_cast<std::uint32_t>(offset);
+      start.r[2] = alias + 8U;
+      std::array<std::byte, 4> before{}, after{};
+      fixture.read_code(offset, before);
+      Expected e;
+      e.reason = ExitReason::memory_fault;
+      e.retired = 2;
+      e.fault_address = start.r[1];
+      e.fault_write = true;
+      e.pc_offset = offset + 2U * unit(isa);
+      e.regs = start;
+      std::memcpy(&e.regs.r[4], before.data(), 4);
+      e.regs.r[6] = data_word(8);
+      for (unsigned pass = 0; pass < 2; ++pass)
+        check(fixture, isa, offset, "displaced_read_does_not_serve_a_store",
+              start, e);
+      fixture.read_code(offset, after);
+      if (before != after)
+        fail(isa, offset, "displaced_read_does_not_serve_a_store",
+             "the store reached the page");
     }
   }
 }
@@ -1124,6 +1164,7 @@ int main(int argc, char **argv) {
   ROW(slow_helper_sites(0x1a32'0b02));
   ROW(refill_sites(0x1a32'0b03));
   ROW(read_only_page(0x1a32'0b04));
+  ROW(displaced_read_does_not_serve_a_store(0x1a32'0b0e));
   ROW(write_back_after_a_link(0x1a32'0b05));
   ROW(every_exit_writes_back(0x1a32'0b06, false));
   ROW(every_exit_writes_back(0x1a32'0b08, true));
