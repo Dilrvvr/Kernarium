@@ -6,6 +6,7 @@
 #include "protocol.hpp"
 #include "vhost_user_device.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -71,10 +72,11 @@ struct StatusEvent final {
  *    plugged;
  *  - plugged, the events wait, at most `heldEventLimit` of them, until the
  *    guest's driver has registered its input device (the registration notice,
- *    see StatusEvent) and then go to it in order. A guest that never
- *    registers, as one without the kernel's hot-plug support, gets nothing:
- *    when the wait outgrows the limit everything held is dropped, and so is
- *    what comes after, until the registration.
+ *    see StatusEvent) and for the queue's settle time after it
+ *    (`readerSettle`), and then go to it in order. An unplug meanwhile drops
+ *    them. A guest that never registers, as one without the kernel's hot-plug
+ *    support, gets nothing: when the wait outgrows the limit everything held
+ *    is dropped, and so is what comes after, until the registration.
  *
  * A report that does not fit the queue is dropped whole, and the queue follows
  * what the guest was told is held (HeldInput) so that a dropped lift or key
@@ -91,8 +93,15 @@ public:
     using StatusSink = std::function<void(const StatusEvent&)>;
 
     static constexpr std::size_t heldEventLimit = 256;
+    /* How long after the registration notice a plugged keyboard's keys still
+     * wait: a guest's readers (Android's EventHub, libinput) open the new
+     * event node only once the guest's userspace has made it, and the input
+     * core gives an event to the readers that have the node open. */
+    static constexpr std::chrono::milliseconds readerSettle{500};
 
-    explicit EventQueue(Attachment attachment = Attachment::fixed);
+    /* `settle` is that wait, for a pluggable device. */
+    explicit EventQueue(Attachment attachment = Attachment::fixed,
+        std::chrono::milliseconds settle = std::chrono::milliseconds::zero());
 
     EventQueue(const EventQueue&) = delete;
     EventQueue& operator=(const EventQueue&) = delete;
@@ -151,6 +160,8 @@ public:
 
     /* Device side. */
     [[nodiscard]] bool take(protocol::InputEvent& event) noexcept;
+    /* Readable when there is something to take or to tell the guest, and when
+     * a settle time is over: drain() then lets the held events go. */
     [[nodiscard]] int descriptor() const noexcept;
     void drain();
     /* The driver posted an event buffer, which it does after it has read the
@@ -182,8 +193,22 @@ private:
     void queueInitialLocked() noexcept;
     [[nodiscard]] bool holdLocked(std::span<const protocol::InputEvent> events) noexcept;
     bool setConnectedLocked(bool connected) noexcept;
+    /* Sends what was held to the guest; true when there was any. */
+    bool releaseHeldLocked() noexcept;
+    /* Starts the settle time; false when its timer cannot be set. */
+    [[nodiscard]] bool startSettleLocked() noexcept;
+    /* Lets the held events go if the settle time in force is over. */
+    void collectSettle() noexcept;
 
     uml::platform::WakeSocket wake_;
+    /* The settle time and, where there is one, the kqueue of the wake and the
+     * timer, which is then the descriptor. */
+    const std::chrono::milliseconds settle_;
+    uml::platform::UniqueDescriptor poll_;
+    bool settling_{};
+    /* Names the settle time in force: the timer of an earlier one, which may
+     * still be on its way, ends nothing. */
+    std::uintptr_t settleTimer_{};
     mutable std::mutex mutex_;
     std::deque<protocol::InputEvent> events_;
     std::deque<protocol::InputEvent> held_;

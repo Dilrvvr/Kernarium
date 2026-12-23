@@ -5,8 +5,11 @@
 #include "hid_keyboard.hpp"
 #include "registration_summary.hpp"
 
+#include <poll.h>
+
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <initializer_list>
 #include <memory>
@@ -568,6 +571,65 @@ void aClickAfterALongWaitForTheGuestIsDelivered() {
         Rig::received(rig.mouseDevice), {event(key, protocol::buttonLeft, 0), syncEvent()}));
 }
 
+// What the guest reads once the queue's descriptor says it has something, or
+// nothing when it has not by a generous deadline.
+Events receivedWhenReady(VirtioInputDevice& device) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (std::chrono::steady_clock::now() < deadline) {
+        pollfd ready{.fd = device.eventDescriptor(), .events = POLLIN};
+        if (::poll(&ready, 1, 100) > 0)
+            device.drainEventSource();
+        auto events = Rig::received(device);
+        if (!events.empty())
+            return events;
+    }
+    return {};
+}
+
+std::shared_ptr<EventQueue> settlingKeyboard(VirtioInputDevice*& device) {
+    auto queue = std::make_shared<EventQueue>(
+        EventQueue::Attachment::pluggable, std::chrono::milliseconds{100});
+    device = new VirtioInputDevice{DeviceKind::hardwareKeyboard, queue};
+    Rig::probes(*device);
+    require(queue->setConnected(true));
+    return queue;
+}
+
+// Android opens the new device's event node after the kernel has registered it,
+// and the input core gives a key only to readers that have the node open: what
+// follows the registration waits while they do, in the order it was sent.
+void keysWaitForTheGuestsReadersAfterTheRegistration() {
+    VirtioInputDevice* device = nullptr;
+    const auto queue = settlingKeyboard(device);
+    const std::unique_ptr<VirtioInputDevice> owned{device};
+    (void)queue->enqueue(Events{event(key, 30, 1), syncEvent()});
+    Rig::registers(*device);
+    // Let go while the readers open the device.
+    (void)queue->enqueue(Events{event(key, 30, 0), syncEvent()});
+    require(Rig::received(*device).empty());
+    require(sameEvents(receivedWhenReady(*device),
+        {event(key, 30, 1), syncEvent(), event(key, 30, 0), syncEvent()}));
+    // From then on a key goes straight through.
+    (void)queue->enqueue(Events{event(key, 31, 1), syncEvent()});
+    require(sameEvents(Rig::received(*device), {event(key, 31, 1), syncEvent()}));
+}
+
+// A keyboard that goes while its readers open it takes what waited with it,
+// and the next one starts with nothing down.
+void anUnplugWhileTheReadersOpenReplaysNothing() {
+    VirtioInputDevice* device = nullptr;
+    const auto queue = settlingKeyboard(device);
+    const std::unique_ptr<VirtioInputDevice> owned{device};
+    Rig::registers(*device);
+    (void)queue->enqueue(Events{event(key, 29, 1), syncEvent()});
+    queue->disconnect(Events{event(key, 29, 0), syncEvent()});
+    require(Rig::received(*device).empty());
+    require(queue->setConnected(true));
+    Rig::registers(*device);
+    (void)queue->enqueue(Events{event(key, 30, 1), syncEvent()});
+    require(sameEvents(receivedWhenReady(*device), {event(key, 30, 1), syncEvent()}));
+}
+
 // An application plugs the devices before the guest's kernel has probed them,
 // as it can at the start of a run or after a restart.
 void aPlugBeforeTheGuestProbesIsToldWhenItDoes() {
@@ -779,6 +841,8 @@ int main() {
     aKeyPressedAsTheGuestRegistersIsNeverLeftDown();
     aClickAfterALongWaitForTheGuestIsDelivered();
     aPlugBeforeTheGuestProbesIsToldWhenItDoes();
+    keysWaitForTheGuestsReadersAfterTheRegistration();
+    anUnplugWhileTheReadersOpenReplaysNothing();
     theUnregistrationThatAnswersAnUnplugReachesTheCallback();
     theApplicationHearsTheKeyboardAndThePointerRegister();
     aBootsEndTakesTheRegistrationsAway();

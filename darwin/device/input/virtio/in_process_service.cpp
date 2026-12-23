@@ -30,8 +30,12 @@ const char* threadName(DeviceKind kind) noexcept {
 } // namespace
 
 InProcessInputService::InProcessInputService(DeviceKind kind)
+    /* Only the keyboard's first events are worth waiting for: the pointer
+     * and the mouse would stand still meanwhile. */
     : events_(std::make_shared<EventQueue>(
-          pluggable(kind) ? EventQueue::Attachment::pluggable : EventQueue::Attachment::fixed)),
+          pluggable(kind) ? EventQueue::Attachment::pluggable : EventQueue::Attachment::fixed,
+          kind == DeviceKind::hardwareKeyboard ? EventQueue::readerSettle
+                                               : std::chrono::milliseconds::zero())),
       service_(std::make_unique<uml::gpu::InProcessVhostUserService>("virtio-input",
           threadName(kind),
           [kind, events = events_] { return std::make_unique<VirtioInputDevice>(kind, events); })) {

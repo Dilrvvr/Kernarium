@@ -5,6 +5,8 @@
 #include "hid_keyboard.hpp"
 #include "protocol.hpp"
 
+#include <sys/event.h>
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -109,9 +111,21 @@ template <typename Iterator> Motion motionOf(Iterator first, Iterator last) noex
 
 } // namespace
 
-EventQueue::EventQueue(Attachment attachment)
-    : wake_("virtio-input event"), pluggable_(attachment == Attachment::pluggable),
-      connected_(!pluggable_), probed_(!pluggable_), registered_(!pluggable_) {}
+EventQueue::EventQueue(Attachment attachment, std::chrono::milliseconds settle)
+    : wake_("virtio-input event"),
+      settle_(attachment == Attachment::pluggable ? settle : std::chrono::milliseconds::zero()),
+      pluggable_(attachment == Attachment::pluggable), connected_(!pluggable_),
+      probed_(!pluggable_), registered_(!pluggable_) {
+    if (settle_ <= std::chrono::milliseconds::zero())
+        return;
+    poll_.reset(::kqueue());
+    struct kevent wake{};
+    EV_SET(&wake, wake_.descriptor(), EVFILT_READ, EV_ADD, 0, 0, nullptr);
+    if (poll_.get() < 0 || ::kevent(poll_.get(), &wake, 1, nullptr, 0, nullptr) != 0) {
+        throw std::runtime_error(
+            std::string("creating the virtio-input event queue failed: ") + std::strerror(errno));
+    }
+}
 
 void EventQueue::wake() noexcept {
     if (!wake_.notify()) {
@@ -193,6 +207,48 @@ bool EventQueue::holdLocked(std::span<const protocol::InputEvent> events) noexce
     return false;
 }
 
+bool EventQueue::releaseHeldLocked() noexcept {
+    heldLost_ = false;
+    if (held_.empty())
+        return false;
+    events_.insert(events_.end(), held_.begin(), held_.end());
+    for (const auto& held : held_)
+        guestHolds_.observe({&held, 1});
+    held_.clear();
+    return true;
+}
+
+bool EventQueue::startSettleLocked() noexcept {
+    if (poll_.get() < 0)
+        return false;
+    struct kevent timer{};
+    /* EVFILT_TIMER uses milliseconds by default. */
+    EV_SET(&timer, ++settleTimer_, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, settle_.count(), nullptr);
+    while (::kevent(poll_.get(), &timer, 1, nullptr, 0, nullptr) != 0) {
+        if (errno == EINTR)
+            continue;
+        std::fprintf(
+            stderr, "Kernarium: virtio-input settle timer failed: %s\n", std::strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+void EventQueue::collectSettle() noexcept {
+    constexpr timespec noWait{};
+    std::array<struct kevent, 4> ready{};
+    const int count =
+        ::kevent(poll_.get(), nullptr, 0, ready.data(), static_cast<int>(ready.size()), &noWait);
+    std::lock_guard lock(mutex_);
+    for (int index = 0; index < count; ++index) {
+        const auto& event = ready[static_cast<std::size_t>(index)];
+        if (event.filter == EVFILT_TIMER && settling_ && event.ident == settleTimer_) {
+            settling_ = false;
+            (void)releaseHeldLocked();
+        }
+    }
+}
+
 bool EventQueue::enqueue(std::span<const protocol::InputEvent> events) noexcept {
     if (events.empty())
         return false;
@@ -201,7 +257,7 @@ bool EventQueue::enqueue(std::span<const protocol::InputEvent> events) noexcept 
         std::lock_guard lock(mutex_);
         if (!connected_)
             return false;
-        if (!registered_)
+        if (!registered_ || settling_)
             return holdLocked(events);
         /* After a drop, the guest first gets the release of what it holds,
          * so the room needed is the release's and the report's. */
@@ -280,6 +336,7 @@ bool EventQueue::setConnectedLocked(bool connected) noexcept {
         return false;
     connected_ = connected;
     registered_ = false;
+    settling_ = false;
     held_.clear();
     heldLost_ = false;
     reportedHoldOverflow_ = false;
@@ -306,9 +363,10 @@ void EventQueue::disconnect(std::span<const protocol::InputEvent> finalEvents) n
         std::lock_guard lock(mutex_);
         if (!pluggable_ || !connected_)
             return;
-        /* What waits for a registration the guest never saw has nothing to
-         * release. */
-        if (registered_ && finalEvents.size() <= maximumQueuedEvents - events_.size()) {
+        /* What still waits, for a registration or for the settle time after
+         * it, has nothing to release: the guest was given none of it. */
+        if (registered_ && !settling_ &&
+            finalEvents.size() <= maximumQueuedEvents - events_.size()) {
             queueLocked(finalEvents);
         }
         (void)setConnectedLocked(false);
@@ -342,10 +400,12 @@ bool EventQueue::take(protocol::InputEvent& event) noexcept {
 }
 
 int EventQueue::descriptor() const noexcept {
-    return wake_.descriptor();
+    return poll_.get() >= 0 ? poll_.get() : wake_.descriptor();
 }
 
 void EventQueue::drain() {
+    if (poll_.get() >= 0)
+        collectSettle();
     switch (wake_.drain()) {
     case uml::platform::WakeSocket::Drained::empty:
         return;
@@ -391,18 +451,18 @@ void EventQueue::guestStatus(const protocol::InputEvent& event) noexcept {
          * its answer; that is harmless, because the driver answers the later
          * change in turn. */
         if (connected_) {
-            if (registered_ != on)
+            const bool changed = registered_ != on;
+            if (changed)
                 forgetGuestLocked();
             registered_ = on;
-            if (on) {
-                flushed = !held_.empty();
-                heldLost_ = false;
-                if (flushed) {
-                    events_.insert(events_.end(), held_.begin(), held_.end());
-                    for (const auto& held : held_)
-                        guestHolds_.observe({&held, 1});
-                    held_.clear();
-                }
+            if (!on) {
+                settling_ = false;
+            } else if (!settling_) {
+                /* The input device is new and its readers have not opened
+                 * it yet; a repeated notice finds them as they were. */
+                settling_ = changed && startSettleLocked();
+                if (!settling_)
+                    flushed = releaseHeldLocked();
             }
         } else if (on) {
             /* A registration that answers a plug the host has withdrawn. An
@@ -449,6 +509,7 @@ void EventQueue::reset() noexcept {
     reportedHoldOverflow_ = false;
     probed_ = !pluggable_;
     registered_ = !pluggable_;
+    settling_ = false;
     queueInitialLocked();
 }
 
