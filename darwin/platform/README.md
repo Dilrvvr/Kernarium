@@ -114,14 +114,16 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   Each setting is written to the device alone, so one the device refuses costs
   no other; a camera states the sensitivity and exposure range of its anchor
   format, and a manual exposure is brought within the running format's range.
+  A bias under a lock moves the locked exposure. A camera with manual exposure
+  writes it as a custom exposure, sensitivity first, within the format's and
+  the frame's limits, and unlocks to automatic with that bias. A camera without
+  leaves the bias to the device, and its lock settles once the readings have
+  moved by it, or have stayed short of it for a second. A region alone under a
+  lock is no write.
   One tracker (`exposure_control.hpp`) states the exposure of the frames and
   the photos: frames before a changed exposure applies are searching at any
   age, a manual exposure is the one asked from the frame it applies at, a lock
-  holds the exposure it settled at until the next write (one that comes with
-  a bias settles once the readings have moved by it from the newest
-  frame before the device's sync time, or have stayed short of it for a
-  second, as at a limit of the device; a region alone under a lock is no
-  write), and a photo is read
+  holds the exposure it settled at until the next write, and a photo is read
   from the write it was captured under (its own where a newer write is not
   yet answered, or where it was taken before the lock latched and states
   another exposure); a write that is not answered ends its wait after a bound
