@@ -840,15 +840,16 @@ void awaitReleased(std::uint64_t bytes)
  * queued it, stays mapped until that command has run, and is released after
  * it: the driver's own count of what it reads, with nothing to wait for. The
  * copy goes on to an ordinary buffer whose bytes are compared, so that a copy
- * that never ran cannot pass. */
-void releasedMemoryOutlivesTheReadersQueue(Env& env)
+ * that never ran cannot pass. With `idle` the release comes while another
+ * context, which has no work, is the renderer's current one. */
+void releasedWithTheCopyQueued(Env& env, bool idle)
 {
     Scene scene(env, env.writer, writerContext);
     /* Five host pages: no other segment of the process is this big. */
     constexpr std::uint64_t bytes = 5U * 16384U;
-    constexpr std::uint32_t source = 41000;
-    constexpr std::uint32_t copy = 41001;
-    constexpr std::uint32_t taken = 41002;
+    const std::uint32_t source = idle ? 41003 : 41000;
+    const std::uint32_t copy = idle ? 41004 : 41001;
+    const std::uint32_t taken = idle ? 41005 : 41002;
     constexpr std::uint32_t wide = static_cast<std::uint32_t>(bytes);
     std::vector<std::uint8_t> pattern(bytes);
     for (std::size_t at = 0; at < pattern.size(); ++at)
@@ -887,8 +888,8 @@ void releasedMemoryOutlivesTheReadersQueue(Env& env)
         virglBindVertexBuffer, wide + 16384U, 1, 0, wide + 16384U,
         writerContext);
 
-    /* No poll until the look: the writer's context stays the current one, so
-     * the copies stay queued behind the compile of the draw. */
+    /* No poll until the release: the writer's context stays the current one,
+     * so the copies are queued behind the compile of the draw. */
     const auto slow = scene.draw(false);
     Commands commands;
     commands.add(commandResourceCopyRegion, 0,
@@ -897,6 +898,10 @@ void releasedMemoryOutlivesTheReadersQueue(Env& env)
         {taken, 0, 0, 0, 0, copy, 0, 0, 0, 0, wide, 1, 1});
     require(commands.submit(env.renderer, writerContext) == 0,
         "the copy of the pinned buffer failed");
+    /* A poll leaves the renderer's own context current. */
+    if (idle)
+        requireOutstanding(env, writerContext, slow,
+            "the writer's draw had run before the release");
     for (const auto released : {source, copy}) {
         require(env.renderer.detachResource(writerContext, released) == 0,
             "a pinned buffer could not be detached");
@@ -920,6 +925,16 @@ void releasedMemoryOutlivesTheReadersQueue(Env& env)
         waitFor(env, writerContext);
     }
     awaitReleased(bytes);
+}
+
+void releasedMemoryOutlivesTheReadersQueue(Env& env)
+{
+    releasedWithTheCopyQueued(env, false);
+}
+
+void releasedMemoryOutlivesTheQueueFromAnIdleContext(Env& env)
+{
+    releasedWithTheCopyQueued(env, true);
 }
 
 /* The writer's context goes away with its draw still compiling and the reader
@@ -2017,6 +2032,8 @@ int main()
             aTextureTheGpuHasNotWrittenIsNotReady},
         {"released memory outliving the reader's queue",
             releasedMemoryOutlivesTheReadersQueue},
+        {"released memory outliving the queue, released from an idle context",
+            releasedMemoryOutlivesTheQueueFromAnIdleContext},
         {"a quiesce ending at its time", quiesceEndsAtItsTime},
         {"the trim is asked once per excursion above the ceiling",
             theTrimIsAskedOncePerExcursion},

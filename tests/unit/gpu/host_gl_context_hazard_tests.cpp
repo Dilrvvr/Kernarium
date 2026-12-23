@@ -988,6 +988,50 @@ void replacedInASlot(World& world, Slot kind, bool sameSlot) {
     glDeleteProgram(use);
 }
 
+/* The second context has a texel buffer bound and the first, which has no view
+ * of its own in that slot, replaces its storage. */
+void replacedWithNoViewOfItsOwn(World& world) {
+    const GLuint use = linkProgram({compileShader(GL_COMPUTE_SHADER,
+        "#version 460 core\n"
+        "layout(local_size_x = 16, local_size_y = 16) in;\n"
+        "layout(binding = 0) uniform samplerBuffer kept;\n"
+        "layout(rgba8, binding = 0) uniform writeonly image2D picture;\n"
+        "void main() {\n"
+        "   imageStore(picture, ivec2(gl_GlobalInvocationID.xy), texelFetch(kept, 0));\n"
+        "}\n")});
+    world.second();
+    Buffers buffers{blueColour};
+    const GLuint kept = buffers.names[0];
+    const GLuint theirs = texture(0);
+    const auto dispatch = [&] {
+        bindSlot(Slot::texel, 0, kept, buffers.secondViews[0]);
+        glUseProgram(use);
+        glBindImageTexture(0, theirs, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        glDispatchCompute(1, 1, 1);
+        glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    };
+    dispatch();
+    expect(pixel(world.secondRead, theirs), blue, "the second context's first dispatch");
+
+    /* A dispatch without a sampler leaves the first context no view in any
+     * slot of the compute stage. */
+    world.first();
+    const GLuint scratch = texture(0);
+    writeImage(world, scratch, redColour);
+    replaceStorage(kept, greenColour);
+    glFinish();
+
+    world.second();
+    dispatch();
+    expect(pixel(world.secondRead, theirs), green,
+        "a dispatch after a replacement read the old storage");
+    bindSlot(Slot::texel, 0, 0, 0);
+    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    drop(theirs);
+    drop(scratch);
+    glDeleteProgram(use);
+}
+
 /* The second context has a buffer bound and the first replaces its storage.
  * The second then draws and, before the draws have run, overwrites the buffer:
  * it has to know that the new storage is in use. */
@@ -1287,6 +1331,7 @@ constexpr Row rows[]{
         [](World& world) { replacedBuffers(world, Slot::storage, Write::data, true); }},
     {"texel buffers replaced under another context",
         [](World& world) { replacedBuffers(world, Slot::texel, Write::data, true); }},
+    {"a texel buffer only another context has bound, replaced", replacedWithNoViewOfItsOwn},
     {"a sampler view unbound while another context writes its texture",
         [](World& world) { textureUnbound(world, false); }},
     {"an image unbound while another context writes its texture",
