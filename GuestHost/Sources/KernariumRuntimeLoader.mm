@@ -484,7 +484,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->port_forward_states == nullptr ||
         api->check_port_forwards == nullptr ||
         api->capture_guest_frame == nullptr ||
-        api->settle_for_termination == nullptr) {
+        api->settle_for_termination == nullptr ||
+        api->prepare_graphics_programs == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -670,6 +671,16 @@ extern "C" int kernarium_runtime_loader_settle_for_termination(int boundMs)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -1 : runtime->settle_for_termination(boundMs);
+}
+
+extern "C" int kernarium_runtime_loader_prepare_graphics_programs(
+    const char* recordingPath, const char* releaseId)
+{
+    const kernarium_runtime_api* runtime = api();
+    if (runtime == nullptr)
+        return -1;
+    runtime->prepare_graphics_programs(recordingPath, releaseId);
+    return 0;
 }
 
 extern "C" int kernarium_runtime_loader_hold_gpu_when_idle(

@@ -27,8 +27,9 @@
  * disk results for an Android guest and adds the camera GPU memory, root
  * image and damaged system results; 72 adds x86_translation_directory and
  * x86_translation_key at the end of the boot request, and the file a run that
- * opened the folder leaves there. */
-#define KERNARIUM_RUNTIME_API_VERSION 72U
+ * opened the folder leaves there; 73 adds prepare_graphics_programs at the end
+ * of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 73U
 
 /* The size of kernarium_runtime_boot.x86_translation_key. */
 #define KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES 32U
@@ -1850,6 +1851,18 @@ typedef int (*kernarium_runtime_capture_guest_frame_function)(
     kernarium_runtime_capture_callback callback,
     void* context);
 
+/* Prepares the graphics programs that the system of the Android release
+ * `release_id` draws, from the recording at `recording_path`, before the
+ * system draws them: one background thread replays the recording on the host's
+ * GPU while the application is in front, and submits nothing while it is not.
+ * Call it at the application's launch; a run does not wait for it. A recording
+ * that is missing or of another release, and a build whose GPU provider is a
+ * CPU rasterizer, do nothing. Once per process; returns at once, and may be
+ * called from any thread. Both strings are copied. */
+typedef void (*kernarium_runtime_prepare_graphics_programs_function)(
+    const char* recording_path,
+    const char* release_id);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1926,6 +1939,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_check_port_forwards_function check_port_forwards;
     kernarium_runtime_capture_guest_frame_function capture_guest_frame;
     kernarium_runtime_settle_for_termination_function settle_for_termination;
+    kernarium_runtime_prepare_graphics_programs_function prepare_graphics_programs;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

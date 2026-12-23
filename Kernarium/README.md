@@ -248,6 +248,12 @@ application's [Metal shader cache](../docs/graphics.md#metal-shader-cache),
 whatever its size. Debug builds read the setting too; release builds do not
 carry it.
 
+`prepare_graphics_programs` of the runtime API takes a release's recording of
+the graphics programs Android draws and that release's id, and prepares them on
+a background thread while the application is in front; a run does not wait for
+it
+([`darwin/device/gpu/README.md`](../darwin/device/gpu/README.md#prepared-graphics-programs)).
+
 The runtime alone owns Android launcher kernel arguments (release command-line
 files may not set them): ADB channel/key (`android_adb_public_key`; vsock-only
 when `KERNARIUM_HOST_FORWARD` is unset), host time zone (`android_time_zone`;
