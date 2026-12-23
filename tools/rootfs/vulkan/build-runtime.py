@@ -5,12 +5,13 @@
 `stage-runtime.py` consumes builds that already exist; this is the step before
 it. For one architecture and library layout (Debian's multiarch directory or
 Arch's usr/lib) it replays each component's generated series onto a clone of
-the fetched, pinned source, configures, builds and installs the four runtime
+the fetched, pinned source, configures, builds and installs the runtime's
 components with exactly the options `seal-in-vm.py` verifies, and then runs
 `stage-runtime.py` over them. It runs as root, natively on the target
 architecture, in the distribution root whose libraries the runtime links, and
 it needs no network: the repositories and build-only archive are prepared
-beforehand.
+beforehand. The one cross build is i386 in an Arch amd64 root (`gcc -m32` into
+usr/lib32), from the same sources and series.
 """
 
 from __future__ import annotations
@@ -104,6 +105,8 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
     patch_series = sealer.patch_series
     layout = getattr(options, "layout", sealer.DEFAULT_LAYOUT)
     profile = sealer.architecture_profile(options.architecture, layout)
+    if options.architecture == "i386" and layout != "arch":
+        raise RuntimeError("the i386 runtime is built beside amd64 in an Arch root (--layout arch)")
     work_root = options.work_root.resolve()
     metadata_root = options.metadata_root.resolve(strict=True)
     sources = options.sources.resolve(strict=True)
@@ -121,7 +124,7 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
         component: prepare_source(runner, patch_series, sealer,
                                   sources / sealer.SOURCE_DIRECTORIES[component], work_root,
                                   metadata_root, rows[component])
-        for component in stage_runtime.RUNTIME_COMPONENTS}
+        for component in stage_runtime.runtime_components(profile)}
 
     headers_install = work_root / "stage/vulkan-headers"
     headers_build = work_root / "build/Vulkan-Headers"
@@ -141,19 +144,25 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
     wayland_pkgconfig = build_wayland_protocols(runner, archive, work_root)
     mesa_build = work_root / "build/mesa"
     mesa_stage = work_root / "stage/mesa"
+    cross_options = []
+    if profile["cross_file"] is not None:
+        cross_file = work_root / sealer.MESON_CROSS_FILE_NAME
+        cross_file.write_text(profile["cross_file"], encoding="utf-8")
+        cross_options = [f"--cross-file={cross_file}"]
     runner(("meson", "setup", mesa_build, trees["mesa"], "--wrap-mode=nofallback",
-            f"--pkg-config-path={protocol_pkgconfig},{wayland_pkgconfig}",
+            f"--pkg-config-path={protocol_pkgconfig},{wayland_pkgconfig}", *cross_options,
             *profile["mesa_options"], f"-Dvenus-protocol-dir={protocol_build}"))
     runner(("meson", "compile", "-C", mesa_build))
     runner(("meson", "install", "-C", mesa_build, "--no-rebuild", "--tags", "runtime",
             "--destdir", mesa_stage))
 
-    loader_build = work_root / "build/Vulkan-Loader"
-    loader_stage = work_root / "stage/vulkan-loader"
-    runner(("cmake", "-S", trees["vulkan-loader"], "-B", loader_build, *profile["loader_options"],
-            f"-DVULKAN_HEADERS_INSTALL_DIR={headers_install}"))
-    runner(("cmake", "--build", loader_build))
-    runner(("env", f"DESTDIR={loader_stage}", "cmake", "--install", loader_build))
+    if profile["builds_loader"]:
+        loader_build = work_root / "build/Vulkan-Loader"
+        loader_stage = work_root / "stage/vulkan-loader"
+        runner(("cmake", "-S", trees["vulkan-loader"], "-B", loader_build, *profile["loader_options"],
+                f"-DVULKAN_HEADERS_INSTALL_DIR={headers_install}"))
+        runner(("cmake", "--build", loader_build))
+        runner(("env", f"DESTDIR={loader_stage}", "cmake", "--install", loader_build))
 
     runner((sys.executable, "-B", SCRIPT_ROOT / "stage-runtime.py",
             "--work-root", work_root, "--metadata-root", metadata_root,
@@ -164,7 +173,8 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
 
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--architecture", default="amd64", choices=("amd64", "arm64"))
+    parser.add_argument("--architecture", default="amd64", choices=("amd64", "arm64", "i386"),
+                        help="i386 needs --layout arch and builds beside amd64 in the same root")
     parser.add_argument("--layout", default="debian", choices=("debian", "arch"),
                         help="the root's library layout: debian (usr/lib/<triplet>) or arch (usr/lib)")
     parser.add_argument("--sources", type=Path, required=True,

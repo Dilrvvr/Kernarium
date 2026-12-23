@@ -76,9 +76,13 @@ class Parsers(unittest.TestCase):
         base = inputs.package_list("base")
         self.assertIn("systemd", base)
         image = inputs.image_packages()
-        self.assertEqual(
-            image, base + inputs.package_list("desktop") + inputs.package_list("fonts")
-        )
+        others = inputs.package_list("desktop") + inputs.package_list("fonts")
+        lib32 = inputs.package_list("lib32")
+        self.assertEqual(image, base + others + lib32)
+        # The 32-bit libraries are in their own list and nowhere else: the audit tells them by name.
+        self.assertTrue(lib32)
+        self.assertTrue(all(name.startswith("lib32-") for name in lib32))
+        self.assertFalse([name for name in base + others if name.startswith("lib32-")])
         self.assertIn("plasma-desktop", image)
         self.assertIn("flatpak", image)
         self.assertIn("noto-fonts", image)
@@ -91,12 +95,17 @@ class Parsers(unittest.TestCase):
             (Path(directory) / "twice.txt").write_text("a\n# note\nb\na\n")
             with self.assertRaisesRegex(ValueError, "repeats"):
                 inputs.package_list("twice", Path(directory))
-            for name, text in (("base", "a\nb\n"), ("desktop", "c\nb\n"), ("fonts", "d\n")):
+            for name, text in (
+                ("base", "a\nb\n"),
+                ("desktop", "c\nb\n"),
+                ("fonts", "d\n"),
+                ("lib32", "e\n"),
+            ):
                 (Path(directory) / f"{name}.txt").write_text(text)
             with self.assertRaisesRegex(ValueError, "two of the lists"):
                 inputs.image_packages(Path(directory))
             (Path(directory) / "desktop.txt").write_text("c\n")
-            self.assertEqual(inputs.image_packages(Path(directory)), ["a", "b", "c", "d"])
+            self.assertEqual(inputs.image_packages(Path(directory)), ["a", "b", "c", "d", "e"])
 
     def test_a_day_has_the_archive_form_and_a_verification_time(self) -> None:
         self.assertEqual(inputs.arch_day("2026/12/15"), datetime.date(2026, 12, 15))
@@ -109,8 +118,12 @@ class Parsers(unittest.TestCase):
             inputs.arch_repository_url({"arch_snapshot": "2026/12/15"}, "core"),
             "https://archive.archlinux.org/repos/2026/12/15/core/os/x86_64",
         )
+        self.assertEqual(
+            inputs.arch_repository_url({"arch_snapshot": "2026/12/15"}, "multilib"),
+            "https://archive.archlinux.org/repos/2026/12/15/multilib/os/x86_64",
+        )
         with self.assertRaises(ValueError):
-            inputs.arch_repository_url({"arch_snapshot": "2026/12/15"}, "multilib")
+            inputs.arch_repository_url({"arch_snapshot": "2026/12/15"}, "testing")
 
 
 class ArchDay(unittest.TestCase):
@@ -127,19 +140,24 @@ class ArchDay(unittest.TestCase):
             core.append(desc("archlinux-keyring", "20261204-1", csize=1273506))
         core_path = write_list(directory / "core.db", core)
         extra_path = write_list(directory / "extra.db", [desc("bash", "5.2-1")])
+        multilib_path = write_list(directory / "multilib.db", [desc("lib32-glibc", "2.40-1")])
         return {
             f"{inputs.arch_repository_url(lock, 'core')}/core.db": (200, core_path.read_bytes()),
             f"{inputs.arch_repository_url(lock, 'extra')}/extra.db": (200, extra_path.read_bytes()),
+            f"{inputs.arch_repository_url(lock, 'multilib')}/multilib.db": (
+                200,
+                multilib_path.read_bytes(),
+            ),
         }
 
-    def test_the_newest_eligible_day_with_both_lists_is_chosen(self) -> None:
+    def test_the_newest_eligible_day_with_every_list_is_chosen(self) -> None:
         answers = self.lists("2026/12/13")
-        # The newest eligible day lacks extra.db: the search goes on to the day before.
+        # The newest eligible day lacks extra.db and multilib.db: the search goes on to the day before.
         answers[f"{inputs.ARCHIVE}/2026/12/14/core/os/x86_64/core.db"] = (200, b"x" * 100)
         fetcher = FakeFetcher(answers)
         found, repository = resolver.resolve_arch(fetcher, self.work, CURRENT, NOW, self.report)
         self.assertEqual(found["day"], "2026/12/13")
-        self.assertEqual(sorted(found["lists"]), ["core", "extra"])
+        self.assertEqual(sorted(found["lists"]), ["core", "extra", "multilib"])
         for repository_name, digest in found["lists"].items():
             body = answers[
                 f"{inputs.ARCHIVE}/2026/12/13/{repository_name}/os/x86_64/{repository_name}.db"
@@ -165,7 +183,7 @@ class ArchDay(unittest.TestCase):
         self.assertEqual(found["keyring"]["master_keys"], MASTERS)
         self.assertIsNot(found["keyring"]["master_keys"], CURRENT["arch_keyring"]["master_keys"])
 
-    def test_a_named_day_without_both_lists_is_an_error(self) -> None:
+    def test_a_named_day_without_every_list_is_an_error(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "no Arch Linux Archive day"):
             resolver.resolve_arch(
                 FakeFetcher(self.lists("2026/12/14")),
@@ -427,7 +445,7 @@ class Proposal(unittest.TestCase):
     def arch(self) -> dict:
         return {
             "day": "2026/12/14",
-            "lists": {"core": "ab" * 32, "extra": "cd" * 32},
+            "lists": {"core": "ab" * 32, "extra": "cd" * 32, "multilib": "0a" * 32},
             "keyring": {
                 "package": "archlinux-keyring",
                 "version": "20261204-1",
@@ -477,6 +495,7 @@ class Proposal(unittest.TestCase):
         (packages / "base.txt").write_text("app\n")
         (packages / "desktop.txt").write_text("")
         (packages / "fonts.txt").write_text("")
+        (packages / "lib32.txt").write_text("")
         (packages / "builder.txt").write_text("make\n")
         directory = self.work / "lists"
         directory.mkdir()
@@ -514,6 +533,7 @@ class Proposal(unittest.TestCase):
         (packages / "base.txt").write_text("gamescope\n")
         (packages / "desktop.txt").write_text("")
         (packages / "fonts.txt").write_text("")
+        (packages / "lib32.txt").write_text("")
         (packages / "builder.txt").write_text("make\n")
         directory = self.work / "lists"
         directory.mkdir()
@@ -553,7 +573,14 @@ class RootClosures(unittest.TestCase):
         )
 
     def lists(self, name: str, directory: Path = inputs.PACKAGES) -> list[str]:
-        return {"base": ["gamescope"], "desktop": [], "fonts": [], "builder": ["make"]}[name]
+        lists = {
+            "base": ["gamescope"],
+            "desktop": [],
+            "fonts": [],
+            "lib32": [],
+            "builder": ["make"],
+        }
+        return lists[name]
 
     def test_the_roots_are_resolved_only_for_the_supported_gamescope_series(self) -> None:
         with mock.patch.object(inputs, "package_list", self.lists):

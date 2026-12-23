@@ -43,15 +43,20 @@ variant_options()
 }
 for variant in $variants; do variant_options "$variant" >/dev/null; done
 producer_require_host x86_64 mkfs.erofs fsck.erofs unshare zstd
-[ -d "$graphics/runtime" ] && [ -f "$graphics/runtime.receipt.json" ] || fail "no guest graphics runtime in $graphics"
+# The x86-64 runtime and, beside it, the i386 one, each with its receipt.
+for runtime in runtime runtime-i386; do
+	[ -d "$graphics/$runtime" ] && [ -f "$graphics/$runtime.receipt.json" ] ||
+		fail "no guest graphics runtime in $graphics: $runtime"
+done
 producer_require_absent "work path" "$work_dir"
 producer_require_absent "output directory" "$output_dir"
 inputs=$(realpath "$inputs")
 graphics=$(realpath "$graphics")
 python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
-# The graphics runtime is imported only if it was built in these prepared roots: its sources being the pinned ones
+# A graphics runtime is imported only if it was built in these prepared roots: its sources being the pinned ones
 # says nothing of the toolchain and the base libraries it was built with.
 python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime.receipt.json"
+python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime-i386.receipt.json"
 mkdir -p "$work_dir" "$(dirname "$output_dir")"
 work_dir=$(realpath "$work_dir")
 # The build inputs as they are before any is copied; provenance.py refuses a record if one changed since.
@@ -232,9 +237,14 @@ sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.
 python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime.receipt.json" "$inputs/graphics-sources"
+python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime-i386.receipt.json" "$inputs/graphics-sources"
 sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
 	--architecture amd64 --layout arch --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
+# The i386 one uses files of the x86-64 one, which therefore comes first.
+sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
+	--architecture i386 --layout arch --source "$graphics/runtime-i386" \
+	--receipt "$graphics/runtime-i386.receipt.json" --root "$root"
 
 sudo -n find "$root/var/log" -type f -exec truncate -s 0 '{}' +
 
@@ -245,7 +255,8 @@ stage=$staging_dir
 mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
-sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
+sudo -n python3 -B "$here/verify-image.py" --root "$root" --inputs "$inputs" \
+	--output "$stage/common/binaries.tsv"
 python3 -B "$here/licences.py" --root "$root" --write-packages "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
 	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
@@ -263,7 +274,8 @@ record = {"os": os_name, "architecture": platform.machine(),
 open(sys.argv[1], "w").write(json.dumps(record, indent=2) + "\n")
 BUILDER
 python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" --inputs-sample "$work_dir/build-inputs.json" \
-	--graphics-receipt "$graphics/runtime.receipt.json" --output "$stage/common/provenance.json"
+	--graphics-receipt "$graphics/runtime.receipt.json" \
+	--i386-graphics-receipt "$graphics/runtime-i386.receipt.json" --output "$stage/common/provenance.json"
 # Audit the sealed file itself: extract exactly those bytes and run the audit on the
 # extraction. The receipt names the digest the file had before and after the audit.
 audit_sealed_image()
@@ -278,7 +290,8 @@ audit_sealed_image()
 		tail -n 5 "$work_dir/extract.log" >&2
 		fail "the sealed image could not be extracted: $image"
 	}
-	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --output "$work_dir/sealed-binaries.tsv" \
+	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --inputs "$inputs" \
+		--output "$work_dir/sealed-binaries.tsv" \
 		--sealed-image "$image" --sealed-image-sha256 "$before" --extractor "$extractor" --receipt "$receipt"
 	cmp -s "$work_dir/sealed-binaries.tsv" "$stage/common/binaries.tsv" ||
 		fail "the sealed image's binary inventory differs from the tree's: $image"

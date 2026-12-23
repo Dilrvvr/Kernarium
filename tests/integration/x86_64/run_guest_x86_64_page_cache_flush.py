@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check what the kernel's flush after a write into a mapped page costs.
 
-Cross-builds the freestanding page_cache_flush_probe.cpp for x86-64 and boots an
-x86-64 image on an emulator built with the macos-x86_64 preset, one boot per
-mode. The x86_64 kernel names a frame it wrote to the host only where a mapping
+Cross-builds the freestanding page_cache_flush_probe.cpp for x86-64 and i386 and
+boots an x86-64 image on an emulator built with the macos-x86_64 preset, one boot
+per ABI and mode. The x86_64 kernel names a frame it wrote to the host only where a mapping
 with execute permission was installed for it:
 
 ring1, ring2, ring3: the kernel's own writers of a user-mapped ring (an
@@ -42,6 +42,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
     GUEST_DIRECTORY,
+    I386,
     X86_64,
     build_probes,
     parse_arguments,
@@ -49,8 +50,10 @@ from probe_runner import (  # noqa: E402
 
 
 PROBE = pathlib.Path(__file__).with_name("page_cache_flush_probe.cpp")
-PROBES = {"page-cache-flush-probe": ("x86-64", X86_64)}
-GUEST_PROBE = f"{GUEST_DIRECTORY}/page-cache-flush-probe"
+PROBES = {
+    "page-cache-flush-probe": ("x86-64", X86_64),
+    "page-cache-flush-probe32": ("i386", I386),
+}
 VERDICT = re.compile(r"^page-cache-flush: mode=(\w+) failed=(\d+) verdict=(\w+)$", re.MULTILINE)
 KERNEL_FAILURE = re.compile(r"WARNING:|BUG:|Oops|Call Trace:|Kernel panic")
 FRAME_WRITES = re.compile(r"kernel_frame_writes=(\d+)")
@@ -81,10 +84,12 @@ def frame_writes(log: pathlib.Path) -> int | None:
     return int(found[-1]) if found else None
 
 
-def run_mode(arguments, payloads, directory: pathlib.Path, mode: str) -> tuple[bool, int | None]:
-    """One boot that runs the probe in `mode`: whether the mode held, and the
-    frames the emulator reported."""
-    log = directory / f"{mode}.log"
+def run_mode(
+    arguments, payloads, directory: pathlib.Path, name: str, mode: str
+) -> tuple[bool, int | None]:
+    """One boot that runs the probe `name` in `mode`: whether the mode held, and
+    the frames the emulator reported."""
+    log = directory / f"{name}-{mode}.log"
     os.environ["UML_X86_ACCOUNTING_LOG"] = str(log)
     held = True
     with Guest(
@@ -99,7 +104,7 @@ def run_mode(arguments, payloads, directory: pathlib.Path, mode: str) -> tuple[b
     ) as guest:
         guest.boot_to_shell(arguments.timeout)
         try:
-            result = guest.run_command(f"{GUEST_PROBE} {mode}", PROBE_TIMEOUT_SECONDS)
+            result = guest.run_command(f"{GUEST_DIRECTORY}/{name} {mode}", PROBE_TIMEOUT_SECONDS)
         except Exception as error:  # a guest that panicked takes its console with it
             print(
                 f"FAIL {mode}: the guest did not finish the probe: {type(error).__name__}",
@@ -137,28 +142,30 @@ def run_mode(arguments, payloads, directory: pathlib.Path, mode: str) -> tuple[b
 
 
 def main() -> int:
-    arguments = parse_arguments(
-        __doc__,
-        compiler_help="clang driver with an x86-64 Linux target and ld.lld",
-        timeout_help="boot timeout",
-    )
+    arguments = parse_arguments(__doc__, timeout_help="boot timeout")
     payloads = build_probes(arguments.compiler, PROBE, PROBES)
     failures = []
     counts = {}
     with tempfile.TemporaryDirectory(prefix="uml-page-cache-flush-") as scratch:
         directory = pathlib.Path(scratch)
-        for mode in (*RING_MODES, "marks", "data", "code"):
-            held, counts[mode] = run_mode(arguments, payloads, directory, mode)
-            if not held:
-                failures.append(f"{mode}: the mode failed")
-    print(f"frames named to the host: data={counts['data']} code={counts['code']}", flush=True)
-    if counts["data"] is None or counts["code"] is None:
-        failures.append("the emulator reported no count of frames named")
-    else:
-        if counts["data"] != 0:
-            failures.append(f"files nobody runs were named to the host: {counts['data']}")
-        if counts["code"] <= 0:
-            failures.append("a file the process runs was never named to the host")
+        for name, (abi, _) in PROBES.items():
+            for mode in (*RING_MODES, "marks", "data", "code"):
+                held, counts[mode] = run_mode(arguments, payloads, directory, name, mode)
+                if not held:
+                    failures.append(f"{abi} {mode}: the mode failed")
+            print(
+                f"{abi}: frames named to the host: data={counts['data']} code={counts['code']}",
+                flush=True,
+            )
+            if counts["data"] is None or counts["code"] is None:
+                failures.append(f"{abi}: the emulator reported no count of frames named")
+                continue
+            if counts["data"] != 0:
+                failures.append(
+                    f"{abi}: files nobody runs were named to the host: {counts['data']}"
+                )
+            if counts["code"] <= 0:
+                failures.append(f"{abi}: a file the process runs was never named to the host")
     for failure in failures:
         print(f"FAIL {failure}")
     if failures:

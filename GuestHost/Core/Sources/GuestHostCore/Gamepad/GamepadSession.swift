@@ -359,6 +359,13 @@ public final class GamepadSession: @unchecked Sendable {
         tableLock.withLock { table.firstIndex(of: id) }
     }
 
+    /// Whether the guest has made the controller's device, so that what is
+    /// submitted is sent as it comes, with its own timing, and is not kept for
+    /// later (`keepsEdgesWhileCreating`).
+    public func isReady(id: Int) -> Bool {
+        queue.sync { slot(of: id).map { slots[$0]?.phase == .ready } ?? false }
+    }
+
     /// The controller that holds a slot, from any thread.
     public func controller(inSlot slot: Int) -> Int? {
         tableLock.withLock { table.indices.contains(slot) ? table[slot] : nil }

@@ -21,16 +21,30 @@ class FlatMemory final : public ::uml::memory::GuestAddressSpace {
 public:
 	static constexpr std::size_t page_size = 4096;
 
-	/* A region of `size` bytes (a multiple of the page) at `base`. */
+	/* Set, a refused read, write or validation is recorded at its address,
+	 * and validation refuses what a read or write would, as the guest's
+	 * memory does. */
+	bool records_faults{};
+
+	/* A region of `size` bytes (a multiple of the page) at `base`. An
+	 * executable one refuses stores unless `writable`. */
 	std::byte *add_region(std::uint64_t base, std::size_t size,
-		bool executable)
+		bool executable, bool writable = false)
 	{
 		auto *bytes = static_cast<std::byte *>(
 			std::aligned_alloc(page_size, size));
 		std::memset(bytes, 0, size);
-		regions_.push_back({base, size, executable,
+		regions_.push_back({base, size, executable, writable || !executable,
 			std::unique_ptr<std::byte, Free>{bytes}});
 		return bytes;
+	}
+
+	/* The region at `base` refuses stores from here on. */
+	void refuse_stores(std::uint64_t base) noexcept
+	{
+		for (auto &region : regions_)
+			if (region.base == base)
+				region.writable = false;
 	}
 
 	[[nodiscard]] bool read(std::uint64_t address,
@@ -38,7 +52,7 @@ public:
 	{
 		const auto *source = locate(address, destination.size());
 		if (source == nullptr)
-			return false;
+			return refuse(address, ::uml::memory::MemoryAccess::read);
 		std::memcpy(destination.data(), source, destination.size());
 		return true;
 	}
@@ -47,17 +61,37 @@ public:
 		std::span<const std::byte> source) override
 	{
 		auto *destination = locate(address, source.size());
-		if (destination == nullptr || is_executable(address))
-			return false;
+		if (destination == nullptr || !is_writable(address))
+			return refuse(address, ::uml::memory::MemoryAccess::write);
 		std::memcpy(destination, source.data(), source.size());
 		return true;
+	}
+
+	[[nodiscard]] bool validate_access(std::uint64_t address,
+		std::size_t size, ::uml::memory::MemoryAccess access) override
+	{
+		if (!records_faults ||
+			(locate(address, size) != nullptr &&
+				(access != ::uml::memory::MemoryAccess::write || is_writable(address))))
+			return true;
+		return refuse(address, access);
+	}
+
+	[[nodiscard]] ::uml::memory::MemoryFault last_fault() const noexcept override
+	{
+		return fault_;
+	}
+
+	[[nodiscard]] bool has_fault() const noexcept override
+	{
+		return refused_;
 	}
 
 	[[nodiscard]] std::byte *atomic_pointer(std::uint64_t address,
 		std::size_t size, ::uml::memory::MemoryAccess access) override
 	{
 		if (access == ::uml::memory::MemoryAccess::write &&
-			is_executable(address))
+			!is_writable(address))
 			return nullptr;
 		return locate(address, size);
 	}
@@ -72,6 +106,26 @@ public:
 	}
 
 private:
+	/* Returns false, for a refused access to return. */
+	bool refuse(std::uint64_t address,
+		::uml::memory::MemoryAccess access) noexcept
+	{
+		if (records_faults) {
+			fault_ = {address, access};
+			refused_ = true;
+		}
+		return false;
+	}
+
+	[[nodiscard]] bool is_writable(std::uint64_t address) const noexcept
+	{
+		for (const auto &region : regions_)
+			if (address >= region.base &&
+				address - region.base < region.size)
+				return region.writable;
+		return true;
+	}
+
 	struct Free {
 		void operator()(std::byte *bytes) const noexcept { std::free(bytes); }
 	};
@@ -79,6 +133,7 @@ private:
 		std::uint64_t base;
 		std::size_t size;
 		bool executable;
+		bool writable;
 		std::unique_ptr<std::byte, Free> bytes;
 	};
 
@@ -94,6 +149,8 @@ private:
 	}
 
 	std::vector<Region> regions_;
+	::uml::memory::MemoryFault fault_{};
+	bool refused_{};
 };
 
 } // namespace uml::testing
