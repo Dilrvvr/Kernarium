@@ -89,12 +89,12 @@
             <Limit name="concurrent-instances" max="4" />
             <Limit name="performance-point-3840x2160" range="30-30" />
             <Limit name="performance-point-1920x1080" range="120-120" />
-            <Limit name="measured-frame-rate-352x288" range="190-445" />
-            <Limit name="measured-frame-rate-640x360" range="210-385" />
-            <Limit name="measured-frame-rate-720x480" range="202-380" />
-            <Limit name="measured-frame-rate-1280x720" range="133-295" />
-            <Limit name="measured-frame-rate-1920x1080" range="131-203" />
-            <Limit name="measured-frame-rate-3840x2160" range="49-62" />
+            <Limit name="measured-frame-rate-352x288" range="225-775" />
+            <Limit name="measured-frame-rate-640x360" range="155-740" />
+            <Limit name="measured-frame-rate-720x480" range="145-685" />
+            <Limit name="measured-frame-rate-1280x720" range="125-570" />
+            <Limit name="measured-frame-rate-1920x1080" range="130-470" />
+            <Limit name="measured-frame-rate-3840x2160" range="70-210" />
             <Feature name="adaptive-playback" />
             <Feature name="dynamic-color-aspects" />
         </MediaCodec>
@@ -110,11 +110,11 @@
             <Limit name="performance-point-3840x2160" range="30-30" />
             <Limit name="performance-point-1920x1080" range="100-100" />
             <Limit name="performance-point-1280x720" range="120-120" />
-            <Limit name="measured-frame-rate-320x240" range="210-430" />
-            <Limit name="measured-frame-rate-720x480" range="166-365" />
-            <Limit name="measured-frame-rate-1280x720" range="153-253" />
-            <Limit name="measured-frame-rate-1920x1080" range="118-163" />
-            <Limit name="measured-frame-rate-3840x2160" range="48-73" />
+            <Limit name="measured-frame-rate-320x240" range="220-760" />
+            <Limit name="measured-frame-rate-720x480" range="200-650" />
+            <Limit name="measured-frame-rate-1280x720" range="155-470" />
+            <Limit name="measured-frame-rate-1920x1080" range="110-305" />
+            <Limit name="measured-frame-rate-3840x2160" range="70-185" />
             <Feature name="adaptive-playback" />
             <Feature name="dynamic-color-aspects" />
         </MediaCodec>
@@ -130,11 +130,11 @@
             <Limit name="performance-point-3840x2160" range="30-30" />
             <Limit name="performance-point-1920x1080" range="100-100" />
             <Limit name="performance-point-1280x720" range="120-120" />
-            <Limit name="measured-frame-rate-320x240" range="210-430" />
-            <Limit name="measured-frame-rate-720x480" range="166-365" />
-            <Limit name="measured-frame-rate-1280x720" range="153-253" />
-            <Limit name="measured-frame-rate-1920x1080" range="118-163" />
-            <Limit name="measured-frame-rate-3840x2160" range="48-73" />
+            <Limit name="measured-frame-rate-320x240" range="200-590" />
+            <Limit name="measured-frame-rate-720x480" range="155-445" />
+            <Limit name="measured-frame-rate-1280x720" range="115-455" />
+            <Limit name="measured-frame-rate-1920x1080" range="125-360" />
+            <Limit name="measured-frame-rate-3840x2160" range="45-135" />
             <Feature name="adaptive-playback" />
             <Feature name="dynamic-color-aspects" />
         </MediaCodec>

@@ -55,6 +55,7 @@ Lens = dict[str, Any]
 
 def build_probe(directory: Path, java_home: Path) -> Path:
     """The camera probe, signed with a throwaway key by the JDK at `java_home`."""
+    directory.mkdir(parents=True, exist_ok=True)
     path = os.environ.get("PATH", os.defpath)
     os.environ["PATH"] = f"{java_home / 'bin'}{os.pathsep}{path}"
     try:

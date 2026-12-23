@@ -9,6 +9,7 @@ namespace {
 
 using uml::audio::session::Category;
 using uml::audio::session::categoryPlan;
+using uml::audio::session::idlePlan;
 using uml::testing::require;
 namespace option = uml::audio::session::option;
 
@@ -74,6 +75,20 @@ void recordingWithoutBluetoothInputKeepsTheBuiltInMicrophone()
         "the fallback does not ask for high-quality recording");
 }
 
+// What a session left in play-and-record with no client is set to: playback, so
+// that nothing that activates it again reaches a headset's hands-free profile,
+// and mixing, so that another app's audio goes on.
+void idleIsPlaybackThatMixes()
+{
+    const auto plan = idlePlan();
+    require(plan.category == Category::playback,
+        "idle uses the playback category");
+    require(plan.options == option::mixWithOthers,
+        "idle mixes with other audio and allows nothing else");
+    require(plan != categoryPlan(false),
+        "idle is not the plan of a client's playback, which does not mix");
+}
+
 // The bits are the SDK's AVAudioSessionCategoryOptions values (audio_session.mm
 // checks each at compile time), so the whole mask is what the system receives.
 void masksAreTheSystemsValues()
@@ -92,6 +107,7 @@ int main()
     recordingAllowsTheHeadsetMicrophone();
     recordingKeepsTheRestOfTheConfiguration();
     recordingWithoutBluetoothInputKeepsTheBuiltInMicrophone();
+    idleIsPlaybackThatMixes();
     masksAreTheSystemsValues();
     return 0;
 }
