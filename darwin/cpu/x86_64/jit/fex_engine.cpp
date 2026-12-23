@@ -1681,6 +1681,59 @@ std::uint64_t embedder_fp(Core::CpuStateFrame *frame, std::uint64_t descriptor, 
 	return 1;
 }
 
+/* Calls `function` with a zero of the unsigned type that holds a string
+ * element of `size` bytes. */
+template <typename Function>
+void with_element_type(std::size_t size, const Function &function)
+{
+	switch (size) {
+	case 1:
+		function(std::uint8_t{});
+		break;
+	case 2:
+		function(std::uint16_t{});
+		break;
+	case 4:
+		function(std::uint32_t{});
+		break;
+	default:
+		function(std::uint64_t{});
+		break;
+	}
+}
+
+/* `count` copies of the low bytes of `value` from `dest` up. With the size a
+ * constant the compiler stores whole vectors; a size known only as it runs is
+ * a call into the C library for every element. */
+template <typename Element>
+void fill_elements(std::byte *dest, std::uint64_t value, std::uint64_t count) noexcept
+{
+	const auto element = static_cast<Element>(value);
+	for (std::uint64_t index = 0; index < count; ++index)
+		std::memcpy(dest + index * sizeof(element), &element, sizeof(element));
+}
+
+/* A copy whose destination overlaps its source in the direction of travel:
+ * each element is loaded whole and then stored, in the string's order, which
+ * a destination nearer than an element's size shows. */
+template <typename Element>
+void copy_elements(std::byte *dest, const std::byte *src, std::uint64_t count,
+	bool backward) noexcept
+{
+	const auto move = [&](std::uint64_t index) {
+		Element element;
+		std::memcpy(&element, src + index * sizeof(element), sizeof(element));
+		std::memcpy(dest + index * sizeof(element), &element, sizeof(element));
+	};
+	if (!backward) {
+		for (std::uint64_t index = 0; index < count; ++index)
+			move(index);
+	} else {
+		for (std::uint64_t index = count; index-- > 0;)
+			move(index);
+	}
+}
+
 /* REP MOVS and REP STOS: element by element in page-bounded chunks. On a
  * fault RCX, RSI and RDI hold the progress made and RIP the instruction, so
  * the guest restarts it where it stopped, as on x86. The backend passes each
@@ -1806,20 +1859,18 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 			/* Overlap in the direction of travel repeats a pattern on x86;
 			 * otherwise the copy is a plain move. */
 			const bool repeats = backward ? (dest < src && dest + bytes > src) : (dest > src && dest < src + bytes);
-			if (!repeats) {
+			if (!repeats)
 				std::memmove(dest, src, bytes);
-			} else if (!backward) {
-				for (std::uint64_t index = 0; index < bytes; ++index)
-					dest[index] = src[index];
-			} else {
-				for (std::uint64_t index = bytes; index-- > 0;)
-					dest[index] = src[index];
-			}
+			else
+				with_element_type(element, [&](auto type) {
+					copy_elements<decltype(type)>(dest, src, chunk, backward);
+				});
 		} else if (element == 1) {
 			std::memset(dest, std::to_integer<int>(value[0]), bytes);
 		} else {
-			for (std::uint64_t index = 0; index < chunk; ++index)
-				std::memcpy(dest + index * element, value.data(), element);
+			with_element_type(element, [&](auto type) {
+				fill_elements<decltype(type)>(dest, op.Value, chunk);
+			});
 		}
 		/* Published once the elements have landed. */
 		if (space.stores_publish(memory, low_dest))
