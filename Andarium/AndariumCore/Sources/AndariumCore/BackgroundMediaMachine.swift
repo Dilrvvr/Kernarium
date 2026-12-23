@@ -859,6 +859,11 @@ struct BackgroundMediaMachine {
 
     private mutating func emitAudio(_ mode: AudioBackground) {
         guard audio != mode else { return }
+        sayAudio(mode)
+    }
+
+    /// The level, said whether or not it changes.
+    private mutating func sayAudio(_ mode: AudioBackground) {
         audio = mode
         out.append(.setAudio(mode))
     }
@@ -1171,7 +1176,9 @@ struct BackgroundMediaMachine {
         interruption = .none
         screenTurnedOff = false
         openMicrophone()
-        if inFront { emitAudio(.front) }
+        // Front is the level already, and is said all the same: the output
+        // takes an application for one in front only once it has been told.
+        if inFront { sayAudio(.front) }
         setClockPaused(false)
         run = .foreground(resume: .awake, space: .none)
         if inFront {
