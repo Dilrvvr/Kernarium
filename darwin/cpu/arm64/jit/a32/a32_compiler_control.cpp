@@ -13,11 +13,10 @@ namespace uml::cpu::arm64::jit::a32 {
 using aarch32::InstrSet;
 using aarch32::Status;
 
-A32Compiler::Flow A32Compiler::emit_operation() {
+A32Compiler::Flow A32Compiler::emit_operation(OpInfo info) {
   const auto &inst = cur().inst;
   if (inst.status == Status::nop)
     return Flow::next;
-  const auto info = op_info(inst.form);
   switch (info.op) {
   case Op::adc: case Op::add: case Op::and_: case Op::bic: case Op::cmn:
   case Op::cmp: case Op::eor: case Op::mov: case Op::mvn: case Op::orn:

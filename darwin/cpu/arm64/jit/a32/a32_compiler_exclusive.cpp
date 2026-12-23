@@ -333,12 +333,13 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   link_target_safe_ = linkable;
   count_ = 1;
   for (; count_ < store_index; ++count_) {
-    if (op_info(cur().inst.form).op == Op::dmb)
+    const auto info = op_info(cur().inst.form);
+    if (info.op == Op::dmb)
       continue;
     if (conditional_branch(cur().inst))
       emit_run_exit_branch(rollback);
     else
-      (void)emit_operation();
+      (void)emit_operation(info);
   }
   if (conditional)
     emitter_.branch_condition(rollback, block_[store_index].inst.cond ^ 1U);
