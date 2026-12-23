@@ -60,12 +60,23 @@ enum FailedStartPreview {
                     result: -1, startFailure: "the runtime could not be loaded", beforeRuntime: true,
                     cause: .damagedApp),
                 uptimeSeconds: nil)
+        // The reason beside the number is what the report of the app carries (`LiveRuntime.startFailure(result:)`).
         case "failed-files":
-            model.fail(RunEnd(result: -104, cause: .unpreparedFiles), uptimeSeconds: nil)
+            model.fail(
+                RunEnd(
+                    result: -104, startFailure: "the data disk could not be prepared: runtime result -104",
+                    cause: .unpreparedFiles),
+                uptimeSeconds: nil)
         case "failed-no-space":
-            model.fail(RunEnd(result: -103, cause: .noSpace), uptimeSeconds: nil)
+            model.fail(
+                RunEnd(result: -103, startFailure: "no room for the data disk: runtime result -103", cause: .noSpace),
+                uptimeSeconds: nil)
         case "failed-camera-memory":
-            model.fail(RunEnd(result: -106, cause: .cameraMemory), uptimeSeconds: nil)
+            model.fail(
+                RunEnd(
+                    result: -106, startFailure: "the cameras leave no graphics memory: runtime result -106",
+                    cause: .cameraMemory),
+                uptimeSeconds: nil)
         case "failed-out-of-memory":
             model.fail(RunEnd(result: -2, cause: .outOfMemory), uptimeSeconds: 4)
         case "failed-setup":
