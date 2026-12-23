@@ -656,13 +656,44 @@ u32 tls_note_size(const char* path) {
     return result;
 }
 
+/* What process `pid` calls its core file in /tmp with core_uses_pid, which
+ * systemd sets; without it the file is /tmp/core. */
+const char* numbered_core(u32 pid) {
+    static char numbered[] = "/tmp/core.0000000000";
+    u32 end = sizeof("/tmp/core.") - 1;
+    u32 divisor = 1000000000;
+    while (divisor > 1 && pid / divisor == 0)
+        divisor /= 10;
+    for (; divisor != 0; divisor /= 10)
+        numbered[end++] = static_cast<char>('0' + pid / divisor % 10);
+    numbered[end] = '\0';
+    return numbered;
+}
+
+/* Removes the core file that process `pid` has in /tmp under either name. */
+void remove_cores(u32 pid) {
+    call(nr_unlink, word(numbered_core(pid)));
+    call(nr_unlink, word("/tmp/core"));
+}
+
+/* tls_note_size() of the core file that process `pid` left in /tmp, and removes
+ * it. */
+u32 take_tls_note_size(u32 pid) {
+    u32 size = tls_note_size(numbered_core(pid));
+    if (size == ~0U)
+        size = tls_note_size("/tmp/core");
+    remove_cores(pid);
+    return size;
+}
+
 /* A child dumps core with its TLS entries all empty, or with entry 13 alone. */
 u32 dumped_tls_note_size(bool with_entry) {
     const long pid = call(nr_fork);
     if (pid == 0) {
         static const u32 unlimited[2] = {~0U, ~0U};
         call(nr_chdir, word("/tmp"));
-        call(nr_unlink, word("core"));
+        // A file an earlier process left under either name is not this one's.
+        remove_cores(static_cast<u32>(call(nr_getpid)));
         call(nr_setrlimit, 4, word(unlimited)); // RLIMIT_CORE
         for (u32 entry = 12; entry < 15; ++entry) {
             UserDesc empty{entry, 0, 0, 0x28};
@@ -676,9 +707,7 @@ u32 dumped_tls_note_size(bool with_entry) {
     u32 status = 0;
     call(nr_wait4, static_cast<u32>(pid), word(&status));
     check("the child dumped core", status & 0xff, 0x80 | sigabrt);
-    const u32 size = tls_note_size("/tmp/core");
-    call(nr_unlink, word("/tmp/core"));
-    return size;
+    return take_tls_note_size(static_cast<u32>(pid));
 }
 
 void core_cases() {
