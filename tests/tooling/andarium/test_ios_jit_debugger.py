@@ -21,8 +21,12 @@ import argparse
 import contextlib
 import io
 import pathlib
+import shlex  # noqa: E402
+import signal  # noqa: E402
+import subprocess  # noqa: E402
 import sys
 import tempfile
+import threading  # noqa: E402
 import types
 import unittest
 from unittest import mock
@@ -198,11 +202,16 @@ class BlessModeTests(unittest.TestCase):
         self.assertEqual(messages[-1], "the write at page 8 of 19 failed")
 
 
+# Where the fake device keeps the installed application.
+APPLICATION = "/var/containers/Bundle/Application/X/Orchid.app/"
+
+
 class FakeLldb:
     """The parts of lldb's module and of one stopped process that the serving
     loop uses. Each ``Continue`` stops at the next request."""
 
-    eStateStopped, eStateDetached, eStateExited = 5, 9, 10
+    eStateInvalid, eStateStopped, eStateRunning = 0, 5, 6
+    eStateDetached, eStateExited = 9, 10
 
     class SBError:
         failed = False
@@ -248,6 +257,9 @@ class FakeLldb:
         self.registers: dict[str, int] = {}
         self.pc = 0x1000
         self.write_memory_short = write_memory_short
+        self.state = self.eStateStopped
+        # The path lldb reports as the process's executable; "" is none.
+        self.executable = ""
 
     # The debugger and its interpreter.
     def GetCommandInterpreter(self):
@@ -258,6 +270,28 @@ class FakeLldb:
 
     def GetProcess(self):
         return self
+
+    def GetNumTargets(self) -> int:
+        return 1
+
+    def GetTargetAtIndex(self, _index: int):
+        return self
+
+    # The target's executable and the process's information: both a file spec
+    # of ``executable``, with no module.
+    def GetExecutable(self):
+        directory, _, name = self.executable.rpartition("/")
+        return types.SimpleNamespace(
+            IsValid=lambda: bool(name),
+            GetFilename=lambda: name,
+            GetDirectory=lambda: directory,
+        )
+
+    def FindModule(self, _spec):
+        return types.SimpleNamespace(IsValid=lambda: False)
+
+    def GetProcessInfo(self):
+        return types.SimpleNamespace(IsValid=lambda: False)
 
     def SetAsync(self, _value: bool) -> None:
         pass
@@ -281,8 +315,14 @@ class FakeLldb:
             result.output = f"  response: {reply}\n"
 
     # The process, which is also its own only thread and frame.
+    def IsValid(self) -> bool:
+        return True
+
     def GetState(self) -> int:
-        return self.eStateStopped
+        return self.state
+
+    def SendAsyncInterrupt(self) -> None:
+        self.events.append(("interrupt",))
 
     def GetProcessID(self) -> int:
         return 4242
@@ -324,8 +364,8 @@ class FakeLldb:
         self.pc = 0x1000
         return self.SBError()
 
-    def ReadUnsignedFromMemory(self, _address: int, _size: int, _error) -> int:
-        return debugger.REQUEST_WORD
+    def ReadUnsignedFromMemory(self, address: int, _size: int, _error) -> int:
+        return debugger.REQUEST_WORD if address == 0x1000 else 0
 
     def ReadMemory(self, address: int, size: int, _error) -> bytes:
         self.events.append(("read", address, size))
@@ -335,23 +375,32 @@ class FakeLldb:
         self.events.append(("write", address, data))
         return len(data) - (1 if self.write_memory_short else 0)
 
-    def Detach(self):
+    def Detach(self, keep_stopped: bool = True):
+        self.events.append(("detach", keep_stopped))
+        self.state = self.eStateDetached
         return self.SBError()
 
-    def serve(self, **options) -> list[str]:
-        messages: list[str] = []
+    def module(self) -> types.ModuleType:
         module = types.ModuleType("lldb")
         for name in (
             "SBError",
             "SBCommandReturnObject",
+            "eStateInvalid",
             "eStateStopped",
             "eStateExited",
             "eStateDetached",
         ):
             setattr(module, name, getattr(self, name))
-        with mock.patch.dict(sys.modules, {"lldb": module}):
-            debugger._serve(self, 60, messages.append, **options)
+        return module
+
+    def serve(self, timeout: float = 60, messages: list[str] | None = None, **options) -> list[str]:
+        messages = [] if messages is None else messages
+        with mock.patch.dict(sys.modules, {"lldb": self.module()}):
+            debugger._serve(self, timeout, messages.append, **options)
         return messages
+
+    def detaches(self) -> list[tuple]:
+        return [event for event in self.events if event[0] == "detach"]
 
 
 class LldbTests(unittest.TestCase):
@@ -459,14 +508,163 @@ class LldbTests(unittest.TestCase):
 
             def GetProcess(self):
                 self.looks += 1
-                # Before the attach is done the selected target has no process.
-                return types.SimpleNamespace(GetState=lambda: 0) if self.looks < 3 else self
+                # Before the attach is done the target has no process.
+                if self.looks < 5:
+                    return types.SimpleNamespace(IsValid=lambda: False)
+                return self
 
         fake = AttachingLate(self.requests(1))
-        with mock.patch.object(debugger.time, "sleep"):
+        clock = iter(range(1000))
+        with (
+            mock.patch.object(debugger.time, "sleep"),
+            mock.patch.object(debugger.time, "monotonic", side_effect=lambda: next(clock)),
+        ):
             messages = fake.serve()
         self.assertIn("attached to pid 4242", messages)
         self.assertEqual(fake.results, [REGION])
+
+    def test_a_process_of_a_target_that_is_not_selected_is_served(self) -> None:
+        class Unselected(FakeLldb):
+            def GetSelectedTarget(self):
+                nothing = types.SimpleNamespace(IsValid=lambda: False)
+                return types.SimpleNamespace(GetProcess=lambda: nothing)
+
+        fake = Unselected(self.requests(1))
+        self.assertIn("attached to pid 4242", fake.serve(timeout=5))
+        self.assertEqual(fake.results, [REGION])
+
+    def test_a_detach_request_detaches_once_and_lets_the_process_run(self) -> None:
+        fake = FakeLldb(self.requests(1))
+        messages = fake.serve()
+        self.assertEqual(fake.detaches(), [("detach", False)])
+        self.assertEqual(messages[-1], "detached")
+
+    def test_the_end_of_the_time_interrupts_the_process_and_detaches(self) -> None:
+        class Running(FakeLldb):
+            interrupted = threading.Event()
+
+            def Continue(self):
+                # The process runs and asks for nothing until it is interrupted.
+                self.events.append(("continue",))
+                if not self.interrupted.wait(10):
+                    raise AssertionError("never interrupted")
+                self.pc = 0x2000
+                return self.SBError()
+
+            def SendAsyncInterrupt(self) -> None:
+                self.interrupted.set()
+
+        fake = Running([])
+        messages = fake.serve(timeout=0.2)
+        self.assertIn("the time is up", messages)
+        self.assertEqual(fake.detaches(), [("detach", False)])
+
+    def test_a_continue_that_fails_or_raises_detaches(self) -> None:
+        class Failing(FakeLldb):
+            def Continue(self):
+                error = self.SBError()
+                error.failed = True
+                return error
+
+        class Raising(FakeLldb):
+            def Continue(self):
+                raise RuntimeError("lost")
+
+        fake = Failing([])
+        self.assertIn("continue failed: failed", fake.serve())
+        self.assertEqual(fake.detaches(), [("detach", False)])
+        fake = Raising([])
+        with self.assertRaises(RuntimeError):
+            fake.serve()
+        self.assertEqual(fake.detaches(), [("detach", False)])
+
+    def test_a_request_pending_at_the_release_is_refused(self) -> None:
+        class Lost(FakeLldb):
+            def ReadUnsignedFromMemory(self, address: int, _size: int, _error) -> int:
+                return debugger.REQUEST_WORD if address == 0x1000 else 0
+
+            def WriteMemory(self, address, data, error):
+                raise RuntimeError("lost in the middle of a request")
+
+        fake = Lost(self.requests(2))
+        with self.assertRaises(RuntimeError):
+            fake.serve(mode=debugger.parse_bless_mode("sbwrite"))
+        self.assertEqual((fake.results, fake.pc), ([0], 0x1004))
+        self.assertEqual(fake.detaches(), [("detach", False)])
+
+    def test_the_serving_command_releases_on_any_way_out_and_fails(self) -> None:
+        for arguments, fault in (
+            ("--timeout -inf", None),
+            ("--timeout nan", None),
+            ("--no-such-option", None),
+            ("--timeout 5", RuntimeError("lost")),
+            ("--timeout 5", KeyboardInterrupt()),
+        ):
+            with self.subTest(arguments=arguments, fault=fault):
+                fake = FakeLldb([])
+                result = mock.Mock()
+                served = mock.patch.object(debugger, "_serve_attached", side_effect=fault)
+                with (
+                    mock.patch.dict(sys.modules, {"lldb": fake.module()}),
+                    contextlib.redirect_stderr(io.StringIO()),
+                    served as serving,
+                ):
+                    debugger.serve(fake, arguments, None, result, None)
+                self.assertEqual(serving.called, fault is not None)
+                self.assertTrue(fake.detaches())
+                result.SetError.assert_called_once()
+
+    def test_the_caller_s_deadline_cuts_the_serving_time(self) -> None:
+        with mock.patch.object(debugger.time, "time", return_value=1000.0):
+            self.assertEqual(debugger.serving_seconds(900, "1060"), 60)
+            self.assertEqual(debugger.serving_seconds(30, "1060"), 30)
+            self.assertEqual(debugger.serving_seconds(900, "900"), 0)
+            for none in (None, "", "soon", "nan"):
+                self.assertEqual(debugger.serving_seconds(900, none), 900)
+
+    def test_a_process_of_another_program_is_not_served(self) -> None:
+        program = "/var/containers/Bundle/Application/X/Andarium.app/Andarium"
+        other = "/private/var/containers/Bundle/Application/Y/Andarium.app/Andarium"
+        for executable in ("/usr/libexec/other", other, ""):
+            with self.subTest(executable=executable):
+                fake = FakeLldb(self.requests(1))
+                fake.executable = executable
+                messages = fake.serve(program=program)
+                self.assertIn("is not Andarium.app/Andarium", " ".join(messages))
+                self.assertNotIn(("continue",), fake.events)
+                self.assertEqual(fake.detaches(), [("detach", False)])
+        fake = FakeLldb(self.requests(1))
+        fake.executable = "/private" + program
+        self.assertIn("attached to pid 4242", fake.serve(program=program))
+        self.assertEqual(fake.results, [REGION])
+
+    def test_which_reported_paths_are_the_program(self) -> None:
+        root = "/var/containers/Bundle/Application/X/"
+        program = root + "Andarium.app/Andarium"
+        copy = "/build/Debug-iphoneos/Andarium.app/Andarium"
+        for reported, wanted, answer in (
+            ([program], program, True),
+            (["/private" + program], program, True),
+            ([copy, program], program, True),
+            ([copy], program, True),
+            # A path on the device decides, whatever a copy is called.
+            ([copy, root + "Kernarium.app/Kernarium"], program, False),
+            (["/build/Kernarium.app/Kernarium"], program, False),
+            (["/usr/libexec/Andarium"], program, False),
+            ([], program, False),
+            # The application's directory: an executable directly in it.
+            ([program], root + "Andarium.app/", True),
+            ([copy], root + "Andarium.app/", True),
+            ([root + "Andarium.app/PlugIns/P.appex/P"], root + "Andarium.app/", False),
+            (
+                ["/var/containers/Bundle/Application/Y/Andarium.app/Andarium"],
+                root + "Andarium.app/",
+                False,
+            ),
+            (["/build/Other.app/Andarium"], root + "Andarium.app/", False),
+        ):
+            with self.subTest(reported=reported, wanted=wanted):
+                self.assertIs(debugger.is_program(reported, wanted), answer)
 
     def test_no_probe_is_made_unless_asked_for(self) -> None:
         fake = FakeLldb(self.requests(1))
@@ -607,6 +805,18 @@ class HostSideTests(unittest.TestCase):
         self.assertIn("device process attach -p 77", script)
         self.assertIn("ios_jit_debugger.py", script)
         self.assertIn("jit_serve --log /work/serve.log --timeout 900", script)
+        # Set before the attach: a debugger that ends lets the application run.
+        attach = command.index("device process attach -p 77")
+        for setting in debugger.RELEASE_SETTINGS:
+            self.assertLess(command.index(f"settings set {setting}"), attach)
+
+    def test_the_program_to_be_served_reaches_the_serving_command(self) -> None:
+        program = "/var/containers/Bundle/Application/X/My App.app/"
+        command = debugger.attach_command(
+            "device", 77, pathlib.Path("/work/serve.log"), 900, program=program
+        )
+        words = shlex.split(command[-1])
+        self.assertEqual(words[words.index("--program") + 1], program)
 
     def test_the_default_serve_asks_for_nothing_new(self) -> None:
         command = debugger.attach_command("device", 77, pathlib.Path("/work/serve.log"), 900)
@@ -646,7 +856,9 @@ class HostSideTests(unittest.TestCase):
             debugger, "_serve", side_effect=lambda *_, **options: seen.update(options)
         ):
             debugger.serve(None, arguments, None, None, None)
-        self.assertEqual(seen, {"mode": debugger.BlessMode("sbwrite"), "probes": 9})
+        self.assertEqual(
+            seen, {"mode": debugger.BlessMode("sbwrite"), "probes": 9, "program": None}
+        )
 
     def test_serving_starts_lldb_on_the_given_pid_without_listing_processes(self) -> None:
         capture = mock.Mock(redact=debugger.ios_device.device_pattern("device"))
@@ -832,8 +1044,10 @@ class MainOptionTests(unittest.TestCase):
             ]
             with (
                 mock.patch.object(debugger.ios_device_reports, "preflight"),
+                mock.patch.object(debugger, "installed_application", return_value=APPLICATION),
                 mock.patch.object(debugger, "application_pids", return_value=set()),
                 mock.patch.object(debugger, "launched_pid", return_value=123),
+                mock.patch.object(debugger, "end_unserved"),
                 mock.patch.object(debugger, "start_serving") as serving,
                 mock.patch.object(debugger.ios_device, "device_redactor"),
                 mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
@@ -861,6 +1075,103 @@ class MainOptionTests(unittest.TestCase):
                 self.serving("--bless-mode", "chunk:0")
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("chunk:N", stderr.getvalue())
+
+
+class UnservedLaunchTests(unittest.TestCase):
+    """A launch is made stopped: one the debugger never served is ended."""
+
+    def run_main(self, served: str, *, launched=123, failure=None) -> mock.Mock:
+        with tempfile.TemporaryDirectory() as name:
+            log = pathlib.Path(name) / "log"
+            command = [
+                "--device",
+                "fake-device",
+                "--bundle-id",
+                "com.example.Orchid",
+                "--process-name",
+                "Orchid",
+                "--log",
+                str(log),
+                "--hold-seconds",
+                "0",
+            ]
+
+            def serving(*_arguments, **options):
+                log.mkdir(exist_ok=True)
+                with (log / "jit-debugger.log").open("a") as file:
+                    file.write(served)
+                self.assertEqual(options["program"], APPLICATION)
+                return mock.Mock(**{"wait.side_effect": failure})
+
+            with (
+                mock.patch.object(debugger.ios_device_reports, "preflight"),
+                mock.patch.object(debugger, "installed_application", return_value=APPLICATION),
+                mock.patch.object(debugger, "application_pids", return_value=set()),
+                mock.patch.object(
+                    debugger,
+                    "launched_pid",
+                    **(
+                        {"side_effect": debugger.DebuggerError("no new process")}
+                        if launched is None
+                        else {"return_value": launched}
+                    ),
+                ),
+                mock.patch.object(debugger, "end_unserved") as ended,
+                mock.patch.object(debugger, "start_serving", side_effect=serving),
+                mock.patch.object(debugger.ios_device, "stop_console"),
+                mock.patch.object(debugger.ios_device, "device_redactor"),
+                mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                start.return_value.poll.return_value = 0
+                if launched is None or failure is not None:
+                    with self.assertRaises(Exception if failure is None else type(failure)):
+                        debugger.main(command)
+                else:
+                    self.assertEqual(debugger.main(command), 0)
+            return ended
+
+    def test_a_served_launch_is_left_alone(self) -> None:
+        self.run_main("12:00:00 attached to pid 123\n").assert_not_called()
+
+    def test_a_launch_that_was_not_served_is_ended(self) -> None:
+        for served, options in (
+            ("", {}),
+            ("12:00:00 the process is not stopped; nothing to serve\n", {}),
+            ("12:00:00 attached to pid 1234\n", {}),
+            ("", {"launched": None}),
+            ("", {"failure": subprocess.TimeoutExpired("lldb", 1)}),
+        ):
+            with self.subTest(served=served, options=options):
+                self.run_main(served, **options).assert_called_once_with(
+                    "fake-device", "com.example.Orchid", set()
+                )
+
+    def test_only_the_application_s_new_processes_are_ended(self) -> None:
+        done = subprocess.CompletedProcess([], 0)
+        with (
+            mock.patch.object(debugger, "bundle_pids", return_value={5, 7}),
+            mock.patch.object(debugger.subprocess, "run", return_value=done) as run,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            debugger.end_unserved("device", "com.example.Orchid", {5})
+        (command,), _ = run.call_args
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(command[command.index("--pid") + 1], "7")
+        self.assertIn("terminate", command)
+        self.assertIn("--kill", command)
+
+    def test_a_signal_ends_the_run_through_its_finally_blocks(self) -> None:
+        before = signal.getsignal(signal.SIGTERM)
+        ran = []
+        with self.assertRaises(SystemExit):
+            with debugger.interrupted_by_signals():
+                try:
+                    signal.raise_signal(signal.SIGTERM)
+                finally:
+                    ran.append("finally")
+        self.assertEqual(ran, ["finally"])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
 
 
 class LaunchEnvironmentTests(unittest.TestCase):
@@ -895,8 +1206,10 @@ class LaunchEnvironmentTests(unittest.TestCase):
             with (
                 mock.patch.dict(debugger.os.environ, inherited, clear=True),
                 mock.patch.object(debugger.ios_device_reports, "preflight"),
+                mock.patch.object(debugger, "installed_application", return_value=APPLICATION),
                 mock.patch.object(debugger, "application_pids", return_value=set()),
                 mock.patch.object(debugger, "launched_pid", return_value=123),
+                mock.patch.object(debugger, "end_unserved"),
                 mock.patch.object(debugger, "start_serving"),
                 mock.patch.object(debugger.ios_device, "device_redactor"),
                 mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,

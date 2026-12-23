@@ -27,6 +27,10 @@ build that runs code in every page afterwards (``UML_JIT_MEASUREMENT``).
 the process runs, and ``--lazy-symbols`` has lldb load symbols only when it
 needs them.
 
+A debugger that stops serving, for any reason it can act on, detaches: the
+application is left running. It serves only the program it was asked for, and a
+launch that it never served is ended, since it was made stopped.
+
 This module is that debugger for a harness, in two parts. ``JitService``
 decides each request and touches nothing but what it is given, so a test can
 drive it. ``serve`` is the command lldb runs once attached (``jit_serve``).
@@ -51,15 +55,19 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 from collections.abc import Callable, Iterator
+import contextlib  # noqa: E402
 from dataclasses import dataclass
 import json
+import math  # noqa: E402
 import os
 import pathlib
 import re
 import shlex
+import signal  # noqa: E402
 import statistics
 import subprocess
 import sys
+import threading  # noqa: E402
 import time
 
 import andarium
@@ -71,6 +79,18 @@ REQUEST_WORD = 0xD43E01A0
 PREPARE = 1
 DETACH = 0
 LOG_REDACTION = "UML_IOS_JIT_LOG_REDACTION"
+# The time.time() by which serving has to have ended, set by a caller whose own
+# bound ends the debugger.
+DEADLINE_VARIABLE = "UML_IOS_JIT_DEADLINE"
+# A debugger that ends, or loses its connection, lets the application run.
+RELEASE_SETTINGS = (
+    "target.detach-on-error true",
+    "target.process.detach-keeps-stopped false",
+)
+# How often a process that is past its deadline is interrupted again.
+INTERRUPT_REPEAT = 2.0
+# Where a device keeps its installed applications, /private left out.
+DEVICE_APPLICATIONS = "/var/containers/Bundle/Application/"
 
 # The host page of the devices that need this route.
 PAGE_BYTES = 0x4000
@@ -126,6 +146,16 @@ def parse_probe_count(text: str) -> int:
     if re.fullmatch(r"[0-9]+", text) and int(text) <= MAXIMUM_PROBES:
         return int(text)
     raise argparse.ArgumentTypeError(f"a probe count is 0 to {MAXIMUM_PROBES}, not {text!r}")
+
+
+def parse_seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value) and value > 0:
+        return value
+    raise argparse.ArgumentTypeError(f"a time in seconds is a positive number, not {text!r}")
 
 
 def write_spans(address: int, length: int, pages: int) -> Iterator[tuple[int, int]]:
@@ -259,19 +289,20 @@ def rtt_probe(
             )
 
 
-def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN001
+def serve(debugger, command, _context, result, _internal) -> None:  # noqa: ANN001
     """``jit_serve [--log FILE] [--timeout SECONDS] [--bless-mode MODE]
-    [--rtt-probe K]``: continue the attached process and serve its requests
-    until it detaches, exits or the time is up."""
+    [--rtt-probe K] [--program PATH]``: continue the attached process and serve
+    its requests until it detaches, exits or the time is up, and detach. PATH
+    is the executable on the device, or with a trailing slash the application's
+    directory; a process of another program is detached from unserved."""
     options = argparse.ArgumentParser(prog="jit_serve")
     options.add_argument("--log", type=pathlib.Path)
-    options.add_argument("--timeout", type=float, default=900)
+    options.add_argument("--timeout", type=parse_seconds, default=900)
     options.add_argument("--bless-mode", type=parse_bless_mode, default=BlessMode())
     options.add_argument("--rtt-probe", type=parse_probe_count, default=0)
-    parsed = options.parse_args(shlex.split(command))
-    log_file = parsed.log.open("ab") if parsed.log else None
-    pattern = os.environ.get(LOG_REDACTION)
-    redact = re.compile(pattern.encode(), re.IGNORECASE) if pattern else None
+    options.add_argument("--program")
+    log_file = None
+    redact = None
 
     def log(message: str) -> None:
         line = time.strftime("%H:%M:%S ") + message
@@ -281,16 +312,157 @@ def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN
             log_file.write(redact.sub(ios_device.DEVICE_PLACEHOLDER, data) if redact else data)
             log_file.flush()
 
+    # ``lldb -b`` goes on after a command that raised, SystemExit included, so
+    # every way out is caught, reported and followed by the release.
     try:
-        _serve(debugger, parsed.timeout, log, mode=parsed.bless_mode, probes=parsed.rtt_probe)
-    except Exception:  # noqa: BLE001 - lldb would swallow it silently
+        parsed = options.parse_args(shlex.split(command))
+        log_file = parsed.log.open("ab") if parsed.log else None
+        pattern = os.environ.get(LOG_REDACTION)
+        redact = re.compile(pattern.encode(), re.IGNORECASE) if pattern else None
+        _serve(
+            debugger,
+            serving_seconds(parsed.timeout, os.environ.get(DEADLINE_VARIABLE)),
+            log,
+            mode=parsed.bless_mode,
+            probes=parsed.rtt_probe,
+            program=parsed.program,
+        )
+    except BaseException as error:  # noqa: BLE001 - lldb would swallow it silently
         import traceback
 
         log("the debugger script failed:\n" + traceback.format_exc())
-        raise
+        release(debugger, log)
+        if result is not None:
+            result.SetError(f"jit_serve failed: {type(error).__name__}")
     finally:
         if log_file is not None:
             log_file.close()
+
+
+def serving_seconds(seconds: float, deadline: str | None) -> float:
+    """``seconds``, cut to what is left before the caller's ``deadline``."""
+    try:
+        left = float(deadline) - time.time() if deadline else math.inf
+    except ValueError:
+        return seconds
+    return seconds if math.isnan(left) else min(seconds, max(0.0, left))
+
+
+def device_path(path: str) -> str:
+    return path.removeprefix("/private") if path.startswith("/private/var/") else path
+
+
+def executable_paths(target, process) -> list[str]:  # noqa: ANN001
+    """What lldb reports as the executable of the process: the module's path on
+    the device, its path on this Mac, and the debug server's own word."""
+    specs = []
+    executable = target.GetExecutable()
+    if executable.IsValid():
+        module = target.FindModule(executable)
+        if module.IsValid():
+            specs += [module.GetPlatformFileSpec(), module.GetFileSpec()]
+        specs.append(executable)
+    information = process.GetProcessInfo()
+    if information.IsValid():
+        specs.append(information.GetExecutableFile())
+    paths = []
+    for spec in specs:
+        if spec.IsValid() and spec.GetFilename():
+            paths.append(os.path.join(spec.GetDirectory() or "", spec.GetFilename()))
+    return paths
+
+
+def is_program(reported: list[str], program: str) -> bool:
+    """Whether the paths lldb reports are those of ``program``, an executable on
+    the device or, with a trailing slash, an application's directory. A path on
+    the device decides by itself. Without one, a copy on this Mac has to end in
+    the same application directory and name. No path at all is no."""
+    wanted = device_path(program)
+    directory = wanted.endswith("/")
+    tail = "/" + wanted.rstrip("/").rsplit("/", 1)[-1] if directory else None
+    if tail is None:
+        tail = "/" + "/".join(wanted.rsplit("/", 2)[-2:])
+    paths = [device_path(path) for path in reported]
+    for path in paths:
+        if path.startswith(DEVICE_APPLICATIONS):
+            return (path.rsplit("/", 1)[0] + "/" if directory else path) == wanted
+    return any((path.rsplit("/", 1)[0] if directory else path).endswith(tail) for path in paths)
+
+
+def short_path(path: str) -> str:
+    """The application's directory and name of ``path``, which hold no identifier."""
+    return "/".join(path.rstrip("/").split("/")[-2:])
+
+
+def _held(debugger) -> Iterator[tuple[object, object]]:  # noqa: ANN001
+    """The debugger's targets with a process, the selected one first."""
+    yield debugger.GetSelectedTarget(), debugger.GetSelectedTarget().GetProcess()
+    for index in range(debugger.GetNumTargets()):
+        target = debugger.GetTargetAtIndex(index)
+        yield target, target.GetProcess()
+
+
+def _refuse_requests(process, log: Callable[[str], None]) -> None:  # noqa: ANN001
+    """A process detached while it stands at a request would run into the trap
+    with no debugger: it is stepped past it, refused."""
+    import lldb
+
+    for thread in process:
+        frame = thread.GetFrameAtIndex(0)
+        pc = frame.GetPC()
+        failure = lldb.SBError()
+        word = process.ReadUnsignedFromMemory(pc, 4, failure)
+        if failure.Fail() or word != REQUEST_WORD:
+            continue
+        frame.FindRegister("x0").SetValueFromCString("0x0")
+        frame.SetPC(pc + 4)
+        log("a pending request is refused")
+
+
+def release(debugger, log: Callable[[str], None]) -> None:  # noqa: ANN001
+    """Detaches from every process the debugger holds, so that none is left
+    stopped."""
+    import lldb
+
+    done = set()
+    for _target, process in _held(debugger):
+        if not process.IsValid() or process.GetProcessID() in done:
+            continue
+        done.add(process.GetProcessID())
+        state = process.GetState()
+        if state in (lldb.eStateInvalid, lldb.eStateExited, lldb.eStateDetached):
+            continue
+        try:
+            if state == lldb.eStateStopped:
+                _refuse_requests(process, log)
+        finally:
+            outcome = process.Detach(False)
+            log("detached" if outcome.Success() else f"detach failed: {outcome.GetCString()}")
+
+
+class Interrupt:
+    """Interrupts the process once ``deadline`` (time.monotonic) has passed: a
+    synchronous Continue returns by itself only when the process stops."""
+
+    def __init__(self, process, deadline: float) -> None:  # noqa: ANN001
+        self._done = threading.Event()
+
+        def watch() -> None:
+            if self._done.wait(max(0.0, deadline - time.monotonic())):
+                return
+            while not self._done.is_set():
+                process.SendAsyncInterrupt()
+                self._done.wait(INTERRUPT_REPEAT)
+
+        self._thread = threading.Thread(target=watch, daemon=True)
+
+    def __enter__(self) -> Interrupt:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exception: object) -> None:
+        self._done.set()
+        self._thread.join(5)
 
 
 def _writer(
@@ -379,23 +551,52 @@ def _serve(
     *,  # noqa: ANN001
     mode: BlessMode = BlessMode(),
     probes: int = 0,
+    program: str | None = None,
+) -> None:
+    """Serves the attached process and, however this ends, releases it."""
+    try:
+        _serve_attached(debugger, timeout, log, mode=mode, probes=probes, program=program)
+    finally:
+        release(debugger, log)
+
+
+def _serve_attached(
+    debugger,  # noqa: ANN001
+    timeout: float,
+    log: Callable[[str], None],
+    *,
+    mode: BlessMode,
+    probes: int,
+    program: str | None,
 ) -> None:
     import lldb
 
     interpreter = debugger.GetCommandInterpreter()
-    process = debugger.GetSelectedTarget().GetProcess()
     deadline = time.monotonic() + timeout
-    while (
-        process.GetState() not in (lldb.eStateStopped, lldb.eStateExited, lldb.eStateDetached)
-        and time.monotonic() < deadline
-    ):
+    while True:
+        # An attach may still be under way: its target and process are there
+        # only once it is done, and need not be the selected ones.
+        held = [
+            (target, process)
+            for target, process in _held(debugger)
+            if process.IsValid() and process.GetState() == lldb.eStateStopped
+        ]
+        if held or time.monotonic() >= deadline:
+            break
         time.sleep(0.2)
-        # An attach may still be under way: its target and process are the
-        # selected ones only once it is done.
-        process = debugger.GetSelectedTarget().GetProcess()
-    if process.GetState() != lldb.eStateStopped:
+    if not held:
         log("the process is not stopped; nothing to serve")
         return
+    target, process = held[0]
+    if program is not None:
+        reported = executable_paths(target, process)
+        if not is_program(reported, program):
+            found = ", ".join(sorted({short_path(path) for path in reported})) or "no path"
+            log(
+                f"pid {process.GetProcessID()} is not {short_path(program)} (lldb reports "
+                f"{found}); it is not served"
+            )
+            return
     log(f"attached to pid {process.GetProcessID()}")
     attached = time.monotonic()
     # Faults in the JIT's code are the process's to handle.
@@ -409,6 +610,19 @@ def _serve(
         _probe(process, interpreter, probes, log)
     service = JitService(_writer(process, interpreter, mode), log, mode)
     debugger.SetAsync(False)
+    with Interrupt(process, deadline):
+        _serve_requests(process, service, deadline, attached, log)
+
+
+def _serve_requests(
+    process,  # noqa: ANN001
+    service: JitService,
+    deadline: float,
+    attached: float,
+    log: Callable[[str], None],
+) -> None:
+    import lldb
+
     while time.monotonic() < deadline:
         error = process.Continue()
         if error.Fail():
@@ -436,8 +650,7 @@ def _serve(
                 frame.FindRegister("x0").SetValueFromCString(f"{reply.x0:#x}")
             frame.SetPC(pc + 4)
             if reply is not None and reply.detach:
-                outcome = process.Detach()
-                log("detached" if outcome.Success() else f"detach failed: {outcome.GetCString()}")
+                # The release that follows detaches.
                 return
             break
         else:
@@ -470,10 +683,14 @@ def attach_command(
     bless_mode: BlessMode = BlessMode(),
     rtt_probe_count: int = 0,
     lazy_symbols: bool = False,
+    program: str | None = None,
 ) -> list[str]:
     """lldb, attached to the process, serving it as this file's ``jit_serve``."""
-    settings = ["-o", "settings set symbols.load-on-demand true"] if lazy_symbols else []
+    wanted = [*RELEASE_SETTINGS, *(["symbols.load-on-demand true"] if lazy_symbols else [])]
+    settings = [word for setting in wanted for word in ("-o", f"settings set {setting}")]
     serving = f"jit_serve --log {shlex.quote(str(log))} --timeout {timeout:g}"
+    if program is not None:
+        serving += f" --program {shlex.quote(program)}"
     if bless_mode != BlessMode():
         serving += f" --bless-mode {bless_mode}"
     if rtt_probe_count:
@@ -488,7 +705,7 @@ def attach_command(
         "-o",
         f"device process attach -p {pid}",
         "-o",
-        f"command script import {pathlib.Path(__file__).resolve()}",
+        f"command script import {shlex.quote(str(pathlib.Path(__file__).resolve()))}",
         "-o",
         serving,
     ]
@@ -695,6 +912,7 @@ def start_serving(
     bless_mode: BlessMode = BlessMode(),
     rtt_probe_count: int = 0,
     lazy_symbols: bool = False,
+    program: str | None = None,
 ) -> subprocess.Popen[bytes]:
     """Start lldb serving the stopped process and record filtered diagnostics."""
     environment = {**os.environ, LOG_REDACTION: capture.redact.pattern.decode()}
@@ -707,9 +925,76 @@ def start_serving(
             bless_mode=bless_mode,
             rtt_probe_count=rtt_probe_count,
             lazy_symbols=lazy_symbols,
+            program=program,
         ),
         env=environment,
     )
+
+
+def was_served(log: pathlib.Path, offset: int, pid: int | None) -> bool:
+    """Whether the debugger's log says, past ``offset``, that it served ``pid``."""
+    try:
+        with log.open("rb") as file:
+            file.seek(offset)
+            written = file.read()
+    except OSError:
+        return False
+    return pid is not None and re.search(rb"attached to pid %d\b" % pid, written) is not None
+
+
+def end_unserved(device: str, bundle_id: str, before: set[int]) -> None:
+    """Ends the processes of the application that ``before`` did not hold. A
+    launch is made stopped and only a debugger lets it run."""
+    try:
+        for pid in bundle_pids(device, bundle_id) - before:
+            completed = subprocess.run(
+                device_command(
+                    "device",
+                    "process",
+                    "terminate",
+                    "--device",
+                    device,
+                    "--pid",
+                    str(pid),
+                    "--kill",
+                    "--quiet",
+                    "--timeout",
+                    "30",
+                ),
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=60,
+            )
+            outcome = "ended" if completed.returncode == 0 else "could not be ended"
+            print(
+                f"ios_jit_debugger.py: the launch was not served; its process {pid} {outcome}",
+                file=sys.stderr,
+            )
+    except (DebuggerError, OSError, subprocess.SubprocessError) as error:
+        print(
+            f"ios_jit_debugger.py: the launch was not served and may still be stopped: {error}",
+            file=sys.stderr,
+        )
+
+
+@contextlib.contextmanager
+def interrupted_by_signals() -> Iterator[None]:
+    """A SIGTERM or SIGHUP ends the run through its ``finally`` blocks."""
+
+    def leave(number: int, _frame: object) -> None:
+        signal.signal(number, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        previous = {
+            number: signal.signal(number, leave) for number in (signal.SIGTERM, signal.SIGHUP)
+        }
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 def parse_bundle_id(text: str) -> str:
@@ -805,12 +1090,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--pid-timeout",
-        type=float,
+        type=parse_seconds,
         default=PID_TIMEOUT,
         help="how long to wait for the launched process to be listed",
     )
     parser.add_argument("--hold-seconds", type=float, default=600)
-    parser.add_argument("--serve-timeout", type=float, default=900)
+    parser.add_argument("--serve-timeout", type=parse_seconds, default=900)
     parser.add_argument(
         "--bless-mode",
         type=parse_bless_mode,
@@ -856,6 +1141,8 @@ def main(argv: list[str] | None = None) -> int:
     options.log.mkdir(parents=True, exist_ok=True)
     console_log = options.log / "console.log"
     serve_log = options.log / "jit-debugger.log"
+    # The process to be served is this application's, by its identifier.
+    application = installed_application(options.device, options.bundle_id)
     # What the device lists before the launch is not the launch's process.
     before = application_pids(options.device, options.process_name)
     environment = dict(os.environ)
@@ -865,29 +1152,42 @@ def main(argv: list[str] | None = None) -> int:
     for name, value in settings.items():
         environment[f"DEVICECTL_CHILD_{name}"] = value
     redact = ios_device.device_redactor(options.device)
-    with console_log.open("wb") as console, (options.log / "lldb.log").open("wb") as lldb:
+    offset = serve_log.stat().st_size if serve_log.exists() else 0
+    pid = None
+    with (
+        interrupted_by_signals(),
+        console_log.open("wb") as console,
+        (options.log / "lldb.log").open("wb") as lldb,
+    ):
         console_capture = ios_device.DeviceLog(console, redact, retain=True)
         launch = console_capture.start(
             launch_command(options.device, options.bundle_id), env=environment
         )
         try:
-            pid = launched_pid(options.device, options.process_name, before, options.pid_timeout)
-            debugger_capture = ios_device.DeviceLog(lldb, redact)
-            debugger = start_serving(
-                options.device,
-                pid,
-                serve_log,
-                serve_timeout=options.serve_timeout,
-                capture=debugger_capture,
-                bless_mode=options.bless_mode,
-                rtt_probe_count=options.rtt_probe,
-                lazy_symbols=options.lazy_symbols,
-            )
             try:
-                debugger.wait(timeout=options.serve_timeout + 60)
+                pid = launched_pid(
+                    options.device, options.process_name, before, options.pid_timeout
+                )
+                debugger_capture = ios_device.DeviceLog(lldb, redact)
+                debugger = start_serving(
+                    options.device,
+                    pid,
+                    serve_log,
+                    serve_timeout=options.serve_timeout,
+                    capture=debugger_capture,
+                    bless_mode=options.bless_mode,
+                    rtt_probe_count=options.rtt_probe,
+                    lazy_symbols=options.lazy_symbols,
+                    program=application,
+                )
+                try:
+                    debugger.wait(timeout=options.serve_timeout + 60)
+                finally:
+                    ios_device.stop_console(debugger)
+                    debugger_capture.finish()
             finally:
-                ios_device.stop_console(debugger)
-                debugger_capture.finish()
+                if not was_served(serve_log, offset, pid):
+                    end_unserved(options.device, options.bundle_id, before)
             until = re.compile(options.until) if options.until else None
             deadline = time.monotonic() + options.hold_seconds
             while launch.poll() is None and time.monotonic() < deadline:
