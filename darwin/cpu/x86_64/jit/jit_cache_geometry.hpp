@@ -12,9 +12,11 @@
  * Every figure the derivation takes is a named limit below, and the engine
  * enforces each one (fex_engine.hpp: FexEngineOptions).
  *
- * The macOS engine keeps FEXCore's own sizes. On macOS the same plan
- * determines whether to fund a separate translated-code store. */
+ * The iOS device and the macOS x86-64 product take the region. A build that
+ * keeps a MAP_JIT window (the unit trees') runs FEXCore's own sizes and takes
+ * from the same plan only whether to fund a translated-code store. */
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -157,8 +159,15 @@ struct JitCommittedBudget final {
 	std::size_t observer_bytes{};
 };
 
-/* A prepared region fixes native geometry across runs. On macOS the
- * launch plan normally selects only whether to fund a translated store. */
+/* The figures a budget gives, as one line: the budget, the address spaces and
+ * code buffers it takes, the executable region, the lookup cache, the pages a
+ * space may track and the translated store. A run on the region route states
+ * it at its start, on every system. */
+[[nodiscard]] std::array<char, 256> describe_jit_cache(
+	const JitCommittedBudget &budget) noexcept;
+
+/* A prepared region fixes native geometry across runs. On a macOS window the
+ * launch plan selects only whether to fund a translated store. */
 class JitCacheRegistry final {
 public:
 	explicit JitCacheRegistry(bool region_route, bool bounded_mac = false) noexcept;
@@ -166,8 +175,8 @@ public:
 
 	/* Publishes the whole-process budget over executors, each taking at
 	 * most per_executor_bytes. On the prepared-region route the first
-	 * valid budget wins and only an identical repeat succeeds. Native
-	 * macOS records only whether this launch funds a store. */
+	 * valid budget wins and only an identical repeat succeeds. A macOS
+	 * window records only whether this launch funds a store. */
 	[[nodiscard]] bool publish(std::size_t total_bytes, unsigned executors,
 		std::size_t per_executor_bytes) noexcept;
 	/* Whether publish would succeed, without publishing. */
@@ -182,7 +191,8 @@ public:
 	[[nodiscard]] std::optional<JitCommittedBudget> committed() const noexcept;
 	/* An engine acquires before creating its first context and releases
 	 * when it ends. The region admits at most the committed executor
-	 * count and admits none before commitment. Native macOS admits all. */
+	 * count and admits none before commitment. A MAP_JIT window admits
+	 * all. */
 	[[nodiscard]] bool acquire() noexcept;
 	void release() noexcept;
 	void end_run() noexcept;
@@ -213,7 +223,7 @@ private:
 
 /* Publishes before engines exist. On the prepared-region route the first
  * valid budget wins, and engine sizing and admission wait for the region
- * commit. On native macOS this selects store funding alone. */
+ * commit. On a MAP_JIT window this selects store funding alone. */
 [[nodiscard]] bool set_jit_cache_budget(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
 /* Whether set_jit_cache_budget would succeed without publishing. */

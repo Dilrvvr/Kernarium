@@ -760,6 +760,12 @@ public:
 		auto prepared = prepare_emulator_options(argc, argv, rootfs_);
 		if (!prepared.valid || prepared.arguments.empty())
 			return -UML_EMULATOR_INVALID_ARGUMENT;
+		if (prepared.jit_device != nullptr && !x86_jit_reproduces_a_device) {
+			std::fputs("Darwin x86 JIT: --jit-device= names a device "
+				   "whose sizes only the macOS x86-64 build takes\n",
+				stderr);
+			return -UML_EMULATOR_UNSUPPORTED;
+		}
 		if (runtime_.set_execution_engine(prepared.engine) != 0)
 			return -UML_EMULATOR_UNSUPPORTED;
 		runtime_.set_top_byte_ignore(prepared.top_byte_ignore);

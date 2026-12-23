@@ -1349,6 +1349,105 @@ void test_invalid_and_informational_inputs()
 
 } // namespace
 
+/* A macOS run of the x86-64 JIT takes a device's cache budget by the rule the
+ * application on that device follows: the named device's, else the stated
+ * process limit's, else the default device's. */
+void test_an_x86_64_jit_run_takes_a_devices_budget()
+{
+	namespace budget = uml::runtime::guest_memory;
+	namespace x86_device = uml::runtime::x86_jit_device;
+	constexpr std::size_t mib = 1024U * 1024U;
+	const auto prepare = [](std::vector<std::string> arguments,
+				 bool reproduces) {
+		std::vector<const char *> pointers;
+		for (const auto &argument : arguments)
+			pointers.push_back(argument.c_str());
+		return uml::emulator::prepare_emulator_options(
+			static_cast<int>(pointers.size()), pointers.data(),
+			"/tmp/rootfs.erofs", reproduces);
+	};
+	/* The device classes the memory table ships to, told as a limit. */
+	struct Class {
+		std::uint32_t limit_mib;
+		unsigned vcpus;
+		std::uint32_t guest_mib;
+	};
+	constexpr Class classes[] = {
+		{2867, 6, 1536}, {4096, 6, 2560}, {4608, 6, 3072},
+		{5632, 6, 3584}, {6144, 6, 4096}, {6144, 8, 4096},
+		{8192, 6, 4096}, {8192, 8, 4096}, {12288, 8, 4096},
+	};
+	for (const auto &device : classes) {
+		const auto limit = std::to_string(device.limit_mib);
+		const auto options = prepare({"uml-test", "--execution-engine=jit",
+			"--memory-limit=" + limit + "M",
+			"ncpus=" + std::to_string(device.vcpus),
+			"mem=" + std::to_string(device.guest_mib) + "M"}, true);
+		require(options.valid && options.guest_cpus == device.vcpus &&
+				options.jit_cache_budget ==
+					budget::jit_cache_budget(device.guest_mib * mib,
+						device.limit_mib * mib, device.vcpus, true),
+			"a macOS run did not take the budget of the class of limit " +
+				limit + " MiB");
+	}
+	/* Each named device and the default one, without a stated limit. */
+	for (const auto &device : x86_device::devices) {
+		const auto options = prepare({"uml-test", "--execution-engine=jit",
+			"--jit-device=" + std::string{device.name},
+			"ncpus=" + std::to_string(device.vcpus), "mem=4096M"}, true);
+		require(options.valid && options.jit_device == &device &&
+				options.jit_cache_budget ==
+					budget::jit_cache_budget(4096 * mib,
+						device.limit_mib * mib, device.vcpus, true),
+			"a macOS run did not take the named device's budget");
+		require(!starts_with_any(options, "--jit-device"),
+			"the device option reached the kernel command line");
+	}
+	const auto unnamed = prepare({"uml-test", "--execution-engine=jit",
+		"ncpus=6", "mem=4096M"}, true);
+	require(unnamed.jit_device == nullptr &&
+			unnamed.jit_cache_budget ==
+				budget::jit_cache_budget(4096 * mib,
+					x86_device::default_device.limit_mib * mib, 6, true),
+		"a macOS run without a device did not take the default device's "
+		"budget");
+	/* A named device wins over a stated limit; a stated budget over both. */
+	const auto named = prepare({"uml-test", "--execution-engine=jit",
+		"--jit-device=ipad-mini-6", "--memory-limit=8192M", "ncpus=6",
+		"mem=4096M"}, true);
+	require(named.jit_cache_budget ==
+			budget::jit_cache_budget(4096 * mib, 2867 * mib, 6, true),
+		"a stated limit replaced the named device's");
+	const auto stated = prepare({"uml-test", "--execution-engine=jit",
+		"--jit-cache-budget=256M", "ncpus=6", "mem=4096M"}, true);
+	require(stated.jit_cache_budget == 256 * mib,
+		"the device replaced a stated budget");
+	/* The gadget engine takes no device's JIT budget. */
+	const auto gadgets = prepare({"uml-test", "--execution-engine=gadgets",
+		"ncpus=6", "mem=4096M"}, true);
+	require(gadgets.jit_cache_budget == 2048 * mib,
+		"a gadget run took a device's JIT budget");
+	require(!prepare({"uml-test", "--jit-device=ipad-mini-9"}, true).valid,
+		"an unknown device was accepted");
+	/* A launch without ncpus= takes the device's count, at most the
+	 * host's. */
+	const auto host = uml::emulator::default_application_guest_cpu_count();
+	require(uml::emulator::launch_guest_cpu_count(
+			{"--execution-engine=jit"}, true) ==
+				std::min(x86_device::default_device.vcpus, host) &&
+			uml::emulator::launch_guest_cpu_count(
+				{"--execution-engine", "jit",
+					"--jit-device=ipad-mini-6"},
+				true) == std::min(6U, host) &&
+			uml::emulator::launch_guest_cpu_count({"ncpus=2",
+				"--execution-engine=jit"}, true) == 2 &&
+			uml::emulator::launch_guest_cpu_count(
+				{"--execution-engine=gadgets"}, true) == host &&
+			uml::emulator::launch_guest_cpu_count(
+				{"--execution-engine=jit"}, false) == host,
+		"the launch vCPU count did not follow the device");
+}
+
 int main()
 {
 	try {
@@ -1367,6 +1466,7 @@ int main()
 		test_aot_release_option();
 		test_memory_limit_option();
 		test_default_jit_cache_budget_follows_the_memory_limit();
+		test_an_x86_64_jit_run_takes_a_devices_budget();
 		test_jit_tier_option();
 		test_guest_hibernation_option();
 		test_session_record_option();

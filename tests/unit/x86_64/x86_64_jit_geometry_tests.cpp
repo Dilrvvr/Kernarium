@@ -14,8 +14,10 @@
 #include "cpu/x86_64/jit/jit_memory_preparation.hpp"
 #include "platform/apple/host_features.hpp"
 #include "runtime/guest_memory_budget.hpp"
+#include "runtime/x86_jit_device.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -257,6 +259,60 @@ void every_device_class_has_a_geometry_inside_its_budget()
 	}
 }
 
+/* A device derives its budget from its limit
+ * (runtime::jit_cache_budget_for), a macOS run told to be it from the same
+ * class (runtime/x86_jit_device.hpp), and every figure of the two plans is the
+ * same: one region, one set of sizes. */
+void a_mac_told_to_be_a_device_plans_its_figures()
+{
+	namespace x86_device = uml::runtime::x86_jit_device;
+	const auto plans_match = [](std::size_t device_total,
+				       std::size_t mac_total, unsigned vcpus,
+				       const std::string &what) {
+		expect(mac_total == device_total, what + ": budget");
+		const auto device = jit::plan_jit_cache(
+			device_total, vcpus, jit::default_cache_budget_per_executor);
+		const auto mac = jit::plan_jit_cache(
+			mac_total, vcpus, jit::default_cache_budget_per_executor);
+		expect(mac.geometry == device.geometry &&
+				mac.store_bytes == device.store_bytes,
+			what + ": plan");
+		expect(mac.geometry.valid() &&
+				mac.geometry.executable_bytes() <=
+					owner::maximum_executable_region_bytes,
+			what + ": a region the owner can prepare");
+	};
+	for (const auto &device : devices) {
+		const auto limit = static_cast<std::size_t>(device.limit_mib * mib);
+		const auto guest = static_cast<std::size_t>(device.guest_mib * mib);
+		plans_match(budget::jit_cache_budget(
+				    guest, limit, device.vcpus, true),
+			x86_device::cache_budget(guest, nullptr, limit, device.vcpus),
+			device.vcpus,
+			std::to_string(device.limit_mib) + " MiB limit, " +
+				std::to_string(device.vcpus) + " vCPUs");
+	}
+	for (const auto &named : x86_device::devices) {
+		const auto limit = static_cast<std::size_t>(named.limit_mib * mib);
+		const auto guest = static_cast<std::size_t>(4096 * mib);
+		plans_match(budget::jit_cache_budget(
+				    guest, limit, named.vcpus, true),
+			x86_device::cache_budget(guest, &named, 0, named.vcpus),
+			named.vcpus, std::string{named.name});
+	}
+	/* The default device's figures, which a macOS run takes by itself. */
+	const auto &standard = x86_device::default_device;
+	const auto total = x86_device::cache_budget(
+		static_cast<std::size_t>(4096 * mib), nullptr, 0, standard.vcpus);
+	const auto plan = jit::plan_jit_cache(
+		total, standard.vcpus, jit::default_cache_budget_per_executor);
+	std::array<char, 256> line = jit::describe_jit_cache(
+		{plan.geometry.executable_bytes(), total, standard.vcpus,
+			jit::default_cache_budget_per_executor, plan.geometry,
+			plan.store_bytes, plan.observer_bytes});
+	std::printf("default device: %s\n", line.data());
+}
+
 void application_planning_budgets_stay_below_the_ceiling()
 {
 	/* A shape reaching the ceiling means the memory budget must count its
@@ -455,6 +511,7 @@ int main()
 	more_budget_never_makes_a_smaller_buffer_or_fewer_spaces();
 	the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget();
 	every_device_class_has_a_geometry_inside_its_budget();
+	a_mac_told_to_be_a_device_plans_its_figures();
 	application_planning_budgets_stay_below_the_ceiling();
 	explicit_vcpus_fit_the_ceiling_at_its_edges();
 	the_published_options_are_the_geometrys();

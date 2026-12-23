@@ -30,6 +30,8 @@ constexpr std::string_view memory_limit_prefix{"--memory-limit="};
 constexpr std::string_view session_record_prefix{"--session-record="};
 constexpr std::string_view x86_code_cache_prefix{"--x86-code-cache="};
 constexpr std::string_view x86_code_cache_key_prefix{"--x86-code-cache-key-fd="};
+constexpr std::string_view jit_device_prefix{"--jit-device="};
+constexpr std::string_view execution_engine_prefix{"--execution-engine="};
 namespace {
 
 [[nodiscard]] bool has_argument(
@@ -379,12 +381,32 @@ unsigned default_application_guest_cpu_count() noexcept
 }
 
 unsigned launch_guest_cpu_count(
-	const std::vector<std::string> &arguments) noexcept
+	const std::vector<std::string> &arguments,
+	bool reproduces_a_device) noexcept
 {
 	for (const auto &argument : arguments)
 		if (argument.starts_with("ncpus="))
 			return guest_cpu_count(arguments);
-	return default_application_guest_cpu_count();
+	const auto host = default_application_guest_cpu_count();
+	if (!reproduces_a_device)
+		return host;
+	/* The engine and the device the last statement of each names; the
+	 * x86-64 product's engine is the gadgets unless stated. */
+	std::string_view engine;
+	const auto *device = &::uml::runtime::x86_jit_device::default_device;
+	for (std::size_t index = 0; index < arguments.size(); ++index) {
+		const std::string_view argument{arguments[index]};
+		if (argument.starts_with(execution_engine_prefix))
+			engine = argument.substr(execution_engine_prefix.size());
+		else if (argument == "--execution-engine" &&
+			 index + 1 < arguments.size())
+			engine = arguments[++index];
+		else if (argument.starts_with(jit_device_prefix))
+			if (const auto *named = ::uml::runtime::x86_jit_device::find(
+				    argument.substr(jit_device_prefix.size())))
+				device = named;
+	}
+	return engine == "jit" ? std::min(device->vcpus, host) : host;
 }
 
 std::size_t configured_guest_memory_bytes(
@@ -414,7 +436,8 @@ bool argument_count_fits(int argc) noexcept
 }
 
 EmulatorOptions prepare_emulator_options(
-	int argc, const char *const argv[], std::string_view rootfs)
+	int argc, const char *const argv[], std::string_view rootfs,
+	bool reproduces_a_device)
 {
 	EmulatorOptions prepared;
 	/* Keep the final argc representable by the fixed-width kernel entry ABI
@@ -503,6 +526,15 @@ EmulatorOptions prepare_emulator_options(
 				::uml::runtime::parse_translation_cache_quantity(
 					quantity.c_str());
 			if (prepared.gadget_cache_budget == 0) {
+				prepared.valid = false;
+				return prepared;
+			}
+			continue;
+		}
+		if (argument.starts_with(jit_device_prefix)) {
+			prepared.jit_device = ::uml::runtime::x86_jit_device::find(
+				argument.substr(jit_device_prefix.size()));
+			if (prepared.jit_device == nullptr) {
 				prepared.valid = false;
 				return prepared;
 			}
@@ -664,13 +696,23 @@ EmulatorOptions prepare_emulator_options(
 		const auto limit = static_cast<std::size_t>(
 			::uml::platform::prospective_process_memory_limit_bytes(
 				prepared.memory_limit_bytes));
-		prepared.jit_cache_budget = limit == 0 ?
-			prepared.guest_memory_bytes / 2U :
-			::uml::runtime::guest_memory::jit_cache_budget(
-				prepared.guest_memory_bytes, limit,
-				prepared.guest_cpus,
-				DARWIN_UML_X86_64_USERSPACE_ONLY != 0 &&
-					DARWIN_UML_X86_64_JIT != 0);
+		if (prepared.jit_device != nullptr ||
+		    (reproduces_a_device &&
+			    prepared.engine == ::uml::runtime::ExecutionEngine::jit)) {
+			prepared.jit_cache_budget =
+				::uml::runtime::x86_jit_device::cache_budget(
+					prepared.guest_memory_bytes,
+					prepared.jit_device, limit,
+					prepared.guest_cpus);
+		} else {
+			prepared.jit_cache_budget = limit == 0 ?
+				prepared.guest_memory_bytes / 2U :
+				::uml::runtime::guest_memory::jit_cache_budget(
+					prepared.guest_memory_bytes, limit,
+					prepared.guest_cpus,
+					DARWIN_UML_X86_64_USERSPACE_ONLY != 0 &&
+						DARWIN_UML_X86_64_JIT != 0);
+		}
 	}
 	return prepared;
 }
