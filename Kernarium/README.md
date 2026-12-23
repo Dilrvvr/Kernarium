@@ -241,6 +241,13 @@ Andarium's archive check) reads `KERNARIUM_AUDIO_OUTPUT=null|host` so Simulator
 test runs stay silent (`scripts/run-ios-simulator-tests.sh` and Xcode test
 schemes set `null`).
 
+To time first shader compiles, build Kernarium or Andarium with
+`SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) COLD_METAL_CACHE'` and set
+`KERNARIUM_COLD_METAL_CACHE=1` for the launch, which then removes the
+application's [Metal shader cache](../docs/graphics.md#metal-shader-cache),
+whatever its size. Debug builds read the setting too; release builds do not
+carry it.
+
 The runtime alone owns Android launcher kernel arguments (release command-line
 files may not set them): ADB channel/key (`android_adb_public_key`; vsock-only
 when `KERNARIUM_HOST_FORWARD` is unset), host time zone (`android_time_zone`;
