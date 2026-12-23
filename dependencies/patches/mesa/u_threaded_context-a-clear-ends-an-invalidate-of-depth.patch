@@ -14,10 +14,10 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index 08fa41ea2da4d58699cdaef3bbdc283d1f48658a..015134e830a09891fdd43343179cb33de1ef3555 100644
+index 5154f6a7771855e4929fbf6edba96e3c79e8e764..c8fef3d97814c9359ad9f4deee2a76a3c52eb6df 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -6400,8 +6400,11 @@ tc_clear(struct pipe_context *_pipe, unsigned buffers,
+@@ -6402,8 +6402,11 @@ tc_clear(struct pipe_context *_pipe, unsigned buffers,
        /* partial clear info is useful for drivers to know whether any zs writes occur;
         * drivers are responsible for optimizing partial clear -> full clear
         */
@@ -30,7 +30,7 @@ index 08fa41ea2da4d58699cdaef3bbdc283d1f48658a..015134e830a09891fdd43343179cb33d
     } else {
        struct tc_renderpass_info *info = tc_get_renderpass_info(tc);
        if (info) {
-@@ -6412,6 +6415,7 @@ tc_clear(struct pipe_context *_pipe, unsigned buffers,
+@@ -6414,6 +6417,7 @@ tc_clear(struct pipe_context *_pipe, unsigned buffers,
           /* full clears use a different load operation, but are only valid if draws haven't occurred yet */
           info->cbuf_clear |= (buffers >> 2) & ~info->cbuf_load;
           if (buffers & PIPE_CLEAR_DEPTHSTENCIL) {

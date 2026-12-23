@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:45:08 +0900
+Subject: [PATCH] zink: keep a pending renderpass record across a blit
+
+A blit saves rp_tc_info_updated and gives it back only where it was
+reordered ahead of the frame. An ordered blit that has to use the
+blitter binds its own framebuffer, which clears the flag: a record of
+the application's pass that the driver had not read yet was never read,
+and a depth clear that waited for it was dropped with the stale record's
+"depth unused".
+
+Give the flag back after every blit.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_blit.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
+index c50f25033631bc6aac7f994609612ddb587932d0..0ff9eb8a21f36b97ec152656951fe5e2b1843cf6 100644
+--- a/src/gallium/drivers/zink/zink_blit.c
++++ b/src/gallium/drivers/zink/zink_blit.c
+@@ -592,6 +592,8 @@ zink_blit(struct pipe_context *pctx,
+       ctx->rp_clears_enabled = rp_clears_enabled;
+       ctx->clears_enabled = clears_enabled;
+    }
++   /* the blit's framebuffer must not leave the application's record unread */
++   ctx->rp_tc_info_updated |= rp_tc_info_updated;
+    if (ctx->unordered_blitting) {
+       zink_batch_no_rp(ctx);
+       ctx->in_rp = in_rp;
+@@ -599,7 +601,6 @@ zink_blit(struct pipe_context *pctx,
+       ctx->gfx_pipeline_state.dirty |= (ctx->gfx_pipeline_state.rp_state != rp_state);
+       ctx->gfx_pipeline_state.rp_state = rp_state;
+       ctx->rp_changed = rp_changed;
+-      ctx->rp_tc_info_updated |= rp_tc_info_updated;
+       ctx->queries_disabled = queries_disabled;
+       ctx->dynamic_fb.tc_info.data = tc_data;
+       ctx->bs->cmdbuf = cmdbuf;

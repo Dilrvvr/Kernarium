@@ -14,13 +14,18 @@ listing of the bindings then has the new id, also for a buffer that is
 unbound afterwards. Every draw now reads the epoch counter, so give that
 a cache line of its own.
 
+Read them before an invalidation too. It asks by id whether the buffer
+is bound for writing, and with an old id it emptied the valid range of a
+buffer that a later dispatch still wrote, so that a write after the
+dispatch was taken for one into unused memory and went ahead of it.
+
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- .../auxiliary/util/u_threaded_context.c       | 28 ++++++++++++++-----
- 1 file changed, 21 insertions(+), 7 deletions(-)
+ .../auxiliary/util/u_threaded_context.c       | 30 ++++++++++++++-----
+ 1 file changed, 23 insertions(+), 7 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index dad51401e4a35ef3c3352adf60220ff5e402b557..08fa41ea2da4d58699cdaef3bbdc283d1f48658a 100644
+index dad51401e4a35ef3c3352adf60220ff5e402b557..5154f6a7771855e4929fbf6edba96e3c79e8e764 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
 @@ -24,6 +24,8 @@
@@ -87,7 +92,16 @@ index dad51401e4a35ef3c3352adf60220ff5e402b557..08fa41ea2da4d58699cdaef3bbdc283d
        tc_epoch_rescan(tc);
  }
  
-@@ -5685,6 +5694,7 @@ tc_draw_vbo(struct pipe_context *_pipe, const struct pipe_draw_info *info,
+@@ -3501,6 +3510,8 @@ static bool
+ tc_invalidate_buffer(struct threaded_context *tc,
+                      struct threaded_resource *tbuf)
+ {
++   /* what is bound for writing is asked by id below */
++   tc_epoch_check(tc);
+    if (!tc_is_buffer_busy(tc, tbuf, PIPE_MAP_READ_WRITE)) {
+       /* It's idle, so invalidation would be a no-op, but we can still clear
+        * the valid range because we are technically doing invalidation, but
+@@ -5685,6 +5696,7 @@ tc_draw_vbo(struct pipe_context *_pipe, const struct pipe_draw_info *info,
  
     struct threaded_context *tc = threaded_context(_pipe);
  
@@ -95,7 +109,7 @@ index dad51401e4a35ef3c3352adf60220ff5e402b557..08fa41ea2da4d58699cdaef3bbdc283d
     tc_touch_draw_operands(tc, info, indirect);
     if (tc->options.parse_renderpass_info)
        tc_parse_draw(tc);
-@@ -5708,6 +5718,7 @@ tc_add_draw_single_call(struct pipe_context *_pipe,
+@@ -5708,6 +5720,7 @@ tc_add_draw_single_call(struct pipe_context *_pipe,
  {
     struct threaded_context *tc = threaded_context(_pipe);
  
@@ -103,7 +117,7 @@ index dad51401e4a35ef3c3352adf60220ff5e402b557..08fa41ea2da4d58699cdaef3bbdc283d
     tc_touch(tc, index_bo);
     if (tc->options.parse_renderpass_info)
        tc_parse_draw(tc);
-@@ -5820,6 +5831,7 @@ tc_draw_vertex_state(struct pipe_context *_pipe,
+@@ -5820,6 +5833,7 @@ tc_draw_vertex_state(struct pipe_context *_pipe,
  {
     struct threaded_context *tc = threaded_context(_pipe);
  
@@ -111,7 +125,7 @@ index dad51401e4a35ef3c3352adf60220ff5e402b557..08fa41ea2da4d58699cdaef3bbdc283d
     tc_touch(tc, state->input.vbuffer.buffer.resource);
     tc_touch(tc, state->input.indexbuf);
     if (tc->options.parse_renderpass_info)
-@@ -5916,6 +5928,7 @@ tc_launch_grid(struct pipe_context *_pipe,
+@@ -5916,6 +5930,7 @@ tc_launch_grid(struct pipe_context *_pipe,
  {
     struct threaded_context *tc = threaded_context(_pipe);
  
@@ -119,7 +133,7 @@ index dad51401e4a35ef3c3352adf60220ff5e402b557..08fa41ea2da4d58699cdaef3bbdc283d
     tc_touch(tc, info->indirect);
     struct tc_launch_grid_call *p = tc_add_call(tc, TC_CALL_launch_grid,
                                                 tc_launch_grid_call);
-@@ -6774,6 +6787,7 @@ tc_draw_mesh_tasks(struct pipe_context *_pipe,
+@@ -6774,6 +6789,7 @@ tc_draw_mesh_tasks(struct pipe_context *_pipe,
  {
     struct threaded_context *tc = threaded_context(_pipe);
  

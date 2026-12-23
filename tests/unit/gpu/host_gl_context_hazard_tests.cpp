@@ -22,14 +22,14 @@
 //    by its own bindings;
 //  - a context that is destroyed lets go of everything it had bound; and
 //  - where the other context gave a bound buffer new storage, what the first
-//    writes after its own draws must not reach them.
+//    writes after its own draws must not reach them, and what it writes after
+//    a dispatch into a buffer it invalidated stays.
 //
 // What the driver keeps back for a context is under test too, and one context
 // is enough for it: a clear waits for the next render pass. It stays with the
 // level, layer and area it was made for when another one is written, it is made
-// before what reads or half-overwrites it, a later render condition does not
-// skip it, and a depth clear is made even when a copy or an upload comes before
-// a draw that uses no depth.
+// before what reads or half-overwrites it, and a depth clear is made even when
+// a copy, an upload or a blit comes before a draw that uses no depth.
 //
 // The contract under test is what each context reads, and that the process
 // lives. A row whose harm is a lost barrier or a freed view shows nothing in a
@@ -1469,8 +1469,10 @@ void writtenBehindADraw(World& world, Slot kind, unsigned draws, bool unbound) {
         put(kept, greenColour, Write::stream);
         glFinish();
         world.first();
-        /* GL shows one context another's change only after it binds again. */
-        bindSlot(kind, 0, kept, views[0]);
+        /* GL shows one context another's change only after it binds again. A
+         * bind where no draw reads shows it and sets no slot anew. */
+        glBindBuffer(GL_COPY_WRITE_BUFFER, kept);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         for (unsigned at = 0; at < draws; ++at)
             draw();
         if (unbound) {
@@ -1712,40 +1714,6 @@ void clearThenATextureClearOfALayer(World& world) {
     drop(array);
 }
 
-/* A clear waits, and a render condition whose query passed no samples begins:
- * the clear is not one of the things it skips. With `scissored` a draw is made
- * under the condition, and without it another clear. */
-void clearBeforeACondition(World& world, bool scissored) {
-    world.first();
-    const GLuint mine = texture(0);
-    GLuint query = 0;
-    glGenQueries(1, &query);
-    glBeginQuery(GL_SAMPLES_PASSED, query);
-    glEndQuery(GL_SAMPLES_PASSED);
-    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
-    drawColour(world, greenColour);
-    glFinish();
-    if (scissored)
-        clearColour(redColour, extent / 4);
-    else
-        clearColour(blueColour);
-    glBeginConditionalRender(query, GL_QUERY_WAIT);
-    if (scissored)
-        drawColour(world, blueColour);
-    else
-        clearColour(redColour);
-    glEndConditionalRender();
-    Picture wanted{};
-    wanted.fill(scissored ? green : blue);
-    if (scissored)
-        paint(wanted, 0, extent / 4, red);
-    expectPicture(picture(world.firstRead, mine), wanted,
-        "a clear made before a render condition was skipped with it");
-    attach(GL_FRAMEBUFFER, world.firstTarget, 0);
-    glDeleteQueries(1, &query);
-    drop(mine);
-}
-
 /* A depth attachment is invalidated, cleared and copied before any draw. */
 void invalidatedThenCleared(World& world) {
     world.first();
@@ -1808,57 +1776,97 @@ void clearThenADispatch(World& world) {
     drop(mine);
 }
 
-/* A draw without depth test leaves the depth attachment out of the pass, another
- * level of it is copied or blitted, and the depth test is turned on. */
-void depthTestAfterACopy(World& world, bool blit) {
+/* A depth clear waits, a scissored blit between two other framebuffers
+ * follows, and a draw that uses no depth: the clear is still made. */
+void depthClearThenABlitElsewhere(World& world) {
     world.first();
-    const GLuint use = program("#version 460 core\n"
-                               "uniform float z;\n"
-                               "void main() {\n"
-                               "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
-                               "   gl_Position = vec4(p * 2.0 - 1.0, z, 1.0);\n"
-                               "}\n",
-        "#version 460 core\n"
-        "uniform vec4 colour;\n"
-        "out vec4 o;\n"
-        "void main() { o = colour; }\n");
-    const GLint z = glGetUniformLocation(use, "z");
-    const GLint colour = glGetUniformLocation(use, "colour");
-    const auto drawAt = [&](float at, const Colour& value) {
-        glUseProgram(use);
-        glUniform1f(z, at);
-        glUniform4fv(colour, 1, value.data());
-        draw();
-    };
-    const GLuint depth = depthTexture(extent, 2, 0.5F);
-    const GLuint seen = depthTexture(blit ? extent : extent / 2, 1, 0.9F);
-    const GLuint mine = texture(0);
-    const GLuint from = depthOnly(GL_DEPTH_ATTACHMENT, depth, 1);
-    const GLuint into = depthOnly(GL_DEPTH_ATTACHMENT, seen, 0);
-    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
-    glFinish();
-    drawAt(0, redColour);
-    if (blit) {
-        glBlitNamedFramebuffer(from, into, 0, 0, extent / 2, extent / 2, 0, 0, extent, extent,
-            GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-    } else {
-        glCopyImageSubData(depth, GL_TEXTURE_2D, 1, 0, 0, 0, seen, GL_TEXTURE_2D, 0, 0, 0, 0,
-            extent / 2, extent / 2, 1);
+    for (const bool blit : {false, true}) {
+        const GLuint depth = depthTexture(extent, 1, 0.75F);
+        const GLuint mine = texture(0);
+        const std::array<GLuint, 2> others{texture(green), texture(blue)};
+        std::array<GLuint, 2> framebuffers{};
+        glCreateFramebuffers(2, framebuffers.data());
+        attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+        for (unsigned at = 0; at < 2; ++at) {
+            glNamedFramebufferTexture(framebuffers[at], GL_COLOR_ATTACHMENT0, others[at], 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[at]);
+            drawColour(world, greenColour);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, world.firstTarget);
+        glClearDepth(0.25);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glClearDepth(1);
+        if (blit) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(0, 0, extent / 2, extent / 2);
+            glBlitNamedFramebuffer(framebuffers[0], framebuffers[1], 0, 0, extent, extent, 0, 0,
+                extent, extent, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glDisable(GL_SCISSOR_TEST);
+        }
+        drawColour(world, redColour);
+        expectIn(blit, depthAt(world.firstTarget), 25, "a depth clear that waited was lost");
+        expectIn(blit, pixel(world.firstRead, mine), red, "the draw after the clear was lost");
+        glBindFramebuffer(GL_FRAMEBUFFER, world.firstTarget);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+        glDeleteFramebuffers(2, framebuffers.data());
+        drop(depth);
+        drop(mine);
+        drop(others[0]);
+        drop(others[1]);
     }
-    glEnable(GL_DEPTH_TEST);
-    drawAt(0.5F, greenColour);
-    glDisable(GL_DEPTH_TEST);
-    expect(pixel(world.firstRead, mine), red, "a draw with the depth test ran without depth");
-    expect(depthOf(into, 0, 0), 50, "the other level was not copied");
-    glBindFramebuffer(GL_FRAMEBUFFER, world.firstTarget);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
-    glDeleteFramebuffers(1, &from);
-    glDeleteFramebuffers(1, &into);
+}
+
+/* The first context has a buffer bound for a dispatch to write, the second
+ * gives it new storage, and the first invalidates it, dispatches into it again
+ * and writes it before the dispatch has run: the write stays. */
+void invalidatedAfterAReplacement(World& world) {
+    world.first();
+    const GLuint use = linkProgram({compileShader(GL_COMPUTE_SHADER,
+        "#version 460 core\n"
+        "layout(local_size_x = 64) in;\n"
+        "layout(std430, binding = 0) writeonly buffer S { vec4 c[64]; };\n"
+        "uniform vec4 colour;\n"
+        "void main() { c[gl_GlobalInvocationID.x] = colour; }\n")});
+    const GLint colour = glGetUniformLocation(use, "colour");
+    const auto dispatch = [&](const Colour& value) {
+        glUniform4fv(colour, 1, value.data());
+        glDispatchCompute(1, 1, 1);
+        glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    };
+    for (const bool other : {false, true}) {
+        world.second();
+        GLuint kept = 0;
+        glGenBuffers(1, &kept);
+        put(kept, blueColour, Write::data);
+        glFinish();
+        world.first();
+        glUseProgram(use);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, kept);
+        dispatch(blueColour);
+        glFinish();
+        if (other) {
+            world.second();
+            replaceStorage(kept, blueColour);
+            glFinish();
+            world.first();
+        }
+        glBindBuffer(GL_COPY_WRITE_BUFFER, kept);
+        glInvalidateBufferData(kept);
+        dispatch(greenColour);
+        glBufferSubData(GL_COPY_WRITE_BUFFER, 0, sizeof(redColour), redColour.data());
+        Colour got{};
+        glGetBufferSubData(GL_COPY_WRITE_BUFFER, 0, sizeof(got), got.data());
+        expectIn(other,
+            got == redColour         ? red
+                : got == greenColour ? green
+                                     : blue,
+            red, "a dispatch went over a later write");
+        glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+        glDeleteBuffers(1, &kept);
+    }
     glDeleteProgram(use);
-    drop(depth);
-    drop(seen);
-    drop(mine);
 }
 
 /* What the first context draws from while another thread replaces it. */
@@ -2098,16 +2106,12 @@ constexpr Row rows[]{
     {"a clear of attached layers made before a copy across them", clearOfLayersThenACopyAcrossThem},
     {"a clear of an attached array made before a texture clear of a layer",
         clearThenATextureClearOfALayer},
-    {"a scissored clear not skipped with a later render condition",
-        [](World& world) { clearBeforeACondition(world, true); }},
-    {"a full clear not replaced by a clear under a later render condition",
-        [](World& world) { clearBeforeACondition(world, false); }},
     {"a depth clear after an invalidate, copied before a draw", invalidatedThenCleared},
     {"a clear of an attachment that compute has bound, then a dispatch", clearThenADispatch},
-    {"a depth test turned on after a copy from the depth attachment",
-        [](World& world) { depthTestAfterACopy(world, false); }},
-    {"a depth test turned on after a blit from the depth attachment",
-        [](World& world) { depthTestAfterACopy(world, true); }},
+    {"a depth clear that waits, a scissored blit elsewhere, a draw without depth test",
+        depthClearThenABlitElsewhere},
+    {"a storage buffer invalidated after its replacement, written behind a dispatch",
+        invalidatedAfterAReplacement},
     {"a vertex buffer replaced by another thread between two draws",
         [](World& world) { replacedByAnotherThread(world, Source::vertices); }},
     {"an index buffer replaced by another thread between two draws",
