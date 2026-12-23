@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:51:17 +0900
+Subject: [PATCH] u_threaded_context: read bound buffers' ids again after a
+ replacement
+
+The calling thread tells whether a buffer is busy, and whether it is bound
+for writing, by the ids of what it has bound. Another context that replaces
+a buffer's storage gives the buffer a new id, and the ids kept here still
+named the old one: the buffer counted as idle, and an upload wrote into it
+while earlier draws of this context still waited in the queue.
+
+When another context has ended an epoch, read the ids again from the bound
+buffers and list every binding in the next batch.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../auxiliary/util/u_threaded_context.c        | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index 44473d1adf85fba5d0efa33dd0b5388f665829d1..c35ee1285d8a5f2bc98a82ffc726b00553fa1220 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -1605,11 +1605,29 @@ tc_for_each_bound(struct threaded_context *tc,
+    }
+ }
+ 
++static void
++tc_refresh_buffer_ids(uint32_t *ids, struct pipe_resource **bound, unsigned count)
++{
++   for (unsigned i = 0; i < count; i++)
++      ids[i] = bound[i] ? threaded_resource(bound[i])->buffer_id_unique : 0;
++}
++
+ static void
+ tc_epoch_rescan(struct threaded_context *tc)
+ {
+    tc->epoch_checked_gen = p_atomic_read(&tc_epoch_gen);
+    tc_for_each_bound(tc, tc_touch);
++
++   tc_refresh_buffer_ids(tc->vertex_buffers, tc->bound_vertex_buffers, tc->num_vertex_buffers);
++   tc_refresh_buffer_ids(tc->streamout_buffers, tc->bound_streamout, PIPE_MAX_SO_BUFFERS);
++   for (unsigned stage = 0; stage < MESA_SHADER_MESH_STAGES; stage++) {
++      tc_refresh_buffer_ids(tc->const_buffers[stage], tc->bound_const[stage], tc->bound_const_high[stage]);
++      tc_refresh_buffer_ids(tc->shader_buffers[stage], tc->bound_ssbo[stage], tc->bound_ssbo_high[stage]);
++      tc_refresh_buffer_ids(tc->image_buffers[stage], tc->bound_image[stage], tc->bound_image_high[stage]);
++      tc_refresh_buffer_ids(tc->sampler_buffers[stage], tc->bound_sampler[stage], tc->bound_sampler_high[stage]);
++   }
++   tc->add_all_gfx_bindings_to_buffer_list = true;
++   tc->add_all_compute_bindings_to_buffer_list = true;
+ }
+ 
+ /* Call for a batch that is about to be handed over, while the epoch its calls
