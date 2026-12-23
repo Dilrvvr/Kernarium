@@ -562,6 +562,21 @@ def xbox_bluetooth_evdev_key_problems(keys: set[str] | None) -> list[str]:
     return problems
 
 
+def chord_grouping_problems(groups: list[list[tuple[str, str, str]]]) -> list[str]:
+    """One A+Record report and the neutral one after it, as `getevent -lt` groups them: both keys go down
+    in one SYN_REPORT group, and up in one."""
+    a_names = {"BTN_GAMEPAD", "BTN_SOUTH"}
+    problems = []
+    for value in ("DOWN", "UP"):
+        if not any(
+            any(t == "EV_KEY" and c in a_names and v == value for t, c, v in g)
+            and any(t == "EV_KEY" and c == "KEY_RECORD" and v == value for t, c, v in g)
+            for g in groups
+        ):
+            problems.append(f"btn-a-and-record {value} did not arrive in one SYN_REPORT group: {groups}")
+    return problems
+
+
 def xbox_bluetooth_range_problems(ranges: dict[str, dict], tolerance: float = 1e-4) -> list[str]:
     problems = []
     for axis, (
@@ -1522,7 +1537,9 @@ def check_xbox_bluetooth_fixture(session: Session) -> None:
             problems.append(f"buttons: {key_problem}")
 
         # Event grouping: simultaneous A + Record arrives in one SYN_REPORT frame.
-        if event_path:
+        if not event_path:
+            problems.append("no event path in dumpsys input: A+Record grouping was not checked")
+        else:
             capture = subprocess.Popen(
                 [guest.adb, "-s", guest.serial, "shell", f"timeout 5 getevent -lt {event_path}"],
                 stdin=subprocess.DEVNULL,
@@ -1536,17 +1553,7 @@ def check_xbox_bluetooth_fixture(session: Session) -> None:
             link.send(wire.input_report(slot, fixture.reports["neutral"]))
             time.sleep(0.2)
             ge_lt_out, _ = capture.communicate(timeout=10)
-            groups = parse_getevent_syn_groups(ge_lt_out)
-            a_names = {"BTN_GAMEPAD", "BTN_SOUTH"}
-            grouped_down = any(
-                any(t == "EV_KEY" and c in a_names and v == "DOWN" for t, c, v in g)
-                and any(t == "EV_KEY" and c == "KEY_RECORD" and v == "DOWN" for t, c, v in g)
-                for g in groups
-            )
-            if not grouped_down:
-                problems.append(
-                    f"btn-a-and-record did not arrive in one SYN_REPORT group: {groups}"
-                )
+            problems += chord_grouping_problems(parse_getevent_syn_groups(ge_lt_out))
 
         # Sticks, analog + digital triggers, hat (including diagonals), neutral.
         guest.broadcast(cmd="reset")
