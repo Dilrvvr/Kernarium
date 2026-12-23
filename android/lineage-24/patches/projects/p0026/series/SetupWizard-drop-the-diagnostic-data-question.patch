@@ -1060,10 +1060,10 @@ index 9c6bdeecdf62ebf71965fd9cc4f79143b8601025..99082f2802682685fbc1f4e44cea1864
      <string name="services_os_nav_keys_label"><b>Користите навигациону дугмад на екрану</b> уместо хардверску.</string>
  </resources>
 diff --git a/app/src/main/res/values-ta/strings.xml b/app/src/main/res/values-ta/strings.xml
-index a8333daced1a70d35ccaaf728d7bd374242c7584..18f46d92cddbc1c6cb495811008231c1b53474db 100644
+index 15838e63887f4be88d6cbefacf5ac1c700f91ab7..5ea8e7e9cfe0ed6d4caffb0b023b94094290270c 100644
 --- a/app/src/main/res/values-ta/strings.xml
 +++ b/app/src/main/res/values-ta/strings.xml
-@@ -37,11 +37,7 @@
+@@ -47,11 +47,7 @@
      <string name="update_recovery_setting">OS உடன் இணைந்து Lineage மீட்டெடுப்பைப் புதுப்பிக்க</string>
      <string name="update_recovery_full_description"><xliff:g id="recovery_update_description">%1$s</xliff:g>\n<xliff:g id="recovery_update_warning">%2$s</xliff:g></string>
      <string name="setup_services">LineageOS சிறப்பியல்புகள்</string>

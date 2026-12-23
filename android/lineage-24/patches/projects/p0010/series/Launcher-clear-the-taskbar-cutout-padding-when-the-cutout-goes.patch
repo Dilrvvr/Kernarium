@@ -27,7 +27,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 35 insertions(+), 2 deletions(-)
 
 diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
-index ba7d96c1b27e4d50aab8b86bd39ca7a28d8bc6ec..f71bfe1a1bbadf388c1dee6c1c410eb893a81839 100644
+index d5ddae90080686226cc33b5fc0bbe3a5d3220336..4f3cdffb77e2d1f9ff8607db8cb40f3ec93b7c96 100644
 --- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
 +++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
 @@ -67,6 +67,7 @@ import android.content.Intent;
