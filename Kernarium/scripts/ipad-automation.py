@@ -82,9 +82,9 @@ the run ends there with `stopped after K of N keys` and says that the key on
 its way may have reached the other application. A switch made between a look
 and its press, within about a second, does send that one key elsewhere: never
 put anything into `keys`, `type` or `key` that must not appear in another
-application. `key` and `type` send only with the named application in front. XCTest does not say which of two
-visible applications has the keyboard, so in Split View or Stage Manager name
-the one that does.
+application. `key` and `type` send only with the named application in front.
+XCTest does not say which of two visible applications has the keyboard, so in
+Split View or Stage Manager name the one that does.
 
 Every command is answered within its sender's `--timeout`. XCTest has no call
 with a time of its own, and it goes on for minutes asking an application that
