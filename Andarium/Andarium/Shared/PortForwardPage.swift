@@ -208,8 +208,9 @@ private struct PortForwardForm: View {
     }
 
     private func copy(_ address: String) {
-        UIPasteboard.general.string = address
-        UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
+        PasteboardCopy.write(address) {
+            UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
+        }
     }
 
     // MARK: Fields and who can connect

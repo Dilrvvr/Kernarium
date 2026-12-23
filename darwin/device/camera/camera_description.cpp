@@ -434,6 +434,12 @@ std::vector<CameraDescription> arrangeCameras(std::span<const CameraInfo> infos,
                 if (std::uint64_t(size.width) * size.height <= limits.maximumStillPixels && uml::platform::stillWithinPositionLimit(info.position, size))
                     camera.jpegSizes.push_back(size);
         }
+        // A camera attached since the reservation may offer more than it holds.
+        const auto unpayable = [&](const uml::platform::CameraStillSize& size) {
+            return std::uint64_t(size.width) * size.height > options.largestStillPixels;
+        };
+        std::erase_if(camera.jpegSizes, unpayable);
+        if (camera.anchor) std::erase_if(camera.info.stillSizes, unpayable);
         // RAW is advertised only for a lens whose colour data is known, and, for
         // a camera that has an anchor, was learned in it: another format may
         // make another Bayer size.

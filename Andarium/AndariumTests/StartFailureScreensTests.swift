@@ -17,14 +17,14 @@ import UIKit
 struct StartFailureScreensTests {
     private func model(
         runsGuestGraphics: Bool = true, entitlements: MemoryEntitlements = .notApplicable,
-        installation: Installation = .standalone
+        installation: Installation = .standalone, guest: Bool = true
     ) -> (AppModel, StubDriver) {
         let host = HostDevice(
             name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
             freeStorageBytes: 40 * Limits.bytesPerGiB, runsGuestGraphics: runsGuestGraphics,
             memoryEntitlements: entitlements, installation: installation)
         let model = AppModel(
-            guest: Guest.fresh(on: host), host: host,
+            guest: guest ? Guest.fresh(on: host) : nil, host: host,
             system: SystemInfo(
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: Limits.firstStartReserveBytes)
@@ -60,6 +60,8 @@ struct StartFailureScreensTests {
     }
 
     private static let stopped = "The virtual machine stopped unexpectedly"
+    private static let noSystem =
+        "Install Andarium again to set up a virtual machine. Any existing virtual machine is erased if you delete Andarium first."
     private static let couldNotStart = "The virtual machine could not start"
     private static let again = "To start it again, close Andarium in the App Switcher and open it again."
     private static let outOfMemory =
@@ -308,10 +310,22 @@ struct StartFailureScreensTests {
         let start = await eventually { ScreenTree.button(labelled: "Start", in: controller.view) }
         #expect(start != nil, "Home is up: is application accessibility on in this Simulator?")
         #expect(start?.accessibilityTraits.contains(.notEnabled) == carriesNoSystem)
-        let why = element(
-            containing:
-                "Install Andarium again to start a virtual machine. Your virtual machine is erased if you delete Andarium first.",
-            in: controller.view)
+        let why = element(containing: Self.noSystem, in: controller.view)
+        #expect((why != nil) == carriesNoSystem)
+    }
+
+    /// And on Welcome, under its switched-off Set up virtual machine.
+    @Test(arguments: [true, false])
+    func welcomeSaysWhySetUpIsOffForACopyWithNoSystem(carriesNoSystem: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model(guest: false)
+        model.carriesNoSystem = carriesNoSystem
+        let controller = home(model, in: lease)
+        let setUp = await eventually { ScreenTree.button(labelled: "Set up virtual machine", in: controller.view) }
+        #expect(setUp != nil, "Welcome is up")
+        #expect(setUp?.accessibilityTraits.contains(.notEnabled) == carriesNoSystem)
+        let why = element(containing: Self.noSystem, in: controller.view)
         #expect((why != nil) == carriesNoSystem)
     }
 
