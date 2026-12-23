@@ -648,7 +648,9 @@ struct PublishedNetwork final {
     std::mutex discoveryMutex;
     std::string discovery;
 };
-PublishedNetwork publishedNetwork;
+/* Never destroyed: a call from the application's own queue, such as a change of
+ * the device search, may still be inside it while exit() destroys statics. */
+PublishedNetwork& publishedNetwork = *new PublishedNetwork;
 
 class NetworkRead final {
 public:
