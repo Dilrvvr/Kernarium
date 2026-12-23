@@ -15,8 +15,12 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import importlib.util
+import json  # noqa: E402
 from pathlib import Path
+import signal  # noqa: E402
+import tempfile  # noqa: E402
 import unittest
+from unittest import mock  # noqa: E402
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
@@ -108,6 +112,7 @@ class KeysCommandTests(unittest.TestCase):
                 ],
                 "gap": 0.1,
                 "lead": 1.0,
+                "within": 120,
             },
         )
 
@@ -129,6 +134,161 @@ class KeysCommandTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 with self.assertRaises(ValueError):
                     keys_command("a", *arguments)
+
+    def test_one_command_presses_a_limited_number_of_keys(self) -> None:
+        self.assertEqual(len(keys_command(*["a"] * 64, "--gap", "0")["keys"]), 64)
+        with self.assertRaisesRegex(ValueError, "at most 64 keys"):
+            keys_command(*["a"] * 65, "--gap", "0")
+
+    def test_the_pauses_of_one_command_add_up_to_a_limited_time(self) -> None:
+        self.assertEqual(len(keys_command(*["a"] * 15, "--gap", "2")["keys"]), 15)
+        with self.assertRaisesRegex(ValueError, "the pauses add up to 31 s"):
+            keys_command(*["a"] * 16, "--gap", "2")
+        # and to less than the time the sender waits
+        with self.assertRaisesRegex(ValueError, "at most 5 s"):
+            automation.build_command(
+                automation.parse(
+                    [*DEVICE, "--timeout", "5", "keys", "a", "a", "a", "--lead", "2", "--gap", "2"]
+                )
+            )
+
+    def test_a_shortcut_that_leaves_the_application_is_not_pressed(self) -> None:
+        for spec in ("command+space", "command+tab", "command+h", "command+H", "shift+command+tab"):
+            with self.subTest(spec=spec):
+                with self.assertRaisesRegex(ValueError, "leave the application"):
+                    keys_command("a", spec)
+        self.assertEqual(len(keys_command("shift+tab", "command+a", "control+space")["keys"]), 3)
+
+    def test_keys_are_pressed_only_with_one_of_our_applications(self) -> None:
+        for bundle in (
+            "com.apple.springboard",
+            "com.apple.mobilesafari",
+            "com.imxieyiother.App",
+            "com.imxieyi.KernariumAutomation",
+            "com.imxieyi.KernariumAutomation.xctrunner",
+            "",
+        ):
+            with self.subTest(bundle=bundle):
+                with self.assertRaisesRegex(ValueError, "one of our own applications"):
+                    automation.build_command(
+                        automation.parse([*DEVICE, "--bundle", bundle, "keys", "a"])
+                    )
+        self.assertEqual(
+            automation.build_command(
+                automation.parse([*DEVICE, "--bundle", "com.imxieyi.Andarium", "keys", "a"])
+            )["op"],
+            "keys",
+        )
+
+
+class MovedClock:
+    """A clock only the sender moves; `hooks` run while it sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1_000_000.0
+        self.hooks: list = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        while self.hooks:
+            self.hooks.pop(0)()
+
+    def wait(self, event, seconds: float) -> bool:
+        self.sleep(seconds)
+        return event.is_set()
+
+
+class KeysSenderTests(unittest.TestCase):
+    """The sender of `keys` waits for an approval as a tap does, and tells the
+    host to press nothing more when it stops waiting."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = directory.name
+        self.clock = MovedClock()
+        self.published: list[list[str]] = []
+        self.answer: dict | None = None
+        for name, replacement in (
+            ("log", lambda message: None),
+            ("host_state", lambda *_: {"nonce": "host", "time": self.clock.time()}),
+            ("liveness", lambda state: None),
+            ("push", self.push),
+            ("pull", self.pull),
+        ):
+            patcher = mock.patch.object(automation, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def push(self, options, sources, destination, timeout=60) -> None:
+        self.published.append([source.suffix for source in sources])
+
+    def pull(self, options, source, destination, timeout=60) -> bool:
+        if self.answer is None:
+            return False
+        destination.write_text(json.dumps(self.answer))
+        return True
+
+    def options(self, *command: str):
+        return automation.parse([*DEVICE, "--state-dir", self.state, *command])
+
+    def send(self, options):
+        return automation.send(options, automation.build_command(options), 20, self.clock)
+
+    def test_keys_wait_for_an_approval_as_a_tap_does(self) -> None:
+        self.assertIn("keys", automation.APPROVAL_GUARDED_COMMANDS)
+        options = self.options("keys", "a")
+        automation.ApprovalLatch(options).set("observed", "host", "host.log", "approval needed")
+        with self.assertRaises(automation.ApprovalRequired):
+            self.send(options)
+        self.assertEqual(self.published, [])
+
+    def test_a_sender_that_gives_up_tells_the_host_to_stop(self) -> None:
+        with self.assertRaises(automation.NoHost):
+            self.send(self.options("keys", "a"))
+        self.assertEqual(self.published, [[".json", ".ready"], [".cancel"]])
+
+    def test_an_answered_command_is_not_cancelled(self) -> None:
+        self.answer = {"ok": True}
+        self.assertEqual(self.send(self.options("keys", "a")), {"ok": True})
+        self.assertEqual(self.published, [[".json", ".ready"]])
+
+    def test_a_sender_that_is_told_to_end_tells_the_host_first(self) -> None:
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(number=number):
+                self.published.clear()
+                # A sender that does not take the signal must fail here, not
+                # end this process.
+                handler = signal.default_int_handler if number == signal.SIGINT else lambda *_: None
+                self.addCleanup(signal.signal, number, signal.signal(number, handler))
+                self.clock.hooks.append(lambda number=number: signal.raise_signal(number))
+                with self.assertRaises(
+                    KeyboardInterrupt if number == signal.SIGINT else SystemExit
+                ):
+                    self.send(self.options("keys", "a"))
+                self.assertEqual(self.published[-1], [".cancel"])
+                self.assertIs(signal.getsignal(number), handler)
+
+    def test_only_a_command_that_presses_on_is_cancelled(self) -> None:
+        with self.assertRaises(automation.NoHost):
+            self.send(self.options("tap", "--id", "button"))
+        self.assertEqual(self.published, [[".json", ".ready"]])
+
+    def test_a_command_with_a_number_that_is_none_is_not_published(self) -> None:
+        with self.assertRaises(ValueError):
+            automation.send(
+                self.options("tap", "--id", "button"),
+                {"op": "tap", "x": float("nan"), "y": 1.0},
+                20,
+                self.clock,
+            )
+        self.assertEqual(self.published, [])
 
 
 if __name__ == "__main__":

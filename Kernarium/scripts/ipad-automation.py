@@ -67,6 +67,14 @@ ready before the first key named; then it pauses `--gap` seconds between keys,
 and reports `longestGap`, the longest time it took from one press to the next.
 Both need a host built from a checkout that has them; an older one answers that
 it does not know the operation.
+Both press only with one of our own applications (`--bundle`). Before each press
+the host looks that it is the one in front and that no system alert is up, and
+`keys` ends at the first thing that stops it: another application, an XCTest
+failure, its sender giving up, or the command's time. One command takes at most
+64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s, command+space,
+command+tab and command+h are not pressed, and a double tap waits at most 60 s
+for its element. XCTest does not say which of two visible applications has the
+keyboard, so in Split View or Stage Manager name the one that does.
 
 No command ends the host: a failed command reports its error, and the host
 prints it to its log. If every command starts taking about 60 s, a system
@@ -284,6 +292,7 @@ import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 import pathlib
 import plistlib
@@ -588,7 +597,19 @@ ACTING_COMMANDS = (
     "keys",
     "tree",
 )
-APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap", "double-tap")
+APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap", "double-tap", "keys")
+# The operations that press into whatever takes them: only with one of our own
+# applications in front, which the host checks before each press. `keys` can be
+# told to stop. The host holds the same limits (AutomationPolicy.swift).
+PRESSING_COMMANDS = ("double-tap", "keys")
+MAXIMUM_KEYS = 64
+MAXIMUM_KEY_PAUSE = 2
+MAXIMUM_PLANNED_PAUSES = 30
+MAXIMUM_DOUBLE_TAP_WAIT = 60
+# The shortcuts that hand the keyboard to the system (with command held: space,
+# tab and h): what followed them would be typed into something that is not the
+# application.
+SYSTEM_SHORTCUT_KEYS = (" ", "\t", "h")
 # The modifiers a key press can hold.
 KEY_MODIFIERS = ("shift", "control", "option", "command")
 
@@ -1956,6 +1977,45 @@ def inflight_limit(options, command):
     return limit if instance is not None and instance[0] == entry["start"] else 0
 
 
+@contextlib.contextmanager
+def telling_the_host_to_stop(options, op, ident, scratch):
+    """Around the sending of a command that presses on and on: when this process
+    leaves it without a result, by an error, its time, or a SIGINT, SIGTERM or
+    SIGHUP, the host is told to press nothing more. A SIGKILL says nothing: the
+    host then stops at the command's own time. The sender puts something in the
+    list this gives just before it publishes: before that there is nothing to
+    stop."""
+    published = []
+    if op != "keys":
+        yield published
+        return
+
+    def leave(number, _frame):
+        signal.signal(number, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        previous = {
+            number: signal.signal(number, leave) for number in (signal.SIGTERM, signal.SIGHUP)
+        }
+    try:
+        yield published
+    except BaseException:
+        if not published:
+            raise
+        cancel = scratch / f"{ident}.cancel"
+        try:
+            cancel.write_text("")
+            push(options, [cancel], f"{CHANNEL}/inbox", 10)
+        except Exception as error:  # noqa: BLE001 - what ended the sending is raised
+            log(f"the host could not be told to stop: {error}")
+        raise
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
 def send(options, command, timeout, clock=None):
     """Sends one command and waits at most `timeout` s for its result.
 
@@ -1987,66 +2047,69 @@ def send(options, command, timeout, clock=None):
         scratch = pathlib.Path(scratch)
         body = scratch / f"{ident}.json"
         marker = scratch / f"{ident}.ready"
-        body.write_text(json.dumps(command))
+        body.write_text(json.dumps(command, allow_nan=False))
         marker.write_text("")
-        if guarded:
-            # Serialize publication with a watch replacement or an owner start.
-            try:
-                with LaunchLock(options, lambda: clock.monotonic() >= deadline):
-                    require_command_approval(options)
-                    if clock.monotonic() >= deadline:
-                        raise NoHost("the command's deadline passed before publication")
-                    record = local_record(options)
-                    watch = read_watch_record(options)
-                    if record.get("nonce") not in (None, host) and not serving_adopted_host(
-                        record, watch, sent_to
-                    ):
-                        raise ApprovalRequired("the recorded host has yet to serve")
-                    pending = watch.get("pending")
-                    if isinstance(pending, dict) and pending.get("nonce") == host:
+        with telling_the_host_to_stop(options, command["op"], ident, scratch) as published:
+            if guarded:
+                # Serialize publication with a watch replacement or an owner start.
+                try:
+                    with LaunchLock(options, lambda: clock.monotonic() >= deadline):
+                        require_command_approval(options)
+                        if clock.monotonic() >= deadline:
+                            raise NoHost("the command's deadline passed before publication")
+                        record = local_record(options)
+                        watch = read_watch_record(options)
+                        if record.get("nonce") not in (None, host) and not serving_adopted_host(
+                            record, watch, sent_to
+                        ):
+                            raise ApprovalRequired("the recorded host has yet to serve")
+                        pending = watch.get("pending")
+                        if isinstance(pending, dict) and pending.get("nonce") == host:
+                            raise NoHost(
+                                "the watch has not confirmed its replacement serves; nothing was sent"
+                            )
+                        published.append(ident)
+                        push(options, [body, marker], f"{CHANNEL}/inbox", remaining())
+                except LaunchRefused as error:
+                    raise NoHost(str(error)) from error
+            else:
+                published.append(ident)
+                push(options, [body, marker], f"{CHANNEL}/inbox")
+            result = scratch / "result.json"
+            next_check = clock.monotonic() + SEND_LIVENESS_EVERY
+            while clock.monotonic() < deadline:
+                if pull(options, f"{CHANNEL}/outbox/{ident}.json", result, remaining()):
+                    reply = json.loads(result.read_text())
+                    record_answer(options, host, clock.time(), clock.monotonic())
+                    if "file" in reply:
+                        attachment = scratch / reply["file"]
+                        if not pull(options, f"{CHANNEL}/outbox/{reply['file']}", attachment, 120):
+                            raise NoHost("the host wrote an attachment that cannot be copied")
+                        reply["data"] = attachment.read_bytes()
+                    return reply
+                if clock.monotonic() >= next_check:
+                    state = host_state(options, remaining())
+                    reason = liveness(state)
+                    if reason is not None:
                         raise NoHost(
-                            "the watch has not confirmed its replacement serves; nothing was sent"
+                            f"the host is not running: {reason}"
+                            + (
+                                "; its watch replaces it, but this command is not "
+                                "repeated because it may have run"
+                                if watcher_pid(options) is not None
+                                else ""
+                            )
                         )
-                    push(options, [body, marker], f"{CHANNEL}/inbox", remaining())
-            except LaunchRefused as error:
-                raise NoHost(str(error)) from error
-        else:
-            push(options, [body, marker], f"{CHANNEL}/inbox")
-        result = scratch / "result.json"
-        next_check = clock.monotonic() + SEND_LIVENESS_EVERY
-        while clock.monotonic() < deadline:
-            if pull(options, f"{CHANNEL}/outbox/{ident}.json", result, remaining()):
-                reply = json.loads(result.read_text())
-                record_answer(options, host, clock.time(), clock.monotonic())
-                if "file" in reply:
-                    attachment = scratch / reply["file"]
-                    if not pull(options, f"{CHANNEL}/outbox/{reply['file']}", attachment, 120):
-                        raise NoHost("the host wrote an attachment that cannot be copied")
-                    reply["data"] = attachment.read_bytes()
-                return reply
-            if clock.monotonic() >= next_check:
-                state = host_state(options, remaining())
-                reason = liveness(state)
-                if reason is not None:
-                    raise NoHost(
-                        f"the host is not running: {reason}"
-                        + (
-                            "; its watch replaces it, but this command is not "
-                            "repeated because it may have run"
-                            if watcher_pid(options) is not None
-                            else ""
+                    if host and state.get("nonce") != host:
+                        raise NoHost(
+                            "the host this command was sent to has been "
+                            "replaced, and the replacement started with an "
+                            "empty inbox; the command is not repeated "
+                            "because it may have run"
                         )
-                    )
-                if host and state.get("nonce") != host:
-                    raise NoHost(
-                        "the host this command was sent to has been "
-                        "replaced, and the replacement started with an "
-                        "empty inbox; the command is not repeated "
-                        "because it may have run"
-                    )
-                next_check = clock.monotonic() + SEND_LIVENESS_EVERY
-            clock.sleep(0.5)
-    raise NoHost(f"no result for {command['op']} within {timeout} s")
+                    next_check = clock.monotonic() + SEND_LIVENESS_EVERY
+                clock.sleep(0.5)
+            raise NoHost(f"no result for {command['op']} within {timeout} s")
 
 
 def command_status(options):
@@ -2179,6 +2242,12 @@ def recording_problems(xctestrun):
             if target.get(key) != wanted:
                 problems.add(f"{key} is {target.get(key)!r}, not {wanted!r}")
     return sorted(problems)
+
+
+def run_file_order(path):
+    """A run file's SDK by its numbers: by letters 27.2 would come after 27.10."""
+    found = re.search(r"_iphoneos(\d+(?:\.\d+)*)-", path.name)
+    return (tuple(map(int, found[1].split("."))) if found else ()), path.name
 
 
 def refuse_recording(xctestrun):
@@ -2495,7 +2564,10 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False, 
     nonce. `quiet()` gives the context that tells a caller whose loop must
     turn that the report preflight, which takes as long as it takes, is
     bounded."""
-    runs = sorted(derived_data(options).glob("Build/Products/KernariumAutomation_*.xctestrun"))
+    runs = sorted(
+        derived_data(options).glob("Build/Products/KernariumAutomation_*.xctestrun"),
+        key=run_file_order,
+    )
     if not runs:
         raise LaunchRefused(
             f"no built host under {derived_data(options)}; run `build` first", permanent=True
@@ -5477,9 +5549,52 @@ def key_press(spec):
     return {"key": key_character(spec), "modifiers": modifiers}
 
 
+def own_application(bundle, runner):
+    """Whether `bundle` is one of our applications: under the identifier prefix
+    the automation itself is built with, and not the automation."""
+    automation = runner.removesuffix(".xctrunner")
+    namespace = automation.rpartition(".")[0]
+    return (
+        bool(namespace)
+        and ios_jit_debugger.BUNDLE_IDENTIFIER.fullmatch(bundle) is not None
+        and bundle.startswith(namespace + ".")
+        and bundle != automation
+        and not bundle.endswith(".xctrunner")
+    )
+
+
+def keys_fields(options):
+    """The host's fields for `keys`, within the limits of one command."""
+    count = len(options.keys)
+    if count > MAXIMUM_KEYS:
+        raise ValueError(f"one command presses at most {MAXIMUM_KEYS} keys, not {count}")
+    # An application that unplugs an unused keyboard does so within a few
+    # seconds: longer pauses would lose what one command is for.
+    gap, lead = options.gap, options.lead
+    if not (0 <= gap <= MAXIMUM_KEY_PAUSE and 0 <= lead <= MAXIMUM_KEY_PAUSE):
+        raise ValueError(f"--gap and --lead are 0 to {MAXIMUM_KEY_PAUSE} seconds")
+    pauses = lead + gap * (count - 1)
+    most = min(MAXIMUM_PLANNED_PAUSES, options.timeout)
+    if pauses > most:
+        raise ValueError(f"the pauses add up to {pauses:g} s; one command takes at most {most} s")
+    keys = [key_press(spec) for spec in options.keys]
+    for press in keys:
+        if "command" in press["modifiers"] and press["key"].lower() in SYSTEM_SHORTCUT_KEYS:
+            raise ValueError(
+                "command+space, command+tab and command+h leave the application: "
+                "`keys` does not press them"
+            )
+    # `within` is how long this sender waits: the host presses nothing after it.
+    return {"keys": keys, "gap": gap, "lead": lead, "within": options.timeout}
+
+
 def build_command(options):
     """The host command for an application operation."""
     op = options.command
+    if op in PRESSING_COMMANDS and not own_application(options.bundle, options.runner):
+        raise ValueError(
+            f"{op} presses only with one of our own applications: {options.bundle!r} is not one"
+        )
     command = {"op": op}
     if op == "launch":
         environment = dict(item.split("=", 1) for item in options.env)
@@ -5491,9 +5606,15 @@ def build_command(options):
     elif op in ("tap", "double-tap", "wait", "exists"):
         command.update(element_fields(options))
         if op in ("tap", "double-tap") and options.x is not None:
+            if not (math.isfinite(options.x) and math.isfinite(options.y)):
+                raise ValueError("--x and --y are numbers of points")
             command.update(x=options.x, y=options.y)
         if op == "wait":
             command["gone"] = options.gone
+        if not (math.isfinite(options.element_timeout) and options.element_timeout >= 0):
+            raise ValueError("--element-timeout is a number of seconds, not below 0")
+        if op == "double-tap" and options.element_timeout > MAXIMUM_DOUBLE_TAP_WAIT:
+            raise ValueError(f"a double tap waits at most {MAXIMUM_DOUBLE_TAP_WAIT} s")
         command["timeout"] = options.element_timeout
     elif op in ("type", "siri"):
         command["text"] = options.text
@@ -5501,13 +5622,7 @@ def build_command(options):
         command["key"] = key_character(options.key)
         command["modifiers"] = [item for item in options.modifiers.split(",") if item]
     elif op == "keys":
-        # An application that unplugs an unused keyboard does so within a few
-        # seconds: longer pauses would lose what one command is for.
-        if not 0 <= options.gap <= 2 or not 0 <= options.lead <= 2:
-            raise ValueError("--gap and --lead are 0 to 2 seconds")
-        command["keys"] = [key_press(spec) for spec in options.keys]
-        command["gap"] = options.gap
-        command["lead"] = options.lead
+        command.update(keys_fields(options))
     elif op == "orientation":
         if options.orientation is not None:
             command["orientation"] = options.orientation

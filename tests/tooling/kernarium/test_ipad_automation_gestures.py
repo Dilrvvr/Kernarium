@@ -128,7 +128,36 @@ class DoubleTapTests(unittest.TestCase):
         self.assertEqual(sent, {"op": "double-tap", "id": "button", "timeout": 3.0})
 
     def test_a_coordinate_double_tap_needs_both_offsets(self) -> None:
-        self.assertTrue(refused_by_parser("double-tap", "--y", "12"))
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+            automation.parse([*DEVICE, "double-tap", "--y", "12"])
+        self.assertIn("double-tap needs both --x and --y", said.getvalue())
+
+    def test_the_wait_and_the_offsets_are_numbers_within_limits(self) -> None:
+        for arguments in (
+            ("--id", "button", "--element-timeout", "61"),
+            ("--id", "button", "--element-timeout", "-1"),
+            ("--id", "button", "--element-timeout", "nan"),
+            ("--id", "button", "--element-timeout", "inf"),
+            ("--x", "nan", "--y", "1"),
+            ("--x", "1", "--y", "inf"),
+        ):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ValueError):
+                    command("double-tap", *arguments)
+        self.assertEqual(
+            command("double-tap", "--id", "button", "--element-timeout", "60")["timeout"], 60.0
+        )
+
+    def test_a_double_tap_presses_only_with_one_of_our_applications(self) -> None:
+        for bundle in ("com.apple.springboard", "com.imxieyi.KernariumAutomation.xctrunner"):
+            with self.subTest(bundle=bundle):
+                with self.assertRaisesRegex(ValueError, "one of our own applications"):
+                    command("--bundle", bundle, "double-tap", "--x", "1", "--y", "1")
+        # a single tap names what it likes, as before
+        self.assertEqual(
+            command("--bundle", "com.apple.springboard", "tap", "--x", "1", "--y", "1")["op"], "tap"
+        )
 
     def test_it_waits_for_an_approval_as_a_tap_does(self) -> None:
         self.assertIn("double-tap", automation.APPROVAL_GUARDED_COMMANDS)

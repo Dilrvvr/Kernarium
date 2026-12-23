@@ -91,6 +91,7 @@ final class AutomationHost: XCTestCase {
                     state.end()
                     stop = command["op"] as? String == "stop"
                 }
+                channel.forgetCancel(id)
                 channel.writeResult(id, result)
                 if stop {
                     return
@@ -123,6 +124,11 @@ private final class IssueSink: @unchecked Sendable {
             active = false
             return messages
         }
+    }
+
+    /// Whether the running command has raised an issue.
+    var failed: Bool {
+        lock.withLock { !messages.isEmpty }
     }
 
     /// Returns whether the issue was taken by a running command.
@@ -250,6 +256,15 @@ private final class Channel: @unchecked Sendable {
         return parsed.map { .command($0) } ?? .unreadable
     }
 
+    /// Whether the sender gave up on a command: it left `<id>.cancel` in the inbox.
+    func cancelled(_ id: String) -> Bool {
+        files.fileExists(atPath: inbox.appendingPathComponent("\(id).cancel").path)
+    }
+
+    func forgetCancel(_ id: String) {
+        try? files.removeItem(at: inbox.appendingPathComponent("\(id).cancel"))
+    }
+
     func attachmentURL(_ id: String, extension ext: String) -> URL {
         outbox.appendingPathComponent("\(id).\(ext)")
     }
@@ -348,8 +363,12 @@ private struct Executor {
         return result
     }
 
+    private func bundle(_ command: [String: Any]) -> String {
+        command["bundle"] as? String ?? "com.imxieyi.Kernarium"
+    }
+
     private mutating func application(_ command: [String: Any]) -> XCUIApplication {
-        let bundle = command["bundle"] as? String ?? "com.imxieyi.Kernarium"
+        let bundle = bundle(command)
         if let app = applications[bundle] {
             return app
         }
@@ -367,6 +386,29 @@ private struct Executor {
             throw Failure(message: "the command has no number \(key)")
         }
         return value
+    }
+
+    /// Why nothing may be pressed now: nil when one of our applications is in
+    /// front, with no system alert over it.
+    private static func reasonNotToPress(_ app: XCUIApplication, bundle: String) -> String? {
+        let automation = Bundle(for: AutomationHost.self).bundleIdentifier ?? ""
+        guard AutomationPolicy.isOurs(bundle, automation: automation) else {
+            return "\(bundle) is not one of our applications"
+        }
+        let state = app.state
+        guard state == .runningForeground else {
+            return "\(bundle) is not in front (state \(state.rawValue))"
+        }
+        if XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists {
+            return "a system alert is in front"
+        }
+        return nil
+    }
+
+    private func requireInFront(_ app: XCUIApplication, bundle: String) throws {
+        if let reason = Self.reasonNotToPress(app, bundle: bundle) {
+            throw Failure(message: "nothing was pressed: \(reason)")
+        }
     }
 
     /// A point given as an offset in points from the application's frame
@@ -483,14 +525,27 @@ private struct Executor {
             // between two commands lies between them: a screen reader that
             // waits for a double tap takes them as one.
             let app = application(command)
+            let limit = timeout(command, default: 5)
+            guard (0...AutomationPolicy.maximumDoubleTapWait).contains(limit) else {
+                throw Failure(
+                    message: "a double tap waits 0 to \(Int(AutomationPolicy.maximumDoubleTapWait)) seconds")
+            }
             if let x = command["x"] as? Double, let y = command["y"] as? Double {
+                try requireInFront(app, bundle: bundle(command))
+                // A point beside the application would tap whatever is there.
+                let size = app.frame.size
+                guard x >= 0, y >= 0, x < size.width, y < size.height else {
+                    throw Failure(message: "the point is outside the application")
+                }
                 point(app, x: x, y: y).doubleTap()
                 return [:]
             }
             let target = try element(command, in: app)
-            guard target.waitForExistence(timeout: timeout(command, default: 5)) else {
+            guard target.waitForExistence(timeout: limit) else {
                 throw Failure(message: "no such element")
             }
+            // After the wait, which can be long.
+            try requireInFront(app, bundle: bundle(command))
             target.doubleTap()
             return ["label": target.label]
 
@@ -570,30 +625,57 @@ private struct Executor {
             // Every entry is read before the first key is pressed.
             let presses = try entries.map(keyPress)
             let gap = command["gap"] as? Double ?? 0
+            let lead = command["lead"] as? Double ?? 0
+            if let refusal = AutomationPolicy.refusal(count: presses.count, gap: gap, lead: lead) {
+                throw Failure(message: refusal)
+            }
+            if entries.contains(where: {
+                AutomationPolicy.leavesTheApplication(
+                    key: $0["key"] as? String ?? "", modifiers: $0["modifiers"] as? [String] ?? [])
+            }) {
+                throw Failure(message: "command+space, command+tab and command+h leave the application")
+            }
             let app = application(command)
-            if let lead = command["lead"] as? Double, lead > 0 {
+            let name = bundle(command)
+            let issues = self.issues
+            let end = Date().addingTimeInterval(
+                AutomationPolicy.pressingTime(within: command["within"] as? Double))
+            // Asked before each press: the first failure ends the command.
+            func stop() -> String? {
+                if channel.cancelled(id) {
+                    return "the sender gave up"
+                }
+                if Date() >= end {
+                    return "the command's time is up"
+                }
+                if issues.failed {
+                    return "XCTest recorded a failure"
+                }
+                return Self.reasonNotToPress(app, bundle: name)
+            }
+            if lead > 0 {
                 // Shift alone, so that an application that takes a keyboard
                 // only when a key goes down has it before the first of the
                 // keys named. XCTest has no press of a modifier by itself,
                 // and perform(withKeyModifiers:) keeps it for seconds; F19
                 // does not reach an application, so only the Shift does.
+                if let reason = stop() {
+                    throw Failure(message: "no key was pressed: \(reason)")
+                }
                 app.typeKey(XCUIKeyboardKey.F19, modifierFlags: .shift)
                 Thread.sleep(forTimeInterval: lead)
             }
-            var last: Date?
-            var longest: TimeInterval = 0
-            for press in presses {
-                if last != nil {
-                    Thread.sleep(forTimeInterval: gap)
-                }
-                app.typeKey(press.key, modifierFlags: press.flags)
-                let now = Date()
-                if let last {
-                    longest = max(longest, now.timeIntervalSince(last))
-                }
-                last = now
+            let done = AutomationPolicy.press(
+                presses,
+                gap: gap,
+                pause: { Thread.sleep(forTimeInterval: $0) },
+                stop: stop,
+                send: { app.typeKey($0.key, modifierFlags: $0.flags) }
+            )
+            if let reason = done.stopped {
+                throw Failure(message: "stopped after \(done.count) of \(presses.count) keys: \(reason)")
             }
-            return ["pressed": presses.count, "longestGap": (longest * 1000).rounded() / 1000]
+            return ["pressed": done.count, "longestGap": (done.longestGap * 1000).rounded() / 1000]
 
         case "tree":
             return ["tree": application(command).debugDescription]
