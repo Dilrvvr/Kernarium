@@ -58,6 +58,12 @@ std::optional<CategoryPlan> heldPlan;
 NSString* __strong heldCategory;
 NSString* __strong heldMode;
 NSUInteger heldOptions {};
+// A category change that gives the session back was refused (retryOwedRestore()
+// below): what the session was in then, and a null category while nothing is
+// owed.
+NSString* __strong owedCategory;
+NSString* __strong owedMode;
+NSUInteger owedOptions {};
 // The session refused the Bluetooth options since the microphone last took it.
 bool bluetoothRefused {};
 
@@ -102,6 +108,7 @@ bool setCategory(AVAudioSession* session, const CategoryPlan& plan,
                   error:error])
         return false;
     heldPlan.reset();
+    owedCategory = nil;
     // The session lock does not cover the rest of the application, and the
     // picture-in-picture window sets the category too. A call of that kind
     // between the set above and the reads below leaves the session in its
@@ -138,9 +145,22 @@ bool setCategory(AVAudioSession* session, const CategoryPlan& plan,
  * category-change route notification, on which the output restarts and takes
  * the session again (apply() below). Each such turn blocks the thread that
  * serves the guest's audio, and the guest's capture loses the periods it is
- * owed. */
+ * owed.
+ *
+ * The host's picture-in-picture window sets the movie-playback mode on the
+ * same session. The guest's sound plays in that mode too, so the playback
+ * category in that mode, with the options asked for, holds the playback plan
+ * whoever set it. The session itself is asked before anything remembered,
+ * which may be older than the window's call (the state left after a
+ * recording) or nothing yet: a stream that opens behind the window leaves its
+ * mode as it is. */
 bool holds(AVAudioSession* session, const CategoryPlan& plan) noexcept
 {
+    if (plan.category == Category::playback &&
+        [session.category isEqualToString:AVAudioSessionCategoryPlayback] &&
+        [session.mode isEqualToString:AVAudioSessionModeMoviePlayback] &&
+        session.categoryOptions == plan.options)
+        return true;
     return heldPlan == plan &&
         [session.category isEqualToString:heldCategory] &&
         [session.mode isEqualToString:heldMode] &&
@@ -206,22 +226,120 @@ Applied apply(const Guard& guard, bool activate) noexcept
     }
 }
 
+void retryOwedRestore() noexcept;
+
+/* The system refuses to change the category while a call holds the audio, and
+ * a release or a failed acquire that had to give the session back then leaves
+ * it in play-and-record. The change is owed: it is tried again at the two
+ * moments at which the system may allow it, the end of an interruption and a
+ * change of route. Called under the lock. */
+void oweRestore() noexcept
+{
+    static bool watching = false;
+    @try {
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        owedCategory = session.category;
+        owedMode = session.mode;
+        owedOptions = session.categoryOptions;
+        if (std::exchange(watching, true))
+            return;
+        // The retry leaves the posting thread: a notification posted by a call
+        // made under the lock must not wait for the lock on that thread.
+        void (^retry)(NSNotification*) = ^(NSNotification*) {
+          dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+              ^{
+                retryOwedRestore();
+              });
+        };
+        NSNotificationCenter* const center = NSNotificationCenter.defaultCenter;
+        (void)[center addObserverForName:AVAudioSessionRouteChangeNotification
+                                  object:session
+                                   queue:nil
+                              usingBlock:retry];
+        if (@available(iOS 27.0, *)) {
+            (void)[center
+                addObserverForName:
+                    AVAudioSessionResumptionRecommendationNotification
+                            object:session
+                             queue:nil
+                        usingBlock:retry];
+        } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            (void)[center
+                addObserverForName:AVAudioSessionInterruptionNotification
+                            object:session
+                             queue:nil
+                        usingBlock:^(NSNotification* notification) {
+                          // Posted for a beginning too.
+                          NSNumber* const type =
+                              notification.userInfo[AVAudioSessionInterruptionTypeKey];
+                          if ([type isEqual:@(AVAudioSessionInterruptionTypeEnded)])
+                              retry(notification);
+                        }];
+#pragma clang diagnostic pop
+        }
+    } @catch (NSException*) {
+    }
+}
+
+/* With no client left, a session the microphone left in play-and-record goes
+ * back to playback (idlePlan()), with no activation and no deactivation. A
+ * session in any other category is not touched: nothing of the recording is in
+ * it, and it may be the host application's. */
+void leaveRecordingCategory() noexcept
+{
+    @try {
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        if (![session.category
+                isEqualToString:AVAudioSessionCategoryPlayAndRecord])
+            return;
+        NSError* error = nil;
+        if (!setCategory(session, idlePlan(), &error))
+            oweRestore();
+    } @catch (NSException*) {
+    }
+}
+
 /* A client that was not given the session took its need back. The category
  * the acquire set for it (play-and-record, for a microphone that then did not
- * open) is not what the clients that remain need: they get theirs again, and
- * nothing is activated. */
+ * open) is not what the clients that remain need: they get theirs again, or,
+ * with none left, the session leaves the recording category. Nothing is
+ * activated. */
 void restoreCategory() noexcept
 {
-    if (!anyNeeds())
+    if (!anyNeeds()) {
+        leaveRecordingCategory();
         return;
+    }
     @try {
         AVAudioSession* session = [AVAudioSession sharedInstance];
         const CategoryPlan wanted = categoryPlan(captureNeeds(), !bluetoothRefused);
         NSError* error = nil;
-        if (!holds(session, wanted))
-            (void)setCategory(session, wanted, &error);
+        if (!holds(session, wanted) && !setCategory(session, wanted, &error))
+            oweRestore();
     } @catch (NSException*) {
     }
+}
+
+/* Tries the owed change again, for the clients there are now, activating
+ * nothing. A category that something else set since the refusal stands. */
+void retryOwedRestore() noexcept
+{
+    const std::lock_guard held(lock);
+    if (owedCategory == nil)
+        return;
+    bool untouched = false;
+    @try {
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        untouched = [session.category isEqualToString:owedCategory] &&
+            [session.mode isEqualToString:owedMode] &&
+            session.categoryOptions == owedOptions;
+    } @catch (NSException*) {
+    }
+    owedCategory = nil;
+    if (untouched)
+        restoreCategory();
 }
 
 } // namespace
@@ -268,9 +386,13 @@ void release(Client client) noexcept
     if (anyNeeds()) {
         // The client that remains holds the session; what changed for it is
         // the category it needs, and giving this one back activates nothing.
-        (void)apply({}, false);
+        if (apply({}, false) == Applied::failed)
+            oweRestore();
         return;
     }
+    // Before the deactivation: a session left in play-and-record opens a
+    // headset's voice link again as soon as something activates it.
+    leaveRecordingCategory();
     @try {
         NSError* error = nil;
         [[AVAudioSession sharedInstance]

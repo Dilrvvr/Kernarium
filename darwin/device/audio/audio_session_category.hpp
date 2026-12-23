@@ -58,4 +58,14 @@ struct CategoryPlan final {
     return {Category::playAndRecord, options};
 }
 
+/* What the session is left with when no client needs it and it is still in the
+ * recording category. Left there, whatever activates the session again puts a
+ * connected Bluetooth headset back on the hands-free profile. It is the
+ * playback category, and it mixes with other audio, so that setting it on a
+ * session that is still active does not stop another app's sound. */
+[[nodiscard]] constexpr CategoryPlan idlePlan() noexcept
+{
+    return {Category::playback, option::mixWithOthers};
+}
+
 } // namespace uml::audio::session
