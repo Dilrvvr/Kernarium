@@ -202,6 +202,63 @@ struct SettingsOrderTests {
         #expect(!has(off, "In an app on this device, run:"))
     }
 
+    /// Start with Android is drawn while ADB over network is off and a press
+    /// changes it, whichever way it stands.
+    @Test func startWithAndroidCanBeChangedWhileAdbOverNetworkIsOff() async throws {
+        for keep in [false, true] {
+            let model = model()
+            model.guest?.keepAdbOverNetwork = keep
+            model.session.usbDebugging = true
+            try await hosted(model) { view in
+                let drawn = try await settledElements(of: view)
+                let toggle = try #require(
+                    drawn.first { $0.label == "Start with Android" && $0.element }, "\(drawn.map(\.label))")
+                #expect(!toggle.node.accessibilityTraits.contains(.notEnabled))
+                #expect(toggle.node.accessibilityActivate(), "the press did nothing")
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(model.keepsAdbOverNetwork == !keep && !model.session.adb)
+            }
+        }
+    }
+
+    /// Start with Android stands directly under ADB over network, above the
+    /// commands, so that the half-height sheet of the alert's button shows both.
+    @Test func startWithAndroidStandsAboveTheCommands() async throws {
+        let model = model()
+        model.session.adb = true
+        model.session.adbAddress = "192.0.2.23"
+        let labels = try await settled(of: model).map(\.label)
+        #expect(readingOrder(["ADB over network", "Start with Android", "run:"], in: labels) != nil, "\(labels)")
+    }
+
+    /// With Start with Android set, the words under ADB over network say, on and
+    /// off, what ends the turning on at each start.
+    @Test(arguments: [true, false]) func theWordsUnderAdbSayWhatEndsStartWithAndroid(on: Bool) async throws {
+        let model = model()
+        model.guest?.keepAdbOverNetwork = true
+        model.session.usbDebugging = true
+        model.session.adb = on
+        let first =
+            on
+            ? "Android asks before a new computer or app connects."
+            : "Lets a computer on your network, or an app on this device, connect with adb."
+        let words =
+            first
+            + " ADB over network turns on each time Android starts until USB debugging or Start with Android is turned off."
+        let labels = try await settled(of: model).map(\.label)
+        #expect(labels.contains(words), "\(labels)")
+    }
+
+    /// Recovery has no boot of Android for the choice to act at.
+    @Test func recoveryHasNoStartWithAndroidSwitch() async throws {
+        let recoveryModel = model(mode: .recovery)
+        recoveryModel.guest?.keepAdbOverNetwork = true
+        recoveryModel.setAdbOverNetwork(true)
+        let labels = try await settled(of: recoveryModel).map(\.label)
+        #expect(
+            labels.contains("ADB over network") && !labels.contains { $0.contains("Start with Android") }, "\(labels)")
+    }
+
     /// Each command row has its own copy button: pressing one shows Copied on
     /// that row alone, and the other still offers Copy command. The buttons
     /// are told apart by the command each carries as its value.

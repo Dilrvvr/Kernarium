@@ -451,6 +451,7 @@ GUEST_HOST_TEST_SUPPORT_SYMBOL = (
 # keeps it.
 SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"; }\n'
 DEBUG_SETTING = 'const char *fixture(void) { return "ANDARIUM_SPEECH_CHECK"; }\n'
+COLD_CACHE_SETTING = 'const char *fixture(void) { return "KERNARIUM_COLD_METAL_CACHE"; }\n'
 SDK = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios27.0"]
 LINK_BLUETOOTH = ["-framework", "CoreBluetooth"]
 # The application's code loads this for Face ID: every library the cases link has it unless a case says not.
@@ -925,7 +926,7 @@ class SimulatorOnlySettings(Libraries):
 
 
 class DebugOnlySettings(Libraries):
-    """A Release build compiles out the launch settings that only a Debug build reads."""
+    """A Release build compiles out the launch settings of Debug and measurement builds."""
 
     def test_the_name_of_the_speech_check_switch_is_refused_in_the_executable_and_in_a_framework(
         self,
@@ -937,6 +938,11 @@ class DebugOnlySettings(Libraries):
             self.bundle(clean, framework=named),
             "Runtime.framework/Runtime: carries ANDARIUM_SPEECH_CHECK",
         )
+
+    def test_a_build_that_reads_the_cold_metal_cache_switch_is_refused(self) -> None:
+        named = self.build("cold-cache-setting", COLD_CACHE_SETTING)
+        self.assertIn(b"KERNARIUM_COLD_METAL_CACHE", named.read_bytes())
+        self.refuses(self.bundle(named), "Andarium: carries KERNARIUM_COLD_METAL_CACHE")
 
 
 class BluetoothArchive(Libraries):

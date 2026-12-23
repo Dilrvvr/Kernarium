@@ -2885,6 +2885,23 @@ class X86KernelTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
 
+    def test_the_boot_ramdisks_bound_inventory_ends_its_pending_report(self) -> None:
+        ramdisk = "tools/rootfs/boot-ramdisk"
+        app = self.fixture.package(framework=None)
+        arguments = ("--app", str(app), "--deckarium-image", "--acknowledgements")
+        release = (*arguments, "--configuration", "Release")
+        self.assertIn("boot ramdisk has no licence inventory", self.fixture.run(*release).stderr)
+        shutil.copytree(REPOSITORY / ramdisk, self.fixture.repo / ramdisk)
+        catalogue = "scripts/deckarium-image-licence-names.tsv"
+        write(self.fixture.repo, catalogue, (REPOSITORY / catalogue).read_text(encoding="utf-8"))
+        commit(self.fixture.repo, "bind the boot ramdisk's notices")
+        result = self.fixture.run(*release)
+        self.assertNotIn("boot ramdisk", result.stdout + result.stderr)
+        (self.fixture.repo / ramdisk / "licences-x86_64/musl.txt").write_text("edited\n")
+        result = self.fixture.run(*arguments, "--configuration", "Debug")
+        self.assertIn("the boot ramdisk's licence inventory is unreadable", result.stderr)
+        self.assertIn("uncommitted changes", result.stderr)
+
     def test_an_application_whose_runtime_carries_another_kernel_fails(self) -> None:
         app = self.fixture.package(release="6.18.98-g0badc0de0000")
         result = self.fixture.run("--app", str(app))

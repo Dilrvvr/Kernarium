@@ -49,6 +49,11 @@ _uml_arm64_jit_tlb_translate_preserving:
 	add	x0, x11, x1
 	ret
 Lwalk:
+	/* The same without the displaced translation, for a caller that has
+	 * looked at it. */
+	.private_extern _uml_arm64_jit_tlb_walk_preserving
+	.globl	_uml_arm64_jit_tlb_walk_preserving
+_uml_arm64_jit_tlb_walk_preserving:
 	sub	sp, sp, #496
 	mrs	x9, nzcv
 	mrs	x10, fpcr

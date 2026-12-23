@@ -2031,8 +2031,10 @@ def telling_the_host_to_stop(options, op, ident, scratch):
         try:
             cancel.write_text("")
             # It only ends this process's own command, so nothing the caller
-            # holds, a lease since lost included, stands in its way.
-            push(options, [cancel], f"{CHANNEL}/inbox", 10, checked=False)
+            # holds, a lease since lost included, stands in its way. One file: the
+            # destination names that file, as the folder's name there would put
+            # the file in the folder's place.
+            push(options, [cancel], f"{CHANNEL}/inbox/{cancel.name}", 10, checked=False)
         except Exception as error:  # noqa: BLE001 - what ended the sending is raised
             log(f"the host could not be told to stop: {error}")
         raise

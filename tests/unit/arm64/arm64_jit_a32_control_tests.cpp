@@ -23,6 +23,7 @@
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
+#include "cpu/arm64/jit/a32/a32_cold_record.h"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/host_capabilities.hpp"
 
@@ -224,7 +225,7 @@ void registers_survive_budget_returns_in_a_chain() {
  * the shared enter routine that loads them, which is not part of the block. A
  * linked exit writes none of them back: the registers are written back only
  * where the block returns to the executor, by one subroutine of the block
- * that every such return calls, and then as pairs. */
+ * that every such return calls. */
 void linked_blocks_keep_the_registers_in_the_host() {
   Fixture fixture{0x1a32'0c16, 2, 2};
   fixture.code32(0, {0xe280'0001U,  // add r0, r0, #1
@@ -272,21 +273,21 @@ void linked_blocks_keep_the_registers_in_the_host() {
   require(count(code, 0, code.hot_words, true) == 0U);
   // ...and no write-back before the branch into the successor.
   require(count(code, code.internal_entry_word, jump, false) == 0U);
-  // The return that follows a refused link writes all fifteen back, by a call
-  // of the block's subroutine in its cold words: seven pairs and a single,
-  // then the return.
-  require(count(code, jump, code.hot_words, false) == 0U);
+  // The return that follows a refused link leaves the write-back to the shared
+  // cold routine: one BL, which the store aims at the routine's copy, with the
+  // exit's record behind the call.
+  require(count(code, jump, code.words.size(), false) == 0U);
   std::size_t call = jump;
-  while (call < code.hot_words && (code.words[call] & 0xfc00'0000U) != 0x9400'0000U)
+  while (call < code.hot_words && std::find(code.cold_calls.begin(),
+                                            code.cold_calls.end(),
+                                            call) == code.cold_calls.end())
     ++call;
   require(call < code.hot_words);
-  const auto displacement =
-      static_cast<std::int32_t>(code.words[call] << 6) >> 6; // imm26, signed
-  const auto subroutine = static_cast<std::size_t>(
-      static_cast<std::ptrdiff_t>(call) + displacement);
-  require(subroutine >= code.hot_words && subroutine + 9U <= code.words.size());
-  require(count(code, subroutine, subroutine + 8U, false) == 8U);
-  require(code.words[subroutine + 8U] == 0xd65f'03c0U);
+  // Stored without the arena's aim, the word traps: brk #0xa32.
+  require(code.words[call] == 0xd421'4640U);
+  require(code.words[call + 1U] ==
+          (1U << UML_A32_COLD_NO_SITE | 1U << UML_A32_COLD_LINK | 4U));
+  require(code.words[call + 2U] == code_base + 12U + 72U);
   // The unlinked block loads what it uses and writes back what it changed
   // before the exit.
   require(count(unlinked.code, unlinked.code.internal_entry_word,

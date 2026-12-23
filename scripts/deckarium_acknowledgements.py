@@ -20,8 +20,10 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Andarium/scripts"))
 sys.path.insert(0, str(ROOT / "tools/rootfs/steam-x86_64"))
+sys.path.insert(0, str(ROOT / "tools/rootfs/boot-ramdisk"))
 import acknowledgements as ack  # noqa: E402
 import image_release  # noqa: E402
+import verify_base  # noqa: E402
 
 RESOURCE = "Deckarium/Deckarium/Shared/Acknowledgements.json"
 PROJECT = "Deckarium/Deckarium.xcodeproj/project.xcproj"
@@ -49,10 +51,31 @@ LICENCE_NAMES = "scripts/deckarium-image-licence-names.tsv"
 HOST_DIGEST = "scripts/deckarium-acknowledgements-host.sha256"
 BOOT_BASE_DESCRIPTOR = "tools/rootfs/boot-ramdisk/accepted-x86_64.env"
 BOOT_BASE_DIGEST = "boot_base_descriptor_sha256"
+BOOT_BASE_LICENCES = "tools/rootfs/boot-ramdisk/licences-x86_64"
+BOOT_BASE_INVENTORY = BOOT_BASE_LICENCES + "/inventory.tsv"
 BOOT_BASE_PENDING = (
     "the accepted x86-64 boot ramdisk has no licence inventory or texts "
-    "bound to its descriptor (BusyBox, e2fsprogs and musl)"
+    "bound to its descriptor (BusyBox, e2fsprogs, util-linux and musl)"
 )
+# The packages whose code the accepted x86-64 boot ramdisk carries, with what schema 1 displays beside
+# their notices: name, holders, terms and group. The SPDX expression comes from the inventory's row.
+BOOT_BASE_PROJECTS = {
+    "busybox": ("BusyBox", "BusyBox contributors", "GNU GPL v2", "system"),
+    "e2fsprogs": (
+        "e2fsprogs",
+        "Theodore Ts'o and other e2fsprogs contributors",
+        "GNU GPL v2 and LGPL v2",
+        "system",
+    ),
+    "musl": ("musl", "2005-2020 Rich Felker, et al.", "MIT License", "libraries"),
+    "util-linux": (
+        "util-linux",
+        "util-linux contributors",
+        "GNU LGPL v2.1 or later and BSD licences",
+        "libraries",
+    ),
+}
+BOOT_BASE_IDS = frozenset(f"ramdisk-{package}" for package in BOOT_BASE_PROJECTS)
 INSTALLED = ".build/deckarium/releases"
 IMAGE_PROJECT = "steam-system-image"
 IMAGE_DIGEST = "image_licences_sha256"
@@ -555,11 +578,74 @@ def accepted_inventory(repo: Path, directory: Path | None) -> ImageInventory:
     return read_inventory(repo, manifest, directory)
 
 
+def boot_base_inventory(repo: Path) -> tuple[list[dict], str | None]:
+    """The boot ramdisk's entries, or why no inventory is bound to the accepted base."""
+    inventory = repo / BOOT_BASE_INVENTORY
+    if not inventory.is_file():
+        return [], BOOT_BASE_PENDING
+    lines = [
+        line
+        for line in inventory.read_text(encoding="utf-8").splitlines()
+        if not line.startswith("#")
+    ]
+    try:
+        accepted = verify_base.read_descriptor(repo / BOOT_BASE_DESCRIPTOR)["SHA256"]
+    except verify_base.VerificationError as error:
+        raise ack.Problem(str(error)) from error
+    # A new base needs its own inventory, so one that names another base covers nothing.
+    if not lines or lines[0] != f"boot-base-sha256\t{accepted}":
+        return [], BOOT_BASE_PENDING
+    table = tsv_rows("\n".join(lines[1:]).encode("utf-8"), BOOT_BASE_INVENTORY, 5, LICENCE_HEADER)
+    rows = {row[0]: row[1:] for row in table}
+    if len(rows) != len(table) or rows.keys() != BOOT_BASE_PROJECTS.keys():
+        raise ack.Problem(
+            f"{BOOT_BASE_INVENTORY}: expected one row for each of {', '.join(BOOT_BASE_PROJECTS)}"
+        )
+    directory = repo / BOOT_BASE_LICENCES
+    if {path.name for path in directory.glob("*.txt")} != {f"{name}.txt" for name in rows}:
+        raise ack.Problem(
+            f"{BOOT_BASE_LICENCES}: the notice files differ from the inventory's rows"
+        )
+    licences, exceptions = licence_names(repo, schema4=True)
+    projects = []
+    for package, (name, holders, terms, group) in BOOT_BASE_PROJECTS.items():
+        version, architecture, named, checksum = rows[package]
+        tokens = [token.strip() for token in named.split(";")]
+        if architecture != "x86_64":
+            raise ack.Problem(f"{BOOT_BASE_INVENTORY}: {package} is not an x86_64 row")
+        if not all(named_licence(token, licences, exceptions) for token in tokens):
+            raise ack.Problem(f"{BOOT_BASE_INVENTORY}: {package}: unnamed licence in {named!r}")
+        data = (directory / f"{package}.txt").read_bytes()
+        if hashlib.sha256(data).hexdigest() != checksum:
+            raise ack.Problem(
+                f"{BOOT_BASE_LICENCES}/{package}.txt differs from its inventory digest"
+            )
+        projects.append(
+            ack.project_entry(
+                id=f"ramdisk-{package}",
+                group=group,
+                name=name,
+                copyright=holders,
+                license=terms,
+                spdx=" AND ".join(token for token in tokens if token != "public-domain"),
+                texts=[
+                    {
+                        "title": f"{name} {version} · {'; '.join(tokens)}",
+                        "text": data.decode("utf-8"),
+                    }
+                ],
+            )
+        )
+    return projects, None
+
+
 def host_notice_digest(document: dict) -> str:
     """Identity of the rendered host entries, including their visibility and shared texts."""
     payload = {key: document[key] for key in ("schema", "groups", "licenses")}
     payload["projects"] = [
-        project for project in document["projects"] if project["id"] != IMAGE_PROJECT
+        project
+        for project in document["projects"]
+        if project["id"] != IMAGE_PROJECT and project["id"] not in BOOT_BASE_IDS
     ]
     payload[ack.GENERATED_FROM] = {
         key: value for key, value in document[ack.GENERATED_FROM].items() if key != IMAGE_DIGEST
@@ -620,6 +706,10 @@ def check_document(repo: Path, document: dict, image: dict, digest: str) -> list
         problems.append(
             f"{IMAGE_PROJECT}: expected exactly the notices from the accepted {INVENTORY}"
         )
+    if [p for p in projects if p["id"] in BOOT_BASE_IDS] != boot_base_inventory(repo)[0]:
+        problems.append(
+            f"the boot ramdisk: expected exactly the notices from {BOOT_BASE_INVENTORY}"
+        )
     if document.get(ack.GENERATED_FROM) != generated_from(repo, digest):
         problems.append(
             "the acknowledgements were generated from different image or runtime inputs"
@@ -650,6 +740,7 @@ def generate(
     table = [
         ack.linux_project(kernels[0]),
         image,
+        *boot_base_inventory(repo)[0],
         *host,
         llvm,
         *x86_projects(provenance[RUNTIME_DIGESTS], prefixes),
@@ -718,9 +809,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.print_host_digest:
             print(host_notice_digest(document))
             return 0
-        print(f"deckarium_acknowledgements.py: {BOOT_BASE_PENDING}", file=sys.stderr)
+        boot_pending = boot_base_inventory(ROOT)[1]
+        if boot_pending:
+            print(f"deckarium_acknowledgements.py: {boot_pending}", file=sys.stderr)
         problems = check_document(ROOT, document, image.project, image.digest)
-        release_blocked = bool(incomplete or BOOT_BASE_PENDING)
+        release_blocked = bool(incomplete or boot_pending)
         for line in problems:
             print(f"deckarium_acknowledgements.py: {line}", file=sys.stderr)
         if problems:

@@ -53,6 +53,16 @@ them; `uml-initramfs` writes the same archive standalone). Naming `init=` or
 `initrd=` with `--guest-*` is an error. Android boots its own ramdisk and does
 not use this.
 
+## Licences
+
+[`licences-x86_64`](licences-x86_64/inventory.tsv) holds the licence texts and
+source-file notices of what the accepted x86-64 base carries, and its
+inventory names that base's SHA-256. A new base needs its own inventory, taken
+from the sources it was built from: without one, a Release build of Deckarium is
+refused, and
+[`deckarium_acknowledgements.py`](../../../scripts/deckarium_acknowledgements.py)
+leaves these entries out of the list.
+
 ## Accepting a base
 
 `accepted-<arch>.env` pins each base's release, file, size, and SHA-256; builds
