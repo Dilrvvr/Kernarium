@@ -226,6 +226,11 @@ struct LocalDiscoveryModelTests {
         #expect(browsers.ended == 1)
     }
 
+    /// The runtime's contract (API 73): no list switches the search off.
+    @Test func theLoaderTakesNoList() {
+        #expect([0, -ENODEV].contains(kernarium_runtime_loader_set_local_discovery(nil)))
+    }
+
     @Test func iOSsRefusalIsReadFromTheBrowsersState() {
         let denied = NWError.dns(-65570)
         #expect(LiveLocalDiscovery.refusal(.waiting(denied)) == true)

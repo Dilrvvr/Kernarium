@@ -430,9 +430,9 @@ int kernarium_runtime_loader_port_forward_states(
 int kernarium_runtime_loader_check_port_forwards(void);
 /* Names the service types Android finds devices on the local network by, as
  * kernarium_runtime_set_local_discovery_function does (runtime API 73); an
- * empty list switches the search off. Returns -ENODEV when no runtime is
+ * empty or no list switches the search off. Returns -ENODEV when no runtime is
  * loaded. */
-int kernarium_runtime_loader_set_local_discovery(const char* types);
+int kernarium_runtime_loader_set_local_discovery(const char* _Nullable types);
 /* Starts a capture of the guest's display, as
  * kernarium_runtime_capture_guest_frame_function does (runtime API 66), and
  * returns -ENODEV, without calling the callback, when no runtime is loaded. */
