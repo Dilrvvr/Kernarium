@@ -87,6 +87,17 @@ void *operator new(std::size_t size)
 	throw std::bad_alloc{};
 }
 
+/* The standard form of this comes to the one above, but a sanitizer's own
+ * does not, and the refusal would be lost. */
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept
+{
+	try {
+		return ::operator new(size);
+	} catch (const std::bad_alloc &) {
+		return nullptr;
+	}
+}
+
 void operator delete(void *block) noexcept
 {
 	std::free(block);
