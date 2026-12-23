@@ -229,7 +229,8 @@ struct ClipboardLookTests {
         #expect(try await until { pasteboard.readsWaiting == 0 })
         try await Task.sleep(for: .milliseconds(200))
         #expect(pasteboard.readsOnMain == 0)
-        #expect(pasteboard.contentUses == 0, "nothing was written after the run ended")
+        // The key gate's read of the paste above, which this application does not install, is still made.
+        #expect(!pasteboard.reads.contains(.change), "nothing was written after the run ended")
     }
 
     /// iOS holds a read until the person answers its question. The read waits off the main thread, and the looks

@@ -36,6 +36,8 @@ struct ClipboardAutomaticSyncTests {
         rig.sync.willResignActive()
         rig.pasteboard.readTakes = milliseconds
         rig.sync.didBecomeActive()
+        // The connection answers at once, long before the read is told: its time passes while the question is up.
+        rig.pump()
     }
 
     @Test func aCopyOnTheDeviceIsReadOnceAndGoesToAndroidWithNoCard() {
