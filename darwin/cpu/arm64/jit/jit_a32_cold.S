@@ -68,11 +68,13 @@ _uml_arm64_jit_a32_cold:
 	cbz	w10, Lwalk
 	add	x8, x16, x8
 Lresolved:
-	tbnz	w11, #UML_A32_COLD_FOLD, 2f
-	ret
-2:	mov	x9, x8
+	/* The folded form, which single loads and stores take, falls through to
+	 * the return: one taken branch more on this path is a cycle of running
+	 * code on a loop whose loads miss. */
+	tbz	w11, #UML_A32_COLD_FOLD, 2f
+	mov	x9, x8
 	mov	x8, xzr
-	ret
+2:	ret
 
 Lwalk:
 	stp	x30, x11, [sp, #-16]!
