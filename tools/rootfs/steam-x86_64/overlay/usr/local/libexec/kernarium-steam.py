@@ -1039,6 +1039,7 @@ SOUND_NAMES = frozenset({b"pipewire\n", b"pipewire-pulse\n", b"wireplumber\n"}) 
 # Processes are gone over again until no thread needs a change, so that one begun during a pass is found, but
 # no more often than this.
 BINDING_PASSES = 3
+WALK_AGAIN_SECONDS = 30.0  # until every thread is looked at again, though nothing changed
 
 
 def cpu_layout(cpus: set[int]) -> tuple[frozenset[int], frozenset[int], frozenset[int]] | None:
@@ -1143,6 +1144,7 @@ class GameScreen:
         self.again = 0.0  # a server that did not answer is not asked before this
         self.pause = X_AGAIN_SECONDS
         self.since: float | None = None  # the first of the questions without an answer in a row
+        self.lost = False  # it has been silent and has not answered since
 
     def game_in_front(self) -> bool:
         """Whether a window of an app other than Steam is in front and no overlay takes its input.
@@ -1164,18 +1166,21 @@ class GameScreen:
                 self.server = None
             now = time.monotonic()
             # A server that nobody asked for a while has not been silent for all that time.
-            if self.since is None or now - self.again > X_SILENT_SECONDS:
+            if self.since is None or not self.lost and now - self.again > X_SILENT_SECONDS:
                 self.since = now
             self.again = now + self.pause
-            if self.silent():
+            self.lost = now - self.since >= X_SILENT_SECONDS
+            if self.lost:
                 self.pause = min(2 * self.pause, X_AGAIN_MOST_SECONDS)
             raise
-        self.pause, self.since = X_AGAIN_SECONDS, None
+        self.pause, self.since, self.lost = X_AGAIN_SECONDS, None, False
         return front
 
     def silent(self) -> bool:
-        """Whether the server has not answered for so long that what it last said no longer holds."""
-        return self.since is not None and time.monotonic() - self.since >= X_SILENT_SECONDS
+        """Whether the server has not answered for so long that what it last said no longer holds.
+
+        Only an answer ends that: not time without a question, nor the end of the games."""
+        return self.lost
 
     @staticmethod
     def look(server: XServer) -> bool:
@@ -1191,7 +1196,9 @@ class Affinity:
 
     Each look works out from what is known (the games, what is in front, the sound, the client's pages) which
     vCPUs each program should have, and gives them to the threads that do not have them yet. A thread whose
-    mask is neither what it was last given nor what it inherited chose its own, and keeps it.
+    mask is neither what it was last given nor what it inherited chose its own, and keeps it. A program may
+    also take back a mask it had here: every half minute all threads are looked at, and one with a mask given
+    here, to any thread and short of all vCPUs, is placed again.
 
     While no game runs, Steam's web helpers have about two thirds of the vCPUs and everything else of the
     person's the others, once the client's first page stands (or from its first web helper). While Steam runs
@@ -1229,6 +1236,8 @@ class Affinity:
         self.made: tuple | None = None  # what the last complete walk was for
         self.placed: frozenset[int] = frozenset()  # the web helpers and sound processes it met
         self.seen: set[int] = set()  # the threads the walk under way has met
+        self.had: set[frozenset[int]] = set()  # the masks any thread was given, all vCPUs apart
+        self.due = 0.0  # when all threads are looked at again
 
     def page_stands(self) -> None:
         self.stands = True
@@ -1259,24 +1268,29 @@ class Affinity:
 
     def look(self) -> None:
         reapers, webs, sounds = scan(self.proc)
-        if not reapers:
-            self.front = self.reserved = self.told = False
+        if reapers:
+            self.grouped = False
+        else:
+            self.front = self.reserved = False
             wanted = (webs or self.grouped) if self.early else self.stands
             self.grouped = bool(self.groups and not self.held and wanted)
+        # A silent server is asked until it answers, game or no game.
+        if reapers or self.screen.silent():
+            try:
+                self.front = self.screen.game_in_front() and bool(reapers)
+                self.told = False
+            except OSError as error:
+                # One late answer moves nothing: what was last in front stands.
+                if self.screen.silent():
+                    if not self.told:
+                        said = "Kernarium: no answer from the X server, so programs have every vCPU"
+                        print(f"{said}: {error}", flush=True)
+                        self.told = True
+                    self.free()  # nothing that is known is forgotten: an answer puts it all back
+                    return
+        if not reapers:
             self.make(grouped=self.grouped, webs=webs, fresh=webs if self.grouped else set())
             return
-        self.grouped = False
-        try:
-            self.front = self.screen.game_in_front()
-            self.told = False
-        except OSError as error:
-            # One late answer moves nothing: what was last in front stands.
-            if self.screen.silent():
-                if not self.told:
-                    print(f"Kernarium: no answer from the X server, so programs have every vCPU: {error}", flush=True)
-                    self.told = True
-                self.free()  # nothing that is known is forgotten: an answer puts it all back
-                return
         self.reserved = self.reserved or self.front
         self.make(reapers, self.front, self.reserved, fresh=sounds if self.reserved else set())
 
@@ -1304,42 +1318,50 @@ class Affinity:
         webs: set[int] = frozenset(),
         fresh: set[int] = frozenset(),
     ) -> None:
-        """Walk the person's processes unless the last complete walk was for the same and met all of `fresh`.
+        """Walk the person's processes unless the last complete walk was for the same, met all of `fresh`
+        and was made less than half a minute ago.
 
         Without games and without grouping every thread has every vCPU. A thread that could not be set, or
         that the passes keep finding new, is met again at the next look.
         """
         picture = (frozenset(reapers), front, reserved, grouped)
-        if picture == self.made and fresh <= self.placed:
+        due = time.monotonic() >= self.due
+        if picture == self.made and fresh <= self.placed and not due:
             return
         self.made, self.seen = None, set()
         for _ in range(BINDING_PASSES):  # again, so that one begun during a pass is found
-            if not self.walk(*picture, webs):
+            if not self.walk(*picture, webs, due):
                 self.made, self.placed = picture, frozenset(fresh)
+                if due:
+                    self.due = time.monotonic() + WALK_AGAIN_SECONDS
                 self.given = {task: cpus for task, cpus in self.given.items() if task in self.seen}
                 return
 
-    def walk(self, reapers: frozenset, front: bool, reserved: bool, grouped: bool, webs: set[int]) -> bool:
-        """One pass over the person's processes; whether a thread had to change."""
+    def walk(
+        self, reapers: frozenset, front: bool, reserved: bool, grouped: bool, webs: set[int], due: bool
+    ) -> bool:
+        """One pass over the person's processes; whether a thread had to change. `due`: the half-minute one."""
         game, units, others, mine = session_tree([pid for pid, _ in reapers], self.proc)
         if not reapers:
             web, other = self.groups if grouped else (self.every, self.every)
             sets = [([pid for pid in mine if pid in webs], web), ([pid for pid in mine if pid not in webs], other)]
         else:
             front_cpus, sound, rest = self.layout
+            apart = [pid for pid in mine if pid not in game and pid not in units]
             if not front:  # also what a parted program started outside the session's group
-                others = [pid for pid in mine if pid not in game and pid not in units]
+                others = apart
             sets = [
                 (sorted(game), front_cpus),
                 (units, sound if reserved else self.every),
                 (others, rest if front else self.every),
+                ([pid for pid in apart if pid not in others], self.every),  # not parted, so given back
             ]
         changed = False
         for pids, cpus in sets:
-            changed = self.place(pids, cpus) or changed
+            changed = self.place(pids, cpus, due) or changed
         return changed
 
-    def place(self, pids: list[int], cpus: frozenset[int]) -> bool:
+    def place(self, pids: list[int], cpus: frozenset[int], due: bool) -> bool:
         """Give each thread of these processes `cpus` unless it chose its own; whether one had to change."""
         changed = False
         for pid in pids:
@@ -1350,12 +1372,14 @@ class Affinity:
                     try:
                         mask = os.sched_getaffinity(task)
                         last = self.given.get(task)
-                        if mask not in self.ours if last is None else mask != last:
+                        if mask not in self.ours if last is None else mask != last and not (due and mask in self.had):
                             continue
                         if mask != cpus:
                             os.sched_setaffinity(task, cpus)
                             changed = True
                         self.given[task] = cpus
+                        if cpus != self.every:
+                            self.had.add(cpus)
                     except (ProcessLookupError, PermissionError):
                         pass  # ended, or another user's
                     except OSError:

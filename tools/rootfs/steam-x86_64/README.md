@@ -458,10 +458,12 @@ takes, and no entry of the settings leaves it on.
   the rest has every vCPU again and the sound keeps its own. An X server that
   has not answered for two seconds frees everything until it answers again. The
   image binds nobody else: the supervisor moves a thread only while it has what
-  the supervisor gave it or what it inherited of that, so a thread that chooses
-  its vCPUs keeps them. `kernarium.affinity=0` on the kernel command line turns
-  all of this off, `kernarium.webgroup=0` only the grouping without a game, and
-  `kernarium.webgroup.early=1` begins that grouping with the first web helper.
+  the supervisor gave it or what it inherited of that and, every half minute,
+  one that has gone back to an earlier such mask short of all vCPUs, so a thread
+  that chooses other vCPUs keeps them. `kernarium.affinity=0` on the kernel
+  command line turns all of this off, `kernarium.webgroup=0` only the grouping
+  without a game, and `kernarium.webgroup.early=1` begins that grouping with the
+  first web helper.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
   that has not left 4 seconds after it, before systemd powers the machine off.

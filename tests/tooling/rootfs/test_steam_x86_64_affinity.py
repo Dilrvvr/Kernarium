@@ -250,6 +250,9 @@ class Screen:
         self.asked += 1
         return self.front
 
+    def silent(self) -> bool:
+        return False
+
 
 def serve_x(case: unittest.TestCase) -> FakeX:
     """A `FakeX` as the display of `case`, with time to answer that no loaded host misses."""
@@ -1050,6 +1053,21 @@ class Wakes(Case):
         self.looks(1, held=False)
         self.assert_masks((23,), {4})
 
+    def test_only_an_answer_ends_a_silence(self) -> None:
+        self.affinity.page_stands()
+        self.looks(8, held=True)
+        self.now += 4  # the supervisor itself stood still
+        self.looks(1, held=True)
+        self.assert_masks((*DESKTOP, *SOUND, *self.tree), EVERY)
+        self.guest.end(*self.tree)
+        asked = len(self.server.ends)
+        self.looks(120, held=True)
+        self.assertGreater(len(self.server.ends), asked)  # asked for still, without a game
+        self.assert_masks((*DESKTOP, *SOUND), EVERY)
+        self.looks(61, held=False)
+        self.assert_masks(WEB, {0, 1, 2, 3})
+        self.assert_masks(NOT_WEB, {4, 5})
+
     def test_a_thread_the_game_placed_itself_is_not_moved_by_a_silence(self) -> None:
         worker = self.tree[-1] * 100 + 1
         self.guest.masks[worker] = frozenset({2})
@@ -1059,6 +1077,59 @@ class Wakes(Case):
         self.looks(16, held=False)
         self.assertEqual(self.guest.masks[worker], {2})
         self.assertEqual(self.guest.mask(self.tree[0]), {0, 1, 2, 3})
+
+
+class HalfMinute(Case):
+    """What the walks on a change leave behind is met by the one that is made every half minute."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.now = 100.0
+        clock = types.SimpleNamespace(monotonic=lambda: self.now, sleep=time.sleep)
+        self.enterContext(mock.patch.object(launcher, "time", clock))
+        self.desktop()
+        self.affinity.page_stands()
+        self.tick()
+
+    def later(self) -> None:
+        self.now += 31
+        self.tick()
+
+    def test_a_worker_that_takes_back_a_mask_given_here_after_the_game_is_moved(self) -> None:
+        tree = self.game()
+        self.tick(front=True)
+        worker = 14 * 100 + 1
+        saved = self.guest.masks[worker]  # what the rest has in play
+        self.guest.masks[worker] = frozenset({2})
+        self.guest.end(*tree)
+        self.tick(front=False)
+        self.guest.masks[worker] = saved
+        self.later()
+        self.assertEqual(self.guest.masks[worker], {0, 1, 2, 3})
+
+    def test_a_game_that_takes_back_what_it_inherited_is_placed_again(self) -> None:
+        tree = self.game()
+        program = tree[-1]
+        first, second, third = (program * 100 + number for number in (1, 2, 3))
+        saved = self.guest.masks[first]  # Steam's vCPUs, while no game ran
+        self.tick(front=True)
+        self.guest.masks[first] = saved
+        self.guest.masks[second] = self.guest.every  # its own choices: every vCPU, and one
+        self.guest.masks[third] = frozenset({2})
+        self.later()
+        self.assertEqual(self.guest.masks[first], {0, 1, 2, 3})
+        self.assertEqual(self.guest.masks[second], EVERY)
+        self.assertEqual(self.guest.masks[third], {2})
+
+    def test_a_service_outside_the_session_is_freed_by_a_game_that_is_in_front_at_once(
+        self,
+    ) -> None:
+        self.guest.add(25, "gvfsd", group=f"{SERVICES}gvfs-daemon.service\n")
+        self.later()
+        self.assert_masks((25,), {4, 5})
+        self.game()
+        self.tick(front=True)
+        self.assert_masks((25,), EVERY)
 
 
 class Recorded:
