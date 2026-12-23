@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The Deckarium image's text service: the host's requests, the borrowed key codes and the usual map
+// they come back to, and the order and pace in which a text reaches a window.
+#include "text_protocol.hpp"
+#include "text_typing.hpp"
+#include "require.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace kernarium::text;
+using uml::testing::require;
+using Clock = std::chrono::steady_clock;
+using std::chrono::milliseconds;
+
+namespace {
+
+std::vector<std::uint8_t> request(std::uint8_t type, std::span<const std::uint8_t> payload) {
+    std::vector<std::uint8_t> bytes{'K', 'T', 1, type};
+    for (int shift = 0; shift < 32; shift += 8)
+        bytes.push_back(static_cast<std::uint8_t>(payload.size() >> shift));
+    bytes.insert(bytes.end(), payload.begin(), payload.end());
+    return bytes;
+}
+
+Parse parsed(std::span<const std::uint8_t> bytes) {
+    Request read;
+    std::size_t size = 0;
+    return parseRequest(bytes, read, size);
+}
+
+void require_requests_are_read() {
+    const std::array<std::uint8_t, 3> abc{'a', 'b', 'c'};
+    std::vector<std::uint8_t> bytes = request(1, abc);
+    bytes.insert(bytes.end(), {'K', 'T', 1, 4, 0, 0, 0, 0});
+    Request read;
+    std::size_t size = 0;
+    require(parseRequest(bytes, read, size) == Parse::complete && size == 11 &&
+            read.type == Type::text &&
+            std::equal(read.payload.begin(), read.payload.end(), abc.begin()),
+        "a text, with the request after it left alone");
+    require(parseRequest(std::span(bytes).subspan(size), read, size) == Parse::complete &&
+            size == 8 && read.type == Type::release && read.payload.empty(),
+        "a release");
+    for (std::size_t length = 0; length < 11; ++length)
+        require(parsed(std::span(bytes).first(length)) == Parse::partial, "a part waits");
+    require(parsed(request(3, {})) == Parse::complete, "an enter");
+    const std::array<std::uint8_t, 4> three{3, 0, 0, 0};
+    require(
+        parsed(request(2, three)) == Parse::complete && eraseCount(three) == 3, "three presses");
+}
+
+void require_wrong_requests_are_refused() {
+    const std::array<std::uint8_t, 4> four{'a', 'b', 'c', 'd'};
+    for (const std::size_t byte : {0u, 1u, 2u}) {
+        std::vector<std::uint8_t> bytes = request(1, four);
+        bytes[byte] ^= 0x20;
+        require(parsed(bytes) == Parse::malformed, "a changed head is refused");
+        require(parsed(std::span(bytes).first(byte + 1)) == Parse::malformed,
+            "also before the rest has come");
+    }
+    require(parsed(request(0, {})) == Parse::malformed, "no type 0");
+    require(parsed(request(5, {})) == Parse::malformed, "no type 5");
+    require(parsed(request(1, {})) == Parse::malformed, "no empty text");
+    require(parsed(request(3, four)) == Parse::malformed, "enter takes nothing");
+    require(parsed(request(4, four)) == Parse::malformed, "release takes nothing");
+    require(parsed(request(2, {})) == Parse::malformed, "a count is four bytes");
+    const std::vector<std::uint8_t> longest(textLimit, 'a');
+    require(parsed(request(1, longest)) == Parse::complete, "the longest text");
+    const std::vector<std::uint8_t> longer(textLimit + 1, 'a');
+    const std::vector<std::uint8_t> head = request(1, longer);
+    require(parsed(std::span(head).first(headerSize)) == Parse::malformed,
+        "a longer one is refused by its head");
+    require(eraseCount(std::array<std::uint8_t, 4>{0, 0, 0, 0}) == 0, "no presses");
+    require(eraseCount(std::array<std::uint8_t, 4>{1, 0x10, 0, 0}) == 0, "over the limit");
+}
+
+bool decodes(std::string_view utf8, std::u32string_view expected) {
+    std::array<char32_t, 64> out{};
+    std::size_t count = 0;
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(utf8.data());
+    if (!decodeText({bytes, utf8.size()}, out, count))
+        return false;
+    return std::u32string_view(out.data(), count) == expected;
+}
+
+bool refused(std::string_view utf8) {
+    std::array<char32_t, 64> out{};
+    std::size_t count = 7;
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(utf8.data());
+    return !decodeText({bytes, utf8.size()}, out, count) && count == 7;
+}
+
+void require_text_is_decoded() {
+    require(decodes("A~ ", U"A~ "), "ASCII");
+    require(decodes("é€日\U0001F600", U"é€日\U0001F600"), "two, three and four bytes");
+    require(decodes("\u00a0\ue000\U0010ffff", U"\u00a0\ue000\U0010ffff"), "the edges");
+    require(refused(std::string_view("a\0b", 3)), "a NUL");
+    require(refused("a\nb") && refused("a\tb") && refused("\x1b"), "control characters");
+    require(refused("\x7f") && refused("\xc2\x80") && refused("\xc2\x9f"), "DEL and C1");
+    require(refused("\xc0\xaf") && refused("\xe0\x80\xaf") && refused("\xf0\x80\x80\xaf"),
+        "longer forms than needed");
+    require(refused("\xed\xa0\x80") && refused("\xed\xbf\xbf"), "surrogates");
+    require(refused("\xf4\x90\x80\x80") && refused("\xf8\x88\x80\x80\x80"), "beyond Unicode");
+    require(refused("\x80") && refused("\xc3") && refused("\xe6\x97") && refused("\xc3\x41"),
+        "cut or wrong continuations");
+    std::array<char32_t, 3> three{};
+    std::size_t count = 2;
+    const std::array<std::uint8_t, 2> two{'a', 'b'};
+    require(!decodeText(two, three, count) && count == 2, "what does not fit is not taken");
+}
+
+void require_keysyms() {
+    require(keysymFor(U'a') == 'a' && keysymFor(U'é') == 0xe9 && keysymFor(U'ÿ') == 0xff,
+        "Latin-1 is its own keysym");
+    require(keysymFor(U'€') == 0x010020acu && keysymFor(U'日') == 0x010065e5u &&
+            keysymFor(U'\U0001F600') == 0x0101f600u,
+        "the rest is named by its code point");
+}
+
+void require_the_lent_codes() {
+    std::set<int> codes;
+    for (std::size_t index = 0; index < lentCount; ++index)
+        codes.insert(lentCode(index));
+    require(codes.size() == lentCount, "47 different codes");
+    require(*codes.begin() >= firstCode && *codes.rbegin() < firstCode + codeSpan,
+        "within the span that is read");
+    // Backspace, Tab, Enter, Left Control and Left Shift keep their own keys.
+    for (const int key : {int{backspaceCode}, 23, int{enterCode}, 37, 50})
+        require(!codes.contains(key), "a key that is not a letter's stays");
+}
+
+void require_the_ring() {
+    Ring ring;
+    std::array<std::uint8_t, partLimit> codes{};
+    const std::u32string_view part = U"abab€a";
+    ring.assign(part, codes);
+    require(codes[0] == codes[2] && codes[0] == codes[5] && codes[1] == codes[3],
+        "one code for each different letter of a part");
+    require(codes[0] == lentCode(0) && codes[1] == lentCode(1) && codes[4] == lentCode(2),
+        "codes in turn");
+    require(ring.syms()[0] == 'a' && ring.syms()[1] == 'b' && ring.syms()[2] == 0x010020acu &&
+            ring.syms()[3] == 0,
+        "what each code is to have");
+    ring.assign(std::u32string_view(U"a"), codes);
+    require(codes[0] == lentCode(3), "the next part takes the next codes, also for a letter seen");
+    std::u32string many;
+    for (char32_t letter = U'\u4e00'; letter < U'\u4e00' + partLimit; ++letter)
+        many += letter;
+    ring.assign(many, codes);
+    ring.assign(many, codes);
+    require(codes[partLimit - 1] == lentCode((4 + 2 * partLimit - 1) % lentCount),
+        "after the last code the first comes again");
+    ring.clear();
+    require(std::all_of(ring.syms().begin(), ring.syms().end(),
+                [](std::uint32_t symbol) { return symbol == 0; }),
+        "forgotten");
+}
+
+// A map of the server with `per` keysyms for each code; the usual ones name their place.
+std::vector<std::uint32_t> usualMap(std::uint32_t per) {
+    std::vector<std::uint32_t> map(std::size_t{codeSpan} * per);
+    for (std::size_t index = 0; index < map.size(); ++index)
+        map[index] = static_cast<std::uint32_t>(0x1000 + index);
+    return map;
+}
+
+std::size_t place(std::size_t index, std::uint32_t per) {
+    return std::size_t{static_cast<std::size_t>(lentCode(index) - firstCode)} * per;
+}
+
+void require_the_usual_map_comes_back() {
+    const std::vector<std::uint32_t> usual = usualMap(4);
+    std::vector<std::uint32_t> map = usual;
+    SavedKeys saved;
+    std::array<std::uint32_t, lentCount> wanted{};
+    wanted[0] = 0x010065e5u;
+    wanted[20] = 0xe9;
+    require(lendKeys(map, 4, wanted, saved), "lent");
+    require(map[place(0, 4)] == 0x010065e5u && map[place(0, 4) + 1] == 0x010065e5u &&
+            map[place(0, 4) + 2] == 0 && map[place(0, 4) + 3] == 0,
+        "both levels, and no more");
+    require(map[place(1, 4)] == usual[place(1, 4)], "the others stay");
+    // Another text takes another letter for the first code: the usual one is still the first one.
+    wanted[0] = 0x010672u;
+    require(lendKeys(map, 4, wanted, saved), "lent again");
+    std::vector<std::uint32_t> words(savedSize(saved.perCode));
+    encodeSaved(saved, words);
+    SavedKeys read;
+    require(decodeSaved(words, read), "what is kept can be read");
+    require(returnKeys(map, 4, read) && map == usual, "everything as it was");
+    require(!returnKeys(map, 4, read), "nothing is given back twice");
+}
+
+void require_a_replaced_map_is_left_alone() {
+    std::vector<std::uint32_t> map = usualMap(2);
+    SavedKeys saved;
+    std::array<std::uint32_t, lentCount> wanted{};
+    wanted[0] = 0x3b1;
+    wanted[1] = 0x3b2;
+    require(lendKeys(map, 2, wanted, saved), "lent");
+    // The server's map is replaced under the first code (another layout).
+    map[place(0, 2)] = 0x5555;
+    map[place(0, 2) + 1] = 0x6666;
+    std::vector<std::uint32_t> copy = map;
+    require(returnKeys(copy, 2, saved), "the second code is given back");
+    require(copy[place(0, 2)] == 0x5555, "the replaced one is not touched");
+    require(copy[place(1, 2)] == usualMap(2)[place(1, 2)], "the other is as it was");
+
+    SavedKeys again;
+    std::vector<std::uint32_t> other = usualMap(2);
+    require(lendKeys(other, 2, wanted, again), "lent");
+    other[place(0, 2)] = 0x7777;
+    require(lendKeys(other, 2, wanted, again), "lent after a new layout");
+    require(returnKeys(other, 2, again) && other[place(0, 2)] == 0x7777,
+        "the new layout's key is the usual one now");
+}
+
+void require_wrong_saved_keys_are_refused() {
+    SavedKeys saved;
+    std::vector<std::uint32_t> map = usualMap(3);
+    std::array<std::uint32_t, lentCount> wanted{};
+    wanted[2] = 'q';
+    require(lendKeys(map, 3, wanted, saved), "lent");
+    std::vector<std::uint32_t> words(savedSize(3));
+    encodeSaved(saved, words);
+    SavedKeys read;
+    std::vector<std::uint32_t> changed = words;
+    changed[0] = 2;
+    require(!decodeSaved(changed, read), "another version");
+    changed = words;
+    changed[1] = 1;
+    require(!decodeSaved(changed, read), "a width of one");
+    changed[1] = 33;
+    require(!decodeSaved(changed, read), "a width over the limit");
+    changed = words;
+    changed.pop_back();
+    require(!decodeSaved(changed, read), "a short one");
+    require(!decodeSaved({}, read), "none");
+
+    std::vector<std::uint32_t> one(codeSpan);
+    require(!lendKeys(one, 1, wanted, saved), "a map of one level cannot be used");
+    std::vector<std::uint32_t> shorter(codeSpan * 2 - 1);
+    require(!lendKeys(shorter, 2, wanted, saved), "nor a short map");
+}
+
+void require_the_width_is_kept() {
+    SavedKeys saved;
+    std::vector<std::uint32_t> wide = usualMap(5);
+    std::array<std::uint32_t, lentCount> wanted{};
+    wanted[3] = 'x';
+    require(lendKeys(wide, 5, wanted, saved), "lent");
+    std::vector<std::uint32_t> narrow = usualMap(2);
+    wanted[3] = 'y';
+    require(lendKeys(narrow, 2, wanted, saved) && saved.perCode == 5,
+        "the width of the earlier capture is not lost when the server's shrinks");
+}
+
+struct FakeClock {
+    Clock::time_point time{std::chrono::seconds(100)};
+    [[nodiscard]] Clock::time_point now() const {
+        return time;
+    }
+    void sleepUntil(Clock::time_point until) {
+        time = std::max(time, until);
+    }
+};
+
+struct Event {
+    char kind{};
+    int value{};
+    Clock::time_point time{};
+};
+
+// Records what a text does; a key press takes a millisecond.
+struct FakeKeys {
+    FakeClock& clock;
+    std::vector<Event> events{};
+    bool answers = true;
+    int pressLimit = 1 << 30;
+
+    bool lend(const std::array<std::uint32_t, lentCount>& wanted) {
+        int count = 0;
+        for (const std::uint32_t symbol : wanted)
+            count += symbol != 0;
+        events.push_back({'m', count, clock.time});
+        return true;
+    }
+    bool ping() {
+        events.push_back({'q', answers ? 1 : 0, clock.time});
+        return answers;
+    }
+    bool press(std::uint8_t code) {
+        if (pressLimit-- <= 0)
+            return false;
+        events.push_back({'p', code, clock.time});
+        clock.time += milliseconds(1);
+        return true;
+    }
+    void awaitReleases(std::size_t count, milliseconds) {
+        events.push_back({'r', static_cast<int>(count), clock.time});
+    }
+};
+
+std::string kinds(const std::vector<Event>& events) {
+    std::string text;
+    for (const Event& event : events)
+        text += event.kind;
+    return text;
+}
+
+bool never() {
+    return false;
+}
+
+void require_the_order_of_a_text() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    const auto began = clock.time;
+    require(typist.letters(keys, std::u32string_view(U"ab"), never), "typed");
+    require(kinds(keys.events) == "mqqpprqq",
+        "the map, two questions, the presses, their releases, two questions");
+    require(clock.time - began >= settleLeast, "a while for a program that looks a letter up late");
+    keys.events.clear();
+    std::u32string text;
+    for (int index = 0; index < 40; ++index)
+        text += static_cast<char32_t>(U'\u0400' + index);
+    clock.time += std::chrono::seconds(2);
+    require(typist.letters(keys, text, never), "typed");
+    const std::string sequence = kinds(keys.events);
+    require(sequence.starts_with("mqq" + std::string(partLimit, 'p') + "rqqmqq"),
+        "every map change is followed by two questions before a press");
+    require(std::count(sequence.begin(), sequence.end(), 'm') == 2, "32 and 8 letters");
+}
+
+void require_a_window_that_does_not_answer() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    keys.answers = false;
+    Typist<FakeClock> typist(clock);
+    const auto began = clock.time;
+    require(typist.letters(keys, std::u32string_view(U"a"), never), "typed");
+    require(kinds(keys.events) == "mqprq", "one question each time");
+    require(clock.time - began >= 2 * silentWait + settleLeast, "and a wait in its place");
+}
+
+// The letters that reach the window within any one window of time, after the first burst.
+void require_the_pace() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    std::u32string text(200, U'x');
+    require(typist.letters(keys, text, never), "typed");
+    std::vector<Clock::time_point> presses;
+    std::vector<Clock::time_point> parts;
+    std::vector<int> sizes;
+    for (const Event& event : keys.events) {
+        if (event.kind == 'p')
+            presses.push_back(event.time);
+        if (event.kind == 'r') {
+            sizes.push_back(event.value);
+        }
+        if (event.kind == 'm')
+            parts.push_back(event.time);
+    }
+    require(presses.size() == 200, "every letter is pressed");
+    require(sizes[0] == 32 && sizes[1] == 8 && sizes[2] == 8 && sizes.back() == 8,
+        "40 at once, then 8 at a time");
+    for (std::size_t index = 2; index + 1 < parts.size(); ++index)
+        require(parts[index + 1] - parts[index] >= paceTime, "8 in each 0.32 s");
+
+    // A rest of more than a second starts a new burst.
+    keys.events.clear();
+    clock.time += burstRest + milliseconds(1);
+    require(typist.letters(keys, text.substr(0, 40), never), "typed");
+    std::vector<int> fresh;
+    for (const Event& event : keys.events) {
+        if (event.kind == 'r')
+            fresh.push_back(event.value);
+    }
+    require(fresh == std::vector<int>{32, 8}, "a new burst");
+}
+
+void require_the_burst_counts_across_texts() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    const std::u32string part(30, U'x');
+    require(typist.letters(keys, part, never), "typed");
+    keys.events.clear();
+    require(typist.letters(keys, part, never), "typed");
+    std::vector<int> sizes;
+    for (const Event& event : keys.events) {
+        if (event.kind == 'r')
+            sizes.push_back(event.value);
+    }
+    require(sizes == std::vector<int>{10, 8, 8, 4}, "10 are left of the burst, then 8 at a time");
+}
+
+void require_a_stop_and_a_failure() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    const std::u32string text(100, U'x');
+    int asked = 0;
+    require(!typist.letters(keys, text, [&asked] { return ++asked > 1; }), "stopped");
+    require(std::count_if(keys.events.begin(), keys.events.end(),
+                [](const Event& event) { return event.kind == 'p'; }) == 32,
+        "after the part that was on its way");
+    keys.events.clear();
+    keys.pressLimit = 3;
+    require(!typist.letters(keys, std::u32string_view(U"abcdef"), never),
+        "a press that failed ends the text");
+}
+
+void require_single_keys() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    require(typist.key(keys, backspaceCode, 3, never), "pressed");
+    require(kinds(keys.events) == "qqppprqq", "asked before and after, no map");
+    require(std::all_of(keys.events.begin(), keys.events.end(),
+                [](const Event& event) { return event.kind != 'p' || event.value == 22; }),
+        "backspace");
+    keys.events.clear();
+    require(!typist.key(keys, enterCode, 3, [] { return true; }), "stopped before the first");
+    require(keys.events.empty(), "nothing pressed");
+}
+
+} // namespace
+
+int main() {
+    require_requests_are_read();
+    require_wrong_requests_are_refused();
+    require_text_is_decoded();
+    require_keysyms();
+    require_the_lent_codes();
+    require_the_ring();
+    require_the_usual_map_comes_back();
+    require_a_replaced_map_is_left_alone();
+    require_wrong_saved_keys_are_refused();
+    require_the_width_is_kept();
+    require_the_order_of_a_text();
+    require_a_window_that_does_not_answer();
+    require_the_pace();
+    require_the_burst_counts_across_texts();
+    require_a_stop_and_a_failure();
+    require_single_keys();
+    return 0;
+}

@@ -598,6 +598,33 @@ is connected there is no battery. Nothing in the image is set to act on a low
 battery: the service answers `Ignore` as UPower's critical action, and
 `/etc/xdg/powerdevilrc` turns PowerDevil's off.
 
+## Text of the host's keyboard
+
+The key codes of a device's keyboard reach a guest one key at a time, so a word
+with letters that no US key has cannot be typed that way. [`text/`](text), which
+the builder root compiles into `kernarium-text`, types such text into the window
+that has the focus, in both sessions. `kernarium-text.socket` listens on vsock
+port 5560 and serves the host CID only; the service runs as the person's user,
+writes no log, leaves no core file and overwrites a text's buffers when the text
+is done. The requests are in [`text_protocol.hpp`](text/text_protocol.hpp): text,
+presses of backspace and of Enter, and a request that gives the usual key map back
+before the host presses a key of its own.
+
+The service lends the ordinary letter and digit key codes of the X server to the
+letters of a text (`XChangeKeyboardMapping`), asks the focused window twice
+whether it has caught up (`_NET_WM_PING`), presses the codes and, after a second
+without text, gives the usual map back. In the gaming session it presses them
+through XTEST, in the desktop session through KWin's fake input, which KWin offers
+it because of [its desktop entry](overlay/usr/share/applications/kernarium-text.desktop)
+(XTEST raises a permission dialog there), and a Wayland program there takes the
+keysyms without any map. The usual map is kept on the X server while codes are
+lent, and comes back when the service stops or dies (`--restore`). Steam's page
+loses letters when too many come at once, so at most 40 go together, then 8 in
+each 0.32 s.
+
+A game that has no text field takes a letter that is not on a US key for the key
+it was lent, and may act on it.
+
 ## Video decode
 
 Valve's x86-64 CEF has no stateful V4L2 decoder, so its only hardware path is
