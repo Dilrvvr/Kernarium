@@ -383,7 +383,7 @@ index cc4fc5e74e5e5ab828f4f51864f7e119f8101f22..ed8e21d4dae248dc622ebe8611c6314e
     FREE(bo);
  }
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index af70b6ec2c35f49d9aa1fede2b8c37a5f378d84c..8f25b275ff496c4ea3848ccb199730c069d7b6e1 100644
+index 158005dbed8a4ed1aae65b962414e8a56ac5b31e..d5dab543decf4f02ddbce627f2b34f0c5be788d9 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -157,7 +157,7 @@ zink_context_destroy(struct pipe_context *pctx)
@@ -503,7 +503,7 @@ index 98031583ba6687636af702973f0ebffd0fc92830..3f65ec7a1406c61d8bd8635f47a84412
        /* if nothing can save us, abort */
        if (screen->abort_on_hang && !p_atomic_read_relaxed(&screen->robust_ctx_count))
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index f2da77e78607b394044a548433de5de0053636b1..33f6797f12df1ffe968a42fa2660f3f86ab41aee 100644
+index ad04ac135742066cdb6e75090e7246f8559f8d59..7d621fb688fe94d3d7bac2f3313abcf0d65ee6dd 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
 @@ -729,6 +729,12 @@ struct zink_bo {

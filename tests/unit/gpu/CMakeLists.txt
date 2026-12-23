@@ -1668,6 +1668,18 @@ if(TARGET uml_gpu_service)
         TIMEOUT 120
     )
 
+    # A context that ends while its ring thread is inside a long command holds
+    # up no other context, and its number is free at once.  No device.
+    uml_add_gpu_unit_test(
+        gpu-venus-context-ending
+        uml_gpu_venus_context_ending_tests
+        venus_context_ending_tests.cpp
+        LIBRARIES UML::ThirdPartyVirglrenderer
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 240
+    )
+
     uml_add_gpu_unit_test(
         gpu-transport-wire-ownership
         uml_gpu_transport_wire_tests

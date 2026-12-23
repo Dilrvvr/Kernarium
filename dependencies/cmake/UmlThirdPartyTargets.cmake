@@ -31,6 +31,31 @@ function(_uml_import_static_dependency name archive)
     endif()
 endfunction()
 
+# A test archive of FEXCore comes from the pinned replay, as its tree receipt
+# says. Returns its symbols.
+function(_uml_private_fex_symbols archive output)
+    file(
+        STRINGS "${PROJECT_SOURCE_DIR}/dependencies/patches/fex/series.tsv"
+        _fex_tree_line
+        REGEX "^tree	"
+    )
+    string(REGEX REPLACE "^tree	" "" _fex_tree "${_fex_tree_line}")
+    if(NOT EXISTS "${archive}" OR NOT EXISTS "${archive}.tree")
+        message(FATAL_ERROR "A test build needs its private FEX archive and tree receipt")
+    endif()
+    file(READ "${archive}.tree" _fex_variant_tree)
+    string(STRIP "${_fex_variant_tree}" _fex_variant_tree)
+    execute_process(
+        COMMAND nm -g "${archive}"
+        RESULT_VARIABLE _fex_variant_status
+        OUTPUT_VARIABLE _fex_variant_symbols
+    )
+    if(NOT _fex_variant_tree STREQUAL _fex_tree OR NOT _fex_variant_status EQUAL 0)
+        message(FATAL_ERROR "The private FEX archive must match the pinned replay")
+    endif()
+    set(${output} "${_fex_variant_symbols}" PARENT_SCOPE)
+endfunction()
+
 # _uml_import_fexcore_targets(<lib dir> <include dir>)
 # Imports FEXCore and the libraries it is built with, from a prefix that holds
 # UML::ThirdPartyCephes128: the macOS prefix, and the iOS device x86 prefix.
@@ -51,37 +76,18 @@ function(_uml_import_fexcore_targets lib include)
 
     set(_fexcore_archive "${lib}/libFEXCore.a")
     set(_fexcore_support)
-    if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+    if(UML_X86_CODE_POOL_CHECK)
+        set(_fexcore_archive "${UML_X86_TEST_FEX_ARCHIVE}")
+        _uml_private_fex_symbols("${_fexcore_archive}" _fex_variant_symbols)
+        if(NOT _fex_variant_symbols MATCHES "CodePool9CheckTurn")
+            message(FATAL_ERROR "The private FEX archive does not check its code pool")
+        endif()
+    elseif(UML_X86_TRANSLATED_CODE_MEASUREMENT)
         set(_fexcore_archive "${UML_X86_TEST_FEX_ARCHIVE}")
         set(_fexcore_support uml_x86_translated_code_observer)
-        file(
-            STRINGS "${PROJECT_SOURCE_DIR}/dependencies/patches/fex/series.tsv"
-            _fex_tree_line
-            REGEX "^tree	"
-        )
-        string(REGEX REPLACE "^tree	" "" _fex_tree "${_fex_tree_line}")
-        if(NOT EXISTS "${_fexcore_archive}" OR NOT EXISTS "${_fexcore_archive}.tree")
-            message(
-                FATAL_ERROR
-                "The translated-code observer needs its private FEX archive and tree receipt"
-            )
-        endif()
-        file(READ "${_fexcore_archive}.tree" _fex_variant_tree)
-        string(STRIP "${_fex_variant_tree}" _fex_variant_tree)
-        execute_process(
-            COMMAND nm -g "${_fexcore_archive}"
-            RESULT_VARIABLE _fex_variant_status
-            OUTPUT_VARIABLE _fex_variant_symbols
-        )
-        if(
-            NOT _fex_variant_tree STREQUAL _fex_tree
-            OR NOT _fex_variant_status EQUAL 0
-            OR NOT _fex_variant_symbols MATCHES "FEXTranslatedCodePublication"
-        )
-            message(
-                FATAL_ERROR
-                "The private FEX archive must match the pinned replay and contain the observer"
-            )
+        _uml_private_fex_symbols("${_fexcore_archive}" _fex_variant_symbols)
+        if(NOT _fex_variant_symbols MATCHES "FEXTranslatedCodePublication")
+            message(FATAL_ERROR "The private FEX archive lacks the observer")
         endif()
         if(
             UML_X86_TRANSLATED_CODE_REFERENCE

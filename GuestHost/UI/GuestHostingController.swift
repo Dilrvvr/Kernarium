@@ -83,14 +83,14 @@ class GuestHostingController<Content: View>: UIHostingController<Content> {
                 viewPaintedForGuest = true
                 viewBackingBeforeGuest = view.backgroundColor
             }
-            if view.backgroundColor != .black { view.backgroundColor = .black }
+            if view.backgroundColor != .black { Self.paintBlack(view) }
             if let window = view.window {
                 if windowPaintedForGuest !== window {
                     restoreWindowBacking()
                     windowPaintedForGuest = window
                     windowBackingBeforeGuest = window.backgroundColor
                 }
-                if window.backgroundColor != .black { window.backgroundColor = .black }
+                if window.backgroundColor != .black { Self.paintBlack(window) }
             }
         } else {
             if viewPaintedForGuest {
@@ -100,6 +100,14 @@ class GuestHostingController<Content: View>: UIHostingController<Content> {
             }
             restoreWindowBacking()
         }
+    }
+
+    /// UIKit keeps the colour a view has where the new one draws the same, so in
+    /// the dark appearance black would not replace the system's background,
+    /// which would go on following the appearance: it is taken off first.
+    private static func paintBlack(_ view: UIView) {
+        view.backgroundColor = nil
+        view.backgroundColor = .black
     }
 
     private func restoreWindowBacking() {

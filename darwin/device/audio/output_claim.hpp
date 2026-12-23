@@ -87,11 +87,11 @@ public:
      * media mode). The system is asked with a guard that stops the call, until
      * the last moment, if what the decision rested on moved. */
     [[nodiscard]] session::Acquired use(
-        bool reuse, std::uint64_t decided) noexcept
+        bool reuse, std::uint64_t decided, session::Guard also = {}) noexcept
     {
         if (reuse && good())
             return session::Acquired::activated;
-        const Decision decision {conditions_, decided};
+        const Decision decision {conditions_, decided, also};
         const auto result = port_.acquire(decision.guard());
         if (result == session::Acquired::activated) {
             held_ = true;
@@ -108,9 +108,11 @@ public:
      * (ReleaseDeferral): the claim that release left is reused as it stands
      * when it is good, as the media mode reuses it. */
     [[nodiscard]] session::Acquired useForStart(BackgroundMode effective,
-        bool keptByRelease, std::uint64_t decided) noexcept
+        bool keptByRelease, std::uint64_t decided,
+        session::Guard also = {}) noexcept
     {
-        return use(effective == BackgroundMode::media || keptByRelease, decided);
+        return use(effective == BackgroundMode::media || keptByRelease,
+            decided, also);
     }
 
     /* A stream ended or was set up again: the session goes back, unless the
@@ -140,10 +142,12 @@ public:
     }
 
     /* The guard of an activation decided at `decided`, for a thread that asks
-     * the session layer itself. `context` must outlive the call. */
+     * the session layer itself, with what else that decision rested on
+     * (`also`). `context` must outlive the call. */
     struct Decision final {
         const Conditions& conditions;
         std::uint64_t decided;
+        session::Guard also {};
 
         [[nodiscard]] session::Guard guard() const noexcept
         {
@@ -154,7 +158,7 @@ public:
         [[nodiscard]] static bool check(const void* context) noexcept
         {
             const auto& self = *static_cast<const Decision*>(context);
-            return self.conditions.allows(self.decided);
+            return self.conditions.allows(self.decided) && self.also();
         }
     };
 

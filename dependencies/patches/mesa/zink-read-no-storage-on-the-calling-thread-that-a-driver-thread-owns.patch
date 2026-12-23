@@ -25,7 +25,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  3 files changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 93452c41322a8e53e841d7047acd6f6a50483400..224078efeded5002615a50e51b839e4e64dbf38c 100644
+index 153cea63a8278ad535897b3054b772f97ac242d2..976b8d4bb62afcf76360951eb7366bdb83fcb86e 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -1259,7 +1259,6 @@ zink_create_sampler_view(struct pipe_context *pctx, struct pipe_resource *pres,

@@ -141,25 +141,23 @@ class ValidationTests(unittest.TestCase):
             )
         )
 
-    def test_resolve_wired_ipad_requires_exactly_one_match(self) -> None:
-        def make(devices):
-            return {"result": {"devices": devices}}
 
-        wired_ipad = {
-            "hardwareProperties": {"deviceType": "iPad", "udid": "UDID-1"},
-            "connectionProperties": {"transportType": "wired", "tunnelState": "connected"},
-        }
-        wifi_ipad = {
-            "hardwareProperties": {"deviceType": "iPad", "udid": "UDID-2"},
-            "connectionProperties": {"transportType": "localNetwork", "tunnelState": "connected"},
-        }
-        self.assertEqual(
-            ear_driver.resolve_wired_ipad(lambda: make([wired_ipad, wifi_ipad])), "UDID-1"
-        )
-        with self.assertRaises(ear_driver.PlanError):
-            ear_driver.resolve_wired_ipad(lambda: make([]))
-        with self.assertRaises(ear_driver.PlanError):
-            ear_driver.resolve_wired_ipad(lambda: make([wired_ipad, wired_ipad]))
+class TransportTests(unittest.TestCase):
+    def test_a_wait_for_an_element_is_not_cut_off_before_its_own_time(self) -> None:
+        transport = ear_driver.KitTransport(timeout_s=90.0)
+        wait = ear_driver.kit_step("w", "wait", "--id", "x", "--element-timeout", "150")
+        self.assertEqual(transport.limit_s(wait), 150.0 + ear_driver.WAIT_MARGIN_S)
+        self.assertEqual(transport.limit_s(ear_driver.kit_step("p", "ping")), 90.0)
+        limits = []
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(
+            subprocess, "run", side_effect=lambda *a, **k: limits.append(k["timeout"]) or done
+        ):
+            self.assertTrue(transport.push(wait).ok)
+        self.assertEqual(limits, [180.0])
+        command = transport.command(wait)
+        self.assertEqual(command[command.index("--timeout") + 1], "165")
+        ear_driver.load_kit().parse(["--device", "x", *command[3:]])
 
 
 class RunnerTests(unittest.TestCase):

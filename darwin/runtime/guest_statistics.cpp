@@ -203,6 +203,9 @@ RunFigures run_figures(bool session_begins) noexcept
 	}
 	figures.sources |= RunFigures::audio;
 	figures.audio_underruns = ::uml::platform::audioFigures().underruns;
+	figures.sound_figures = ::uml::platform::soundFigures();
+	if (figures.sound_figures.any())
+		figures.sources |= RunFigures::sound;
 	const auto background = ::uml::platform::backgroundFigures();
 	figures.sources |= RunFigures::background;
 	figures.throttle_ns = background.throttle_ns;
@@ -220,7 +223,7 @@ RunFigures run_figures(bool session_begins) noexcept
 			figures.sources |= RunFigures::x86_jit_time;
 		figures.jit_vcpus = x86.plan.vcpus;
 		figures.jit_spaces = x86.plan.spaces;
-		figures.jit_buffer_kib = x86.plan.bufferKib;
+		figures.jit_pool_kib = x86.plan.poolKib;
 		figures.jit_store_kib = x86.plan.storeKib;
 		figures.jit_region_mib = x86.plan.regionMib;
 	}
