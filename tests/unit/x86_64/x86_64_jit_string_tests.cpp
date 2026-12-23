@@ -440,19 +440,19 @@ struct CopyFaults {
     }
 
     void check(int source_refused, int target_refused, std::uint64_t source_skew,
-        std::uint64_t target_skew) {
+        std::uint64_t target_skew, std::uint64_t after = 2) {
         const bool load =
             source_refused >= 0 && (target_refused < 0 || source_refused <= target_refused);
         const auto done = static_cast<std::uint64_t>(load ? source_refused : target_refused);
-        const auto count = done + 3;
+        const auto count = done + 1 + after;
         const auto from = start_of(source_base, source_refused, source_skew);
         const auto to = start_of(data_base, target_refused, target_skew);
         const std::string label = std::string{name_of(machine.form)} + ", rep movs" +
             std::to_string(element) + (backward ? " downwards" : "") +
             (read_only ? " into read-only" : " into nothing") + ", source refused at " +
-            std::to_string(source_refused) + " skew " + std::to_string(source_skew) +
-            ", destination at " + std::to_string(target_refused) + " skew " +
-            std::to_string(target_skew);
+            std::to_string(source_refused) + " skew " + std::to_string(source_skew) + ", count " +
+            std::to_string(count) + ", destination at " + std::to_string(target_refused) +
+            " skew " + std::to_string(target_skew);
 
         seed(target, size);
         for (std::size_t index = 0; index < size; ++index)
@@ -518,8 +518,11 @@ void copy_faults() {
                             {before + 1, before}, {before, -1}, {-1, before}};
                         for (const auto& pair : pairs) {
                             faults.check(pair[0], pair[1], 0, 0);
+                            /* The refused element is the string's last. */
+                            faults.check(pair[0], pair[1], 0, 0, 0);
                             if (element == 1)
                                 continue;
+                            faults.check(pair[0], pair[1], 1, 1, 0);
                             faults.check(pair[0], pair[1], 1, 0);
                             faults.check(pair[0], pair[1], 0, 1);
                             faults.check(pair[0], pair[1], 1, 1);
@@ -594,6 +597,10 @@ void wraps() {
                                     cpu.gpr(Register::rcx), 0);
                                 expect(cpu.gpr(Register::rdi) == ((to + moved) & (top - 1)), label,
                                     "RDI", cpu.gpr(Register::rdi), (to + moved) & (top - 1));
+                                if (copy)
+                                    expect(cpu.gpr(Register::rsi) == ((from + moved) & (top - 1)),
+                                        label, "RSI", cpu.gpr(Register::rsi),
+                                        (from + moved) & (top - 1));
                                 expect(std::memcmp(high, wanted.data(), half) == 0 &&
                                         std::memcmp(low, wanted.data() + half, half) == 0,
                                     label, "memory differs");
@@ -907,15 +914,70 @@ void loads_beside(Form form, unsigned element, bool backward, std::uint32_t coun
     expect(cpu.gpr(Register::rbp) == 0, label, "torn loads", cpu.gpr(Register::rbp), 0);
 }
 
+/* A destination one element behind its source, downwards: every element is the
+ * first one read, the number of the round, which the program stores there
+ * first. Where the space orders stores the string still stores from the top
+ * down, so a reader that finds a round's number in the lowest element finds
+ * that round or a later one in the highest. */
+void stores_in_order(Form form, unsigned element, std::uint32_t count) {
+    const std::uint32_t span = (count - 1) * element;
+    const std::uint32_t lowest = data_base + 0x100;
+    const std::uint32_t highest = lowest + span;
+    Loop loop;
+    /* The rounds count down in %ebx, from a number every element size holds. */
+    constexpr std::uint32_t rounds = 60000;
+    std::memcpy(loop.program.data() + 1, &rounds, sizeof(rounds));
+    put(loop.program, {0xbf});
+    put32(loop.program, highest + element);
+    if (element == 2)
+        put(loop.program, {0x66, 0x89, 0x1f});
+    else if (element == 4)
+        put(loop.program, {0x89, 0x1f});
+    else
+        put(loop.program, {0x48, 0x89, 0x1f});
+    loop.string(form, true, element, true, highest, highest + element, count);
+    loop.end();
+    Machine machine{form, loop.program};
+    machine.orders_stores = true;
+    const std::byte* data = machine.memory.add_region(data_base, page, false);
+    const std::string label = std::string{name_of(form)} + ", rep movs" + std::to_string(element) +
+        " downwards, one element behind, beside a reader";
+    std::atomic<bool> done{false};
+    std::atomic<std::uint64_t> passes{0};
+    std::atomic<std::uint64_t> overtaken{0};
+    std::thread reader{[&] {
+        while (!done.load(std::memory_order_relaxed)) {
+            const auto low = load_whole(data + (lowest - data_base), element);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const auto high = load_whole(data + (highest - data_base), element);
+            if (low != 0 && (high == 0 || high > low))
+                overtaken.fetch_add(1, std::memory_order_relaxed);
+            passes.fetch_add(1, std::memory_order_relaxed);
+        }
+    }};
+    while (passes.load(std::memory_order_relaxed) == 0)
+        std::this_thread::yield();
+    auto cpu = state_of(form, 0, 0, 0);
+    expect(machine.run(cpu).reason == ExitReason::system_call, label, "reason");
+    done = true;
+    reader.join();
+    /* No barrier parts the elements, so the host may show one out of turn now
+     * and then; a string stored from the bottom shows it a hundred times at
+     * the least. */
+    constexpr std::uint64_t host_reordering = 32;
+    expect(overtaken <= host_reordering, label, "the lowest element before the highest", overtaken,
+        host_reordering);
+}
+
 /* Counts and starts whose bytes end, or begin, short of what the host moves at
- * a time. */
+ * a time, and past it. */
 void two_threads() {
     for (const auto form : {Form::long64, Form::compat32})
         for (const unsigned element : {2U, 4U, 8U}) {
             if (element == 8 && form == Form::compat32)
                 continue;
             for (const bool backward : {false, true}) {
-                for (const std::uint32_t count : {1U, 3U, 19U})
+                for (const std::uint32_t count : {1U, 3U, 19U, 37U})
                     for (const std::uint64_t offset : {std::uint64_t{0}, std::uint64_t{element}}) {
                         stores_beside(form, false, element, backward, count, offset, false);
                         stores_beside(form, true, element, backward, count, offset, false);
@@ -924,6 +986,7 @@ void two_threads() {
                 stores_beside(form, true, element, backward, 1, 0, true);
                 loads_beside(form, element, backward, 1, 0, true);
             }
+            stores_in_order(form, element, 2000U / element);
         }
 }
 

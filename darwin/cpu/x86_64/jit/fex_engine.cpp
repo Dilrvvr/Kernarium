@@ -1858,13 +1858,16 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 				with_element_type(element, [&](auto type) {
 					copy_apart<decltype(type)>(dest, src, bytes, backward);
 				});
-		} else if (copy && dest != (backward ? src - element : src + element)) {
+		} else if (copy && (space.orders_stores ||
+				dest != (backward ? src - element : src + element))) {
 			with_element_type(element, [&](auto type) {
 				copy_repeating<decltype(type)>(dest, src, chunk, backward);
 			});
 		} else {
-			/* STOS, or a copy whose pattern is one element long: each is a
-			 * fill, the copy's with the first element it reads. */
+			/* STOS, or a copy whose pattern is one element long where no
+			 * stores are ordered: each is a fill, the copy's with the first
+			 * element it reads. A fill neither keeps the string's direction
+			 * nor stores each byte once, which another agent would see. */
 			auto filler = op.Value;
 			if (copy)
 				with_element_type(element, [&](auto type) {
