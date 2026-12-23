@@ -154,7 +154,7 @@ struct LocalDiscoveryModelTests {
         live.runtimeLoaded()
         #expect(handed == ["_ipp._tcp,_smb._tcp", "_ipp._tcp,_smb._tcp"])
         live.setLocalDiscovery(types: [])
-        #expect(handed.last == "", "an empty list switches the search off")
+        #expect(handed.last?.isEmpty == true, "an empty list switches the search off")
     }
 
     @Test func iOSsRefusalIsReadFromTheBrowsersState() {
