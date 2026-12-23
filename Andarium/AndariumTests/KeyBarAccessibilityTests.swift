@@ -32,7 +32,8 @@ struct KeyBarAccessibilityTests {
         recovery: Bool, log: Log, volume: KeyBarVolume? = nil, model: AppModel? = nil, in lease: HostWindow.Lease
     ) async -> [NSObject]? {
         let bar = SideKeysBar(recovery: recovery, actions: actions(log), volume: volume).frame(width: 390, height: 300)
-        let controller = UIHostingController(rootView: AnyView(model.map { AnyView(bar.environment($0)) } ?? AnyView(bar)))
+        let controller = UIHostingController(
+            rootView: AnyView(model.map { AnyView(bar.environment($0)) } ?? AnyView(bar)))
         lease.window.rootViewController = controller
         controller.view.layoutIfNeeded()
         let expected = KeyBar.keys(recovery: recovery).count
@@ -67,6 +68,14 @@ struct KeyBarAccessibilityTests {
             .compactMap(\.accessibilityLabel).filter(names.contains)
     }
 
+    /// Where the middle of each key lies across `window`.
+    private func middles(in view: UIView, of window: UIWindow) -> [String: CGFloat] {
+        ScreenTree.nodes(in: view).filter(\.isAccessibilityElement).reduce(into: [:]) { found, node in
+            guard let name = node.accessibilityLabel else { return }
+            found[name] = window.convert(node.accessibilityFrame, from: window.screen.coordinateSpace).midX
+        }
+    }
+
     @Test func aKeyUnderACoverIsNotInTheTree() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -75,12 +84,14 @@ struct KeyBarAccessibilityTests {
         let controller = ScreenTree.host(bar, model: model, in: lease)
         let all = labels(KeyBar.keys(recovery: false))
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
-        // Over the left third of the window: Back and Home are under it.
+        // Up to between the second and third key, so that Back and Home are under it. The keys are asked where
+        // they are: a safe area can put the bar off the window's middle.
         let window = lease.window.bounds
+        let places = middles(in: controller.view, of: lease.window)
+        let second = try #require(places[all[1]])
+        let third = try #require(places[all[2]])
         model.session.textMessage.open(sender: "Andarium")
-        model.session.textBarCovers = [
-            CGRect(x: 0, y: 0, width: controller.view.bounds.midX - 65, height: window.height)
-        ]
+        model.session.textBarCovers = [CGRect(x: 0, y: 0, width: (second + third) / 2, height: window.height)]
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == Array(all.dropFirst(2)) })
         model.session.textBarCovers = [window]
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
