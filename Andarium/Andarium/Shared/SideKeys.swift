@@ -505,11 +505,10 @@ struct ClosedKeys: View {
         // The strip is the part of the frame at the glass's edge: a shape's own coordinates do not turn with a
         // right-to-left layout, where the keys' edge does (`leading` is the layout's).
         .contentShape(EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight)))
+        // VoiceOver's element is as wide as the touch frame, so that no card's parts are under it either.
         .contentShape(
             .accessibility,
-            EdgeStrip(
-                width: ClosedKeysPlacement.size.width, onTheLeft: leading == (layoutDirection == .leftToRight),
-                reach: reach)
+            EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight), reach: reach)
         )
         .accessibilityElement()
         .accessibilityLabel("Side keys")

@@ -490,9 +490,10 @@ struct TurnedGapTests {
             #expect(await shown.putKeys(onTheLeft: onTheLeft))
             let keys = try #require(shown.frame(of: "Side keys"), "no keys")
             let narrow = turn != .upright && notice
-            #expect(
-                ClosedKeysPlacement.touchWidth(turn: turn, noticeShowing: model.noticesShowing)
-                    == (narrow ? ClosedKeysPlacement.neighbourInset : ClosedKeysPlacement.size.width))
+            let width = narrow ? ClosedKeysPlacement.neighbourInset : ClosedKeysPlacement.size.width
+            #expect(ClosedKeysPlacement.touchWidth(turn: turn, noticeShowing: model.noticesShowing) == width)
+            // VoiceOver's element is the touch frame: nothing of a card is under it either.
+            #expect(abs(keys.width - width) < 0.6, "\(turn), notice \(notice): VoiceOver finds the keys at \(keys)")
             let inset = shown.sideInset(onTheLeft: onTheLeft)
             func reachesPicture(inFromTheEdge points: CGFloat) -> Bool {
                 let x = onTheLeft ? inset + points : Self.glass.width - inset - points
