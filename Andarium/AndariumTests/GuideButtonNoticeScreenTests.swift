@@ -83,11 +83,18 @@ struct GuideButtonNoticeScreenTests {
         }
     }
 
-    /// iOS's own manager can be made and asked in the application. With no
-    /// controller it has nothing to say, and no notice follows from that.
+    /// iOS's own manager can be made and read in the application, with no
+    /// controller too (iOS then answers from the person's setting), and no
+    /// notice follows without one.
     @available(iOS 27.0, *)
-    @Test func iOSsOwnSettingSaysNothingWithoutAController() {
-        #expect(SystemGuideButtonSettings().owner == .unknown)
+    @Test func iOSsOwnSettingCanBeReadAndShowsNothingWithoutAController() {
+        let suite = "GuideButtonNoticeScreenTests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)!.removePersistentDomain(forName: suite) }
+        let settings = SystemGuideButtonSettings()
+        _ = settings.owner
+        let notice = GamepadGuideButtonNotice(settings: settings, defaults: UserDefaults(suiteName: suite)!)
+        notice.controllersChanged([])
+        #expect(!notice.isShowing)
     }
 
     @Test func theNoticeOpensTheSettingAndIsNotShownAgain() async throws {
