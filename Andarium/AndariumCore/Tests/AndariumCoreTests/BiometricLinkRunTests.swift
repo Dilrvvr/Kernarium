@@ -112,7 +112,10 @@ private final class Rig {
 
     /// Uses a frozen manual clock by default so host scheduling delays cannot expire `BiometricHost`'s
     /// real-time deadlines; tests of the run's real timers pass `BiometricLinkRun.systemClock`.
-    init(front: Bool = true, clock: (() -> Int64)? = nil) {
+    init(
+        front: Bool = true, clock: (() -> Int64)? = nil,
+        startTimer: @escaping BiometricLinkRun.TimerStart = BiometricLinkRun.mainQueueTimer
+    ) {
         let manual = ManualClock()
         let clock = clock ?? { manual.now }
         screen.presentationHolds = front
@@ -121,6 +124,7 @@ private final class Rig {
         run = BiometricLinkRun(
             machine: "test", screen: screen, generations: PairingGenerations(root: folder), secrets: secrets,
             domain: domain, asker: asker, clock: clock, trace: { [weak self] in self?.traces.append($0) },
+            startTimer: startTimer,
             makeLink: { handler in
                 link.handler = handler
                 return link
@@ -472,11 +476,24 @@ struct BiometricLinkRunTests {
 
     @Test(.aheadOfTheBurst) func aSensorThatDoesNotAnswerIsAskedAgainAfterHalfASecond() async {
         let clock = ManualClock()
-        let rig = Rig(clock: { clock.now })
+        // The waits the run starts and gives up: real Dispatch timers, counted.
+        var started: [Int] = []
+        var givenUp = 0
+        let rig = Rig(
+            clock: { clock.now },
+            startTimer: { milliseconds, fire in
+                started.append(milliseconds)
+                let giveUp = BiometricLinkRun.mainQueueTimer(milliseconds, fire)
+                return {
+                    givenUp += 1
+                    giveUp()
+                }
+            })
         rig.run.guestWillStart()
         rig.run.guestDidBoot()
         let booted = clock.now
         #expect(rig.link.opens == 1)
+        #expect(started == [Int(BiometricHost.connectMilliseconds)])
 
         var scheduledAt: Int64 = 0
         var retryOpenedAt: Int64?
@@ -504,13 +521,17 @@ struct BiometricLinkRunTests {
                 finish(false)
                 return
             }
+            // The retry has its own wait, and the connect deadline's is given up.
+            #expect(started == [Int(BiometricHost.connectMilliseconds), Int(BiometricHost.retryMilliseconds)])
+            #expect(givenUp == 1)
             // Move the machine's clock to the retry deadline while keeping it inside the
             // 5-second connect window. `rearm()` already armed a real 500 ms timer against
             // the system clock, so a stall on `.main` cannot expire `connectMilliseconds`
             // before that timer fires.
             clock.now = retryWake
             hangGuard = Task { @MainActor in
-                // Generous bound only to guard against a hang such as a broken timer.
+                // A cooperative bound against a hang such as a broken timer: a main actor that does not
+                // progress is ended by the runner's process deadline.
                 do {
                     try await Task.sleep(for: .seconds(120))
                 } catch {
@@ -525,6 +546,13 @@ struct BiometricLinkRunTests {
         }
         // Catch a retry that was not cleared or was armed more than once.
         #expect(rig.run.host.nextWake == booted + BiometricHost.connectMilliseconds)
+        // Once the retry fired, only the rest of the connect window is waited for.
+        #expect(
+            started == [
+                Int(BiometricHost.connectMilliseconds), Int(BiometricHost.retryMilliseconds),
+                Int(BiometricHost.connectMilliseconds - BiometricHost.retryMilliseconds),
+            ])
+        #expect(givenUp == 2)
         // Give a duplicate timer scheduled for the same deadline a turn on the main queue.
         try? await Task.sleep(for: .milliseconds(50))
         #expect(rig.link.opens == 2)
