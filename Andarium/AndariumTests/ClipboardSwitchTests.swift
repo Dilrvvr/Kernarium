@@ -158,16 +158,21 @@ struct ClipboardSwitchTests {
         }
     }
 
-    @Test func theSwitchHasNoNoteUnderItsTitleInAnyLanguage() throws {
+    /// The switch and its title alone: the sentence about copying stands on the setup sheet's last screen, not in the
+    /// row.
+    @Test func theSwitchHasNoNoteUnderItsTitle() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (offered, _) = model(offered: true)
+        offered.hapticsAvailable = true
+        let controller = try await show(offered, count: 5, in: lease)
         #expect(ClipboardWords.title == "Clipboard")
-        // The sentence that stood under the title is in no language's table.
-        let gone = "\u{0}missing"
-        for language in ShippedLanguages.all {
-            let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
-            let bundle = try #require(Bundle(path: path))
-            let value = bundle.localizedString(
-                forKey: "Copy and paste text between Android and this device.", value: gone, table: nil)
-            #expect(value == gone, "\(language): \(value)")
+        var labels: [String] = []
+        let drawn = await eventually {
+            labels = ScreenTree.labels(in: controller.view)
+            return labels.contains { $0.contains(ClipboardWords.title) }
         }
+        #expect(drawn, "\(labels)")
+        #expect(!labels.contains { $0.contains(ClipboardWords.setupWorks) }, "\(labels)")
     }
 }

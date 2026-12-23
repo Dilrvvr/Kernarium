@@ -62,9 +62,13 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
         return text.map { ClipboardFrame.Body(plain: $0, html: html) }
     }
 
+    /// What happens while iOS holds a content read of the first item.
+    var duringRead: (@MainActor () -> Void)?
+
     nonisolated func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?) {
         MainActor.assumeIsolated {
             contentReads += 1
+            duringRead?()
             guard let text else { return (false, nil) }
             return (true, withholds ? nil : ClipboardFrame.Body(plain: text, html: html))
         }

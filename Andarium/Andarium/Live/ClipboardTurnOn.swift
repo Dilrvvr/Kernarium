@@ -63,7 +63,8 @@ final class ClipboardTurnOn: ClipboardSetupDevice {
                 let hasStrings = pasteboard.hasStrings
                 continuation.resume(
                     returning: ClipboardSetup.Look(
-                        hasStrings: hasStrings, ownWrite: ownWrite == pasteboard.changeCount))
+                        hasStrings: hasStrings, ownWrite: ownWrite == pasteboard.changeCount,
+                        empty: !hasStrings && pasteboard.numberOfItems == 0))
             }
         }
     }

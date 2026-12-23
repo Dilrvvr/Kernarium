@@ -147,6 +147,7 @@ struct ClipboardAutomaticSyncTests {
         rig.pasteboard.withholds = false
         rig.sync.didBecomeActive()
         rig.sync.checkOffer()
+        rig.pump()  // the mark that the return waits for
         #expect(rig.reads.count == 1)
         end(rig)
         #expect(rig.guest.appliedSets == [body("interrupted")])
@@ -166,6 +167,7 @@ struct ClipboardAutomaticSyncTests {
         rig.sync.willResignActive()
         rig.sync.didEnterBackground()
         rig.sync.didBecomeActive()
+        rig.pump()
         #expect(rig.reads.count == 1, "the copy that could not go is read again")
         end(rig)
         #expect(rig.guest.appliedSets == [body("secret")])
@@ -183,6 +185,7 @@ struct ClipboardAutomaticSyncTests {
         rig.sync.willResignActive()
         rig.pasteboard.copyOnDevice("from elsewhere")
         rig.sync.didBecomeActive()
+        rig.pump()
         #expect(rig.reads.count == 1)
         end(rig)
         #expect(rig.allowedReports == 1)

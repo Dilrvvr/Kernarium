@@ -531,6 +531,8 @@ struct ClipboardTurnOnTests {
 
     @Test func theLookReadsNoContentAndKnowsTheApplicationsOwnText() async {
         let kit = kit()
+        #expect(await kit.device.look(ownWrite: nil) == .init(hasStrings: false, ownWrite: false, empty: true))
+        kit.pasteboard.picture = true
         #expect(await kit.device.look(ownWrite: nil) == .init(hasStrings: false, ownWrite: false))
         kit.pasteboard.copyOnDevice("words")
         let count = kit.pasteboard.count
@@ -558,26 +560,33 @@ struct ClipboardTurnOnTests {
         }
     }
 
+    /// Nothing there, or only the application's own text: the first paste is of the Copy page's text. A picture is
+    /// neither pasted nor replaced.
     @Test func nothingOrTheApplicationsOwnTextThereIsNotPasted() async {
-        for own in [false, true] {
+        for content in ["nothing", "own", "picture"] {
             let kit = kit()
-            if own { kit.pasteboard.copyOnDevice("a log line") }
+            if content == "own" { kit.pasteboard.copyOnDevice("a log line") }
+            kit.pasteboard.picture = content == "picture"
             let (model, _, _) = model(device: kit.device)
-            if own { model.clipboardWrote(changeCount: kit.pasteboard.count) }
+            if content == "own" { model.clipboardWrote(changeCount: kit.pasteboard.count) }
             await turnOn(model)
-            await paste(model)
-            #expect(model.clipboardSetup.step == .nothingToPaste && kit.pasteboard.contentReads == 0)
+            let step: ClipboardSetup.Step = content == "picture" ? .nothingToPaste : .readyToCopy
+            #expect(model.clipboardSetup.step == step && kit.pasteboard.contentReads == 0, "\(content)")
         }
     }
 
     @Test func aReadInTheBackgroundOrOfAnotherCopyShowsNothing() async {
         let during: [@MainActor (FakeDevicePasteboard, NotificationCenter) -> Void] = [
             { _, center in center.post(name: UIApplication.didEnterBackgroundNotification, object: nil) },
-            { pasteboard, _ in pasteboard.copyOnDevice("another") },
+            { _, _ in },
         ]
         for (index, event) in during.enumerated() {
             let kit = kit(took: 5_000, during: event)
             kit.pasteboard.copyOnDevice("words")
+            // The other copy comes while iOS holds the read of the text.
+            if index == 1 {
+                kit.pasteboard.duringRead = { [pasteboard = kit.pasteboard] in pasteboard.copyOnDevice("another") }
+            }
             let (model, _, _) = model(device: kit.device)
             await turnOn(model)
             await paste(model)

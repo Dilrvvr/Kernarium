@@ -18,6 +18,7 @@ nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchec
     private var waiting = 0
     private var made: [Read] = []
     private var mainReads = 0
+    private var mainContentReads = 0
     private var contents = 0
     /// A read on the main thread is let go after this, so that a test that fails ends too.
     static let release: TimeInterval = 3
@@ -25,7 +26,10 @@ nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchec
     private func read<T>(_ read: Read, _ value: (Int) -> T) -> T {
         state.withLock {
             made.append(read)
-            if Thread.isMainThread { mainReads += 1 }
+            if Thread.isMainThread {
+                mainReads += 1
+                if read == .content { mainContentReads += 1 }
+            }
             waiting += 1
             let limit = Date(timeIntervalSinceNow: Thread.isMainThread ? Self.release : 60)
             while stalled.contains(read), state.wait(until: limit) {}
@@ -43,6 +47,7 @@ nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchec
 
     var reads: [Read] { state.withLock { made } }
     var readsOnMain: Int { state.withLock { mainReads } }
+    var contentReadsOnMain: Int { state.withLock { mainContentReads } }
     var readsWaiting: Int { state.withLock { waiting } }
     /// Reads of the text, and writes.
     var contentUses: Int { state.withLock { contents } }
@@ -216,7 +221,8 @@ struct ClipboardLookTests {
                 rig.pump()
                 return rig.guest.appliedSets == [ClipboardFrame.Body(plain: "held")]
             }, "the text read is sent once the read ends")
-        #expect(pasteboard.readsOnMain == 0)
+        // The machine looks at the count itself as the front is lost and before it sends; only the text waits.
+        #expect(pasteboard.contentReadsOnMain == 0)
         rig.sync.stop()
     }
 
