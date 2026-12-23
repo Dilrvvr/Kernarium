@@ -23,6 +23,9 @@ int uml_slirp_net_open(void *context, unsigned char mac[6], unsigned int *mtu);
  * and servers of the user network answer from. A caller that never calls it
  * keeps the default. */
 int uml_slirp_net_set_mac(void *context, const unsigned char mac[6]);
+/* The descriptor that is readable while received frames wait. A caller only
+ * watches it and never reads from it: the provider counts the bytes in it, and
+ * uml_slirp_net_read takes them. */
 int uml_slirp_net_irq_fd(void *context);
 int uml_slirp_net_read(void *context, void *buffer, size_t capacity);
 int uml_slirp_net_write(void *context, const void *buffer, size_t length);

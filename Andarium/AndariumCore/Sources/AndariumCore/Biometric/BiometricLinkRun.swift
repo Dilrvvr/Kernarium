@@ -67,9 +67,24 @@ public final class BiometricLinkRun {
     /// Lines of trace one second may hold; a sensor that churns cannot fill the log.
     static let traceLinesPerSecond = 32
 
+    /// Starts a wait of so many milliseconds and returns what gives it up.
+    public typealias TimerStart = @MainActor (Int, @escaping @MainActor () -> Void) -> @MainActor () -> Void
+
+    /// A Dispatch timer on the main queue.
+    public static func mainQueueTimer(
+        _ milliseconds: Int, _ fire: @escaping @MainActor () -> Void
+    ) -> @MainActor () -> Void {
+        let source = DispatchSource.makeTimerSource(queue: .main)
+        source.schedule(deadline: .now() + .milliseconds(milliseconds))
+        source.setEventHandler { MainActor.assumeIsolated { fire() } }
+        source.resume()
+        return { source.cancel() }
+    }
+
     public private(set) var host: BiometricHost!
     private let bridge: Bridge
-    private var timer: DispatchSourceTimer?
+    private let startTimer: TimerStart
+    private var cancelTimer: (@MainActor () -> Void)?
     private var timerDue: Int64?
     private var waiting: [Int: CheckedContinuation<BiometricCheckEnd, Never>] = [:]
     private var stopped = false
@@ -81,8 +96,10 @@ public final class BiometricLinkRun {
         secrets: any PairingSecretStore, domain: any BiometricDomainReading, asker: any BiometricDeviceAsking,
         clock: @escaping () -> Int64 = BiometricLinkRun.systemClock,
         trace: @escaping (String) -> Void = { _ in },
+        startTimer: @escaping TimerStart = BiometricLinkRun.mainQueueTimer,
         makeLink: (@escaping @Sendable (BiometricStream.Event) -> Void) -> any BiometricSensorLink
     ) {
+        self.startTimer = startTimer
         bridge = Bridge(screen: screen, domain: domain, asker: asker, clock: clock, trace: trace)
         host = BiometricHost(machine: machine, secrets: secrets, generations: generations, environment: bridge)
         bridge.run = self
@@ -124,8 +141,8 @@ public final class BiometricLinkRun {
         guard !stopped else { return }
         run { host.guestDidStop() }
         stopped = true
-        timer?.cancel()
-        timer = nil
+        cancelTimer?()
+        cancelTimer = nil
         // The machine has ended its request, closed the link and resolved its checks; what follows is the
         // backstop for a control or a wait it lost track of: nothing is left to wait for.
         if let screen = bridge.screen, screen.hasRequest { screen.requestEnded() }
@@ -194,26 +211,20 @@ public final class BiometricLinkRun {
     private func rearm() {
         guard !stopped else { return }
         guard let wake = host.nextWake else {
-            timer?.cancel()
-            timer = nil
+            cancelTimer?()
+            cancelTimer = nil
             timerDue = nil
             return
         }
         guard wake != timerDue else { return }
-        timer?.cancel()
+        cancelTimer?()
         timerDue = wake
         let delay = max(0, wake - bridge.now)
-        let next = DispatchSource.makeTimerSource(queue: .main)
-        next.schedule(deadline: .now() + .milliseconds(Int(min(delay, Int64(Int32.max)))))
-        next.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.timerDue = nil
-                self.run { self.host.advance() }
-            }
+        cancelTimer = startTimer(Int(min(delay, Int64(Int32.max)))) { [weak self] in
+            guard let self else { return }
+            self.timerDue = nil
+            self.run { self.host.advance() }
         }
-        timer = next
-        next.resume()
     }
 
     fileprivate func checkResolved(serial: Int, _ end: BiometricCheckEnd) {

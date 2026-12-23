@@ -620,6 +620,13 @@ final class AppModel {
         return KeyBar.guest(area ?? screen.safeArea, safeArea: screen.safeArea, pad: screen.device == .pad)
     }
 
+    /// Android's picture along the glass's height, which is the person's width while Android is sideways, where it is
+    /// not the safe area: the side its prompt leaves free is the glass's top in both turns.
+    var sidewaysPictureSpan: PictureSpan? {
+        guard sessionPlan == nil, let screen, let area = guestArea else { return nil }
+        return PictureSpan(length: area.height, past: screen.safeArea.minY - area.minY)
+    }
+
     private var guestAreaBeforeKeyBar: CGRect? {
         guard let screen, screen.fillsScreen else { return nil }
         switch guestAreaKind {
@@ -3476,6 +3483,10 @@ final class AppModel {
         runOnJit = nil
         androidAppsRunEnded()
         abandonOperation()
+        // Settings goes with the run's screen and SwiftUI writes nothing back to its flag, which would keep it shut in
+        // the next run. No key bar is left to take VoiceOver's focus back.
+        sessionSettingsOpen = false
+        displayCovered()
         fileBrowser?.reset()
         endAdbOverNetwork()
         endTextMessageSession()
@@ -3558,6 +3569,8 @@ final class AppModel {
     func restart() {
         androidAppsRunEnded()
         abandonOperation()
+        // As at the end of a run: Settings goes with the screen, and its flag with it.
+        sessionSettingsOpen = false
         fileBrowser?.reset()
         endAdbOverNetwork()
         endTextMessageSession()

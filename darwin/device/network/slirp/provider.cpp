@@ -420,6 +420,7 @@ void SlirpProvider::stop() noexcept
 		std::lock_guard receive_lock{receive_mutex_};
 		receive_head_ = 0;
 		receive_tail_ = 0;
+		receive_signals_ = 0;
 		drain_pipe(receive_pipe_[0]);
 	}
 	{
