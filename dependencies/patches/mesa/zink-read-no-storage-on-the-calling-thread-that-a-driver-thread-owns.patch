@@ -25,7 +25,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  3 files changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index a233fbd130ad04cfa23d0113277be347a40b3c0a..ee116c80e29230daf17c16314b66f3ce0abb9545 100644
+index 98e9c97560badb0cb05cc444485d139a1efff040..1a853b89b6ac932f1691ac8dce13e4c1a174cb0c 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -1259,7 +1259,6 @@ zink_create_sampler_view(struct pipe_context *pctx, struct pipe_resource *pres,
@@ -44,7 +44,7 @@ index a233fbd130ad04cfa23d0113277be347a40b3c0a..ee116c80e29230daf17c16314b66f3ce
     }
     return &sampler_view->base;
  }
-@@ -5033,8 +5031,6 @@ zink_create_stream_output_target(struct pipe_context *pctx,
+@@ -5029,8 +5027,6 @@ zink_create_stream_output_target(struct pipe_context *pctx,
     t->base.buffer_offset = buffer_offset;
     t->base.buffer_size = buffer_size;
  
@@ -53,7 +53,7 @@ index a233fbd130ad04cfa23d0113277be347a40b3c0a..ee116c80e29230daf17c16314b66f3ce
     return &t->base;
  }
  
-@@ -5084,6 +5080,7 @@ zink_set_stream_output_targets(struct pipe_context *pctx,
+@@ -5080,6 +5076,7 @@ zink_set_stream_output_targets(struct pipe_context *pctx,
              t->counter_buffer_valid = false;
           struct zink_resource *so = zink_resource(ctx->so_targets[i]->buffer);
           if (so) {
@@ -62,7 +62,7 @@ index a233fbd130ad04cfa23d0113277be347a40b3c0a..ee116c80e29230daf17c16314b66f3ce
              update_buf_bind_count(ctx, so, false, false);
           }
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index f91e2635e3ed29fdac4a42ad6329e45ddc6585ec..c54f941f535c1ace2c878b625b5f495540ef5141 100644
+index eb78d789524ea46b61bc33a0bab39d4a4f09d299..3b0b392ad7c697e4ef0962d658133268c226ad80 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -2254,6 +2254,7 @@ zink_resource_get_param(struct pipe_screen *pscreen, struct pipe_context *pctx,

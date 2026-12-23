@@ -18,16 +18,39 @@ were neither:
   a reference of the resource with it, and only the vertex buffer slots
   in use count as bound here.
 
+A flush in the middle of a blit makes these barriers as any other flush
+does, and the export of a dma-buf queues one again only for a resource
+that is bound here.
+
 Whether a buffer is released when its last binding goes is read and set
 atomically, as any context's driver thread does it.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_context.c | 125 ++++++++++++++++++++++--
- 1 file changed, 116 insertions(+), 9 deletions(-)
+ src/gallium/drivers/zink/zink_batch.c   |   4 +-
+ src/gallium/drivers/zink/zink_context.c | 130 ++++++++++++++++++++++--
+ src/gallium/drivers/zink/zink_context.h |   2 +
+ 3 files changed, 125 insertions(+), 11 deletions(-)
 
+diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index e739abecd8660dd46bafa5d3d5cf27c335e64e99..9e885a931fc121eb391373b4c2ea0af08c80eff3 100644
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -1059,10 +1059,10 @@ zink_end_batch(struct zink_context *ctx)
+ 
+       /* We just released ownership to the dma-buf queue family.  We'll need
+        * a barrier to transition back to our queue before we can use this
+-       * resource again.  Set need_barriers if bound.
++       * resource again.  Set need_barriers if bound in this context.
+        */
+       for (unsigned i = 0; i < ARRAY_SIZE(ctx->need_barriers); i++) {
+-         if (res->bind_count[i])
++         if (res->bind_count[i] && zink_resource_is_bound_here(ctx, res))
+             zink_queue_barrier(ctx, i == 1, res);
+       }
+ 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9f20f088a 100644
+index 1a853b89b6ac932f1691ac8dce13e4c1a174cb0c..86aff65654d1d313944b1776f79b92ec563ed0a3 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -1498,7 +1498,7 @@ update_buf_bind_count(struct zink_context *ctx, struct zink_resource *res, bool
@@ -48,7 +71,7 @@ index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9
     else
        resource_release(zink_context(pctx), res);
  }
-@@ -4221,6 +4221,12 @@ zink_reset_ds3_states(struct zink_context *ctx)
+@@ -4217,6 +4217,12 @@ zink_reset_ds3_states(struct zink_context *ctx)
        ctx->ds3_states &= ~BITFIELD_BIT(ZINK_DS3_RAST_STIPPLE);
  }
  
@@ -61,18 +84,23 @@ index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9
  static void
  flush_batch(struct zink_context *ctx, bool sync)
  {
-@@ -4229,6 +4235,10 @@ flush_batch(struct zink_context *ctx, bool sync)
+@@ -4225,6 +4231,15 @@ flush_batch(struct zink_context *ctx, bool sync)
        /* start rp to do all the clears */
        zink_flush_clears(ctx);
     zink_batch_no_rp_safe(ctx);
 +   /* the target may not be this context's any more after the flush */
 +   sync_merged_resolves(ctx);
-+   /* and the barrier that just queued is not to be left for a later draw */
++   /* and the barrier that just queued is not to be left for a later draw; a
++    * flush in the middle of a blit makes these like any other flush
++    */
++   const bool blitting = ctx->blitting;
++   ctx->blitting = false;
 +   settle_barriers_of_unbound(ctx);
++   ctx->blitting = blitting;
  
     util_queue_fence_wait(&ctx->unsync_fence);
     util_queue_fence_reset(&ctx->flush_fence);
-@@ -4297,6 +4307,17 @@ pre_sync_transfer_barrier(struct zink_context *ctx, struct zink_resource *res, b
+@@ -4293,6 +4308,17 @@ pre_sync_transfer_barrier(struct zink_context *ctx, struct zink_resource *res, b
        screen->image_barrier(ctx, res, layout, VK_ACCESS_SHADER_READ_BIT, stages);
  }
  
@@ -90,7 +118,7 @@ index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9
  static void
  unbind_fb_surface(struct zink_context *ctx, const struct pipe_surface *surf, unsigned idx, bool changed)
  {
-@@ -4467,13 +4488,8 @@ zink_set_framebuffer_state(struct pipe_context *pctx,
+@@ -4463,13 +4489,8 @@ zink_set_framebuffer_state(struct pipe_context *pctx,
           zink_screen(ctx->base.screen)->image_barrier(ctx, res, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                       VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     }
@@ -106,12 +134,12 @@ index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9
     /* renderpass changes if the number or types of attachments change */
     ctx->rp_changed |= ctx->fb_state.nr_cbufs != state->nr_cbufs;
     ctx->rp_changed |= !!ctx->fb_state.zsbuf.texture != !!state->zsbuf.texture;
-@@ -4633,6 +4649,94 @@ zink_set_sample_locations(struct pipe_context *pctx, size_t size, const uint8_t
+@@ -4629,6 +4650,94 @@ zink_set_sample_locations(struct pipe_context *pctx, size_t size, const uint8_t
        memcpy(ctx->sample_locations, locations, size);
  }
  
-+static bool
-+resource_is_bound_here(const struct zink_context *ctx, const struct zink_resource *res)
++bool
++zink_resource_is_bound_here(const struct zink_context *ctx, const struct zink_resource *res)
 +{
 +   const struct pipe_resource *pres = &res->base.b;
 +
@@ -166,7 +194,7 @@ index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9
 +      set_foreach(need_barriers, he) {
 +         struct zink_resource *res = (struct zink_resource *)he->key;
 +         bool requeued = false;
-+         if (resource_is_bound_here(ctx, res)) {
++         if (zink_resource_is_bound_here(ctx, res)) {
 +            requeued = queue_barrier_pre_hashed(ctx, i, he->hash, res);
 +         } else if (settle && res->bind_count[i]) {
 +            VkPipelineStageFlags stage = i ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : res->gfx_barrier;
@@ -201,7 +229,7 @@ index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9
  static void
  zink_flush(struct pipe_context *pctx,
             struct pipe_fence_handle **pfence,
-@@ -4702,6 +4806,9 @@ zink_flush(struct pipe_context *pctx,
+@@ -4698,6 +4807,9 @@ zink_flush(struct pipe_context *pctx,
        }
     }
  
@@ -211,3 +239,16 @@ index ee116c80e29230daf17c16314b66f3ce0abb9545..729120eb62fea7bd8b650ba12895b6a9
     bool has_work = ctx->bs->has_work | ctx->bs->has_reordered_work | ctx->bs->has_unsync;
     if (!has_work) {
        if (pfence) {
+diff --git a/src/gallium/drivers/zink/zink_context.h b/src/gallium/drivers/zink/zink_context.h
+index aefb139983dc126f6c8e5183ce2c9a4194b459c0..31eacf19cff009140c8bb33962f13e04b5300bb9 100644
+--- a/src/gallium/drivers/zink/zink_context.h
++++ b/src/gallium/drivers/zink/zink_context.h
+@@ -212,6 +212,8 @@ void
+ zink_rebind_all_buffers(struct zink_context *ctx);
+ void
+ zink_rebind_all_images(struct zink_context *ctx);
++bool
++zink_resource_is_bound_here(const struct zink_context *ctx, const struct zink_resource *res);
+ 
+ void
+ zink_parse_tc_info(struct zink_context *ctx);

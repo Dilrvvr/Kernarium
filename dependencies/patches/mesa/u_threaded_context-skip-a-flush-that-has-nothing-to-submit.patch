@@ -21,7 +21,7 @@ it started a batch would set it again after the flush that cleared it.
  2 files changed, 45 insertions(+), 9 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f021a7713c 100644
+index bbf1354582f681d776d476fadfa56a75346e631f..c42965f99a225f7260a085edaa320ab6726f1163 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
 @@ -130,6 +130,18 @@ tc_set_driver_thread(struct threaded_context *tc)
@@ -51,7 +51,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
  
  #if !defined(NDEBUG) && TC_DEBUG >= 1
     call->sentinel = TC_SENTINEL;
-@@ -1784,6 +1797,7 @@ threaded_context_unwrap_sync(struct pipe_context *pipe)
+@@ -1802,6 +1815,7 @@ threaded_context_unwrap_sync(struct pipe_context *pipe)
        return pipe;
  
     tc_sync(threaded_context(pipe));
@@ -59,7 +59,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
     return (struct pipe_context*)pipe->priv;
  }
  
-@@ -1987,7 +2001,7 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -2005,7 +2019,7 @@ tc_get_query_result(struct pipe_context *_pipe,
  
     if (!flushed) {
        tc_sync_msg(tc, wait ? "wait" : "nowait");
@@ -68,7 +68,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
     }
  
     bool success = pipe->get_query_result(pipe, query, wait, result);
-@@ -3559,7 +3573,7 @@ tc_buffer_map(struct pipe_context *_pipe,
+@@ -3577,7 +3591,7 @@ tc_buffer_map(struct pipe_context *_pipe,
              u_box_1d(tres->valid_buffer_range.start, valid_range_len, &box2);
  
              tc_sync_msg(tc, "cpu storage GPU -> CPU copy");
@@ -77,7 +77,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
  
              void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
                                           0, PIPE_MAP_READ, &box2, &transfer2);
-@@ -3687,7 +3701,7 @@ tc_buffer_map(struct pipe_context *_pipe,
+@@ -3705,7 +3719,7 @@ tc_buffer_map(struct pipe_context *_pipe,
     if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC)) {
        tc_sync_msg(tc, usage & PIPE_MAP_DISCARD_RANGE ? "  discard_range" :
                        usage & PIPE_MAP_READ ? "  read" : "  staging conflict");
@@ -86,7 +86,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
     }
  
     tc->bytes_mapped_estimate += box->width;
-@@ -3729,7 +3743,7 @@ tc_texture_map(struct pipe_context *_pipe,
+@@ -3747,7 +3761,7 @@ tc_texture_map(struct pipe_context *_pipe,
        usage |= TC_TRANSFER_MAP_THREADED_UNSYNC;
     } else {
        tc_sync_msg(tc, "texture");
@@ -95,7 +95,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
        /* block all unsync texture subdata during map */
        tc_set_resource_batch_usage_persistent(tc, resource, true);
     }
-@@ -4484,7 +4498,7 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4502,7 +4516,7 @@ tc_texture_subdata(struct pipe_context *_pipe,
              usage |= unsync_usage;
           } else {
              tc_sync(tc);
@@ -104,7 +104,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
           }
           pipe->texture_subdata(pipe, resource, level, usage, box, data,
                                stride, layer_stride);
-@@ -4576,7 +4590,7 @@ tc_emit_string_marker(struct pipe_context *_pipe,
+@@ -4594,7 +4608,7 @@ tc_emit_string_marker(struct pipe_context *_pipe,
        struct pipe_context *pipe = tc->pipe;
  
        tc_sync(tc);
@@ -113,7 +113,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
        pipe->emit_string_marker(pipe, string, len);
        tc_clear_driver_thread(tc);
     }
-@@ -4676,7 +4690,7 @@ tc_fence_server_signal(struct pipe_context *_pipe,
+@@ -4694,7 +4708,7 @@ tc_fence_server_signal(struct pipe_context *_pipe,
     struct threaded_context *tc = threaded_context(_pipe);
     struct pipe_context *pipe = tc->pipe;
     tc_sync(tc);
@@ -122,7 +122,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
     pipe->fence_server_signal(pipe, fence, value);
     tc_clear_driver_thread(tc);
  }
-@@ -4845,6 +4859,17 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+@@ -4863,6 +4877,17 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
     bool async = flags & (PIPE_FLUSH_DEFERRED | PIPE_FLUSH_ASYNC);
     bool deferred = (flags & PIPE_FLUSH_DEFERRED) > 0;
  
@@ -140,7 +140,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
     /* Drivers that don't report their flushes are asked again after every flush request. */
     if (!tc->options.driver_calls_flush_notify)
        p_atomic_set(&tc->num_busy_replies, 0);
-@@ -4895,6 +4920,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+@@ -4913,6 +4938,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
        if (!deferred) {
           /* the epoch ends with this flush, in the same batch */
           tc_epoch_close(tc, true);
@@ -148,7 +148,7 @@ index 0580494090dbaca7fcafdc0b70c2bee8aa99077c..1e1258a225bb7da1a0f4b37ed059a1f0
           /* non-deferred async flushes indicate completion of existing renderpass info */
           tc_signal_renderpass_info_ready(tc);
           tc_batch_hand_over(tc, false);
-@@ -4916,12 +4942,15 @@ out_of_memory:
+@@ -4934,12 +4960,15 @@ out_of_memory:
        tc->seen_fb_state = false;
        tc->query_ended = false;
     }

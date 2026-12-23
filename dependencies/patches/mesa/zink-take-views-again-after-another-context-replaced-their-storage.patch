@@ -1,13 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 08:31:47 +0900
-Subject: [PATCH] zink: rebind every context's views of a replaced image
+Subject: [PATCH] zink: take views again after another context replaced their
+ storage
 
 The first image bind of a texture, or its first view in another format,
-can give it a new image. The context that does it rebinds its own views,
-but another context's bound sampler views and images keep naming the old
-one, which goes with its last reference: a draw there reads nothing, or
-what lies in that memory by then.
+can give it a new image, and a buffer gets new storage when its contents
+are discarded while it is busy. The context that does it rebinds its own
+views, but another context's bound sampler views and images keep naming
+the old storage, which goes with its last reference: a draw there reads
+nothing, or what lies in that memory by then.
 
 Count a replaced image in the screen's image rebind counter, which every
 context compares before a draw or a dispatch. Other contexts count the
@@ -17,35 +19,66 @@ for any change.
 A context then takes the whole of each view again: the zero and one
 swizzle view and the cube array view with a sampler view, and the view a
 framebuffer fetch reads. A shader image that is bound again after another
-context replaced it is taken again too, which comparing its resource's
-object with itself never found. The old object takes a reference in the
-batch that replaces it, for an image with no contents to copy from it.
+context replaced its storage is taken again too, a texture's and a
+buffer's, which comparing its resource's object with itself never found.
+The old object takes a reference in the batch that replaces it, for an
+image with no contents to copy from it.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_context.c  | 14 ++++++----
+ src/gallium/drivers/zink/zink_context.c  | 17 ++++++------
  src/gallium/drivers/zink/zink_draw.cpp   | 34 +++++++++++++++---------
  src/gallium/drivers/zink/zink_resource.c |  7 +++++
- 3 files changed, 38 insertions(+), 17 deletions(-)
+ 3 files changed, 38 insertions(+), 20 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 8f60ebb42c1884ec8ad3e63255d877ef71a1e882..efa15212edc6ee35f30c31443f978a54a45c795b 100644
+index 8f60ebb42c1884ec8ad3e63255d877ef71a1e882..ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -2374,7 +2374,11 @@ zink_set_shader_images(struct pipe_context *pctx,
+@@ -2374,7 +2374,8 @@ zink_set_shader_images(struct pipe_context *pctx,
              }
  
              /* this may need a partial rebind */
 -            changed = a->base.format != b->format || zink_resource(a->base.resource)->obj != res->obj;
 +            changed = a->base.format != b->format ||
-+                      /* another context can have replaced an image; a buffer's
-+                       * views are taken again before the draw
-+                       */
-+                      (res->base.b.target != PIPE_BUFFER && a->rebind_count != res->rebind_count);
++                      a->rebind_count != res->rebind_count;
              if (!changed) {
                 if (tex2d_from_buf) {
                    changed = !!memcmp(&a->base.u.tex2d_from_buf, &b->u.tex2d_from_buf, sizeof(b->u.tex2d_from_buf));
-@@ -5814,8 +5818,7 @@ rebind_image(struct zink_context *ctx, struct zink_resource *res)
+@@ -2392,14 +2393,14 @@ zink_set_shader_images(struct pipe_context *pctx,
+          }
+ 
+          if (changed) {
++            a->rebind_count = res->rebind_count;
+             /* this is a partial rebind */
+             if (b->resource->target == PIPE_BUFFER && !tex2d_from_buf) {
+                /* db has no partial rebind */
+                if (zink_descriptor_mode != ZINK_DESCRIPTOR_MODE_DB) {
+                   /* bufferview rebind: get updated bufferview and unref old one */
+                   struct zink_buffer_view *bv = create_image_bufferview(ctx, b);
+-                  /* identical rebind was already checked above */
+-                  assert(bv && bv != a->buffer_view);
++                  assert(bv);
+                   /* ref already added by create */
+                   a->buffer_view = bv;
+                }
+@@ -2410,7 +2411,6 @@ zink_set_shader_images(struct pipe_context *pctx,
+                   a->import2d = import2d;
+                   bind_shaderimage_resource_stage(ctx, b, a->import2d, is_compute);
+                }
+-               a->rebind_count = res->rebind_count;
+                a->surface = surface;
+             }
+          }
+@@ -5179,6 +5179,7 @@ rebind_ibo(struct zink_context *ctx, mesa_shader_stage shader, unsigned slot)
+    }
+    if (zink_descriptor_mode != ZINK_DESCRIPTOR_MODE_DB) {
+       image_view->buffer_view = get_buffer_view(ctx, res, image_view->base.format, image_view->base.u.buf.offset, image_view->base.u.buf.size);
++      image_view->rebind_count = res->rebind_count;
+    }
+    if (res) {
+       zink_resource_disable_unordered(res, false);
+@@ -5814,8 +5815,7 @@ rebind_image(struct zink_context *ctx, struct zink_resource *res)
              struct zink_sampler_view *sv = zink_sampler_view(ctx->sampler_views[i][j]);
              if (sv && sv->base.texture == &res->base.b) {
                 sv->rebind_count = res->rebind_count;
@@ -55,7 +88,7 @@ index 8f60ebb42c1884ec8ad3e63255d877ef71a1e882..efa15212edc6ee35f30c31443f978a54
                 ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW, j, 1);
                 update_descriptor_state_sampler(ctx, i, j, res);
              }
-@@ -5920,8 +5923,7 @@ zink_rebind_all_images(struct zink_context *ctx)
+@@ -5920,8 +5920,7 @@ zink_rebind_all_images(struct zink_context *ctx)
           struct zink_resource *res = zink_resource(sv->base.texture);
           if (res->rebind_count != sv->rebind_count) {
              sv->rebind_count = res->rebind_count;
@@ -65,7 +98,7 @@ index 8f60ebb42c1884ec8ad3e63255d877ef71a1e882..efa15212edc6ee35f30c31443f978a54
              ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW, j, 1);
              update_descriptor_state_sampler(ctx, i, j, res);
           }
-@@ -5943,6 +5945,8 @@ zink_rebind_all_images(struct zink_context *ctx)
+@@ -5943,6 +5942,8 @@ zink_rebind_all_images(struct zink_context *ctx)
           }
        }
     }
