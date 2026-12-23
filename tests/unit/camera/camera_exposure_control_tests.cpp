@@ -2532,6 +2532,7 @@ public:
     float iso;
     ExposureDuration longestRun;  // the longest frame the device runs at; the format's is the stream's
     float bias {};
+    float metered {};  // the bias the automatic exposure meters with
     std::uint64_t at {start};
     unsigned writes {};  // custom exposures written
     unsigned retimed {};  // the device configured for a change of the frames
@@ -2550,10 +2551,10 @@ public:
     void apply(const CameraSettings& wanted, bool force = false)
     {
         const bool hostLock = wanted.exposureMode == locked && manualExposure;
-        if (!hostLock) lock.release();
+        const bool leavesCustom = !hostLock && lock.release();
         const bool lockDue = lock.waits();
         const bool modeChanges = lockDue || exposureModeChanged(held, wanted, applied, force);
-        const bool biasChanges = lockDue || exposureBiasChanged(held, wanted, applied, force);
+        const bool biasChanges = lockDue || leavesCustom || exposureBiasChanged(held, wanted, applied, force);
         if (modeChanges || biasChanges) {
             const float stops = wanted.exposureBiasStops;
             ExposureLock::Writes underLock;
@@ -2567,6 +2568,8 @@ public:
             };
             if (modeChanges && !(wanted.exposureMode == locked && hostLock && !underLock.lock)) {
                 tracker.reached(expect(std::nullopt, 0.0), at + 100 * millisecond);
+                // As an iPhone: what was written under a custom exposure is not metered with after it.
+                if (mode == manual && wanted.exposureMode == automatic) metered = 0.0f;
                 mode = wanted.exposureMode;
             }
             if (underLock.custom) custom(*underLock.custom, expect(underLock.custom->asked, underLock.custom->stops));
@@ -2575,7 +2578,7 @@ public:
             if (written) {
                 const double moves = hostLock ? 0.0 : double(*written) - double(bias);
                 tracker.reached(expect(std::nullopt, moves), at + 66 * millisecond);
-                bias = *written;
+                bias = metered = *written;
             }
         }
         tracker.lockWaits(lock.waits());
@@ -2603,7 +2606,7 @@ public:
         }
         if (mode == automatic) {
             duration = sceneDuration;
-            iso = std::clamp(sceneSensitivity * std::exp2(bias), format.lowestIso, format.highestIso);
+            iso = std::clamp(sceneSensitivity * std::exp2(metered), format.lowestIso, format.highestIso);
         }
         const ExposureReading reading {exposureNanosecondsFloor(duration), exposureIsoNearest(iso)};
         const auto shown = tracker.resolveFrame(frame(at, reading, mode));
@@ -2789,7 +2792,7 @@ void anUnlockKeepsTheBiasAndTheExposure()
     const auto under = camera.until(CameraControlState::locked);
     camera.unlock();
     const auto after = camera.until(CameraControlState::converged, 40);
-    require(camera.mode == automatic && camera.bias == -2.0f, "the device is automatic with the bias");
+    require(camera.mode == automatic && camera.metered == -2.0f, "the device is automatic and meters with the bias");
     require(after.ae == CameraControlState::converged && within1Percent(productOf(after.reading), productOf(under.reading)),
             "the exposure the lock held");
     camera.lockWith(-2.0f);

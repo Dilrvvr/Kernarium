@@ -183,7 +183,8 @@ struct ExposureReading {
 // without moving the exposure it holds, so the backend writes the lock's exposure moved by the bias as a custom one: the
 // sensitivity takes the change first and the time what the sensitivity cannot, within what the running format takes and
 // no longer than the longest frame. The lock's exposure is the one the device held at the lock's first write, and every
-// move is from that one. The bias is written to the device too, for the automatic exposure that the unlock goes back to.
+// move is from that one. The bias is written to the device too, and once more with the unlock: the automatic exposure that
+// follows a custom one does not meter with the bias written under it (seen on an iPhone 15 Pro Max).
 // Kept per camera, for the life of one lock.
 class ExposureLock {
 public:
@@ -209,12 +210,14 @@ public:
         std::optional<float> bias;
     };
 
-    // The guest holds no lock.
-    void release() noexcept
+    // The guest holds no lock. True where a custom exposure held: the backend then writes the bias with what follows.
+    bool release() noexcept
     {
+        const bool custom = written_.has_value();
         kept_.reset();
         written_.reset();
         waits_ = false;
+        return custom;
     }
 
     // A write found no exposure to keep, as before the session delivers: it wrote no lock, and the backend writes it again

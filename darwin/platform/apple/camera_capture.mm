@@ -1393,11 +1393,11 @@ public:
         // A locked device takes a bias without moving the exposure it holds: a camera with manual exposure writes the
         // lock's exposure moved by the bias instead.
         const bool hostLock = settings.exposureMode == CameraExposureMode::locked && info.manualExposure;
-        if (!hostLock) running.exposureLock.release();
+        const bool leavesCustom = !hostLock && running.exposureLock.release();
         // A lock that found no exposure to keep (ExposureLock::waits) is written anew, its mode and its bias.
         const bool lockDue = running.exposureLock.waits();
         const bool modeChanges = lockDue || exposureModeChanged(running.settings, settings, running.applied, force);
-        const bool biasChanges = lockDue || exposureBiasChanged(running.settings, settings, running.applied, force);
+        const bool biasChanges = lockDue || leavesCustom || exposureBiasChanged(running.settings, settings, running.applied, force);
         // A region among moves that go on is written with no new wait (beginsSettling).
         const bool settles = (modeChanges || biasChanges) &&
                              entry.exposureTracker->beginsSettling(running.settings, settings, running.applied, force, settleNow());
