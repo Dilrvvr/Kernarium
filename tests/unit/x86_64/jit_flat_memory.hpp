@@ -7,6 +7,7 @@
  * marked executable hold the code the engine fetches. */
 #include "memory/guest_address_space.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -17,26 +18,42 @@
 
 namespace uml::testing {
 
-class FlatMemory final : public ::uml::memory::GuestAddressSpace {
+class FlatMemory : public ::uml::memory::GuestAddressSpace {
 public:
 	static constexpr std::size_t page_size = 4096;
 
-	/* Set, a refused read, write or validation is recorded at its address,
-	 * and validation refuses what a read or write would, as the guest's
-	 * memory does. */
+	/* Set, a refused read, write, validation or host pointer is recorded at
+	 * its address, and validation refuses what a read or write would, as the
+	 * guest's memory does. */
 	bool records_faults{};
 
 	/* A region of `size` bytes (a multiple of the page) at `base`. An
-	 * executable one refuses stores unless `writable`. */
+	 * executable one refuses stores unless `writable`. No two regions lie
+	 * next to each other in host memory, so an access that leaves a region
+	 * by the host addresses of its first page shows. */
 	std::byte *add_region(std::uint64_t base, std::size_t size,
 		bool executable, bool writable = false)
 	{
-		auto *bytes = static_cast<std::byte *>(
-			std::aligned_alloc(page_size, size));
-		std::memset(bytes, 0, size);
+		auto bytes = allocate(size);
+		auto *host = bytes.get();
 		regions_.push_back({base, size, executable, writable || !executable,
-			std::unique_ptr<std::byte, Free>{bytes}});
-		return bytes;
+			std::move(bytes)});
+		return host;
+	}
+
+	/* Other host memory, zeroed, for the region at `base`. The old memory
+	 * stays, so a translation that still uses it reads what it held. */
+	std::byte *replace_region(std::uint64_t base)
+	{
+		for (auto &region : regions_)
+			if (region.base == base) {
+				auto bytes = allocate(region.size);
+				auto *host = bytes.get();
+				replaced_.push_back(std::move(region.bytes));
+				region.bytes = std::move(bytes);
+				return host;
+			}
+		return nullptr;
 	}
 
 	/* The region at `base` refuses stores from here on. */
@@ -50,20 +67,31 @@ public:
 	[[nodiscard]] bool read(std::uint64_t address,
 		std::span<std::byte> destination) override
 	{
-		const auto *source = locate(address, destination.size());
-		if (source == nullptr)
+		if (!held(address, destination.size()))
 			return refuse(address, ::uml::memory::MemoryAccess::read);
-		std::memcpy(destination.data(), source, destination.size());
+		for (std::size_t done = 0; done < destination.size();) {
+			const auto piece = span(address + done,
+				destination.size() - done);
+			std::memcpy(destination.data() + done, piece.data(),
+				piece.size());
+			done += piece.size();
+		}
 		return true;
 	}
 
 	[[nodiscard]] bool write(std::uint64_t address,
 		std::span<const std::byte> source) override
 	{
-		auto *destination = locate(address, source.size());
-		if (destination == nullptr || !is_writable(address))
+		if (!held(address, source.size()) ||
+			!writable_ends(address, source.size()))
 			return refuse(address, ::uml::memory::MemoryAccess::write);
-		std::memcpy(destination, source.data(), source.size());
+		for (std::size_t done = 0; done < source.size();) {
+			const auto piece =
+				span(address + done, source.size() - done);
+			std::memcpy(piece.data(), source.data() + done,
+				piece.size());
+			done += piece.size();
+		}
 		return true;
 	}
 
@@ -71,8 +99,9 @@ public:
 		std::size_t size, ::uml::memory::MemoryAccess access) override
 	{
 		if (!records_faults ||
-			(locate(address, size) != nullptr &&
-				(access != ::uml::memory::MemoryAccess::write || is_writable(address))))
+			(held(address, size) &&
+				(access != ::uml::memory::MemoryAccess::write ||
+					writable_ends(address, size))))
 			return true;
 		return refuse(address, access);
 	}
@@ -90,10 +119,11 @@ public:
 	[[nodiscard]] std::byte *atomic_pointer(std::uint64_t address,
 		std::size_t size, ::uml::memory::MemoryAccess access) override
 	{
-		if (access == ::uml::memory::MemoryAccess::write &&
-			!is_writable(address))
-			return nullptr;
-		return locate(address, size);
+		auto *bytes = access != ::uml::memory::MemoryAccess::write || is_writable(address) ?
+			locate(address, size) : nullptr;
+		if (bytes == nullptr)
+			refuse(address, access);
+		return bytes;
 	}
 
 	[[nodiscard]] bool is_executable(std::uint64_t address) noexcept override
@@ -126,6 +156,14 @@ private:
 		return true;
 	}
 
+	/* Whether the first and the last byte of the access allow a store. */
+	[[nodiscard]] bool writable_ends(std::uint64_t address,
+		std::size_t size) const noexcept
+	{
+		return is_writable(address) &&
+			(size == 0 || is_writable(address + size - 1));
+	}
+
 	struct Free {
 		void operator()(std::byte *bytes) const noexcept { std::free(bytes); }
 	};
@@ -136,6 +174,42 @@ private:
 		bool writable;
 		std::unique_ptr<std::byte, Free> bytes;
 	};
+
+	[[nodiscard]] static std::unique_ptr<std::byte, Free> allocate(
+		std::size_t size)
+	{
+		auto *bytes = static_cast<std::byte *>(
+			std::aligned_alloc(page_size, size + page_size));
+		std::memset(bytes, 0, size + page_size);
+		return std::unique_ptr<std::byte, Free>{bytes};
+	}
+
+	/* The host memory of up to `size` bytes at `address`, to the end of its
+	 * region; empty when no region holds `address`. */
+	[[nodiscard]] std::span<std::byte> span(std::uint64_t address,
+		std::size_t size) noexcept
+	{
+		for (auto &region : regions_)
+			if (address >= region.base &&
+				address - region.base < region.size)
+				return {region.bytes.get() + (address - region.base),
+					std::min<std::size_t>(size,
+						region.size - (address - region.base))};
+		return {};
+	}
+
+	/* Whether regions hold every byte: one access may run from a region
+	 * into the next. */
+	[[nodiscard]] bool held(std::uint64_t address, std::size_t size) noexcept
+	{
+		for (std::size_t done = 0; done < size;) {
+			const auto piece = span(address + done, size - done);
+			if (piece.empty())
+				return false;
+			done += piece.size();
+		}
+		return true;
+	}
 
 	[[nodiscard]] std::byte *locate(std::uint64_t address,
 		std::size_t size) noexcept
@@ -149,6 +223,7 @@ private:
 	}
 
 	std::vector<Region> regions_;
+	std::vector<std::unique_ptr<std::byte, Free>> replaced_;
 	::uml::memory::MemoryFault fault_{};
 	bool refused_{};
 };

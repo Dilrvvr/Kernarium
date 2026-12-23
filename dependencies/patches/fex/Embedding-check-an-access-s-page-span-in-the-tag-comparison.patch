@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:44:37 +0900
+Subject: [PATCH] Embedding: check an access's page span in the tag comparison
+
+An access of more than one byte tested first, with a branch of its own,
+whether it leaves its guest page or 16-byte granule. Compare the entry's
+tag with the page of the access's last byte instead: the entry of the
+first byte's page does not name it when the access crosses.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 36 ++++++++++---------
+ 1 file changed, 19 insertions(+), 17 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index ccd2638aae07305d37aca4338850a9cef69c2a0c..090c8814845091a08a3d25ab6365b77552838465 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -66,28 +66,30 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Addres
+   constexpr uint32_t PageBits = 12;
+   const bool Write = (Flags & (Core::EMBEDDER_ACCESS_WRITE | Core::EMBEDDER_ACCESS_ATOMIC | Core::EMBEDDER_ACCESS_READ_WRITE)) != 0;
+ 
+-  // An access that leaves its guest page always takes the host path. Atomic
+-  // and ordered accesses must also stay in one 16-byte granule, which FEAT_LSE2
+-  // makes single-copy atomic; the host reports one that does not.
+-  const bool Granule = (Flags & (Core::EMBEDDER_ACCESS_ATOMIC | Core::EMBEDDER_ACCESS_ORDERED)) != 0;
+-  const uint32_t BoundaryBits = Granule ? 4 : PageBits;
+-  if (Size > 1) {
+-    ubfx(ARMEmitter::Size::i64Bit, TMP2, Address, 0, BoundaryBits);
+-    add(ARMEmitter::Size::i64Bit, TMP2, TMP2, Size - 1);
+-    if (RequiresFarARM64Jumps) {
+-      lsr(ARMEmitter::Size::i64Bit, TMP2, TMP2, BoundaryBits);
+-      cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP2, &Site->Entry);
+-    } else if (tbnz(TMP2, BoundaryBits, &Site->Entry) != ARMEmitter::BranchEncodeSucceeded::Success) {
+-      FEXCore::UncheckedLongJump::LongJump(ThreadState->RestartJump, FEXCore::ToUnderlying(RestartOptions::Control::EnableFarARM64Jumps));
+-    }
+-  }
+-
+   // Flags are live across every access, so nothing here may set NZCV.
+   ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.TLB));
+   ubfx(ARMEmitter::Size::i64Bit, TMP2, Address, PageBits, Core::EMBEDDER_TLB_BITS);
+   add(ARMEmitter::Size::i64Bit, TMP1, TMP1, TMP2, ARMEmitter::ShiftType::LSL, 5);
+   ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP3, TMP1, Write ? 16 : 0);
+-  eon(ARMEmitter::Size::i64Bit, TMP2, TMP2, Address, ARMEmitter::ShiftType::LSR, PageBits);
++
++  // The entry of the first byte's page must also name the last byte's page,
++  // so an access that leaves its page always takes the host path. Atomic and
++  // ordered accesses must also stay in one 16-byte granule, which FEAT_LSE2
++  // makes single-copy atomic: with the other bits of the page offset set, a
++  // carry out of the granule moves the last byte to the next page. The host
++  // reports an access that does not stay in its granule.
++  const bool Granule = (Flags & (Core::EMBEDDER_ACCESS_ATOMIC | Core::EMBEDDER_ACCESS_ORDERED)) != 0;
++  auto Last = Address;
++  if (Size > 1) {
++    if (Granule) {
++      orr(ARMEmitter::Size::i64Bit, TMP1, Address, 0xFF0);
++      add(ARMEmitter::Size::i64Bit, TMP1, TMP1, Size - 1);
++    } else {
++      add(ARMEmitter::Size::i64Bit, TMP1, Address, Size - 1);
++    }
++    Last = TMP1;
++  }
++  eon(ARMEmitter::Size::i64Bit, TMP2, TMP2, Last, ARMEmitter::ShiftType::LSR, PageBits);
+   cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP2, &Site->Entry);
+   add(ARMEmitter::Size::i64Bit, TMP1, Address, TMP3);
+   (void)Bind(&Site->Resume);

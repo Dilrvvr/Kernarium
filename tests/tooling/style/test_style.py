@@ -424,10 +424,25 @@ os.replace(temporary, path)
                 text="Publish it with dependencies/build-lint-tools.sh",
             )
             self.assertNotIn("RUN_UNVERIFIED", result)
+        # Each listed build is held to its own swift-format, not to another build's.
         verify_swift = FORMAT["verify_swift"]
-        with patch.dict(verify_swift.__globals__, invoke=lambda *args: b"6.4.5\n"):
-            with self.assertRaisesRegex(ValueError, "6.4.4 is required"):
-                verify_swift(self.repo)
+        builds = {("1.0", "first"): "1.2.3", ("2.0", "second"): "4.5.6"}
+        for (version, build), own in builds.items():
+            for shipped in builds.values():
+                printed = {
+                    "xcodebuild": f"Xcode {version}\nBuild version {build}\n".encode(),
+                    "swift-format": f"{shipped}\n".encode(),
+                }
+
+                def tools(command, *args, output=printed, **kwargs):
+                    return output[command[1]]
+
+                with patch.dict(verify_swift.__globals__, invoke=tools, XCODE_BUILDS=builds):
+                    if shipped == own:
+                        self.assertEqual(verify_swift(self.repo), build)
+                    else:
+                        with self.assertRaisesRegex(ValueError, f"{own} is required"):
+                            verify_swift(self.repo)
 
     def test_shebang_and_sourced_bash_adapter(self):
         self.put("tools/sourced.sh", "items=( one two )\n")

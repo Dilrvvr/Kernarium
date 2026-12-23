@@ -8,10 +8,10 @@ target_link_libraries(uml_network_device PUBLIC UML::BridgeAbi)
 target_link_libraries(uml_network_device PRIVATE UML::RunRouting)
 
 # The wire rules of the guest's DNS, of the traffic it may not send to the
-# host itself, the counters of its network, and when a connection bound to a
-# lost address is reset: functions of bytes, of the host's address table and
-# of times, so a unit test links the objects the provider does, without a
-# socket or the system resolver.
+# host itself, the counters of its network, when a connection bound to a lost
+# address is reset, and what its multicast DNS is told: functions of bytes, of
+# the host's address table and of times, so a unit test links the objects the
+# provider does, without a socket or the system resolver.
 if(UML_BUILD_NETWORK_PROVIDER OR UML_BUILD_UNIT_TESTS)
     add_library(
         uml_network_dns_rules
@@ -21,6 +21,7 @@ if(UML_BUILD_NETWORK_PROVIDER OR UML_BUILD_UNIT_TESTS)
         slirp/address_reset.cpp
         slirp/host_addresses.cpp
         slirp/network_counters.cpp
+        slirp/mdns_bridge.cpp
     )
     add_library(UML::NetworkDnsRules ALIAS uml_network_dns_rules)
     uml_declare_architecture_target(uml_network_dns_rules device)
@@ -37,6 +38,7 @@ function(_uml_add_network_provider TARGET TESTING)
         slirp/event_loop.cpp
         slirp/frame_queue.cpp
         slirp/dns_resolver.cpp
+        slirp/mdns_relay.cpp
     )
     uml_declare_architecture_target(${TARGET} device)
     if(TESTING)

@@ -158,6 +158,19 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
+# The source AltStore PAL reads names each version's package files in the
+# releases of the packages repository alone, as the version and build say, with
+# the privacy texts and entitlements of the AltStore build it lists; offline,
+# with broken copies of the tracked file.
+uml_add_tooling_test(
+    NAME andarium-altstore-pal-source
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_altstore_pal_source.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 60
+)
+
 # No configuration compiles Bluetooth in or carries its usage text: the resolved
 # build settings of the tracked project.
 uml_add_tooling_test(
