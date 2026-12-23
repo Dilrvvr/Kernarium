@@ -138,8 +138,10 @@ leaves the guest's `eth0` without carrier or a default route.
   multicast DNS questions about those types are then answered from the system's
   DNS service discovery (`slirp/mdns_bridge.hpp`); its announcements and its
   questions about other types are dropped. The host asks the system only after
-  the guest does, and stops some time after the guest's last question. An iOS
-  application declares the same types under `NSBonjourServices`.
+  the guest does, and stops some time after the guest's last question. It looks
+  up only names of the local domain, over the local link, and takes back what it
+  told the guest about a type that leaves the list. An iOS application declares
+  the same types under `NSBonjourServices`.
 - **Host isolation:** the guest cannot reach the host machine
   (`disable_host_loopback` plus refusal of TCP, UDP and ICMP to any host
   interface address, broadcast or `127.0.0.1`, failing closed if the host

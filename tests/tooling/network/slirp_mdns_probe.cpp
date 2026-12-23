@@ -369,14 +369,22 @@ int run() {
     printer = registry.add_service(instance, listed, host, 631);
     check(printer != nullptr && finds(guest, names), "a service that comes back is found again");
 
+    const auto told_gone = [&](const std::vector<Record>& seen) {
+        return points(seen, names.type, names.instance, true);
+    };
     check(provider.set_discovery("") == 0 && !provider.discovery_running_for_testing(),
         "the setting goes off while the link runs");
-    /* What was already on its way to the guest is read and dropped. */
-    (void)guest.listen(std::chrono::milliseconds{200});
+    check(told_gone(guest.listen(std::chrono::milliseconds{500}, told_gone)),
+        "switched off: the service is taken back");
     check(silent(guest, listed), "off again: a question is not answered");
 
     check(provider.set_discovery(listed) == 0 && finds(guest, names),
         "on again: the type is answered");
+    check(provider.set_discovery(unlisted) == 0 &&
+            told_gone(guest.listen(std::chrono::seconds{2}, told_gone)),
+        "a type leaves the list: its service is taken back");
+    check(provider.set_discovery(listed) == 0 && finds(guest, names),
+        "the type is listed again: answered");
     provider.stop();
     check(!provider.discovery_running_for_testing(), "a stopped link runs no thread");
     if (provider.open(mac, mtu) != 0) {

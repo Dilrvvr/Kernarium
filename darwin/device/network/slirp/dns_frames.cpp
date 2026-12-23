@@ -136,7 +136,8 @@ std::vector<std::uint8_t> ip_frame(const Endpoints &endpoints,
 		static_cast<std::uint16_t>(20 + transport_length));
 	write16(frame, ethernet_header + 4, identification);
 	write16(frame, ethernet_header + 6, 0x4000); /* DF */
-	ip[8] = 64;
+	/* Multicast DNS answers have TTL 255 (RFC 6762 11). */
+	ip[8] = endpoints.server_port == 5353 && protocol == protocol_udp ? 255 : 64;
 	ip[9] = protocol;
 	std::ranges::copy(endpoints.server_address, ip + 12);
 	std::ranges::copy(endpoints.guest_address, ip + 16);

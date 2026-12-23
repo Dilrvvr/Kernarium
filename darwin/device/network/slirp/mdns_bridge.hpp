@@ -14,8 +14,9 @@
  *
  * Everything the guest and the network send is bounded: the listed types, the
  * instances, hosts, records and record bytes kept, the questions read from one
- * packet and the answer frames sent in a second. A type that nobody has asked
- * about for idle_limit loses its browse and everything found by it.
+ * packet and the frames sent in a second. A type that nobody has asked about
+ * for idle_limit loses its browse and everything found by it. No name from the
+ * network is looked up unless it is in the local domain.
  *
  * The bridge is a function of the guest's datagrams, the discovery results and
  * a clock, and it starts no thread: a test drives it with a scripted Discovery.
@@ -43,15 +44,24 @@ using Bytes = std::vector<std::uint8_t>;
 
 inline constexpr std::size_t type_limit = 64;
 inline constexpr std::size_t instance_limit = 128;
-inline constexpr std::size_t host_limit = 64;
+/* One type cannot fill the instances, the hosts or the stored bytes: 32 of them
+ * name at most 64 hosts and hold at most 87 KB. */
+inline constexpr std::size_t type_instance_limit = 32;
+inline constexpr std::size_t host_limit = 96;
 /* Addresses of one host, and the SRV or TXT records of one instance. */
 inline constexpr std::size_t address_limit = 8;
 inline constexpr std::size_t record_variant_limit = 2;
 /* The record data kept for all instances and hosts together. */
 inline constexpr std::size_t stored_byte_limit = 128 * 1024;
-/* A longer TXT record, or a malformed one, is told as an empty one: the
- * service stays visible, and every record fits one frame. */
+/* A longer TXT record keeps the keys Android's print service reads and then the
+ * others while they fit; a malformed or missing one is told as an empty one.
+ * With the longest name of a listed instance (140 bytes), twice for a legacy
+ * question, a record of this length fits one frame of 1472 bytes. */
 inline constexpr std::size_t txt_limit = 1100;
+/* One life for every record: a pointer the guest still holds, and so asks
+ * about without expecting an answer, never outlives the records that go with
+ * it. */
+inline constexpr std::chrono::seconds record_life{120};
 inline constexpr std::size_t question_limit = 32;
 inline constexpr std::size_t known_answer_limit = 128;
 /* Answer and announcement frames per second. */
@@ -143,6 +153,9 @@ public:
     void question(const dns::Endpoints& from, std::span<const std::uint8_t> message) noexcept;
     /* Announces what is due, ends what is idle and retries what failed. */
     void tick() noexcept;
+    /* The setting changes: takes back the services the guest was told of whose
+     * type `kept` lacks. */
+    void withdraw(const std::vector<std::string>& kept) noexcept;
     /* When tick() next has something to do; nothing while nothing is kept. */
     [[nodiscard]] std::optional<Clock::time_point> deadline() const noexcept;
     /* The connection to the discovery service is gone, as after the app was
@@ -222,11 +235,17 @@ private:
     [[nodiscard]] std::optional<std::size_t> type_of(std::span<const std::uint8_t> name) const;
     [[nodiscard]] bool usable(const Instance& instance) const;
     void collect(const Instance& instance, std::vector<Answer>& into) const;
-    void announce(const std::vector<Answer>& answers, const std::vector<Answer>& extra,
+    [[nodiscard]] static bool on_link(const Instance& instance, const Record& address);
+    /* Returns how many of the records left, answers first. */
+    std::size_t announce(const std::vector<Answer>& answers, const std::vector<Answer>& extra,
         const dns::Endpoints* unicast, bool legacy, std::uint16_t id,
         std::span<const std::uint8_t> echoed);
     [[nodiscard]] bool spend_frame() noexcept;
+    /* goodbye() queues the pointer's removal; flush_goodbyes() sends what the
+     * budget allows. */
     void goodbye(const Instance& instance);
+    void flush_goodbyes();
+    void told(Instance& instance);
     void announce_changed();
 
     Discovery& discovery_;
@@ -235,6 +254,7 @@ private:
     std::map<std::string, Instance> instances_;
     std::map<std::string, Host> hosts_;
     std::map<Discovery::Token, Pending> pending_;
+    std::vector<Answer> leaving_;
     std::size_t stored_bytes_{};
     std::optional<Clock::time_point> announce_at_;
     Clock::time_point window_{};
@@ -243,5 +263,32 @@ private:
     std::uint16_t identification_{};
     Statistics counted_{};
 };
+
+/* One wake-up of the thread that drives a bridge. `types` holds the list when
+ * the setting changed since the last one: the old bridge takes back what the
+ * new list lacks and ends before anything is read or answered. A lost
+ * connection is seen before the questions, and again after the work that may
+ * have lost it. */
+template <class Connection, class Questions>
+void turn(std::optional<Bridge>& bridge, Connection& connection, const Surroundings& surroundings,
+    std::optional<std::vector<std::string>> types, bool readable, const Questions& questions) {
+    if (types) {
+        if (bridge)
+            bridge->withdraw(*types);
+        bridge.reset();
+        bridge.emplace(connection, std::move(*types), surroundings);
+    }
+    if (!bridge)
+        return;
+    if (readable)
+        connection.process();
+    if (connection.lost())
+        bridge->connection_lost();
+    for (const auto& question : questions)
+        bridge->question(question.from, question.message);
+    bridge->tick();
+    if (connection.lost())
+        bridge->connection_lost();
+}
 
 } // namespace uml::network::mdns

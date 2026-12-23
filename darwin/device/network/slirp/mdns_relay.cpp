@@ -177,9 +177,10 @@ std::int32_t SystemDiscovery::browse(const std::string& type, Token& token) noex
 std::int32_t SystemDiscovery::query(
     const std::string& name, std::uint16_t type, Token& token) noexcept {
     return start(token, [&](Operation& operation) {
-        return DNSServiceQueryRecord(&operation.reference, kDNSServiceFlagsShareConnection,
-            interface_index_, name.c_str(), type, kDNSServiceClass_IN, &Operation::answered,
-            &operation);
+        /* Over multicast on the local link, never to a unicast server. */
+        return DNSServiceQueryRecord(&operation.reference,
+            kDNSServiceFlagsShareConnection | kDNSServiceFlagsForceMulticast, interface_index_,
+            name.c_str(), type, kDNSServiceClass_IN, &Operation::answered, &operation);
     });
 }
 
@@ -336,23 +337,20 @@ void Relay::run(std::stop_token stop_token) noexcept {
         };
         std::optional<Bridge> bridge;
         std::uint64_t revision = 0;
-        while (!stop_token.stop_requested()) {
-            {
-                std::vector<std::string> types;
-                bool changed = false;
-                {
-                    std::lock_guard lock{inbox_mutex_};
-                    changed = revision != revision_;
-                    revision = revision_;
-                    if (changed)
-                        types = types_;
-                }
-                /* The list changed: everything found under the old one ends. */
-                if (changed) {
-                    bridge.reset();
-                    bridge.emplace(discovery, std::move(types), surroundings);
-                }
+        std::deque<Incoming> incoming;
+        /* The list, when it changed since the last call, and the questions. */
+        const auto take = [&]() {
+            std::optional<std::vector<std::string>> types;
+            std::lock_guard lock{inbox_mutex_};
+            if (revision != revision_) {
+                revision = revision_;
+                types = types_;
             }
+            incoming.clear();
+            incoming.swap(inbox_);
+            return types;
+        };
+        while (!stop_token.stop_requested()) {
             std::array<pollfd, 2> descriptors{
                 {{wake_pipe_[0].get(), POLLIN, 0}, {discovery.descriptor(), POLLIN, 0}}};
             int timeout = -1;
@@ -374,21 +372,14 @@ void Relay::run(std::stop_token stop_token) noexcept {
                 while (::read(wake_pipe_[0].get(), buffer.data(), buffer.size()) > 0)
                     ;
             }
-            std::deque<Incoming> incoming;
-            {
-                std::lock_guard lock{inbox_mutex_};
-                incoming.swap(inbox_);
-            }
-            if (!bridge)
-                continue;
-            if (ready > 0 && (descriptors[1].revents & (POLLIN | POLLERR | POLLHUP)) != 0)
-                discovery.process();
-            for (const auto& question : incoming)
-                bridge->question(question.from, question.message);
-            if (discovery.lost())
-                bridge->connection_lost();
-            bridge->tick();
+            auto types = take();
+            turn(bridge, discovery, surroundings, std::move(types),
+                ready > 0 && (descriptors[1].revents & (POLLIN | POLLERR | POLLHUP)) != 0,
+                incoming);
         }
+        /* Switched off: the guest is told that the services are gone. */
+        if (auto types = take())
+            turn(bridge, discovery, surroundings, std::move(types), false, std::deque<Incoming>{});
     } catch (...) {
         report_line("local discovery stops", ENOMEM);
     }

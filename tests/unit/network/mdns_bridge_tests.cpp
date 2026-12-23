@@ -15,11 +15,14 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -79,8 +82,10 @@ public:
 
     std::int32_t browse(const std::string& type, Token& token) noexcept override {
         ++browses;
-        if (next_error != 0)
+        if (next_error != 0) {
+            gone = gone || lose_on_error;
             return next_error;
+        }
         operations[next] = {true, type, 0};
         token = next++;
         return 0;
@@ -97,6 +102,15 @@ public:
     void close() noexcept override {
         operations.clear();
         ++closes;
+        gone = false;
+    }
+    /* What the relay's thread asks of a connection (mdns::turn). */
+    void process() noexcept {
+        if (on_process)
+            on_process();
+    }
+    [[nodiscard]] bool lost() const noexcept {
+        return gone;
     }
     void set_client(Client& value) noexcept override {
         client = &value;
@@ -126,6 +140,9 @@ public:
     std::size_t browses{};
     std::size_t closes{};
     Token next{1};
+    std::function<void()> on_process;
+    bool gone{};
+    bool lose_on_error{};
 };
 
 /* --- what the guest gets ------------------------------------------------- */
@@ -147,6 +164,8 @@ struct Reply {
     std::uint16_t id{};
     std::uint16_t flags{};
     std::uint16_t questions{};
+    std::uint8_t hops{};
+    Bytes asked;
     std::vector<Record> answers;
     std::vector<Record> extra;
 };
@@ -172,6 +191,7 @@ Reply parse(const Bytes& frame) {
     std::copy_n(frame.begin(), 6, reply.mac.begin());
     require(get16(frame, 12) == 0x0800, "not IPv4");
     require(frame[14 + 9] == 17, "not UDP");
+    reply.hops = frame[14 + 8];
     std::copy_n(frame.begin() + 14 + 12, 4, reply.source.begin());
     std::copy_n(frame.begin() + 14 + 16, 4, reply.destination.begin());
     reply.source_port = get16(frame, 34);
@@ -185,7 +205,7 @@ Reply parse(const Bytes& frame) {
     const std::uint16_t extra_count = get16(message, 10);
     std::size_t at = 12;
     for (unsigned index = 0; index < reply.questions; ++index) {
-        (void)take_name(message, at);
+        reply.asked = take_name(message, at);
         at += 4;
     }
     for (unsigned index = 0; index < answer_count + extra_count; ++index) {
@@ -290,18 +310,20 @@ Bytes txt_data(const std::string& entry) {
 
 struct Harness {
     explicit Harness(std::vector<std::string> types = {"_ipp._tcp"}) {
-        bridge = std::make_unique<mdns::Bridge>(discovery, std::move(types),
-            mdns::Surroundings{
-                .send =
-                    [this](std::span<const std::uint8_t> frame) {
-                        frames.emplace_back(frame.begin(), frame.end());
-                    },
-                .own_address =
-                    [this](const dns::Ipv4Address& address) { return own.contains(address); },
-                .now = [this] { return now; },
-                .report = [this](const char* what,
-                              std::int32_t code) { reports.emplace_back(what, code); },
-            });
+        bridge = std::make_unique<mdns::Bridge>(discovery, std::move(types), surroundings());
+    }
+    mdns::Surroundings surroundings() {
+        return {
+            .send =
+                [this](std::span<const std::uint8_t> frame) {
+                    frames.emplace_back(frame.begin(), frame.end());
+                },
+            .own_address = [this](
+                               const dns::Ipv4Address& address) { return own.contains(address); },
+            .now = [this] { return now; },
+            .report = [this](const char* what,
+                          std::int32_t code) { reports.emplace_back(what, code); },
+        };
     }
 
     void ask(const Query& query, std::uint16_t port = 5353) {
@@ -347,10 +369,21 @@ struct Harness {
         bridge->resolved(token, added, 4, type_txt, data);
     }
     void answer_address(const std::array<std::uint8_t, 4>& address,
-        const std::string& host = host_name, bool added = true) {
+        const std::string& host = host_name, bool added = true, std::uint32_t interface_index = 4) {
         const auto token = discovery.find(host, type_a);
         require(token != 0, "no A query");
-        bridge->resolved(token, added, 4, type_a, address);
+        bridge->resolved(token, added, interface_index, type_a, address);
+    }
+    /* Instance `index` of `type`, with an SRV record naming `target`; false when
+     * the bridge did not take it. */
+    bool serve_instance(
+        const std::string& type, std::size_t index, const std::string& target = host_name) {
+        const auto name = "p" + std::to_string(index) + "." + type + ".local.";
+        bridge->discovered(browse_token(type), true, 4, name);
+        if (discovery.find(name, type_srv) == 0)
+            return false;
+        answer_srv(name, srv_data(631, target));
+        return true;
     }
     /* One instance, fully known, and announced. */
     void show_printer() {
@@ -423,7 +456,8 @@ void aListedTypeIsBrowsedAndAnswered() {
     require(reply.id == 0 && reply.flags == 0x8400 && reply.questions == 0);
     require(reply.answers.size() == 1);
     require(reply.answers[0].type == type_ptr && reply.answers[0].klass == 1);
-    require(reply.answers[0].ttl == 4500);
+    require(reply.answers[0].ttl == 120);
+    require(reply.hops == 255, "multicast DNS is sent with TTL 255");
     require(reply.answers[0].name == wire(ipp));
     require(reply.answers[0].data == wire(instance_name));
     const auto* srv = record_of(reply.extra, type_srv);
@@ -446,13 +480,13 @@ void knownAnswersAreNotRepeated() {
     guest.ask_type();
     guest.show_printer();
     guest.frames.clear();
-    guest.ask({.questions = {{ipp, type_ptr}}, .known = {{ipp, instance_name, 4500}}});
+    guest.ask({.questions = {{ipp, type_ptr}}, .known = {{ipp, instance_name, 120}}});
     require(guest.frames.empty() && guest.bridge->statistics().suppressed == 1);
     /* Held for less than half its life: told again. */
-    guest.ask({.questions = {{ipp, type_ptr}}, .known = {{ipp, instance_name, 2000}}});
+    guest.ask({.questions = {{ipp, type_ptr}}, .known = {{ipp, instance_name, 59}}});
     require(guest.replies().size() == 1);
     /* Another instance's name does not suppress this one. */
-    guest.ask({.questions = {{ipp, type_ptr}}, .known = {{ipp, "Other._ipp._tcp.local.", 4500}}});
+    guest.ask({.questions = {{ipp, type_ptr}}, .known = {{ipp, "Other._ipp._tcp.local.", 120}}});
     require(guest.replies().size() == 1);
 }
 
@@ -498,7 +532,7 @@ void unicastAndLegacyAsking() {
     require(replies[0].destination == std::array<std::uint8_t, 4>{10, 0, 2, 15});
     require(replies[0].mac == std::array<std::uint8_t, 6>{0x52, 0x54, 0, 0x12, 0x34, 0x56});
     require(replies[0].destination_port == 5353 && replies[0].id == 0);
-    require(replies[0].answers[0].ttl == 4500);
+    require(replies[0].answers[0].ttl == 120);
     /* A resolver on another port is answered as RFC 6762 6.7 says: its id and
      * question, no cache flush and short lives. */
     guest.ask({.questions = {{ipp, type_ptr}}, .id = 0x1234}, 40000);
@@ -549,8 +583,13 @@ void aServiceThatLeavesIsTakenBack() {
     guest.answer_srv();
     guest.answer_txt(txt_data("rp=ipp/print"));
     guest.answer_address({192, 0, 2, 20});
+    guest.answer_address({192, 0, 2, 20}, host_name, true, 9);
     guest.advance(mdns::settle);
     guest.frames.clear();
+    /* An address seen on two links stays while one of them still has it. */
+    const auto stored = guest.bridge->statistics().stored_bytes;
+    guest.answer_address({192, 0, 2, 20}, host_name, false, 9);
+    require(guest.bridge->statistics().stored_bytes == stored);
     /* Seen on two interfaces: leaving one of them changes nothing. */
     guest.find_instance(instance_name, 4, false);
     require(guest.frames.empty() && guest.bridge->statistics().instances == 1);
@@ -696,24 +735,34 @@ void everythingEndsWithTheBridge() {
 
 /* A network that fills the browse with instances, hosts and records. */
 void aFloodOfAnswersIsBounded() {
-    Harness guest({"_ipp._tcp"});
-    guest.ask_type();
-    for (std::size_t index = 0; index < mdns::instance_limit + 40; ++index)
-        guest.find_instance("p" + std::to_string(index) + "._ipp._tcp.local.");
+    const std::vector<std::string> types{
+        "_ipp._tcp", "_t1._tcp", "_t2._tcp", "_t3._tcp", "_t4._tcp"};
+    Harness guest(types);
+    for (const auto& type : types)
+        guest.ask_type(type + ".local.");
+    std::vector<std::string> names;
+    for (const auto& type : types)
+        for (std::size_t index = 0; index < mdns::type_instance_limit + 8; ++index) {
+            const auto name = "p" + std::to_string(index) + "." + type + ".local.";
+            guest.bridge->discovered(guest.browse_token(type), true, 4, name);
+            if (guest.discovery.find(name, type_srv) != 0)
+                names.push_back(name);
+        }
     require(guest.bridge->statistics().instances == mdns::instance_limit);
-    require(guest.bridge->statistics().dropped_records == 40);
-    require(guest.discovery.operations.size() == 1 + 2 * mdns::instance_limit);
+    require(names.size() == mdns::instance_limit);
+    require(guest.bridge->statistics().dropped_records ==
+        types.size() * (mdns::type_instance_limit + 8) - mdns::instance_limit);
+    require(guest.discovery.operations.size() == types.size() + 2 * mdns::instance_limit);
 
     /* Each names a host of its own: no more than host_limit are looked up. */
-    for (std::size_t index = 0; index < mdns::instance_limit; ++index) {
-        const auto name = "p" + std::to_string(index) + "._ipp._tcp.local.";
-        guest.answer_srv(name, srv_data(631, "h" + std::to_string(index) + ".local."));
-    }
+    for (std::size_t index = 0; index < names.size(); ++index)
+        guest.answer_srv(names[index], srv_data(631, "h" + std::to_string(index) + ".local."));
     require(guest.bridge->statistics().hosts == mdns::host_limit);
-    require(guest.discovery.operations.size() == 1 + 2 * mdns::instance_limit + mdns::host_limit);
+    require(guest.discovery.operations.size() ==
+        types.size() + 2 * mdns::instance_limit + mdns::host_limit);
 
     /* Records of one kind for one instance, and addresses of one host. */
-    const std::string first = "p0._ipp._tcp.local.";
+    const std::string first = names.front();
     for (int index = 0; index < 20; ++index)
         guest.answer_srv(first, srv_data(static_cast<std::uint16_t>(1000 + index), "h0.local."));
     for (int index = 0; index < 20; ++index)
@@ -741,8 +790,7 @@ void aFloodOfAnswersIsBounded() {
         }
         return data;
     }();
-    for (std::size_t index = 0; index < mdns::instance_limit; ++index) {
-        const auto name = "p" + std::to_string(index) + "._ipp._tcp.local.";
+    for (const auto& name : names) {
         guest.answer_txt(large, name);
         guest.answer_txt(Bytes(large.begin(), large.end() - 200), name);
     }
@@ -763,8 +811,8 @@ void aHostileRecordIsNotBelieved() {
     require(guest.bridge->statistics().stored_bytes == 0);
     guest.answer_srv();
     guest.answer_address({192, 0, 2, 20});
-    /* A TXT too large, one whose lengths run past its end, an empty one: each
-     * is told as an empty TXT, and the service stays visible. */
+    /* A TXT too large keeps the strings that fit; one whose lengths run past
+     * its end, or an empty one, is told as an empty TXT. */
     Bytes huge;
     for (int string = 0; string < 10; ++string) {
         huge.push_back(199);
@@ -774,7 +822,8 @@ void aHostileRecordIsNotBelieved() {
     guest.advance(mdns::settle);
     auto replies = guest.replies();
     require(replies.size() == 1);
-    require(record_of(replies[0].extra, type_txt)->data == Bytes{0});
+    require(
+        record_of(replies[0].extra, type_txt)->data == Bytes(huge.begin(), huge.begin() + 1000));
     guest.answer_txt(huge, instance_name, false);
     require(guest.bridge->statistics().stored_bytes == srv_data(631, host_name).size() + 4);
     guest.answer_txt(Bytes{5, 'a', 'b'});
@@ -801,6 +850,10 @@ void aHostileRecordIsNotBelieved() {
                     Bytes{3, 'a', 0, 'b', 4, '_', 'i', 'p', 'p', 4, '_', 't', 'c', 'p', 5, 'l', 'o',
                         'c', 'a', 'l', 0};
     require(zero, "a name with a zero byte keeps it");
+
+    /* A query that failed is released once, also when its instance leaves. */
+    guest.bridge->failed(guest.discovery.find("Room\\.2._ipp._tcp.local.", type_txt), -1);
+    guest.find_instance("Room\\.2._ipp._tcp.local.", 4, false);
 
     /* Names that are not an instance of the browsed type are dropped. */
     const auto before = guest.bridge->statistics().instances;
@@ -846,13 +899,12 @@ void aFloodOfQuestionsIsBounded() {
 
 /* The budget for announcements holds them back and does not lose them. */
 void announcementsWaitForTheBudget() {
-    Harness guest;
+    Harness guest({"_ipp._tcp", "_t1._tcp"});
     guest.ask_type();
-    for (std::size_t index = 0; index < mdns::frame_budget + 8; ++index) {
-        const auto name = "p" + std::to_string(index) + "._ipp._tcp.local.";
-        guest.find_instance(name);
-        guest.answer_srv(name);
-    }
+    guest.ask_type("_t1._tcp.local.");
+    for (std::size_t index = 0; index < mdns::frame_budget + 8; ++index)
+        require(guest.serve_instance(
+            index < mdns::type_instance_limit ? "_ipp._tcp" : "_t1._tcp", index));
     guest.answer_address({192, 0, 2, 20});
     guest.advance(mdns::settle);
     require(guest.frames.size() == mdns::frame_budget);
@@ -975,6 +1027,365 @@ void onlyTheMulticastDnsGroupIsRead() {
     require(!dns::multicast_dns_question(unsummed));
 }
 
+/* Every record of every reply; a record that is there twice fails. */
+std::vector<Record> once(const std::vector<Reply>& replies) {
+    std::vector<Record> all;
+    std::set<std::tuple<Bytes, std::uint16_t, Bytes>> seen;
+    for (const auto& reply : replies)
+        for (const auto* records : {&reply.answers, &reply.extra})
+            for (const auto& record : *records) {
+                require(seen.emplace(record.name, record.type, record.data).second, "sent twice");
+                all.push_back(record);
+            }
+    return all;
+}
+
+void onlyNamesOfTheLocalDomainAreLookedUp() {
+    Harness guest;
+    guest.ask_type();
+    guest.find_instance();
+    for (const std::string& target : {"tag.attacker.example.", "host.corp.internal.", "local.",
+             "printer.local.example.", "printer.localx."})
+        guest.answer_srv(instance_name, srv_data(631, target));
+    require(guest.discovery.operations.size() == 3, "only the browse, SRV and TXT");
+    require(guest.bridge->statistics().hosts == 0);
+    guest.answer_srv(instance_name, srv_data(631, "PRINTER.Local."));
+    require(guest.bridge->statistics().hosts == 1);
+}
+
+void goodbyesSpendTheBudget() {
+    const std::vector<std::string> types{"_ipp._tcp", "_t1._tcp", "_t2._tcp", "_t3._tcp"};
+    Harness guest(types);
+    for (const auto& type : types)
+        guest.ask_type(type + ".local.");
+    for (std::size_t index = 0; index < 100; ++index)
+        require(guest.serve_instance(types[index / 32], index));
+    guest.answer_address({192, 0, 2, 20});
+    for (int second = 0; second < 6; ++second)
+        guest.advance(1s);
+    guest.frames.clear();
+    guest.now += 2s;
+    guest.bridge->connection_lost();
+    require(guest.frames.size() <= mdns::frame_budget, "within the budget");
+    const auto gone = once(guest.replies());
+    require(std::ranges::count(gone, 0U, &Record::ttl) == 100, "each is taken back");
+
+    /* With the second's frames gone, a goodbye waits for the next one. */
+    Harness busy;
+    busy.ask_type();
+    busy.show_printer();
+    busy.now += 2s;
+    busy.frames.clear();
+    for (std::size_t index = 0; index < mdns::frame_budget; ++index)
+        busy.ask({.questions = {{ipp, type_ptr}}});
+    busy.find_instance(instance_name, 4, false);
+    require(busy.frames.size() == mdns::frame_budget, "no frame for the goodbye yet");
+    busy.frames.clear();
+    busy.advance(1s);
+    const auto late = busy.replies();
+    require(late.size() == 1 && late[0].answers.size() == 1 && late[0].answers[0].ttl == 0);
+}
+
+void eachRecordIsSentOnce() {
+    Harness guest;
+    guest.ask_type();
+    for (std::size_t index = 0; index < 20; ++index)
+        require(guest.serve_instance("_ipp._tcp", index));
+    guest.answer_address({192, 0, 2, 20});
+    for (std::size_t index = 0; index < 20; ++index)
+        guest.answer_txt(txt_data("rp=" + std::string(200, 'p')),
+            "p" + std::to_string(index) + "._ipp._tcp.local.");
+    guest.advance(1s);
+    guest.frames.clear();
+    guest.now += 2s;
+    Query many;
+    many.questions.assign(mdns::question_limit, {ipp, type_ptr});
+    guest.ask(many);
+    require(guest.frames.size() > 2);
+    const auto all = once(guest.replies());
+    for (const auto type : {type_ptr, type_srv, type_txt})
+        require(count_of(all, type) == 20, "all of them, over several frames");
+    guest.now += 2s;
+    guest.ask({.questions = {{ipp, type_ptr}, {"p3._ipp._tcp.local.", type_srv}}});
+    (void)once(guest.replies());
+}
+
+void aLongTextKeepsThePrintKeys() {
+    Harness guest;
+    guest.ask_type();
+    guest.find_instance();
+    guest.answer_srv();
+    guest.answer_address({192, 0, 2, 20});
+    Bytes text;
+    const auto append = [&](const std::string& entry) {
+        const auto data = txt_data(entry);
+        text.insert(text.end(), data.begin(), data.end());
+    };
+    append("txtvers=1");
+    for (int index = 0; index < 8; ++index)
+        append("x" + std::to_string(index) + "=" + std::string(180, 'f'));
+    const std::vector<std::string> needed{
+        "rp=ipp/print", "UUID=0000", "note=Room", "pdl=application/pdf", "ty=Printer"};
+    for (const auto& entry : needed)
+        append(entry);
+    guest.answer_txt(text);
+    guest.advance(mdns::settle);
+    const auto replies = guest.replies();
+    require(replies.size() == 1);
+    const Bytes& told = record_of(replies[0].extra, type_txt)->data;
+    require(told.size() <= mdns::txt_limit && told.size() > 900, "as much as fits");
+    for (const auto& entry : needed)
+        require(
+            std::search(told.begin(), told.end(), entry.begin(), entry.end()) != told.end(), entry);
+    std::size_t at = 0;
+    while (at < told.size())
+        at += told[at] + 1U;
+    require(at == told.size(), "whole strings");
+    guest.answer_txt(text, instance_name, false);
+    require(guest.bridge->statistics().stored_bytes == srv_data(631, host_name).size() + 4);
+}
+
+void aTextThatDoesNotFitBesideTheServiceFollows() {
+    const std::string host =
+        std::string(63, 'a') + "." + std::string(63, 'b') + "." + std::string(63, 'c') + ".local.";
+    const std::string instance = std::string(63, 'i') + "._ipp._tcp.local.";
+    Harness guest;
+    guest.ask_type();
+    guest.find_instance(instance);
+    guest.answer_srv(instance, srv_data(631, host));
+    Bytes text;
+    for (int index = 0; index < 5; ++index) {
+        text.push_back(219);
+        text.insert(text.end(), 219, static_cast<std::uint8_t>('a' + index));
+    }
+    guest.answer_txt(text, instance);
+    guest.answer_address({192, 0, 2, 20}, host);
+    guest.advance(mdns::settle);
+    require(guest.frames.size() == 2);
+    const auto all = once(guest.replies());
+    require(record_of(all, type_txt) != nullptr && record_of(all, type_txt)->data == text);
+    require(all.size() == 4);
+}
+
+void aLegacyAskerIsToldTheAnsweredQuestion() {
+    Harness guest{{"_ipp._tcp", "_airplay._tcp"}};
+    guest.ask_type();
+    guest.show_printer();
+    guest.frames.clear();
+    /* Neither a type that is not listed nor one with nothing to say. */
+    guest.ask({.questions = {{"_http._tcp.local.", type_ptr}, {"_airplay._tcp.local.", type_ptr},
+                   {ipp, type_ptr}},
+                  .id = 7},
+        40000);
+    const auto replies = guest.replies();
+    require(replies.size() == 1 && replies[0].questions == 1 && replies[0].asked == wire(ipp));
+}
+
+void aPointerNeverOutlivesItsService() {
+    Harness guest;
+    guest.ask_type();
+    guest.show_printer();
+    guest.frames.clear();
+    guest.ask_type();
+    auto replies = guest.replies();
+    require(replies.size() == 1);
+    const std::uint32_t held = replies[0].answers[0].ttl;
+    require(held <= record_of(replies[0].extra, type_srv)->ttl, "pointer against service");
+    require(held <= record_of(replies[0].extra, type_a)->ttl);
+    /* Android asks again at 0.8 of the service's life and names what it holds. */
+    guest.advance(96s);
+    guest.ask({.questions = {{ipp, type_ptr}}, .known = {{ipp, instance_name, held - 96}}});
+    replies = guest.replies();
+    require(replies.size() == 1 && record_of(replies[0].extra, type_srv) != nullptr);
+}
+
+void aKnownAnswerWithoutDataSuppressesNothing() {
+    Harness guest;
+    guest.ask_type();
+    guest.show_printer();
+    guest.frames.clear();
+    Bytes message = message_of({.questions = {{ipp, type_ptr}}});
+    message[7] = 1;
+    const auto owner = wire(ipp);
+    message.insert(message.end(), owner.begin(), owner.end());
+    put16(message, type_ptr);
+    put16(message, 1);
+    put32(message, 4500);
+    put16(message, 0); /* no data: what follows is not its target */
+    const auto next = wire(instance_name);
+    message.insert(message.end(), next.begin(), next.end());
+    guest.bridge->question(from_guest(), message);
+    require(guest.replies().size() == 1);
+}
+
+void compressedNamesAreReadAndNoneFromTheHeader() {
+    Harness guest;
+    guest.ask_type();
+    guest.show_printer();
+    guest.frames.clear();
+    /* A second question and a known answer that point back to the first. */
+    Bytes message = message_of({.questions = {{ipp, type_ptr}}});
+    message[5] = 2;
+    message[7] = 1;
+    for (const std::uint16_t value : {0xc00c, 12, 1, 0xc00c, 12, 1, 0, 4500, 13})
+        put16(message, value);
+    message.push_back(10);
+    for (const char c : std::string{"Front Desk"})
+        message.push_back(static_cast<std::uint8_t>(c));
+    put16(message, 0xc00c);
+    guest.bridge->question(from_guest(), message);
+    require(guest.frames.empty() && guest.bridge->statistics().suppressed == 1);
+
+    Harness other;
+    Bytes bad{0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0xc0, 0x00, 0, 12, 0, 1};
+    const auto name = wire(ipp);
+    bad.insert(bad.end(), name.begin(), name.end());
+    put16(bad, type_ptr);
+    put16(bad, 1);
+    other.bridge->question(from_guest(), bad);
+    require(other.discovery.browses == 0, "a pointer into the header");
+}
+
+void oneTypeCannotStarveTheOthers() {
+    Harness guest({"_ipp._tcp", "_t1._tcp"});
+    guest.ask_type();
+    guest.ask_type("_t1._tcp.local.");
+    Bytes large;
+    for (int index = 0; index < 5; ++index) {
+        large.push_back(199);
+        large.insert(large.end(), 199, 'x');
+    }
+    for (std::size_t index = 0; index < 140; ++index) {
+        const auto name = "p" + std::to_string(index) + "._ipp._tcp.local.";
+        if (!guest.serve_instance("_ipp._tcp", index, "a" + std::to_string(index) + ".local."))
+            continue;
+        guest.answer_srv(name, srv_data(9100, "b" + std::to_string(index) + ".local."));
+        guest.answer_txt(large, name);
+        guest.answer_txt(Bytes(large.begin(), large.end() - 200), name);
+    }
+    require(guest.serve_instance("_t1._tcp", 0, "other.local."), "an instance is left");
+    guest.answer_txt(large, "p0._t1._tcp.local.");
+    guest.answer_address({192, 0, 2, 20}, "other.local.");
+    guest.advance(mdns::settle);
+    const auto replies = guest.replies();
+    require(replies.size() == 1 && record_of(replies[0].extra, type_txt)->data == large);
+}
+
+void anAddressOfAnotherLinkIsNotTold() {
+    Harness guest;
+    guest.ask_type();
+    guest.find_instance(instance_name, 4);
+    guest.answer_srv();
+    guest.answer_txt(txt_data("rp=ipp/print"));
+    guest.answer_address({192, 0, 2, 99}, host_name, true, 9);
+    guest.advance(mdns::settle);
+    require(guest.frames.empty(), "only an address of another link");
+    guest.answer_address({192, 0, 2, 20});
+    guest.advance(mdns::settle);
+    auto replies = guest.replies();
+    require(replies.size() == 1 && count_of(replies[0].extra, type_a) == 1);
+    require(record_of(replies[0].extra, type_a)->data == Bytes{192, 0, 2, 20});
+    guest.ask({.questions = {{host_name, type_a}}});
+    replies = guest.replies();
+    require(replies.size() == 1 && replies[0].answers.size() == 1);
+    /* The service found on that link too: its address there is the host's. */
+    guest.find_instance(instance_name, 9);
+    guest.advance(mdns::settle);
+    replies = guest.replies();
+    require(replies.size() == 1 && count_of(replies[0].extra, type_a) == 2);
+}
+
+void aServiceWithoutTextIsToldWithAnEmptyOne() {
+    for (const bool refused : {false, true}) {
+        Harness guest;
+        guest.ask_type();
+        guest.find_instance();
+        guest.answer_srv();
+        if (refused)
+            guest.bridge->failed(guest.discovery.find(instance_name, type_txt), -65554);
+        guest.answer_address({192, 0, 2, 20});
+        guest.advance(mdns::settle);
+        const auto replies = guest.replies();
+        require(replies.size() == 1);
+        const auto* text = record_of(replies[0].extra, type_txt);
+        require(text != nullptr && text->data == Bytes{0});
+    }
+}
+
+/* The relay's thread, without the thread (mdns::turn). */
+struct Asked {
+    dns::Endpoints from;
+    Bytes message;
+};
+
+struct Driven {
+    Harness guest;
+    std::optional<mdns::Bridge> bridge;
+
+    Driven() {
+        guest.bridge.reset();
+    }
+    void step(std::optional<std::vector<std::string>> types,
+        const std::vector<std::string>& questions = {}, bool readable = false) {
+        std::vector<Asked> asked;
+        for (const auto& type : questions)
+            asked.push_back({from_guest(), message_of({.questions = {{type, type_ptr}}})});
+        mdns::turn(
+            bridge, guest.discovery, guest.surroundings(), std::move(types), readable, asked);
+    }
+    /* A printer the guest was told of. */
+    void printer() {
+        step({{"_ipp._tcp"}}, {ipp});
+        auto& discovery = guest.discovery;
+        bridge->discovered(discovery.browse_of("_ipp._tcp"), true, 4, instance_name);
+        bridge->resolved(
+            discovery.find(instance_name, type_srv), true, 4, type_srv, srv_data(631, host_name));
+        bridge->resolved(discovery.find(host_name, type_a), true, 4, type_a,
+            std::array<std::uint8_t, 4>{192, 0, 2, 20});
+        guest.now += mdns::settle;
+        step(std::nullopt);
+        require(guest.replies().size() == 1);
+    }
+};
+
+void aChangedListIsAppliedBeforeAnythingElse() {
+    Driven driven;
+    driven.printer();
+    driven.step({{"_airplay._tcp"}}, {ipp, "_airplay._tcp.local."});
+    require(driven.guest.discovery.browse_of("_ipp._tcp") == 0, "asked by the old list");
+    require(driven.guest.discovery.browse_of("_airplay._tcp") != 0);
+    require(driven.bridge->statistics().refused_questions == 1);
+    const auto gone = once(driven.guest.replies());
+    require(gone.size() == 1 && gone[0].ttl == 0 && gone[0].data == wire(instance_name));
+    /* A type that stays listed is not taken back; switching off takes all. */
+    Driven kept;
+    kept.printer();
+    kept.step({{"_ipp._tcp", "_airplay._tcp"}});
+    require(kept.guest.frames.empty());
+    Driven off;
+    off.printer();
+    off.step({std::vector<std::string>{}});
+    require(off.guest.replies().size() == 1);
+}
+
+void aLostConnectionIsSeenBeforeTheQuestions() {
+    Driven driven;
+    driven.printer();
+    auto& discovery = driven.guest.discovery;
+    discovery.on_process = [&] { discovery.gone = true; };
+    driven.step(std::nullopt, {ipp}, true);
+    for (const auto& record : once(driven.guest.replies()))
+        require(record.type == type_ptr && record.ttl == 0, "nothing from the dead connection");
+    /* A browse that finds the service gone is retried soon, not after a
+     * refusal's delay. */
+    discovery.on_process = nullptr;
+    discovery.next_error = -65563;
+    discovery.lose_on_error = true;
+    driven.guest.now += mdns::reconnect_delay;
+    driven.step(std::nullopt);
+    require(driven.bridge->deadline() == driven.guest.now + mdns::reconnect_delay, "retry");
+}
+
 } // namespace
 
 int main() {
@@ -998,5 +1409,19 @@ int main() {
     announcementsWaitForTheBudget();
     brokenMessagesAskNothing();
     onlyTheMulticastDnsGroupIsRead();
+    onlyNamesOfTheLocalDomainAreLookedUp();
+    goodbyesSpendTheBudget();
+    eachRecordIsSentOnce();
+    aLongTextKeepsThePrintKeys();
+    aTextThatDoesNotFitBesideTheServiceFollows();
+    aLegacyAskerIsToldTheAnsweredQuestion();
+    aPointerNeverOutlivesItsService();
+    aKnownAnswerWithoutDataSuppressesNothing();
+    compressedNamesAreReadAndNoneFromTheHeader();
+    oneTypeCannotStarveTheOthers();
+    anAddressOfAnotherLinkIsNotTold();
+    aServiceWithoutTextIsToldWithAnEmptyOne();
+    aChangedListIsAppliedBeforeAnythingElse();
+    aLostConnectionIsSeenBeforeTheQuestions();
     return 0;
 }
