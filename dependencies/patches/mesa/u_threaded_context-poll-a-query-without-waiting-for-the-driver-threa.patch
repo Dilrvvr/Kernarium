@@ -25,10 +25,10 @@ into.
  3 files changed, 55 insertions(+), 7 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index ef23883d43f361088ecf4a08b2701c2e898a306d..0311a44355bb3146fd8cafe4d334c501b93977ff 100644
+index 44473d1adf85fba5d0efa33dd0b5388f665829d1..0580494090dbaca7fcafdc0b70c2bee8aa99077c 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -1953,12 +1953,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
+@@ -1945,12 +1945,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
     call->tc = tc;
     call->query = query;
  
@@ -47,7 +47,7 @@ index ef23883d43f361088ecf4a08b2701c2e898a306d..0311a44355bb3146fd8cafe4d334c501
  static bool
  tc_get_query_result(struct pipe_context *_pipe,
                      struct pipe_query *query, bool wait,
-@@ -1967,7 +1972,26 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1959,7 +1964,26 @@ tc_get_query_result(struct pipe_context *_pipe,
     struct threaded_context *tc = threaded_context(_pipe);
     struct threaded_query *tq = threaded_query(query);
     struct pipe_context *pipe = tc->pipe;
@@ -75,7 +75,7 @@ index ef23883d43f361088ecf4a08b2701c2e898a306d..0311a44355bb3146fd8cafe4d334c501
  
     if (!flushed) {
        tc_sync_msg(tc, wait ? "wait" : "nowait");
-@@ -1980,7 +2004,9 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1972,7 +1996,9 @@ tc_get_query_result(struct pipe_context *_pipe,
        tc_clear_driver_thread(tc);
  
     if (success) {
@@ -86,7 +86,7 @@ index ef23883d43f361088ecf4a08b2701c2e898a306d..0311a44355bb3146fd8cafe4d334c501
        if (list_is_linked(&tq->head_unflushed)) {
           /* This is safe because it can only happen after we sync'd. */
           list_del(&tq->head_unflushed);
-@@ -4770,6 +4796,8 @@ struct tc_flush_call {
+@@ -4762,6 +4788,8 @@ struct tc_flush_call {
     unsigned flags;
     struct pipe_fence_handle *fence;
     struct threaded_context *tc;
@@ -95,7 +95,7 @@ index ef23883d43f361088ecf4a08b2701c2e898a306d..0311a44355bb3146fd8cafe4d334c501
  };
  
  static void
-@@ -4809,6 +4837,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
+@@ -4801,6 +4829,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
     screen->fence_reference(screen, &p->fence, NULL);
  
     tc_flush_queries(p->tc);
@@ -104,7 +104,7 @@ index ef23883d43f361088ecf4a08b2701c2e898a306d..0311a44355bb3146fd8cafe4d334c501
  
     return call_size(tc_flush_call);
  }
-@@ -4865,6 +4895,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+@@ -4857,6 +4887,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
        } else {
           p = tc_add_call(tc, TC_CALL_flush, tc_flush_call);
           p->tc = tc;
@@ -112,7 +112,7 @@ index ef23883d43f361088ecf4a08b2701c2e898a306d..0311a44355bb3146fd8cafe4d334c501
        }
        p->fence = fence ? *fence : NULL;
        p->flags = flags | TC_FLUSH_ASYNC;
-@@ -4889,6 +4920,7 @@ out_of_memory:
+@@ -4881,6 +4912,7 @@ out_of_memory:
  
     if (!deferred) {
        tc_flush_queries(tc);

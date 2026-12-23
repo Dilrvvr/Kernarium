@@ -42,7 +42,7 @@ waited for the driver thread.
  3 files changed, 114 insertions(+), 17 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db4230070e292edc 100644
+index 412ddae6cdd28d5581da1b3aec8578b0947b7b40..5ef7812ceed7cf60581a48bdbe47dda55601806f 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
 @@ -362,8 +362,9 @@ tc_get_renderpass_info(struct threaded_context *tc)
@@ -71,7 +71,7 @@ index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db423007
     if (fb_access && !tc->renderpass_info_recording->ended) {
        tc->in_renderpass = false;
        tc->renderpass_info_recording->ended = true;
-@@ -4570,11 +4579,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4562,11 +4571,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
     uint64_t size;
     uint32_t last_row_stride;
  
@@ -83,7 +83,7 @@ index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db423007
     assert(box->height >= 1);
     assert(box->depth >= 1);
  
-@@ -4583,15 +4587,55 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4575,15 +4579,55 @@ tc_texture_subdata(struct pipe_context *_pipe,
     size = (box->depth - 1) * layer_stride +
            (box->height - 1) * (uint64_t)stride +
            last_row_stride;
@@ -141,7 +141,7 @@ index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db423007
        struct tc_texture_subdata *p =
           tc_add_slot_based_call(tc, TC_CALL_texture_subdata, tc_texture_subdata, size);
  
-@@ -4609,29 +4653,43 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4601,29 +4645,43 @@ tc_texture_subdata(struct pipe_context *_pipe,
        struct pipe_context *pipe = tc->pipe;
        struct threaded_resource *tres = threaded_resource(resource);
        unsigned unsync_usage = TC_TRANSFER_MAP_THREADED_UNSYNC | PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_WRITE;
@@ -193,7 +193,7 @@ index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db423007
              tc_use_driver_directly(tc);
           }
           pipe->texture_subdata(pipe, resource, level, usage, box, data,
-@@ -5864,6 +5922,8 @@ tc_launch_grid(struct pipe_context *_pipe,
+@@ -5856,6 +5914,8 @@ tc_launch_grid(struct pipe_context *_pipe,
  
  struct tc_image_copy_buffer {
     struct tc_call_base base;
@@ -202,7 +202,7 @@ index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db423007
     unsigned buffer_stride;
     unsigned buffer_layer_stride;
     unsigned level;
-@@ -5882,6 +5942,8 @@ tc_call_image_copy_buffer(struct pipe_context *pipe, void *call, struct tc_batch
+@@ -5874,6 +5934,8 @@ tc_call_image_copy_buffer(struct pipe_context *pipe, void *call, struct tc_batch
                             p->buffer_layer_stride, p->level, &p->box);
     tc_drop_resource_reference(p->dst);
     tc_drop_resource_reference(p->src);
@@ -211,7 +211,7 @@ index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db423007
     return call_size(tc_image_copy_buffer);
  }
  
-@@ -5905,6 +5967,13 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
+@@ -5897,6 +5959,13 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
        tc_add_call(tc, TC_CALL_image_copy_buffer,
                    tc_image_copy_buffer);
  
@@ -225,7 +225,7 @@ index aaae1911310dfd3217c4500e95cb1693feebffe9..868cac550e5c97645ad46b23db423007
     if (dst->target == PIPE_BUFFER)
        tc_buffer_disable_cpu_storage(&tbuf->b);
     bool ended = false;
-@@ -6927,6 +6996,11 @@ tc_destroy(struct pipe_context *_pipe)
+@@ -6916,6 +6985,11 @@ tc_destroy(struct pipe_context *_pipe)
                   tc->num_buffer_lists, TC_MAX_BUFFER_LISTS);
           fprintf(stderr, "tc: %u empty flushes skipped\n", tc->num_skipped_flushes);
           fprintf(stderr, "tc: %u batches flushed by a trim\n", tc->num_trim_flushes);
@@ -270,10 +270,10 @@ index c3d5fd677494b2cf43951d1ef0064c7538d37282..13010c903de5d1fdb328c945febb1d71
     uint8_t buffer_list_successor[TC_MAX_BUFFER_LISTS];
     uint8_t buffer_list_predecessor[TC_MAX_BUFFER_LISTS];
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 106aa80e102792fde774e7c1ace6046b36976435..7c0b0477618a09f756ea9a1a9d88ac7f84e57c33 100644
+index 729120eb62fea7bd8b650ba12895b6a9f20f088a..584cf6160e890c7023b8c8fda2e1d353d2926cc4 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -5673,7 +5673,16 @@ zink_image_copy_buffer(struct pipe_context *pctx,
+@@ -5683,7 +5683,16 @@ zink_image_copy_buffer(struct pipe_context *pctx,
                             buffer_layer_stride / buffer_stride * util_format_get_blockheight(img->format) :
                             util_format_get_nblocksy(img->format, box->height);
  

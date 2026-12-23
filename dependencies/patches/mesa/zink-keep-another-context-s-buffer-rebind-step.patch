@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 09:41:34 +0900
+Subject: [PATCH] zink: keep another context's buffer rebind step
+
+A context that replaced buffer storage it could not rebind everywhere took
+the new value of the screen's counter as seen, and with it any step that
+another context had counted since it last looked: a buffer it had bound kept
+the address of the old storage. Take the new value only when its own step is
+the next one. invalidate_buffer also has to count the rebind of the
+resource, as the other replacements do.
+---
+ src/gallium/drivers/zink/zink_context.c  |  2 +-
+ src/gallium/drivers/zink/zink_context.h  | 13 +++++++++++++
+ src/gallium/drivers/zink/zink_resource.c |  3 ++-
+ 3 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index efa15212edc6ee35f30c31443f978a54a45c795b..dcbad798fe9178828e4260714786fb11ac6a65aa 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -5983,7 +5983,7 @@ zink_context_replace_buffer_storage(struct pipe_context *pctx, struct pipe_resou
+    }
+    unsigned rebind_count = num_rebinds ? rebind_buffer(ctx, d, rebind_mask, num_rebinds) : 0;
+    if (rebind_count != d->bind_count[0] + d->bind_count[1])
+-      ctx->buffer_rebind_counter = p_atomic_inc_return(&screen->buffer_rebind_counter);
++      zink_count_buffer_rebind(ctx);
+    if (ctx->index_buffer == dst)
+       ctx->index_buffer = NULL;
+ }
+diff --git a/src/gallium/drivers/zink/zink_context.h b/src/gallium/drivers/zink/zink_context.h
+index aefb139983dc126f6c8e5183ce2c9a4194b459c0..7a2b7894049d0c650f112f2b00a19ead41771807 100644
+--- a/src/gallium/drivers/zink/zink_context.h
++++ b/src/gallium/drivers/zink/zink_context.h
+@@ -54,6 +54,19 @@ struct zink_vertex_elements_state;
+    util_debug_message(&ctx->dbg, PERF_INFO, __VA_ARGS__); \
+ } while(0)
+ 
++/* Tells every context to look at its buffer bindings again, after storage was
++ * replaced that this one could not rebind everywhere. This one is still to look
++ * at what other contexts counted since it last did.
++ */
++static inline void
++zink_count_buffer_rebind(struct zink_context *ctx)
++{
++   struct zink_screen *screen = zink_screen(ctx->base.screen);
++   const uint32_t counter = p_atomic_inc_return(&screen->buffer_rebind_counter);
++   if (ctx->buffer_rebind_counter == counter - 1)
++      ctx->buffer_rebind_counter = counter;
++}
++
+ static inline bool
+ zink_fb_clear_enabled(const struct zink_context *ctx, unsigned idx)
+ {
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..f91e2635e3ed29fdac4a42ad6329e45ddc6585ec 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2671,11 +2671,12 @@ invalidate_buffer(struct zink_context *ctx, struct zink_resource *res)
+    /* this ref must be transferred before rebind or else BOOM */
+    zink_batch_reference_resource_move(ctx, res);
+    res->obj = new_obj;
++   res->rebind_count++;
+    res->queue = VK_QUEUE_FAMILY_IGNORED;
+    if (needs_bda)
+       zink_resource_get_address(screen, res);
+    if (!zink_resource_rebind(ctx, res))
+-      ctx->buffer_rebind_counter = p_atomic_inc_return(&screen->buffer_rebind_counter);
++      zink_count_buffer_rebind(ctx);
+    return true;
+ }
+ 
