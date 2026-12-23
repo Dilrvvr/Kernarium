@@ -1178,31 +1178,39 @@ public:
 		uml::cpu::ExecutionResult out{};
 		std::size_t done = 0;
 		while (done < limit) {
-			BuildResult built{};
-			const Program *program{};
-			if (dispatch_ == Dispatch::cached) {
-				if (prepared_code_changes_ != sequences_.code_changes)
-					prepare();
-				const auto selected = executor_.select_program(memory_,
-					cpu.rip, cpu.execution_mode);
-				built.status = selected.status;
-				built.fault_address = selected.fault_address;
-				program = selected.program;
+			ExecuteResult result{};
+			if (cpu.execution_mode ==
+					uml::cpu::x86_64::ExecutionMode::compat32 &&
+				!cpu.flat_segments) {
+				result = segment_step(cpu, memory_, executor_, {}, 0, 1);
 			} else {
-				built = build(memory_, cpu.rip, cpu.execution_mode);
-				program = &built.program;
+				BuildResult built{};
+				const Program *program{};
+				if (dispatch_ == Dispatch::cached) {
+					if (prepared_code_changes_ != sequences_.code_changes)
+						prepare();
+					const auto selected = executor_.select_program(
+						memory_, cpu.rip, cpu.execution_mode);
+					built.status = selected.status;
+					built.fault_address = selected.fault_address;
+					program = selected.program;
+				} else {
+					built = build(memory_, cpu.rip, cpu.execution_mode);
+					program = &built.program;
+				}
+				if (built.status != BuildStatus::built || program == nullptr) {
+					using uml::cpu::ExitReason;
+					out.reason = built.status == BuildStatus::fetch_fault ?
+						ExitReason::memory_fault :
+						ExitReason::illegal_instruction;
+					if (built.status == BuildStatus::fetch_fault)
+						out.fault = {built.fault_address,
+							uml::memory::MemoryAccess::execute};
+					break;
+				}
+				result = execute(*program, cpu, memory_, executor_,
+					limit - done);
 			}
-			if (built.status != BuildStatus::built || program == nullptr) {
-				using uml::cpu::ExitReason;
-				out.reason = built.status == BuildStatus::fetch_fault ?
-					ExitReason::memory_fault :
-					ExitReason::illegal_instruction;
-				if (built.status == BuildStatus::fetch_fault)
-					out.fault = {built.fault_address, uml::memory::MemoryAccess::execute};
-				break;
-			}
-			const auto result = execute(*program, cpu, memory_, executor_,
-				limit - done);
 			done += result.retired_instructions;
 			if (dispatch_ == Dispatch::cached) {
 				prepared_code_changes_ =
@@ -1419,41 +1427,49 @@ private:
 			retired, quiet_success, test))
 			return *finished;
 
-		uml::cpu::x86_64::gadgets::BuildResult built{};
-		const uml::cpu::x86_64::gadgets::Program *program{};
-		if (dispatch == Dispatch::cached) {
-			if (prepared_code_changes != sequences.code_changes)
-				prepare();
-			const auto selected = executor.select_program(
-				memory, cpu.rip, cpu.execution_mode);
-			built.status = selected.status;
-			built.fault_address = selected.fault_address;
-			program = selected.program;
+		uml::cpu::x86_64::gadgets::ExecuteResult result{};
+		/* As the runtime does, a 32-bit program whose ES, SS or DS is not
+		 * flat runs one instruction at a time after its exact check. */
+		if (cpu.execution_mode == uml::cpu::x86_64::ExecutionMode::compat32 &&
+			!cpu.flat_segments) {
+			result = uml::cpu::x86_64::gadgets::segment_step(cpu, memory,
+				executor, {}, 0, 1);
 		} else {
-			built = uml::cpu::x86_64::gadgets::build(
-				memory, cpu.rip, cpu.execution_mode);
-			program = &built.program;
-		}
-		if (built.status != uml::cpu::x86_64::gadgets::BuildStatus::built ||
-			program == nullptr) {
-			std::string_view status = "illegal_instruction";
-			std::string_view detail = "decoder rejected opcode";
-			if (built.status ==
-				uml::cpu::x86_64::gadgets::BuildStatus::fetch_fault) {
-				status = "memory_fault";
-				detail = "instruction fetch fault";
-			} else if (built.status ==
-				uml::cpu::x86_64::gadgets::BuildStatus::allocation_failure) {
-				status = "allocation_failure";
-				detail = "gadget allocation failed";
+			uml::cpu::x86_64::gadgets::BuildResult built{};
+			const uml::cpu::x86_64::gadgets::Program *program{};
+			if (dispatch == Dispatch::cached) {
+				if (prepared_code_changes != sequences.code_changes)
+					prepare();
+				const auto selected = executor.select_program(
+					memory, cpu.rip, cpu.execution_mode);
+				built.status = selected.status;
+				built.fault_address = selected.fault_address;
+				program = selected.program;
+			} else {
+				built = uml::cpu::x86_64::gadgets::build(
+					memory, cpu.rip, cpu.execution_mode);
+				program = &built.program;
 			}
-			print_result(status, retired, cpu.rip, opcode, detail, test);
-			report_stop_state(cpu, {built.fault_address, uml::memory::MemoryAccess::execute});
-			return 1;
+			if (built.status != uml::cpu::x86_64::gadgets::BuildStatus::built ||
+				program == nullptr) {
+				std::string_view status = "illegal_instruction";
+				std::string_view detail = "decoder rejected opcode";
+				if (built.status ==
+					uml::cpu::x86_64::gadgets::BuildStatus::fetch_fault) {
+					status = "memory_fault";
+					detail = "instruction fetch fault";
+				} else if (built.status ==
+					uml::cpu::x86_64::gadgets::BuildStatus::allocation_failure) {
+					status = "allocation_failure";
+					detail = "gadget allocation failed";
+				}
+				print_result(status, retired, cpu.rip, opcode, detail, test);
+				report_stop_state(cpu, {built.fault_address, uml::memory::MemoryAccess::execute});
+				return 1;
+			}
+			result = uml::cpu::x86_64::gadgets::execute(*program, cpu,
+				memory, executor, instruction_limit - retired);
 		}
-		const auto remaining = instruction_limit - retired;
-		const auto result = uml::cpu::x86_64::gadgets::execute(
-			*program, cpu, memory, executor, remaining);
 		retired += result.retired_instructions;
 		if (dispatch == Dispatch::cached)
 			prepared_code_changes = executor.prepared_code_changes();
