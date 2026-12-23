@@ -67,8 +67,8 @@ struct JitRunRequest final {
 	/* Polled between chunks of a long repeated string instruction. */
 	const ::uml::cpu::InterruptToken *interrupt{};
 	/* Whether another agent may observe the address space's memory: the
-	 * run then keeps x86's total store order. Once a generation runs
-	 * ordered it must never run unordered again. */
+	 * run then keeps x86's total store order. Each ordering has code of its
+	 * own, so a space that stops being shared runs unordered again. */
 	bool orders_stores{true};
 	/* Run only the instruction at RIP, translated on its own: one whose
 	 * accesses the host's segment model checked (`prepare_segment_step`),
