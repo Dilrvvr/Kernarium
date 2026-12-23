@@ -13,7 +13,8 @@ profile and excluded forms are owned by
 [`docs/a32-instruction-coverage.md`](../../../../docs/a32-instruction-coverage.md)
 and `tests/tooling/arm64/a32_profile_policy.py` (see also
 [`docs/architecture.md`](../../../../docs/architecture.md)): whatever the
-profile lacks is undefined, never guessed.
+profile lacks is undefined, never guessed. Guest data is little-endian only:
+`SETEND LE` is a NOP and `SETEND BE` is undefined.
 
 ## The table
 

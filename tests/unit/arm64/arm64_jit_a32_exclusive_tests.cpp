@@ -29,6 +29,7 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <pthread.h>
 #include <span>
@@ -950,7 +951,12 @@ void ordinary_store_beats_the_reservation(unsigned long generation) {
 constexpr std::uint32_t arm_clrex = 0xf57f'f01fU;
 constexpr std::uint32_t arm_ldr_r5_r0 = 0xe590'5000U; // ldr r5, [r0]
 
-/* One block of an executor over `fixture`'s address space. */
+/* One block of an executor over `fixture`'s address space.
+ *
+ * The executor keeps the address of the state it ran until another is run or
+ * the run ends, and writes through it then. So it runs a copy the Stepper
+ * keeps for each state of the caller (one vCPU each), copied in and back
+ * around each block, and a caller's state may be a local that dies first. */
 struct Stepper final {
   Stepper(Fixture &fixture, std::uint64_t pc)
       : generation{fixture.generation()} {
@@ -959,13 +965,37 @@ struct Stepper final {
   ~Stepper() { executor.end_execution(); }
   EngineEvent block(arm64::CpuState &cpu) {
     executed = 0;
-    return executor.run_a32_block(cpu, memory, generation, executed);
+    auto &held = states[&cpu];
+    held = cpu;
+    const auto event =
+        executor.run_a32_block(held, memory, generation, executed);
+    // The FPSR goes back with the state, and the host's environment with it.
+    arm64::restore_native_fp_environment(held);
+    cpu = held;
+    return event;
   }
+  std::map<const arm64::CpuState *, arm64::CpuState> states;
   ::uml::cpu::arm64::JitExecutor executor;
   ::uml::memory::StaticGuestMemory memory;
   unsigned long generation;
   std::size_t executed{};
 };
+
+/* The end of a Stepper's run writes nothing into a state it was handed, which
+ * may be a local that has died by then. */
+void stepper_runs_a_state_of_its_own(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {arm_svc});
+  auto cpu = Fixture::task(false);
+  {
+    Stepper stepper{fixture, cpu.pc};
+    require(stepper.block(cpu) == EngineEvent::system_call);
+    // What an executor clears of the state it holds as its run ends.
+    cpu.jit_reservation.cleared = true;
+    cpu.jit_reservation.renew = true;
+  }
+  require(cpu.jit_reservation.cleared && cpu.jit_reservation.renew);
+}
 
 /* The words that end the monitor name the key as well as the size: a store of
  * zero to each. */
@@ -2507,9 +2537,6 @@ void linked_run_puts_back_what_it_overwrote(unsigned long generation) {
                 key::a32_key(code_base + loop_offset), code)
                 .code.link_target_safe == !three);
 
-    // The executor keeps the vCPU a block ran on until the stepper ends, so
-    // the vCPU outlives the stepper (declared first) and a pass reports a
-    // copy of it.
     arm64::CpuState vcpu{};
     Stepper stepper{fixture, Fixture::task(false).pc};
     const auto start = [&](std::size_t offset, std::uint32_t expected) {
@@ -2823,9 +2850,7 @@ void linked_thumb_run_rolls_back_and_follows_a_code_change(
               key::t32_key(code_base + loop_offset), code)
               .code.link_target_safe);
 
-  // The executor keeps the vCPU a block ran on until the next block names
-  // another or the stepper ends, so each vCPU outlives the stepper (declared
-  // first) and a pass reports a copy of it.
+  // Two vCPUs on the one executor.
   arm64::CpuState looping{};
   arm64::CpuState stopped{};
   Stepper stepper{fixture, Fixture::task(true).pc};
@@ -2963,8 +2988,6 @@ void fused_run_without_an_exit_is_a_link_target(unsigned long generation) {
   require(linkable(loop_offset, 6, false));
   require(linkable(0x80, 8, true));
 
-  // The executor keeps the vCPU a block ran on until the stepper ends, so the
-  // vCPU is declared first.
   arm64::CpuState cpu{};
   Stepper stepper{fixture, Fixture::task(false).pc};
   for (unsigned pass = 0; pass < 6U; ++pass) {
@@ -3004,8 +3027,6 @@ void store_free_entry_chains_into_stores(unsigned long generation) {
                  {0xe580'1000U,  // str r1, [r0]
                   0xe254'4001U,  // subs r4, r4, #1
                   arm_branch(ne, loop_word + 2, loop_word), arm_svc});
-  // The executor keeps the vCPU a block ran on until the stepper ends, so the
-  // vCPU is declared first.
   arm64::CpuState cpu{};
   Stepper stepper{fixture, Fixture::task(false).pc};
   const auto pass = [&] {
@@ -3053,8 +3074,6 @@ void store_free_entry_under_a_reservation_tracks_the_store(
   fixture.code32(store_offset, {0xe188'3f96U,           // strex r3, r6, [r8]
                                 arm_svc});
   fixture.data32(64, 9);
-  // The executor keeps the vCPU a block ran on until the stepper ends, so the
-  // vCPU is declared first.
   arm64::CpuState writer_cpu{};
   Stepper writer{fixture, Fixture::task(false).pc};
   const auto write_once = [&] {
@@ -3766,6 +3785,7 @@ int main(int argc, char **argv) {
   ROW(two_threads_count_exactly(0x1a32'0407));
   ROW(two_threads_through_kuser_cmpxchg(0x1a32'040a));
   ROW(ordinary_store_beats_the_reservation(0x1a32'0408));
+  ROW(stepper_runs_a_state_of_its_own(0x1a32'048f));
   ROW(monitor_ends_as_a_whole(0x1a32'0490));
   ROW(clrex_ends_its_block(0x1a32'0491));
   ROW(clrex_in_an_it_block(0x1a32'0492));
