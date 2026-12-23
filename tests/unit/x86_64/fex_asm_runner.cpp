@@ -1011,12 +1011,13 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
  * --require-growth then requires to have happened. */
 uml::cpu::x86_64::jit::FexEngineOptions jit_options{};
 bool require_growth = false;
-/* --code-buffer-bytes fixes each address space's code buffer at a small size,
- * so that a compile finds it full and starts it over; --require-wraps then
- * requires at least that many of those restarts. */
+/* --code-pool-bytes gives the engine a small code pool, whole from the start,
+ * so that it gives segments up; --require-wraps then requires at least that
+ * many of them. */
 std::uint64_t required_wraps = 0;
-/* --require-splits requires at least that many units too large for the
- * fixed buffer, which the engine then compiles from fewer instructions. */
+/* --require-splits requires at least that many units too large for a
+ * segment of the pool, which the engine then compiles from fewer
+ * instructions. */
 std::uint64_t required_splits = 0;
 /* --emitted-registers: check that no block FEXCore emits for the corpus
  * names x18 (fex_emitted_registers.hpp). */
@@ -1321,7 +1322,7 @@ private:
 	std::optional<JitHarness> small_buffer;
 	if (configuration.force_wrap) {
 		auto options = jit_options;
-		options.code_buffer_bytes = 65536;
+		options.code_pool_bytes = 65536;
 		small_buffer.emplace(options);
 	}
 	auto &harness = small_buffer ? *small_buffer : jit_harness();
@@ -1988,10 +1989,11 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 #if UML_FEX_ASM_JIT
 	uml::testing::fex::EmittedRegisterScan emitted_registers;
 	if (check_emitted_registers) {
-		/* The engine installs FEXCore's executable-memory hooks with its
-		 * first context; wrap them before any case compiles. */
-		(void)jit_harness().begin(uml::cpu::x86_64::ExecutionMode::long64,
-			1);
+		/* An engine installs FEXCore's executable-memory hooks with its
+		 * first context, and takes its code pool with it. A first engine
+		 * installs them; wrap them before the harness's engine exists. */
+		(void)JitHarness{uml::cpu::x86_64::jit::FexEngineOptions{}}.begin(
+			uml::cpu::x86_64::ExecutionMode::long64, 1);
 		uml::testing::fex::EmittedRegisterScan::install();
 	}
 #endif
@@ -2105,20 +2107,20 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 	}
 	if (wraps < required_wraps) {
 		print_result("no_wrap", 0, 0, {},
-			"fewer compiles than required found the code buffer full");
+			"fewer segments than required were given up");
 		++failures;
 	}
 	if (splits < required_splits) {
 		print_result("no_split", 0, 0, {},
-			"fewer units than required were too large for the code buffer");
+			"fewer units than required were too large for a segment");
 		++failures;
 	}
 	if (check_emitted_registers && wraps != 0) {
-		/* A buffer that starts over writes new blocks over the old ones
-		 * the scan has not read, and leaves old bytes after the new. */
+		/* A segment that starts over writes new blocks over old ones the
+		 * scan has not read, and leaves old bytes after the new. */
 		print_result("wrapped", 0, 0, {},
-			"the code buffer started over during the scan; give the run "
-			"a larger --code-buffer-bytes");
+			"the code pool gave a segment up during the scan; give the "
+			"run a larger --code-pool-bytes");
 		++failures;
 	}
 #if UML_X86_TRANSLATED_CODE_REFERENCE
@@ -3627,7 +3629,7 @@ int main(int argc, char **argv)
 		} else if (option == "--require-growth") {
 			require_growth = true;
 			++index;
-		} else if (option == "--code-buffer-bytes" ||
+		} else if (option == "--code-pool-bytes" ||
 			option == "--require-wraps" || option == "--require-splits") {
 			const std::string_view value{argv[index + 1]};
 			std::uint64_t parsed_value{};
@@ -3636,10 +3638,10 @@ int main(int argc, char **argv)
 			if (parsed.ec != std::errc{} ||
 				parsed.ptr != value.data() + value.size() ||
 				parsed_value == 0 ||
-				(option == "--code-buffer-bytes" &&
+				(option == "--code-pool-bytes" &&
 					(parsed_value % 16384 != 0 || parsed_value > UINT32_MAX))) {
 				print_result("malformed_input", 0, 0, {},
-					"--code-buffer-bytes needs a size in whole 16 KiB "
+					"--code-pool-bytes needs a size in whole 16 KiB "
 					"pages and --require-wraps and --require-splits a "
 					"positive count");
 				return 2;
@@ -3649,7 +3651,7 @@ int main(int argc, char **argv)
 			else if (option == "--require-splits")
 				required_splits = parsed_value;
 			else
-				jit_options.code_buffer_bytes =
+				jit_options.code_pool_bytes = jit_options.code_pool_start_bytes =
 					static_cast<std::uint32_t>(parsed_value);
 			index += 2;
 #if UML_X86_TRANSLATED_CODE_REFERENCE
@@ -3700,7 +3702,7 @@ int main(int argc, char **argv)
 #if UML_FEX_ASM_JIT
 		"usage: runner [--exclusions LIST] [--clobber-calls] "
 		"[--code-size-per-node BYTES] [--require-growth] "
-		"[--code-buffer-bytes BYTES] [--require-wraps COUNT] "
+		"[--code-pool-bytes BYTES] [--require-wraps COUNT] "
 		"[--require-splits COUNT] "
 		"[--emitted-registers] [--switch-sweep] CORPUS | "
 #else

@@ -142,8 +142,10 @@ or after the window, and no failed `front_verified` step.
   sent. `siri`, iOS Settings, screenshots, `tree` outside our two apps, and
   `state` outside our two apps are refused; an Andarium launch names a test
   guest.
-- The capture device is resolved to the single wired iPad (zero or multiple
-  matches are refused) and never printed or logged raw.
+- The capture device is named by the caller: it is the wired iPad's
+  AVFoundation capture identifier, which is not its UDID (several wired devices
+  all show as `iOS Device`; the one with the iPad's own name is it). It is never
+  printed or logged raw.
 - An empty reply, closed socket or late reply is treated as ambiguous and
   reconciled by `run_id` through `status`; `start` is never retried, and the
   recording counts as running until the recorder says otherwise.
@@ -157,6 +159,9 @@ or after the window, and no failed `front_verified` step.
   and verifies it post-launch via `wait --id screen-reader-card` inside
   Andarium (guarded on `UIAccessibility.isVoiceOverRunning` in the live app).
   It is a dry run unless `--execute` is given.
+- `drive_b1.py --language` sets the language of Andarium and of the new guest
+  for that launch; the words VoiceOver adds stay in the iPad's language. B1
+  states its own maximum recording length, 300 s.
 
 ## Tests
 

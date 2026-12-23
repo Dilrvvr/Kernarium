@@ -88,10 +88,11 @@ extern "C" void UmlX86CodeStoreMeasurementPlan(const ::uml::cpu::x86_64::jit::Ji
 {
 	const auto &g = budget.geometry;
 	std::fprintf(stderr, "JITMEAS X86_STORE ARM mode=%s carriers=%u class-bytes=%zu "
-		"spaces=%zu buffer-bytes=%zu l1=%zu native-bytes=%zu rx-request-bytes=%zu "
+		"spaces=%zu share-bytes=%zu pool-bytes=%zu l1=%zu native-bytes=%zu rx-request-bytes=%zu "
 		"rx-actual-bytes=%zu store-reserve-bytes=%zu observer-reserve-bytes=%zu\n",
 		UmlX86CodeStoreMeasurementEnabled() ? "on" : "off", budget.executors, budget.total_bytes,
-		g.spaces_per_executor, g.code_buffer_bytes, g.lookup_l1_entries, g.total_bytes(),
+		g.spaces_per_executor, g.code_share_bytes, g.code_pool_bytes,
+		g.lookup_l1_entries, g.total_bytes(),
 		g.executable_bytes(), budget.region_bytes, budget.store_bytes, budget.observer_bytes);
 	std::fputs("JITMEAS X86_STORE OBSERVER\n", stderr);
 }
