@@ -16,7 +16,9 @@
  * mixed with another.
  */
 #include "scratch_directory.hpp"
+#include "guest_statistics.hpp"
 #include "session_record.hpp"
+#include "platform/audio_figures.hpp"
 #include "require.hpp"
 
 #include <atomic>
@@ -51,6 +53,12 @@ std::string handover_snapshot;
 std::atomic<unsigned> state_writes{0};
 std::atomic<unsigned> state_writes_not_whole{0};
 std::atomic<unsigned> truncations{0};
+
+/* The rewrites of the sound line, which are the writes of its size, and the
+ * one of them to hold until it is let go. */
+std::atomic<unsigned> sound_writes{0};
+std::atomic<bool> hold_sound_write{false};
+std::atomic<bool> sound_write_held{false};
 
 void reset_counts()
 {
@@ -398,6 +406,46 @@ void a_reader_never_sees_two_states()
 	uml::runtime::reset_session_record();
 }
 
+/* The observer of the sound only wakes the record's thread: changes that come
+ * while that thread is busy rewrite the line once or twice more, not once each,
+ * and the line says the last of them. */
+void a_burst_of_sound_changes_is_written_once_or_twice()
+{
+	using namespace uml::platform;
+	const Console console;
+	const uml::testing::ScratchSubdirectory directory{
+		"uml-session-sound.XXXXXX"};
+	const std::string path = (directory.path() / "session").string();
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(
+		[](bool) noexcept { return uml::runtime::MemoryTerms{}; });
+	uml::runtime::set_run_figures_reader(&uml::runtime::run_figures);
+	noteSoundOutput(0, SoundOutput::playing);
+	require(uml::runtime::begin_session_record(path, console.arguments()));
+	reset_counts();
+	hold_sound_write.store(true);
+	noteSoundOutput(0, SoundOutput::muted);
+	for (int wait = 0; wait < 500 && !sound_write_held.load(); ++wait)
+		std::this_thread::sleep_for(10ms);
+	require(sound_write_held.load(), "a change did not rewrite the line");
+	for (int change = 0; change < 100; ++change)
+		noteSoundOutput(0, change % 2 == 0 ? SoundOutput::held
+						   : SoundOutput::stopped);
+	hold_sound_write.store(false);
+	/* The last change is written, and nothing follows it. */
+	for (int wait = 0; wait < 500 &&
+		     !has(read_file(path), " first stopped for "); ++wait)
+		std::this_thread::sleep_for(10ms);
+	require(has(read_file(path), " first stopped for "),
+		"the last change of a burst was lost");
+	std::this_thread::sleep_for(100ms);
+	require(sound_writes.load() <= 3,
+		"a burst of changes wrote the line " +
+			std::to_string(sound_writes.load()) + " times");
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	uml::runtime::reset_session_record();
+}
+
 } // namespace
 
 /* The record's object resolves pwrite and ftruncate here. */
@@ -423,6 +471,17 @@ extern "C" ssize_t pwrite(int descriptor, const void *bytes, size_t size,
 		if (size != uml::runtime::session_state_max_bytes)
 			state_writes_not_whole.fetch_add(1);
 	}
+	if (size == uml::runtime::session_sound_line_bytes) {
+		sound_writes.fetch_add(1);
+		if (hold_sound_write.load()) {
+			sound_write_held.store(true);
+			/* Bounded, so that a failed test does not hang. */
+			for (int wait = 0;
+			     wait < 1000 && hold_sound_write.load(); ++wait)
+				std::this_thread::sleep_for(
+					std::chrono::milliseconds{5});
+		}
+	}
 	if (!hold_state_write || !state)
 		return real(descriptor, bytes, size, offset);
 	hold_state_write = false;
@@ -446,6 +505,7 @@ int main()
 		a_delayed_state_write_stays_with_the_retired_file();
 		every_state_is_written_whole();
 		a_reader_never_sees_two_states();
+		a_burst_of_sound_changes_is_written_once_or_twice();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "delayed checkpoint test failed: %s\n",
 			error.what());
