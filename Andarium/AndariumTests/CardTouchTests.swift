@@ -250,27 +250,13 @@ struct CardTouchTests {
         try await expectTheReadingOrder(card, run, display)
     }
 
-    /// The order VoiceOver reads in follows the form of the keys: a phone reads Android's screen first and a card last,
-    /// a folding display reads the card first.
+    /// VoiceOver reads Android's screen first and a card last, in whatever form the keys take, on a phone and on a
+    /// folding display alike.
     private func expectTheReadingOrder(_ card: Card, _ run: Run, _ display: GuestDisplayElement) async throws {
         let order = run.elements.map(\.accessibilityLabel)
         let cards = try #require(await run.parts(of: card)).parts.map(\.accessibilityLabel)
-        switch run.model.sessionPlan?.keys {
-        case nil:
-            #expect(order.first == display.accessibilityLabel, "\(card): read in the order \(order)")
-            #expect(Array(order.suffix(cards.count)) == cards, "\(card): \(cards) are not read last in \(order)")
-        case .rail, .deck:
-            // The column or row of keys is read after Android's screen.
-            #expect(
-                Array(order.prefix(cards.count + 1)) == cards + [display.accessibilityLabel],
-                "\(card): read in the order \(order)")
-        case .edge:
-            // The handle of the side keys is read before Android's screen.
-            let handle = try #require(await run.element(starting: "side-keys"), "no side keys")
-            #expect(
-                order == cards + [handle.accessibilityLabel, display.accessibilityLabel],
-                "\(card): read in the order \(order)")
-        }
+        #expect(order.first == display.accessibilityLabel, "\(card): read in the order \(order)")
+        #expect(Array(order.suffix(cards.count)) == cards, "\(card): \(cards) are not read last in \(order)")
     }
 
     @Test(arguments: [AndroidTurn.left, .right, .upsideDown])
