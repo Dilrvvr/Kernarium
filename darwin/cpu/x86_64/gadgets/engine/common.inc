@@ -27,6 +27,19 @@ CSYM(uml_x86_64_gadget_\name):
 	.set Lx86_simd_status_gadget, 0
 .endm
 
+/* The second entry of a register-baked [base + displacement] gadget, for a
+ * 32-bit program: the address is the base's low 32 bits and the
+ * displacement, summed in 32 bits, and the gadget goes on from `join`, past
+ * its own address arithmetic. It is 16 bytes and lies right before the
+ * gadget, which is how the builder names it (native_builder.cpp). */
+.macro compat32_entry base, join
+	.p2align 4
+	ldr x23, [_stream], #8
+	ldr w10, [_vcpu, #\base]
+	add w7, w10, w23
+	b \join
+.endm
+
 /* A call from the engine to a helper outside it branches to the helper's
  * veneer, one branch in the island gadget_veneers emits, so no other word of
  * the engine encodes a distance to code that moves with the rest of the
@@ -88,6 +101,8 @@ Lveneer_\symbol:
 	veneer uml_x86_64_x87_fyl2x
 	veneer uml_x86_64_x87_fyl2xp1
 	veneer uml_x86_64_gadget_run_segment_instruction
+	veneer uml_x86_64_gadget_bulk_load_wrapped
+	veneer uml_x86_64_gadget_bulk_store_wrapped
 .endm
 
 /* Publish the guest's rounding mode as the host's.
@@ -972,7 +987,12 @@ Lx86_lazy_ready\@:
  * Followed by the folded displacement/absolute address. Every CpuState
  * offset a descriptor names is below 1024, which the builder checks.
  */
-.macro effective_address segment_exit=Lx86_segment_check
+/* `preadd` names a register that joins the offset before the address size
+ * truncates it and the segment's base adds, as a bit string's unit does.
+ * `offset` names a register that takes the truncated offset, for an operand
+ * whose later parts wrap at the address size; only a narrowed address
+ * reaches it, so it is for the gadgets of such operands. */
+.macro effective_address segment_exit=Lx86_segment_check, preadd, offset
 	ldp x23, x14, [_stream], #16
 	ubfx x9, x23, #16, #10
 	ubfx x11, x23, #26, #10
@@ -982,6 +1002,9 @@ Lx86_lazy_ready\@:
 	lsl x13, x13, x12
 	add x7, x14, x10
 	add x7, x7, x13
+	.ifnb \preadd
+	add x7, x7, \preadd
+	.endif
 	/* A long-mode address with no segment override is finished here. The
 	 * builder proves that from the operand, because what remains costs a
 	 * load of the selected segment base through a computed address -- a form
@@ -1008,6 +1031,9 @@ Lx86_address_general\@:
 Lx86_address_16\@:
 	uxth w7, w7
 Lx86_address_ready\@:
+	.ifnb \offset
+	mov \offset, x7
+	.endif
 	ubfx x9, x23, #50, #2
 	cbnz x9, Lx86_address_segment\@
 	/* Field 0 with bit 55 is a stepped instruction's ES. */

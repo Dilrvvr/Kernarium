@@ -15,7 +15,7 @@ instruction again from the same frame, so the probe goes.
  1 file changed, 16 insertions(+), 11 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 91ab36b337ae672aec97f3d0a35dedffffc99e25..26d2d70c14c74aaa631dec75a1d795a939da6eff 100644
+index 67acbe310e69daba555a89a63872ae09aa6dc8a7..5c5b48e0f7bfbc7c31c383fc9b960a46fe43238c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -506,22 +506,27 @@ void OpDispatchBuilder::POPAOp(OpcodeArgs) {

@@ -103,10 +103,10 @@ gadget lea_64
 
 /* Push the value in `host_register`24 as a `width`-bit stack element, ending
  * the gadget. */
-.macro push_value width, store, host_register
+.macro push_value width, store, host_register, compat=0
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
 	sub x25, x25, #(\width / 8)
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -120,25 +120,25 @@ Lx86_push_value_cross\@:
 	b Lx86_push_value_done\@
 .endm
 
-.macro push_register width, load, host_register, store
-gadget push_\width\()_r
+.macro push_register width, load, host_register, store, compat=0, suffix
+gadget push_\width\()_r\suffix
 	ldr x23, [_stream], #8
 	and x8, x23, #0xffff
 	\load \host_register\()24, [_vcpu, x8]
-	push_value \width, \store, \host_register
+	push_value \width, \store, \host_register, \compat
 .endm
 
-.macro push_immediate width, host_register, store
-gadget push_\width\()_i
+.macro push_immediate width, host_register, store, compat=0, suffix
+gadget push_\width\()_i\suffix
 	ldp x23, x24, [_stream], #16
-	push_value \width, \store, \host_register
+	push_value \width, \store, \host_register, \compat
 .endm
 
-.macro pop_register width, load, host_register, store, store_register
-gadget pop_\width\()_r
+.macro pop_register width, load, host_register, store, store_register, compat=0, suffix
+gadget pop_\width\()_r\suffix
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -146,7 +146,7 @@ gadget pop_\width\()_r
 	\load \host_register\()24, [x7]
 Lx86_pop_done\@:
 	add x9, x25, #(\width / 8)
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
@@ -169,32 +169,26 @@ pop_register 16, ldrh, w, strh, w
 pop_register 32, ldr, w, str, x
 pop_register 64, ldr, x, str, x
 
-.purgem pop_register
-.purgem push_immediate
-.purgem push_register
-
-.macro push_flags width, store, host_register
-gadget push_flags_\width
+.macro push_flags width, store, host_register, compat=0, suffix
+gadget push_flags_\width\suffix
 	bl uml_x86_64_gadget_materialize_flags
 	ldr x24, [_vcpu, #UML_X86_64_CPU_RFLAGS]
 	/* PUSHF stores RF and VM as zero whatever RFLAGS holds; IRET may have
 	 * loaded RF. */
 	and x24, x24, #~0x30000
 	ldr x23, [_stream], #8
-	push_value \width, \store, \host_register
+	push_value \width, \store, \host_register, \compat
 .endm
 
 push_flags 16, strh, w
 push_flags 32, str, w
 push_flags 64, str, x
 
-.purgem push_flags
-
-.macro pop_flags width, load, host_register
-gadget pop_flags_\width
+.macro pop_flags width, load, host_register, compat=0, suffix
+gadget pop_flags_\width\suffix
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -215,7 +209,7 @@ Lx86_pop_flags_done\@:
 	str x9, [_vcpu, #UML_X86_64_CPU_RFLAGS]
 	bic x12, x9, x12
 	add x9, x25, #(\width / 8)
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
@@ -248,25 +242,25 @@ pop_flags 16, ldrh, w
 pop_flags 32, ldr, w
 pop_flags 64, ldr, x
 
-.purgem pop_flags
-
-.macro leave width, load, store, host_register
-gadget leave_\width
+/* A 32-bit LEAVE pops four bytes and writes EBP, so its load is a W register
+ * and its store the whole zero-extended X register. */
+.macro leave width, load, load_register, store, store_register, compat=0, suffix
+gadget leave_\width\suffix
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w25, w25
 	.endif
 	mov x7, x25
 	translate 0, UML_X86_64_TLB_READ_PAGE, (\width / 8), cross=Lx86_leave_cross\@
-	\load \host_register\()24, [x7]
+	\load \load_register\()24, [x7]
 Lx86_leave_done\@:
 	add x9, x25, #(\width / 8)
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	\store \host_register\()24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
+	\store \store_register\()24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
 	retire_and_next
 Lx86_leave_cross\@:
 	cross_page_load (\width / 8)
@@ -274,14 +268,12 @@ Lx86_leave_cross\@:
 	b Lx86_leave_done\@
 .endm
 
-leave 16, ldrh, strh, w
-leave 32, ldr, str, x
-leave 64, ldr, str, x
+leave 16, ldrh, w, strh, w
+leave 32, ldr, w, str, x
+leave 64, ldr, x, str, x
 
-.purgem leave
-
-.macro push_memory width, load, load_register, store, store_register
-gadget push_\width\()_m
+.macro push_memory width, load, load_register, store, store_register, compat=0, suffix
+gadget push_\width\()_m\suffix
 	effective_address
 	mov x26, x7
 	translate 0, UML_X86_64_TLB_READ_PAGE, (\width / 8), cross=Lx86_push_memory_source_cross\@
@@ -295,27 +287,24 @@ Lx86_push_memory_source_cross\@:
 	cbz x1, Lx86_memory_fault
 	mov x24, x0
 Lx86_push_memory_source_done\@:
-	push_value \width, \store, \store_register
+	push_value \width, \store, \store_register, \compat
 .endm
 
 push_memory 16, ldrh, w, strh, w
 push_memory 32, ldr, w, str, w
 push_memory 64, ldr, x, str, x
 
-.purgem push_memory
-.purgem push_value
-
-.macro pop_memory width, load, load_register, store, store_register
-gadget pop_\width\()_m
+.macro pop_memory width, load, load_register, store, store_register, compat=0, suffix
+gadget pop_\width\()_m\suffix
 	ldr x23, [_stream]
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w25, w25
 	.endif
 	mov x7, x25
 	read_operand (\width / 8), \load, \load_register, 24
 	add x26, x25, #(\width / 8)
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w26, w26
 	.endif
 	str x26, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
@@ -346,8 +335,6 @@ Lx86_pop_memory_segment_check\@:
 pop_memory 16, ldrh, w, strh, w
 pop_memory 32, ldr, w, str, w
 pop_memory 64, ldr, x, str, x
-
-.purgem pop_memory
 
 /* A call's return-address push is an ordinary store, so it settles a pending
  * code write on exactly the terms `finish_store` uses for one: publish it, and
@@ -385,7 +372,7 @@ Lx86_stack_write_ready\@:
 .macro call_push_and_exit width, store, host_register, linked=0, indirect=0, positioned=1
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
 	sub x25, x25, #(\width / 8)
-	.if \width == 32
+	.if \width != 64
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -517,11 +504,6 @@ call_indirect_memory call_indirect_32_m, 32, ldr, w, str, w
 call_indirect_memory call_indirect_m_cached, 64, ldr, x, str, x, 1
 call_indirect_memory call_indirect_32_m_cached, 32, ldr, w, str, w, 1
 
-.purgem call_indirect_memory
-.purgem call_indirect_register
-.purgem call_direct
-.purgem call_push_and_exit
-.purgem invalidate_stack_write
 
 /* A RET has no site tier: the addresses a function returns to belong to its
  * callers, so the set grows with the call sites and a two-way tier keyed on
@@ -533,7 +515,7 @@ call_indirect_memory call_indirect_32_m_cached, 32, ldr, w, str, w, 1
 gadget \name
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	.if \width == 32
+	.if \width != 64
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -547,7 +529,7 @@ Lx86_return_slow\@:
 Lx86_return_done\@:
 	add x9, x25, #(\width / 8)
 	add x9, x9, w23, uxth
-	.if \width == 32
+	.if \width != 64
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
@@ -617,9 +599,6 @@ jump_indirect_memory jump_indirect_32_m, 32, ldr, w
 jump_indirect_memory jump_indirect_m_cached, 64, ldr, x, 1
 jump_indirect_memory jump_indirect_32_m_cached, 32, ldr, w, 1
 
-.purgem jump_indirect_memory
-.purgem jump_indirect_register
-.purgem return_gadget
 
 .macro scalar_extend name, load, load_register, store, store_register
 gadget \name

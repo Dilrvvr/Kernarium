@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read an Arch Linux repository list and resolve a closed package set from it.
 
-The lists (`core.db`, `extra.db`) are pinned by SHA-256 in `sources.json`. Every
+The lists (`core.db`, `extra.db`, `multilib.db`) are pinned by SHA-256 in `sources.json`. Every
 package row carries the package's own SHA-256, size and signature, so a pinned
 list pins every package it names. The resolver mirrors pacman's rules for
 `depends` (an exact name wins over a provider; a versioned dependency is met

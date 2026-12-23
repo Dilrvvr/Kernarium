@@ -43,7 +43,7 @@ index c5fb9dc0fae449da970424b7edf8412b8a86c4d8..e469880a1eac510e82b8e3207ae05ba9
  
    class CPUBackend {
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index e45e4baa0c8b5b6f54031dab8abf4806bbeb534e..282d8139458dddd976024ac998bf4cf09878e29d 100644
+index 7e54477a0c32e88ccb59c976b2b99593ecab6c17..3700ce4a0c3784be651fdeda142f5562edb1ca24 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -863,6 +863,14 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue

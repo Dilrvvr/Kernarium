@@ -31,10 +31,16 @@ sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 import steam_inputs as lockfile  # noqa: E402
 import licences  # noqa: E402
 import omitted  # noqa: E402
+import package_files  # noqa: E402
 import kernarium_system  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
-ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
+ELF_CLASS32, ELF_CLASS64, ELF_LITTLE_ENDIAN = 1, 2, 1
+# 32-bit code lives below /usr/lib32 alone: the libraries of the lib32- packages and the image's own i386 Mesa.
+LIB32 = "usr/lib32"
+# The loader a 32-bit program names, /lib being a link to usr/lib.
+LOADER32 = "usr/lib/ld-linux.so.2"
+REQUIRED32 = HERE / "metadata/required-lib32.txt"
 # v4l-utils ships its infrared keymap programs as BPF objects. They run in the kernel's BPF machine and
 # are not code of any CPU, so they are no binary of the inventory; nowhere else is the machine accepted.
 ELF_BPF = 247
@@ -112,6 +118,14 @@ USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/d
 # The overlay's settings that turn a Vulkan layer off for the programs of Steam's own UI.
 VULKAN_LOADER_SETTINGS = "etc/vulkan/loader_settings.d/vk_loader_settings.json"
 
+# The files of a package that installing the roots and build.sh rewrite: the accounts and shells it makes, the
+# locales it generates and the files the guest's boot reads. Every other file of a package is the package's own.
+BUILD_EDITS = (
+    "etc/fstab", "etc/group", "etc/gshadow", "etc/hosts", "etc/locale.gen", "etc/passwd", "etc/resolv.conf",
+    "etc/shadow", "etc/shells", "etc/subgid", "etc/subuid",
+)
+# What the installation generates below /usr/lib32, which holds nothing else that no package or runtime carries.
+LIB32_GENERATED = ("usr/lib32/gconv/gconv-modules.cache",)
 # The setuid and setgid files Arch's packages ship, with their modes: any other is refused.
 PRIVILEGED = {
     "usr/bin/chage": 0o4755, "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755,
@@ -143,7 +157,8 @@ BUILD_OUTPUTS = (
     "usr/local/libexec/kernarium-battery",
     "usr/share/uml-steam/data-layout",
     *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bash_profile", ".bashrc")),
-    "usr/share/uml-vulkan/guest-runtime.json",
+    licences.RUNTIME,
+    licences.RUNTIME_I386,
 )
 
 
@@ -180,11 +195,16 @@ def walk_elf(root: Path) -> dict[str, str]:
                 continue
             if machine == 183:
                 raise RuntimeError(f"unexpected foreign ELF payload: {relative}")
-            if machine == 3:
-                raise RuntimeError(f"unexpected i386 ELF payload: {relative}")
+            if machine == 3 and header[4] == ELF_CLASS32 and header[5] == ELF_LITTLE_ENDIAN:
+                if not relative.startswith(f"{LIB32}/"):
+                    raise RuntimeError(f"a 32-bit ELF outside /{LIB32}: {relative}")
+                observed[relative] = ELF_MACHINES[machine]
+                continue
             # A 32-bit class with the x86-64 machine is the x32 ABI, which the guest has no libraries for.
             if machine != 62 or header[4] != ELF_CLASS64 or header[5] != ELF_LITTLE_ENDIAN:
                 raise RuntimeError(f"invalid ELF payload: {relative}")
+            if relative.startswith(f"{LIB32}/"):
+                raise RuntimeError(f"a 64-bit ELF below /{LIB32}: {relative}")
             observed[relative] = ELF_MACHINES[machine]
     return observed
 
@@ -693,8 +713,8 @@ def check_relay(root: Path) -> None:
         raise RuntimeError("the controller relay must be executable by its service user")
 
 
-def packaged_paths(root: Path) -> set[str]:
-    """Every path the installed packages list, with each parent directory resolved through the image's own links."""
+def resolver(root: Path):
+    """A function that resolves the parent directories of a path below `root` through the image's own links."""
     links: dict[tuple[str, ...], tuple[bool, list[str]] | None] = {}
 
     def link(directory: tuple[str, ...]) -> tuple[bool, list[str]] | None:
@@ -732,6 +752,12 @@ def packaged_paths(root: Path) -> set[str]:
             pending = [*components, *pending]
         return "/".join([*done, leaf])
 
+    return resolve
+
+
+def packaged_paths(root: Path) -> set[str]:
+    """Every path the installed packages list, with each parent directory resolved through the image's own links."""
+    resolve = resolver(root)
     paths: set[str] = set()
     try:
         packages = licences.installed_database(root)
@@ -745,14 +771,137 @@ def packaged_paths(root: Path) -> set[str]:
     return paths
 
 
-def unaccounted_programs(root: Path, recorded: dict) -> list[str]:
+def required_lib32(path: Path | None = None) -> list[str]:
+    """The names below /usr/lib32 that the image must carry (metadata/required-lib32.txt); a `*` stands for a
+    version."""
+    lines = (line.strip() for line in (path or REQUIRED32).read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def leads_to(root: Path, relative: str) -> str:
+    """The path below `root` that `relative` leads to, its links followed inside the image."""
+    return licences.confined(root, relative, relative).relative_to(root).as_posix()
+
+
+def check_lib32(root: Path, observed: dict[str, str], recorded: dict) -> None:
+    """What the 32-bit files of `observed` need beyond their headers: each is a lib32- package's or the i386
+    runtime's (`recorded`), and finds below /usr/lib32 every library it names; the image has the libraries it
+    must have; and the loader a 32-bit program names leads to one below /usr/lib32."""
+    i386 = sorted(relative for relative, machine in observed.items() if machine == ELF_MACHINES[3])
+    owned = {entry for package in licences.installed_database(root) if package.name.startswith("lib32-")
+             for entry in package.files}
+    owned |= {record["path"].lstrip("/") for record in recorded["installed_files"]}
+    if strays := [relative for relative in i386 if relative not in owned]:
+        raise RuntimeError(f"32-bit files that neither a lib32- package nor the i386 runtime names: {strays[:5]}")
+    for relative in i386:
+        try:
+            wanted, search = omitted.dynamic(root / relative, ELF_CLASS32)
+        except ValueError as error:
+            raise RuntimeError(f"{relative}: {error}") from error
+        origin = "/" + relative.rsplit("/", 1)[0]
+        directories = [entry.replace("${ORIGIN}", origin).replace("$ORIGIN", origin).replace("$LIB", "lib32")
+                       for entry in search]
+        directories = [entry for entry in directories if entry.startswith("/")] + [f"/{LIB32}"]
+        for name in wanted:
+            candidates = [name] if "/" in name else [f"{directory}/{name}" for directory in directories]
+            if not any(observed.get(leads_to(root, candidate)) == ELF_MACHINES[3] for candidate in candidates):
+                raise RuntimeError(f"{relative} needs {name}, which /{LIB32} lacks")
+    for pattern in required_lib32():
+        matches = [path.relative_to(root).as_posix() for path in (root / LIB32).glob(pattern)]
+        if not any(observed.get(leads_to(root, match)) == ELF_MACHINES[3] for match in matches):
+            raise RuntimeError(f"a required 32-bit library is absent or foreign: /{LIB32}/{pattern}")
+    loader = leads_to(root, f"{LIB32}/ld-linux.so.2")
+    if (not (root / LOADER32).is_symlink() or leads_to(root, LOADER32) != loader
+            or observed.get(loader) != ELF_MACHINES[3]):
+        raise RuntimeError(f"/{LOADER32} must be a link to the 32-bit loader /{LIB32}/ld-linux.so.2")
+
+
+def check_runtime(root: Path, relative: str, architecture: str) -> dict:
+    """The record of the installed runtime of `architecture`, whose files and links are as it says and which is
+    built from the pinned sources."""
+    graphics = root / relative
+    if not graphics.is_file():
+        raise RuntimeError(f"the guest graphics runtime is not installed: /{relative}")
+    recorded = json.loads(graphics.read_text())
+    for record in recorded["installed_files"]:
+        path = root / record["path"].lstrip("/")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if path.is_symlink() or digest != record["sha256"]:
+            raise RuntimeError(f"installed Vulkan runtime differs: {path}")
+    for link, target in recorded["symlinks"].items():
+        if os.readlink(root / link.lstrip("/")) != target:
+            raise RuntimeError(f"installed Vulkan link differs: {link}")
+    if recorded["architecture"]["debian"] != architecture:
+        raise RuntimeError("installed Vulkan runtime is for another architecture")
+    pins = lockfile.graphics_identity_errors(recorded)
+    if pins:
+        raise RuntimeError(f"the installed Vulkan runtime is not built from the pinned sources: {pins[:3]}")
+    return recorded
+
+
+def check_linker(root: Path) -> None:
+    """The system's linker knows the 32-bit libraries: its configuration names /usr/lib32 and its cache lists them.
+    A program that asks ldconfig where the host's libraries are, as Steam's runtime does, finds none without both."""
+    configuration = (root / "etc/ld.so.conf", *sorted((root / "etc/ld.so.conf.d").glob("*.conf")))
+    if not any(f"/{LIB32}" in path.read_text(encoding="utf-8").split()
+               for path in configuration if path.is_file() and not path.is_symlink()):
+        raise RuntimeError(f"the linker's configuration does not name /{LIB32}")
+    cache = root / "etc/ld.so.cache"
+    listed = cache.read_bytes() if cache.is_file() and not cache.is_symlink() else b""
+    # The cache holds each path as a NUL-terminated string; the loader itself and versioned names are not asked for.
+    if missing := [name for name in required_lib32()
+                   if "*" not in name and not name.startswith("ld-") and f"/{LIB32}/{name}\0".encode() not in listed]:
+        raise RuntimeError(f"the linker's cache does not list libraries below /{LIB32}: {missing}")
+
+
+def check_package_files(root: Path, files: package_files.Files, records: list[dict]) -> None:
+    """The tree holds the files of the pinned packages as they are (`files`): each of them, and no other that a
+    package's database entry names or that lies below /usr/lib32. What the overlay, the Vulkan runtimes (`records`)
+    and the installation (`BUILD_EDITS`) put in a package's place is theirs."""
+    resolve = resolver(root)
+    pinned = {resolve(path): entry for path, entry in files.items()}
+    runtimes = {path.lstrip("/") for recorded in records
+                for path in (*(record["path"] for record in recorded["installed_files"]), *recorded["symlinks"])}
+    replaced = runtimes | set(BUILD_EDITS)
+    replaced |= {path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()}
+    for relative, (kind, value) in sorted(pinned.items()):
+        path = root / relative
+        if not os.path.lexists(path):
+            raise RuntimeError(f"a file of the pinned packages is missing: /{relative}")
+        if relative in replaced:
+            continue
+        if kind == "link":
+            same = path.is_symlink() and os.readlink(path) == value
+        else:
+            same = stat.S_ISREG(path.lstat().st_mode) and lockfile.sha256_file(path) == value
+        if not same:
+            raise RuntimeError(f"a file differs from its pinned package: /{relative}")
+    accounted = set(pinned) | replaced
+
+    def stray(relative: str) -> bool:
+        path = root / relative
+        return relative not in accounted and os.path.lexists(path) and not stat.S_ISDIR(path.lstat().st_mode)
+
+    listed = {resolve(line) for package in licences.installed_database(root) for line in package.files}
+    if strays := sorted(path for path in listed - {None} if stray(path)):
+        raise RuntimeError(f"the package database names files the pinned packages do not carry: {strays[:5]}")
+    below = [Path(directory, name).relative_to(root).as_posix()
+             for directory, directories, names in os.walk(root / LIB32, followlinks=False)
+             for name in (*names, *directories)]
+    if strays := sorted(path for path in below if path not in LIB32_GENERATED and stray(path)):
+        raise RuntimeError(f"files below /{LIB32} that neither the pinned packages nor the i386 runtime carry: "
+                           f"{strays[:5]}")
+
+
+def unaccounted_programs(root: Path, records: list[dict]) -> list[str]:
     """Regular files that are programs or libraries (ELF or executable, anywhere), or that sit in a program
-    directory, and that no package, the tracked overlay, the Vulkan runtime's record or the build's own
+    directory, and that no package, the tracked overlay, a Vulkan runtime's record or the build's own
     outputs names. Data the system generates (caches, catalogs, byte code) outside the program directories
     is not accounted for."""
     accounted = packaged_paths(root) | set(BUILD_OUTPUTS)
     accounted |= {path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()}
-    accounted |= {record["path"].lstrip("/") for record in recorded["installed_files"]}
+    accounted |= {record["path"].lstrip("/") for recorded in records for record in recorded["installed_files"]}
     found = []
     for directory, _, names in os.walk(root, followlinks=False):
         for name in names:
@@ -819,8 +968,9 @@ def check_omitted(root: Path, elf_files: list[str]) -> None:
         raise RuntimeError(str(error)) from error
 
 
-def inventory(root: Path) -> list[tuple[str, str, str]]:
-    """Audit the system tree; return the rows of the binary inventory."""
+def inventory(root: Path, files: package_files.Files) -> list[tuple[str, str, str]]:
+    """Audit the system tree against the files of the pinned packages (`files`); return the rows of the binary
+    inventory."""
     observed = walk_elf(root)
     entries = [(relative, "ELF", machine) for relative, machine in observed.items()]
     check_omitted(root, sorted(observed))
@@ -845,31 +995,18 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
     check_fonts(root)
     if not list((root / "usr/share/vulkan/icd.d").glob("*.json")):
         raise RuntimeError("Mesa Vulkan ICDs are absent")
-    graphics = root / "usr/share/uml-vulkan/guest-runtime.json"
-    if not graphics.is_file():
-        raise RuntimeError("the guest graphics runtime is not installed")
-    recorded = json.loads(graphics.read_text())
-    for record in recorded["installed_files"]:
-        path = root / record["path"].lstrip("/")
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if path.is_symlink() or digest != record["sha256"]:
-            raise RuntimeError(f"installed Vulkan runtime differs: {path}")
-    for relative, target in recorded["symlinks"].items():
-        if os.readlink(root / relative.lstrip("/")) != target:
-            raise RuntimeError(f"installed Vulkan link differs: {relative}")
+    recorded = check_runtime(root, licences.RUNTIME, "amd64")
     if sorted(path.name for path in (root / "usr/share/vulkan/icd.d").glob("*.json")) != ["virtio_icd.json"]:
         raise RuntimeError("Venus image contains an alternate Vulkan ICD")
-    if recorded["architecture"]["debian"] != "amd64":
-        raise RuntimeError("installed Vulkan runtime is for another architecture")
-    pins = lockfile.graphics_identity_errors(recorded)
-    if pins:
-        raise RuntimeError(f"the installed Vulkan runtime is not built from the pinned sources: {pins[:3]}")
+    second = check_runtime(root, licences.RUNTIME_I386, "i386")
     try:
-        licences.graphics_rows(recorded)
+        licences.require_shared_notices(licences.graphics_rows(recorded), licences.graphics_rows(second))
     except ValueError as error:
         raise RuntimeError(str(error)) from error
-    strays = unaccounted_programs(root, recorded)
+    check_lib32(root, observed, second)
+    check_linker(root)
+    check_package_files(root, files, [recorded, second])
+    strays = unaccounted_programs(root, [recorded, second])
     if strays:
         raise RuntimeError(f"programs or libraries that no package, overlay file or build output accounts for: {strays[:5]}")
     check_ownership(root)
@@ -901,6 +1038,8 @@ def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, b
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
+    parser.add_argument("--inputs", required=True, type=Path,
+                        help="the prepared inputs, whose package files the tree's files are compared with")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sealed-image", type=Path,
                         help="the sealed image the tree was extracted from; with --sealed-image-sha256, "
@@ -913,7 +1052,7 @@ def main() -> None:
     if any(receipt_options) and not all(receipt_options):
         parser.error("--sealed-image, --sealed-image-sha256, --extractor and --receipt go together")
     root = args.root.resolve(strict=True)
-    entries = inventory(root)
+    entries = inventory(root, package_files.expected(args.inputs))
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     if args.receipt:
         write_receipt(args.receipt, args.sealed_image, args.sealed_image_sha256, args.output, len(entries),

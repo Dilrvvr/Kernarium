@@ -67,6 +67,26 @@ DEFAULT_ARCHITECTURE = "arm64"
 # or Arch's single usr/lib.
 LAYOUTS = ("debian", "arch")
 DEFAULT_LAYOUT = "debian"
+# An Arch amd64 root carries the second word size beside the first: its libraries in usr/lib32 and its compiler as
+# `gcc -m32`, which Meson takes from a cross file. Mesa's own meson.build adds -msse2 -mfpmath=sse -mstackrealign.
+MESON_CROSS_FILE_NAME = "meson-cross.ini"
+I386_CROSS_FILE = """\
+[binaries]
+c = ['gcc', '-m32']
+cpp = ['g++', '-m32']
+ar = 'gcc-ar'
+strip = 'strip'
+pkg-config = 'pkgconf'
+
+[properties]
+pkg_config_libdir = ['/usr/lib32/pkgconfig', '/usr/share/pkgconfig']
+
+[host_machine]
+system = 'linux'
+cpu_family = 'x86'
+cpu = 'i686'
+endian = 'little'
+"""
 OS_RELEASE = Path("/etc/os-release")
 EXPECTED_MESA_DRI_ALIASES = {
     "apple_dri.so",
@@ -124,16 +144,26 @@ def architecture_profile(
 ) -> dict[str, Any]:
     """Describe one architecture's guest Vulkan runtime layout.
 
-    Only the library directory depends on the architecture and distribution:
-    the `debian` layout uses the multiarch `usr/lib/<triplet>`, the `arch`
-    layout `usr/lib`. The driver inventory, build options, ICD identity, and
-    audited runtime closure are the same contract for every guest, so a second
-    guest product reuses it instead of restating it.
+    The library directory depends on the architecture and distribution: the
+    `debian` layout uses the multiarch `usr/lib/<triplet>`, the `arch` layout
+    `usr/lib`. The driver inventory, build options, ICD identity, and audited
+    runtime closure are the same contract for every guest, so a second guest
+    product reuses it instead of restating it.
+
+    `arch` i386 is the exception, because it is not a root of its own: it goes
+    beside amd64 in one image, in `usr/lib32`, built with `gcc -m32`. It builds
+    no Vulkan loader (the image takes Arch's `lib32-vulkan-icd-loader`) and
+    leaves the files under `usr/share` to the amd64 runtime, which installs
+    the same ones.
     """
     if layout not in LAYOUTS:
         fail(f"unknown guest library layout {layout!r}: expected one of {LAYOUTS}")
     triplet = MULTIARCH_TRIPLETS[debian_architecture]
-    libdir = f"lib/{triplet}" if layout == "debian" else "lib"
+    multilib = layout == "arch" and debian_architecture == "i386"
+    if layout == "debian":
+        libdir = f"lib/{triplet}"
+    else:
+        libdir = "lib32" if multilib else "lib"
     libraries = f"usr/{libdir}"
     mesa_stage_files = {
         f"{libraries}/dri/libdril_dri.so",
@@ -158,7 +188,8 @@ def architecture_profile(
     mesa_elf_stage_files = {
         relative for relative in mesa_stage_files if relative.startswith(f"{libraries}/")
     }
-    return {
+    mesa_runtime_files = mesa_elf_stage_files if multilib else mesa_stage_files
+    profile = {
         "debian_architecture": debian_architecture,
         "layout": layout,
         "triplet": triplet,
@@ -166,6 +197,11 @@ def architecture_profile(
         "libdir": libdir,
         "guest_libraries": f"/{libraries}",
         "mesa_stage_files": mesa_stage_files,
+        # What the runtime installs, and what it expects from the amd64 runtime beside it.
+        "mesa_runtime_files": mesa_runtime_files,
+        "mesa_shared_files": mesa_stage_files - mesa_runtime_files,
+        "cross_file": I386_CROSS_FILE if multilib else None,
+        "builds_loader": not multilib,
         "mesa_stage_symlinks": {
             **{
                 f"{libraries}/dri/{alias}": "libdril_dri.so"
@@ -266,6 +302,17 @@ def architecture_profile(
             f"/{libraries}/libvulkan.so.1.4.363",
         ),
     }
+    if multilib:
+        # lib32-mesa puts lib32-spirv-tools into the builder root, and the image does not carry it.
+        profile["mesa_build_options"]["spirv-tools"] = "disabled"
+        profile["mesa_options"] += ("-Dspirv-tools=disabled",)
+        profile["loader_stage"] = set()
+        profile["loader_runtime"] = None
+        profile["loader_symlinks"] = {}
+        profile["loader_options"] = ()
+        profile["closure_consumers"] = tuple(
+            path for path in profile["closure_consumers"] if "/libvulkan.so" not in path)
+    return profile
 
 
 ARCHITECTURE = architecture_profile(DEFAULT_ARCHITECTURE)
@@ -632,7 +679,16 @@ def verify_mesa_build_stage(
     mesa_stage: Path,
     protocol_build: Path,
     profile: dict[str, Any] = ARCHITECTURE,
+    cross_file: Path | None = None,
 ) -> list[str]:
+    cross_options: list[str] = []
+    if profile["cross_file"] is not None:
+        if cross_file is None:
+            fail("a cross build needs its Meson cross file")
+        require_file(cross_file, "Meson cross file")
+        if cross_file.read_text(encoding="utf-8") != profile["cross_file"]:
+            fail(f"Meson cross file differs from the profile's: {cross_file}")
+        cross_options = [f"--cross-file={cross_file}"]
     configuration = verify_mesa_build(mesa_tree, mesa_build_root, protocol_build, profile)
     # A topic can change at the same source path. Let the owning build system
     # synchronize that confined build before authenticating its staged bytes.
@@ -689,17 +745,19 @@ def verify_mesa_build_stage(
     wrap_mode, pkg_config_path = configuration
     pkg_config_options = [f"--pkg-config-path={','.join(pkg_config_path)}"] if pkg_config_path else []
     return ["meson", "setup", str(mesa_build_root), str(mesa_tree),
-            f"--wrap-mode={wrap_mode}", *pkg_config_options, *profile["mesa_options"],
+            f"--wrap-mode={wrap_mode}", *pkg_config_options, *cross_options, *profile["mesa_options"],
             f"-Dvenus-protocol-dir={protocol_build}"]
 
 
 class RuntimeStages(NamedTuple):
+    """The verified builds; the loader fields are None for a profile that builds no loader."""
+
     headers_build_root: Path
     headers_install: Path
-    loader_build_root: Path
-    loader_stage: Path
-    loader_library: Path
-    loader_build_id: str
+    loader_build_root: Path | None
+    loader_stage: Path | None
+    loader_library: Path | None
+    loader_build_id: str | None
 
 
 def loader_cache_missing(
@@ -760,6 +818,9 @@ def verify_runtime_stages(
         or sha256(installed_registry) != sha256(source_registry)
     ):
         fail("installed Vulkan-Headers registry differs from its pinned source")
+
+    if not profile["builds_loader"]:
+        return RuntimeStages(headers_build_root, headers_install, None, None, None, None)
 
     loader_build_root = work_root / "build/Vulkan-Loader"
     loader_stage = work_root / "stage/vulkan-loader"
