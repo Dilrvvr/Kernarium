@@ -414,10 +414,18 @@ def big_picture_visible() -> bool:
 X_ANSWER_SECONDS = 0.25  # for all that one look asks of the X server
 X_AGAIN_SECONDS = 0.5  # until a server that did not answer is asked again, doubled each time it does not
 X_AGAIN_MOST_SECONDS = 30.0
+X_SILENT_SECONDS = 2.0  # without an answer before the server counts as silent, not late
 
 
 def x_padded(data: bytes) -> bytes:
     return data + bytes(-len(data) % 4)
+
+
+def x_unpack(form: str, data: bytes, at: int) -> tuple:
+    """`struct.unpack_from` for what the server sent: OSError where it sent too little."""
+    if len(data) < at + struct.calcsize(form):
+        raise OSError("the X server sent a short frame")
+    return struct.unpack_from(form, data, at)
 
 
 def x_cookie(number: str) -> tuple[bytes, bytes]:
@@ -461,10 +469,10 @@ class XServer:
             body = self.read(4 * struct.unpack_from("<H", head, 6)[0])
             if head[0] != 1:
                 raise OSError("the X server refused the connection")
-            vendor, formats = struct.unpack_from("<H", body, 16)[0], body[21]
+            vendor, formats = x_unpack("<H", body, 16)[0], x_unpack("<B", body, 21)[0]
             screen = 32 + (vendor + 3 & ~3) + 8 * formats  # the first screen
-            self.root = struct.unpack_from("<I", body, screen)[0]
-            self.size = struct.unpack_from("<HH", body, screen + 20)
+            self.root = x_unpack("<I", body, screen)[0]
+            self.size = x_unpack("<HH", body, screen + 20)
         except OSError:
             self.socket.close()
             raise
@@ -480,6 +488,8 @@ class XServer:
         self.socket.sendall(data)
 
     def read(self, size: int) -> bytes:
+        if size > 1 << 20:  # far above any reply to what is asked here
+            raise OSError("the X server sends more than a reply can hold")
         data = b""
         while len(data) < size:
             self.wait()
@@ -507,10 +517,12 @@ class XServer:
         if name not in self.atoms:
             data = name.encode()
             reply = self.ask([(16, struct.pack("<H2x", len(data)) + x_padded(data))])[0]  # InternAtom
+            if reply is None:
+                raise OSError("the X server rejects a property's name")
             self.atoms[name] = struct.unpack_from("<I", reply, 8)[0]
         replies = self.ask([(20, struct.pack("<IIIII", window, self.atoms[name], 0, 0, 1)) for window in windows])
         return [  # GetProperty: the format is 32 and the length is not zero
-            struct.unpack_from("<I", reply, 32)[0] if reply and reply[1] == 32 and any(reply[16:20]) else None
+            x_unpack("<I", reply, 32)[0] if reply and reply[1] == 32 and any(reply[16:20]) else None
             for reply in replies
         ]
 
@@ -519,7 +531,7 @@ class XServer:
         reply = self.ask([(15, struct.pack("<I", self.root))])[0]  # QueryTree
         if reply is None:
             return []
-        return list(struct.unpack_from(f"<{struct.unpack_from('<H', reply, 16)[0]}I", reply, 32))
+        return list(x_unpack(f"<{struct.unpack_from('<H', reply, 16)[0]}I", reply, 32))
 
     def close(self) -> None:
         self.socket.close()
@@ -1123,30 +1135,6 @@ def session_tree(reapers: list[int], proc: Path = Path("/proc")) -> tuple[set[in
     return game, sound, rest, mine
 
 
-def place(
-    pids: list[int],
-    cpus: frozenset[int],
-    only: tuple[frozenset[int], ...] | None = None,
-    proc: Path = Path("/proc"),
-) -> bool:
-    """Give each thread of these processes `cpus`, or only a thread that has one of `only`; whether one changed."""
-    changed = False
-    for pid in pids:
-        # A process or a thread that has ended meanwhile is left out.
-        with suppress(FileNotFoundError, ProcessLookupError):
-            for task in os.listdir(f"{proc}/{pid}/task"):
-                try:
-                    mask = os.sched_getaffinity(int(task))
-                    if mask != cpus and (only is None or mask in only):
-                        os.sched_setaffinity(int(task), cpus)
-                        changed = True
-                except (ProcessLookupError, PermissionError):
-                    pass  # ended, or another user's
-                except OSError:
-                    changed = True  # it is there and stays as it was: the passes are not done
-    return changed
-
-
 class GameScreen:
     """What Gamescope says is in front, asked of the X server over one connection."""
 
@@ -1154,6 +1142,7 @@ class GameScreen:
         self.server: XServer | None = None
         self.again = 0.0  # a server that did not answer is not asked before this
         self.pause = X_AGAIN_SECONDS
+        self.since: float | None = None  # the first of the questions without an answer in a row
 
     def game_in_front(self) -> bool:
         """Whether a window of an app other than Steam is in front and no overlay takes its input.
@@ -1173,11 +1162,20 @@ class GameScreen:
             if self.server is not None:
                 self.server.close()
                 self.server = None
-            self.again = time.monotonic() + self.pause
-            self.pause = min(2 * self.pause, X_AGAIN_MOST_SECONDS)
+            now = time.monotonic()
+            # A server that nobody asked for a while has not been silent for all that time.
+            if self.since is None or now - self.again > X_SILENT_SECONDS:
+                self.since = now
+            self.again = now + self.pause
+            if self.silent():
+                self.pause = min(2 * self.pause, X_AGAIN_MOST_SECONDS)
             raise
-        self.pause = X_AGAIN_SECONDS
+        self.pause, self.since = X_AGAIN_SECONDS, None
         return front
+
+    def silent(self) -> bool:
+        """Whether the server has not answered for so long that what it last said no longer holds."""
+        return self.since is not None and time.monotonic() - self.since >= X_SILENT_SECONDS
 
     @staticmethod
     def look(server: XServer) -> bool:
@@ -1191,17 +1189,15 @@ class GameScreen:
 class Affinity:
     """Keeps programs on vCPUs of their own: one `tick` at each wake.
 
+    Each look works out from what is known (the games, what is in front, the sound, the client's pages) which
+    vCPUs each program should have, and gives them to the threads that do not have them yet. A thread whose
+    mask is neither what it was last given nor what it inherited chose its own, and keeps it.
+
     While no game runs, Steam's web helpers have about two thirds of the vCPUs and everything else of the
-    person's the others, once the client's first page stands (or from its first web helper). A helper that
-    Steam starts later is moved at the next wake; what such a helper starts begins on its vCPUs.
-
-    A game is bound when its `reaper` appears, and not again: a thread that it places itself later stays
-    where it is. All else has every vCPU while the game starts. The sound and the rest are bound when the
-    game comes to the front. While Steam or its overlay is in front the rest, which then has the most to do,
-    has every vCPU again.
-
-    What the passes of one wake do not finish is taken up at the next: a game's processes, and the giving
-    back of vCPUs, which is `owed` until it is complete.
+    person's the others, once the client's first page stands (or from its first web helper). While Steam runs
+    a game, the game has vCPUs of its own, and the sound and the rest are parted from it once it is in front.
+    While Steam or its overlay is in front the rest has every vCPU again and the sound keeps its own. While
+    the X server is silent everything is free, and its answer puts everything back.
     """
 
     def __init__(
@@ -1216,18 +1212,23 @@ class Affinity:
         self.every = frozenset(cpus)
         self.layout = cpu_layout(cpus)
         self.groups = cpu_groups(cpus) if groups else None
+        # The masks given here: a thread not met yet that has one of them inherited it.
+        self.ours = (self.every, *(self.layout or ()), *(cpu_groups(cpus) or ()))
         self.early = early
         self.screen = screen
         self.proc = proc
-        self.reapers: set[tuple[int, int]] = set()
-        self.unplaced: set[int] = set()  # reapers whose processes are not all on the game's vCPUs yet
-        self.apart = False
-        self.sounds: set[int] | None = None  # the sound's processes, while it has a vCPU of its own
+        # What is known.
+        self.front = False  # a game's window is in front, as the server last said
+        self.reserved = False  # the sound has a vCPU of its own until the games end
+        self.grouped = False  # the web helpers are apart, no game running
         self.stands = False  # the client's first page
         self.held = False  # no grouping until the client's launcher ends
-        self.webs: set[int] | None = None  # the web helpers of the grouping in force, None without one
-        self.owed = False
-        self.failed = False
+        self.told = self.failed = False
+        # What has been done.
+        self.given: dict[int, frozenset[int]] = {}  # what each thread was last given
+        self.made: tuple | None = None  # what the last complete walk was for
+        self.placed: frozenset[int] = frozenset()  # the web helpers and sound processes it met
+        self.seen: set[int] = set()  # the threads the walk under way has met
 
     def page_stands(self) -> None:
         self.stands = True
@@ -1235,18 +1236,22 @@ class Affinity:
     def setup_done(self) -> None:
         """The client's first-start pages are complete: it now restarts within its launcher, and that client
         starts with every vCPU, as the first one did."""
-        self.held = True
+        self.held, self.grouped = True, False
+        self.free()
+
+    def release(self) -> None:
+        """Free everything and forget the client: the next one has yet to show its page."""
+        self.front = self.reserved = self.grouped = self.stands = self.held = False
         self.free()
 
     def tick(self) -> None:
         if self.layout is None:
             return
-        if self.owed:
-            self.free()
-        if self.owed or self.failed:
-            return
         try:
-            self.look()
+            if self.failed:
+                self.free()  # what could not be freed is met again
+            else:
+                self.look()
         except Exception as error:  # noqa: BLE001 - no session ends for this
             print(f"Kernarium: programs are no longer kept on vCPUs of their own: {error!r}", flush=True)
             self.failed = True
@@ -1255,101 +1260,107 @@ class Affinity:
     def look(self) -> None:
         reapers, webs, sounds = scan(self.proc)
         if not reapers:
-            if self.reapers:
-                self.free()
-            self.group(webs)
+            self.front = self.reserved = self.told = False
+            wanted = (webs or self.grouped) if self.early else self.stands
+            self.grouped = bool(self.groups and not self.held and wanted)
+            self.make(grouped=self.grouped, webs=webs, fresh=webs if self.grouped else set())
             return
+        self.grouped = False
         try:
-            front = self.screen.game_in_front()
+            self.front = self.screen.game_in_front()
+            self.told = False
         except OSError as error:
-            # No answer in time: nothing stays bound that only a later answer could put right.
-            if self.reapers or self.webs is not None:
-                print(f"Kernarium: no answer from the X server, so programs have every vCPU: {error}", flush=True)
-                self.free()
-            return
-        new = {pid for pid, _ in reapers - self.reapers}
-        if new and self.webs is not None:
-            self.free()  # a game starts with all else on every vCPU
-        late = self.unplaced & {pid for pid, _ in reapers} - new
-        self.reapers, self.unplaced = reapers, set()
-        # Every thread of a new game. Of one that the passes did not finish, only a thread that still has
-        # what it began with, so that one that has placed itself since stays.
-        for pids, only in ((new, None), (late, (self.every, self.layout[2]))):
-            if pids and not self.settle(
-                lambda: place(sorted(session_tree(list(pids), self.proc)[0]), self.layout[0], only, self.proc)
-            ):
-                self.unplaced |= pids
-        if front != self.apart:
-            self.apart = front
-            self.settle(self.move)
-        if front or self.sounds is not None:
-            if sounds - (self.sounds or set()):  # one that has just begun, in the menu too
-                self.settle(lambda: place(session_tree([], self.proc)[1], self.layout[1], proc=self.proc))
-            self.sounds = sounds
-
-    def group(self, webs: set[int]) -> None:
-        """While no game runs: the web helpers on their vCPUs, all else of the person's on the others."""
-        if self.groups is None or self.held:
-            return
-        if self.webs is None:
-            if not (webs if self.early else self.stands):
+            # One late answer moves nothing: what was last in front stands.
+            if self.screen.silent():
+                if not self.told:
+                    print(f"Kernarium: no answer from the X server, so programs have every vCPU: {error}", flush=True)
+                    self.told = True
+                self.free()  # nothing that is known is forgotten: an answer puts it all back
                 return
-            self.settle(lambda: self.part(webs))
-        elif new := webs - self.webs:
-            self.settle(lambda: place(sorted(new), self.groups[0], proc=self.proc))
-        self.webs = webs
-
-    def part(self, webs: set[int]) -> bool:
-        """One pass over every process of the person."""
-        web, others = self.groups
-        mine = session_tree([], self.proc)[3]
-        changed = place([pid for pid in mine if pid in webs], web, proc=self.proc)
-        return place([pid for pid in mine if pid not in webs], others, proc=self.proc) or changed
-
-    def move(self) -> bool:
-        """One pass: sound and rest away from the game while it is in front, else the rest everywhere."""
-        game, units, others, mine = session_tree([pid for pid, _ in self.reapers], self.proc)
-        _, sound, rest = self.layout
-        if not self.apart:
-            # Also what a bound program started outside the session's group. The sound stays where it is.
-            others = [pid for pid in mine if pid not in game and pid not in units]
-            return place(others, self.every, (sound, rest), self.proc)
-        changed = place(units, sound, proc=self.proc)
-        return place(others, rest, proc=self.proc) or changed
-
-    def release(self) -> None:
-        """As `free`, and forget the client: the next one has yet to show its page."""
-        self.free()
-        self.stands = self.held = False
+        self.reserved = self.reserved or self.front
+        self.make(reapers, self.front, self.reserved, fresh=sounds if self.reserved else set())
 
     def free(self) -> None:
-        """Give every vCPU back to each thread of this user that has one of the masks set here.
+        """Every vCPU for each thread of this user but one that chose its own.
 
-        Not only to the session's: Steam runs a game in a group of its own, and what outlives a game is
-        no longer below its `reaper`.
+        Not only for the session's: Steam runs a game in a group of its own, and what outlives a game is
+        no longer below its `reaper`. What fails is tried again at the next look.
         """
         if self.layout is None:
             return
-        given = (*self.layout, *cpu_groups(self.every))
-
-        def back() -> bool:
-            return place(session_tree([], self.proc)[3], self.every, given, self.proc)
-
-        self.reapers, self.unplaced, self.apart, self.sounds, self.webs = set(), set(), False, None, None
+        before = self.made
         try:
-            self.owed = not self.settle(back)
+            self.make()
         except Exception as error:  # noqa: BLE001 - the end of a session goes on
-            if not self.owed:
+            if before is not None:
                 print(f"Kernarium: programs keep their vCPUs for now: {error!r}", flush=True)
-            self.owed = True
 
-    @staticmethod
-    def settle(step) -> bool:
-        """Passes until one finds nothing to do, at most `BINDING_PASSES` of them; whether one did."""
-        for _ in range(BINDING_PASSES):
-            if not step():
-                return True
-        return False
+    def make(
+        self,
+        reapers: set[tuple[int, int]] = frozenset(),
+        front: bool = False,
+        reserved: bool = False,
+        grouped: bool = False,
+        webs: set[int] = frozenset(),
+        fresh: set[int] = frozenset(),
+    ) -> None:
+        """Walk the person's processes unless the last complete walk was for the same and met all of `fresh`.
+
+        Without games and without grouping every thread has every vCPU. A thread that could not be set, or
+        that the passes keep finding new, is met again at the next look.
+        """
+        picture = (frozenset(reapers), front, reserved, grouped)
+        if picture == self.made and fresh <= self.placed:
+            return
+        self.made, self.seen = None, set()
+        for _ in range(BINDING_PASSES):  # again, so that one begun during a pass is found
+            if not self.walk(*picture, webs):
+                self.made, self.placed = picture, frozenset(fresh)
+                self.given = {task: cpus for task, cpus in self.given.items() if task in self.seen}
+                return
+
+    def walk(self, reapers: frozenset, front: bool, reserved: bool, grouped: bool, webs: set[int]) -> bool:
+        """One pass over the person's processes; whether a thread had to change."""
+        game, units, others, mine = session_tree([pid for pid, _ in reapers], self.proc)
+        if not reapers:
+            web, other = self.groups if grouped else (self.every, self.every)
+            sets = [([pid for pid in mine if pid in webs], web), ([pid for pid in mine if pid not in webs], other)]
+        else:
+            front_cpus, sound, rest = self.layout
+            if not front:  # also what a parted program started outside the session's group
+                others = [pid for pid in mine if pid not in game and pid not in units]
+            sets = [
+                (sorted(game), front_cpus),
+                (units, sound if reserved else self.every),
+                (others, rest if front else self.every),
+            ]
+        changed = False
+        for pids, cpus in sets:
+            changed = self.place(pids, cpus) or changed
+        return changed
+
+    def place(self, pids: list[int], cpus: frozenset[int]) -> bool:
+        """Give each thread of these processes `cpus` unless it chose its own; whether one had to change."""
+        changed = False
+        for pid in pids:
+            # A process or a thread that has ended meanwhile is left out.
+            with suppress(FileNotFoundError, ProcessLookupError):
+                for task in map(int, os.listdir(f"{self.proc}/{pid}/task")):
+                    self.seen.add(task)
+                    try:
+                        mask = os.sched_getaffinity(task)
+                        last = self.given.get(task)
+                        if mask not in self.ours if last is None else mask != last:
+                            continue
+                        if mask != cpus:
+                            os.sched_setaffinity(task, cpus)
+                            changed = True
+                        self.given[task] = cpus
+                    except (ProcessLookupError, PermissionError):
+                        pass  # ended, or another user's
+                    except OSError:
+                        changed = True  # it is there and stays as it was: not made yet
+        return changed
 
 
 def session_affinity() -> Affinity | None:

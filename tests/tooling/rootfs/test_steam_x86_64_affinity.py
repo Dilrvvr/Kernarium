@@ -10,6 +10,7 @@ socket pair.
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import shutil
 import signal
@@ -133,6 +134,36 @@ class Wire:
         return getattr(self.end, name)
 
 
+def x_setup() -> bytes:
+    """What a server answers a greeting with: one screen, its root window 1 and its size."""
+    body = struct.pack("<16xHHBB10x", 4, 0, 1, 1) + b"fake" + bytes(8)
+    body += struct.pack("<I16xHH16x", 1, 1280, 720)
+    return struct.pack("<BxHHH", 1, 11, 0, len(body) // 4) + body
+
+
+class Frames:
+    """A socket with these bytes to give, for frames that no server should send."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = io.BytesIO(data)
+
+    def connect(self, _path: str) -> None:
+        pass
+
+    def settimeout(self, _seconds: float) -> None:
+        pass
+
+    def sendall(self, _data: bytes) -> None:
+        pass
+
+    def recv(self, size: int) -> bytes:
+        assert size <= 1 << 20, size
+        return self.data.read(size)
+
+    def close(self) -> None:
+        pass
+
+
 class FakeX:
     """An X server with window properties and a pointer. `held`, it takes requests and answers none."""
 
@@ -168,9 +199,7 @@ class FakeX:
             name, secret = struct.unpack_from("<6xHH", head)
             self.cookies.append((padded(name), padded(secret)))
             if not self.held:
-                body = struct.pack("<16xHHBB10x", 4, 0, 1, 1) + b"fake" + bytes(8)
-                body += struct.pack("<I16xHH16x", 1, 1280, 720)  # the screen: its root and size
-                end.sendall(struct.pack("<BxHHH", 1, 11, 0, len(body) // 4) + body)
+                end.sendall(x_setup())
             atoms: dict[int, str] = {}
             event = struct.pack("<B31x", 34)  # one that no client asks for, before the first answer
             while head := stream.read(4):
@@ -576,6 +605,23 @@ class Binding(Case):
         self.tick()
         self.assert_masks((*DESKTOP, *SOUND), EVERY)
 
+    def test_a_write_that_fails_on_the_way_to_the_menu_is_tried_again(self) -> None:
+        self.desktop()
+        self.game()
+        self.tick(front=True)
+
+        def fail_for_steam(task: int, cpus) -> None:
+            if task == 13:
+                raise OSError(12, "no memory")
+            self.guest.set(task, cpus)
+
+        with mock.patch.object(launcher.os, "sched_setaffinity", fail_for_steam, create=True):
+            self.tick(front=False)
+        self.assertEqual(self.guest.masks[13], {5})
+        self.tick()
+        self.assert_masks(DESKTOP, EVERY)
+        self.assert_masks(SOUND, {4})
+
     def test_what_the_passes_leave_unplaced_is_taken_up_at_the_next_wake(self) -> None:
         self.desktop()
         tree = self.game()
@@ -851,6 +897,21 @@ class InFront(unittest.TestCase):
         screen.again = 0.0
         self.assertIs(screen.game_in_front(), True)
 
+    def test_a_frame_that_cannot_be_read_is_an_error_of_the_connection(self) -> None:
+        good = x_setup()
+        frames = (
+            ("a setup with no body", struct.pack("<BxHHH", 1, 11, 0, 0)),
+            ("a reply of 16 GiB", good + struct.pack("<B3xI24x", 1, 0xFFFF_FFFF)),
+            ("a request of a name that is refused", good + struct.pack("<BB30x", 0, 2)),
+        )
+        for what, data in frames:
+            with self.subTest(what=what):
+                stand_in = types.SimpleNamespace(
+                    socket=lambda *_: Frames(data), AF_UNIX=socket.AF_UNIX
+                )
+                with mock.patch.object(launcher, "socket", stand_in), self.assertRaises(OSError):
+                    launcher.GameScreen().game_in_front()
+
     def test_without_a_display_there_is_no_answer(self) -> None:
         del os.environ["DISPLAY"]
         with self.assertRaises(OSError):
@@ -901,6 +962,7 @@ class Silence(Case):
         with (
             mock.patch.object(launcher, "X_ANSWER_SECONDS", 0.2, create=True),
             mock.patch.object(launcher, "X_AGAIN_SECONDS", 60.0, create=True),
+            mock.patch.object(launcher, "X_SILENT_SECONDS", 0.0, create=True),  # silent at once
             mock.patch("builtins.print") as told,
         ):
             screen.pause = 60.0
@@ -928,6 +990,75 @@ class Silence(Case):
             with self.assertRaises(OSError):
                 launcher.GameScreen().game_in_front()
         self.assertLess(time.monotonic() - began, 5)
+
+
+class Wakes(Case):
+    """A game in front and a server that answers late or not at all, wake after wake, half a second apart."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.server = serve_x(self)
+        self.server.properties = {1: {"GAMESCOPE_FOCUSED_APP": 440}, 2: {}}
+        self.now = 100.0
+        clock = types.SimpleNamespace(monotonic=lambda: self.now, sleep=time.sleep)
+        self.enterContext(mock.patch.object(launcher, "time", clock))
+        self.affinity = launcher.Affinity(
+            set(self.guest.every), launcher.GameScreen(), self.guest.proc
+        )
+        self.desktop()
+        self.tree = self.game()
+        self.looks(1, held=False)
+
+    def looks(self, count: int, *, held: bool) -> None:
+        self.server.held = held
+        # A held reply is waited for, so briefly; an answer is not to be missed on a loaded host.
+        with mock.patch.object(launcher, "X_ANSWER_SECONDS", 0.2 if held else 5.0, create=True):
+            for _ in range(count):
+                self.now += 0.5
+                self.tick()
+
+    def test_one_late_answer_moves_nothing(self) -> None:
+        calls = list(self.guest.calls)
+        self.looks(1, held=True)
+        self.looks(2, held=False)
+        self.assertEqual(self.guest.calls, calls)
+        # Nor does one for a game that starts long after another one's last question went unanswered.
+        self.looks(1, held=True)
+        self.guest.end(*self.tree)
+        self.looks(1, held=False)
+        self.now += 100
+        second = self.game(60)
+        self.looks(1, held=True)
+        self.assert_masks(second, {0, 1, 2, 3})
+
+    def test_a_silent_server_frees_everything_and_its_answer_puts_it_back(self) -> None:
+        calls = list(self.guest.calls)
+        self.looks(3, held=True)  # one second
+        self.assertEqual(self.guest.calls, calls)
+        with mock.patch("builtins.print") as told:
+            self.looks(4, held=True)  # three in all
+        self.assert_masks((*DESKTOP, *SOUND, *self.tree), EVERY)
+        self.assertEqual(told.call_count, 1)
+        self.server.properties[1]["GAMESCOPE_FOCUSED_APP"] = 769  # the menu was opened meanwhile
+        self.looks(16, held=False)
+        self.assert_masks(self.tree, {0, 1, 2, 3})
+        self.assert_masks(SOUND, {4})
+        self.assert_masks(DESKTOP, EVERY)
+        # The launch is still known: a sound service that restarts in the menu gets its vCPU.
+        self.guest.end(20)
+        self.guest.add(23, "pipewire", group=f"{SERVICES}pipewire.service\n")
+        self.looks(1, held=False)
+        self.assert_masks((23,), {4})
+
+    def test_a_thread_the_game_placed_itself_is_not_moved_by_a_silence(self) -> None:
+        worker = self.tree[-1] * 100 + 1
+        self.guest.masks[worker] = frozenset({2})
+        self.looks(8, held=True)
+        self.assertEqual(self.guest.masks[worker], {2})
+        self.assertEqual(self.guest.mask(self.tree[0]), EVERY)
+        self.looks(16, held=False)
+        self.assertEqual(self.guest.masks[worker], {2})
+        self.assertEqual(self.guest.mask(self.tree[0]), {0, 1, 2, 3})
 
 
 class Recorded:

@@ -451,16 +451,16 @@ takes, and no entry of the settings leaves it on.
   Steam's web helpers have about two thirds of the vCPUs and the person's other
   programs the rest, from the client's first page on, and a web helper that
   starts later joins them. A game, which is everything below Steam's
-  `reaper SteamLaunch AppId=`, is placed once, when it starts, away from the
-  last vCPU or two: what it starts inherits that, and a thread that then chooses
-  its vCPUs keeps them. While a window of an app other than Steam is in front
-  and no overlay takes its input, the sound and the rest of the session are
-  bound to those last vCPUs, a sound service that restarts too. While Steam or
-  its overlay is in front of a game the rest has every vCPU again and the sound
-  keeps its own. While the X server does not answer, everything has every vCPU.
-  The image binds nobody else, so the supervisor takes back every mask of the
-  kinds it gives. `kernarium.affinity=0` on the kernel command line turns all
-  of this off, `kernarium.webgroup=0` only the grouping without a game, and
+  `reaper SteamLaunch AppId=`, is placed away from the last vCPU or two. While a
+  window of an app other than Steam is in front and no overlay takes its input,
+  the sound and the rest of the session are bound to those last vCPUs, a sound
+  service that restarts too. While Steam or its overlay is in front of a game
+  the rest has every vCPU again and the sound keeps its own. An X server that
+  has not answered for two seconds frees everything until it answers again. The
+  image binds nobody else: the supervisor moves a thread only while it has what
+  the supervisor gave it or what it inherited of that, so a thread that chooses
+  its vCPUs keeps them. `kernarium.affinity=0` on the kernel command line turns
+  all of this off, `kernarium.webgroup=0` only the grouping without a game, and
   `kernarium.webgroup.early=1` begins that grouping with the first web helper.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
