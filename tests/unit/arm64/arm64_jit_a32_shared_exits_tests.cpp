@@ -1301,8 +1301,8 @@ void dirty_vectors_at_a_site(unsigned long generation) {
  * there: it would write where the loads read.
  * Mutants: a neighbour's delta is used for both pages; the staging area is
  * read at another offset; the second page is not probed; a load wider than
- * eight bytes is staged from its first and last eight; a store is served as
- * a load is. */
+ * eight bytes is staged from its first and last eight; eight bytes or fewer
+ * are staged through V0 to V3; a store is served as a load is. */
 void crossing_loads_are_served(unsigned long generation) {
   struct Load final {
     const char *name;
@@ -1380,6 +1380,27 @@ void crossing_loads_are_served(unsigned long generation) {
         fail(isa, offset, "crossing_loads", what + ": the run does not end as the row says");
       offset += 0x20;
     }
+    /* VLDR keeps S0 in one of V0 to V3, which a scalar load across pages that
+     * are apart leaves alone: vldr s0, [r2]; ldr r6, [r3]; ldr r4, [r1];
+     * vmov.f32 s2, s0. */
+    if (isa == Isa::a32)
+      fixture.code32(offset, {0xed92'0a00U, 0xe593'6000U, 0xe591'4000U,
+                              0xeeb0'1a40U, 0xef00'0000U});
+    else
+      fixture.code16(offset, {0xed92, 0x0a00, 0x681e, 0x680c, 0xeeb0, 0x1a40, 0xdf00});
+    auto start = start_of(isa, key_at(isa, code_base + static_cast<std::uint32_t>(offset)));
+    start.registers[1] = apart - 2U;
+    start.registers[2] = apart - 16U;
+    start.registers[3] = apart + 8U;
+    const std::string what = "s0 kept over ldr r4, [r1] across pages apart";
+    const auto run = match_the_control(fixture, isa, offset, "crossing_loads", what,
+                                       start, memory);
+    const auto exits = aarch32::a32_library_exit_total();
+    if (run.reason != ExitReason::system_call ||
+        observe(fixture, start, false).reason != ExitReason::system_call ||
+        aarch32::a32_library_exit_total() != exits)
+      fail(isa, offset, "crossing_loads", what + ": the load left the translation");
+    offset += 0x20;
   }
   aarch32::count_a32_library_exits(false);
 }
