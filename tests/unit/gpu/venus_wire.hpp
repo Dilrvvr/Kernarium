@@ -84,7 +84,7 @@ enum Cmd : std::uint32_t {
     getPhysicalDeviceCooperativeMatrixPropertiesKHR = 331, getPhysicalDeviceDescriptorSizeEXT = 343,
     setReplyCommandStream = 178, getImageDrmFormatModifierProperties = 187,
     createRing = 188, destroyRing = 189, notifyRing = 190,
-    submitVirtqueueSeqno = 251, waitVirtqueueSeqno = 252,
+    submitVirtqueueSeqno = 251, waitVirtqueueSeqno = 252, waitRingSeqno = 253,
     getSemaphoreCounterValue = 172, waitSemaphores = 173, signalSemaphore = 174,
     resetFenceResource = 244, waitSemaphoreResource = 245,
     importSemaphoreResource = 246, copyImageToImage = 295, transitionImageLayout = 296,

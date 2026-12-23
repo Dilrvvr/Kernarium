@@ -1,0 +1,1150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:08:03 +0900
+Subject: [PATCH] venus: end a context without holding up the others
+
+A wait for a ring's thread now leaves the renderer's mutex: when a
+context is destroyed, when its ring's memory is released, and when the
+guest waits for a ring's seqno or destroys a ring. A context being
+destroyed is marked lost first, so its rings run nothing after the
+command they are in.
+
+The render server no longer joins a destroyed context's worker in the
+thread that serves the client. The worker writes a byte to a pipe in the
+server's poll set as it ends, and the server joins it then. With more
+than eight still ending, the next is joined at once. A sync request and
+the server's end join all of them.
+
+A context number comes back as soon as the destroy is read, so the
+server gives each context a key of its own for the renderer. What the
+renderer tells the host names the client's number, and 0 for device
+memory of an ending context once a new one has that number.
+
+virgl_renderer_get_venus_ending_contexts says how many destroyed
+contexts are still ending.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ server/render_client.c        |   8 +-
+ server/render_context.c       |  14 +--
+ server/render_context.h       |   5 +
+ server/render_state.c         |  96 ++++++++++++++-----
+ server/render_state.h         |  12 +--
+ server/render_worker.c        | 175 +++++++++++++++++++++++++++++++---
+ server/render_worker.h        |   4 +
+ src/venus/vkr_context.c       |  17 +++-
+ src/venus/vkr_context.h       |  12 +++
+ src/venus/vkr_device_memory.c |  22 +++--
+ src/venus/vkr_device_memory.h |   2 +-
+ src/venus/vkr_queue.c         |   3 +-
+ src/venus/vkr_renderer.c      |  61 +++++++++++-
+ src/venus/vkr_renderer.h      |  30 ++++++
+ src/venus/vkr_ring.c          |   6 +-
+ src/venus/vkr_transport.c     |  10 +-
+ src/virglrenderer.c           |  10 ++
+ src/virglrenderer.h           |  10 ++
+ 18 files changed, 427 insertions(+), 70 deletions(-)
+
+diff --git a/server/render_client.c b/server/render_client.c
+index 605268d662ac20cdf45b798772f0afda3bc553bd..ad64956b0a924be2f3bcd9467d35a67e1c7c896c 100644
+--- a/server/render_client.c
++++ b/server/render_client.c
+@@ -254,8 +254,12 @@ static bool
+ render_client_dispatch_sync(struct render_client *client,
+                             UNUSED const union render_client_op_request *req)
+ {
+-   /* the requests before this one, a context's destruction among them, ended
+-    * its worker before this was read */
++   /* the requests before this one, a context's destruction among them, are
++    * done when the client reads the reply: a destroyed context's worker may
++    * still be ending
++    */
++   render_worker_jail_join_destroyed_workers(client->server->worker_jail);
++
+    const struct render_client_op_sync_reply reply = {
+       .ok = true,
+    };
+diff --git a/server/render_context.c b/server/render_context.c
+index 165cffc4e493eb7a7dfa6089a6685e8aa03e1a57..9eea3fb40fa645409ee162552f1a08e35d0f1a42 100644
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -62,7 +62,7 @@ render_context_dispatch_submit_fence(struct render_context *ctx,
+    /* always merge fences */
+    assert(!(req->flags & ~VIRGL_RENDERER_FENCE_FLAG_MERGEABLE));
+    assert(req->ring_index < (uint32_t)ctx->timeline_count);
+-   if (!render_state_submit_fence(ctx->ctx_id, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
++   if (!render_state_submit_fence(ctx->key, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
+                                   req->ring_index, req->seqno))
+       return false;
+ 
+@@ -99,7 +99,7 @@ render_context_dispatch_submit_cmd(struct render_context *ctx,
+       }
+    }
+ 
+-   bool ok = render_state_submit_cmd(ctx->ctx_id, cmd, req->size);
++   bool ok = render_state_submit_cmd(ctx->key, cmd, req->size);
+ 
+    if (cmd != req->cmd)
+       free(cmd);
+@@ -113,7 +113,7 @@ render_context_dispatch_destroy_resource(struct render_context *ctx,
+                                          UNUSED const int *fds,
+                                          UNUSED int fd_count)
+ {
+-   render_state_destroy_resource(ctx->ctx_id, req->destroy_resource.res_id);
++   render_state_destroy_resource(ctx->key, req->destroy_resource.res_id);
+    return true;
+ }
+ 
+@@ -131,7 +131,7 @@ render_context_dispatch_import_resource(struct render_context *ctx,
+    /* classic 3d resource with valid size reuses the blob import path here */
+    const struct render_context_op_import_resource_request *req =
+       &request->import_resource;
+-   return render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, fds[0],
++   return render_state_import_resource(ctx->key, req->res_id, req->fd_type, fds[0],
+                                        req->size);
+ }
+ 
+@@ -147,7 +147,7 @@ render_context_dispatch_create_resource(struct render_context *ctx,
+       .fd_type = VIRGL_RESOURCE_FD_INVALID,
+    };
+    int res_fd;
+-   bool ok = render_state_create_resource(ctx->ctx_id, req->res_id, req->blob_id,
++   bool ok = render_state_create_resource(ctx->key, req->res_id, req->blob_id,
+                                           req->blob_size, req->blob_flags, &reply.fd_type,
+                                           &res_fd, &reply.map_info, &reply.vulkan_info);
+    if (!ok)
+@@ -353,7 +353,7 @@ render_context_fail(struct render_context *ctx)
+    /* Destroying the context joins its sync threads and ring threads, so
+     * nothing writes a timeline once it returns and what the context did
+     * not finish is not going to be finished. */
+-   render_state_destroy_context(ctx->ctx_id);
++   render_state_destroy_context(ctx->key);
+ 
+    /* Retire every fence it accepted: a waiter on one is waiting for work that
+     * is gone, and would otherwise wait for the host to give up on it. */
+@@ -387,7 +387,7 @@ static void
+ render_context_fini(struct render_context *ctx)
+ {
+    /* destroy the context first to join its sync threads and ring threads */
+-   render_state_destroy_context(ctx->ctx_id);
++   render_state_destroy_context(ctx->key);
+ 
+    if (ctx->shmem_ptr)
+       munmap(ctx->shmem_ptr, ctx->shmem_size);
+diff --git a/server/render_context.h b/server/render_context.h
+index 88b482b13bbedf01693e75cce9e316684d907106..7663b9806ddcddf82189e96438d9e76a9e82fe03 100644
+--- a/server/render_context.h
++++ b/server/render_context.h
+@@ -14,6 +14,11 @@
+ 
+ struct render_context {
+    uint32_t ctx_id;
++   /* the number the renderer knows the context by: unlike ctx_id, which the
++    * client gives to a later context while this one may still be ending, it is
++    * not used again; 0 until the context is created
++    */
++   uint32_t key;
+    struct render_socket socket;
+    struct list_head head;
+ 
+diff --git a/server/render_state.c b/server/render_state.c
+index 0e95dd4f287842ba70e5e99189ba5a677a16c6f3..41e20d54fc76f2ef85fc6ddebb39bf7279cd630b 100644
+--- a/server/render_state.c
++++ b/server/render_state.c
+@@ -29,6 +29,9 @@ struct render_state {
+    /* track and init/fini just once */
+    int init_count;
+ 
++   /* the key of the newest render_context */
++   uint32_t last_key;
++
+    /* track the render_context */
+    struct list_head contexts;
+ };
+@@ -55,13 +58,51 @@ render_state_unlock(mtx_t **mtx)
+    mtx_unlock(*mtx);
+ }
+ 
++/* whether the calling thread holds renderer_mutex, which a wait for a ring
++ * lets go of
++ */
++static _Thread_local bool render_state_renderer_held;
++
++static inline mtx_t *
++render_state_lock_renderer(void)
++{
++   mtx_t *mtx = render_state_lock(&state.renderer_mutex);
++   render_state_renderer_held = true;
++   return mtx;
++}
++
++static void
++render_state_unlock_renderer(mtx_t **mtx)
++{
++   render_state_renderer_held = false;
++   render_state_unlock(mtx);
++}
++
++/* A ring's thread takes no lock of the renderer, and its command can take as
++ * long as a shader compile: the other contexts go on while this one waits for
++ * it.  The waiting context's state is its own thread's alone.
++ */
++static void
++render_state_ring_wait_begin(void)
++{
++   if (render_state_renderer_held)
++      mtx_unlock(&state.renderer_mutex);
++}
++
++static void
++render_state_ring_wait_end(void)
++{
++   if (render_state_renderer_held)
++      mtx_lock(&state.renderer_mutex);
++}
++
+ #define SCOPE_LOCK_STATE()                                                               \
+    mtx_t *_state_mtx __attribute__((cleanup(render_state_unlock), unused)) =             \
+       render_state_lock(&state.state_mutex)
+ 
+ #define SCOPE_LOCK_RENDERER()                                                            \
+-   mtx_t *_renderer_mtx __attribute__((cleanup(render_state_unlock), unused)) =          \
+-      render_state_lock(&state.renderer_mutex)
++   mtx_t *_renderer_mtx __attribute__((cleanup(render_state_unlock_renderer), unused)) = \
++      render_state_lock_renderer()
+ 
+ #else
+ 
+@@ -71,14 +112,14 @@ render_state_unlock(mtx_t **mtx)
+ #endif /* ENABLE_RENDER_SERVER_WORKER_THREAD */
+ 
+ static struct render_context *
+-render_state_lookup_context(uint32_t ctx_id)
++render_state_lookup_context(uint32_t key)
+ {
+    struct render_context *ctx = NULL;
+ 
+    SCOPE_LOCK_STATE();
+ #ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
+    list_for_each_entry (struct render_context, iter, &state.contexts, head) {
+-      if (iter->ctx_id == ctx_id) {
++      if (iter->key == key) {
+          ctx = iter;
+          break;
+       }
+@@ -86,8 +127,8 @@ render_state_lookup_context(uint32_t ctx_id)
+ #else
+    assert(list_is_singular(&state.contexts));
+    ctx = list_first_entry(&state.contexts, struct render_context, head);
+-   assert(ctx->ctx_id == ctx_id);
+-   (void)ctx_id;
++   assert(ctx->key == key);
++   (void)key;
+ #endif
+ 
+    return ctx;
+@@ -104,9 +145,9 @@ render_state_cb_debug_logger(UNUSED enum virgl_log_level_flags log_level,
+ #endif
+ 
+ static void
+-render_state_cb_retire_fence(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id)
++render_state_cb_retire_fence(uint32_t key, uint32_t ring_idx, uint64_t fence_id)
+ {
+-   struct render_context *ctx = render_state_lookup_context(ctx_id);
++   struct render_context *ctx = render_state_lookup_context(key);
+    assert(ctx);
+ 
+    const uint32_t seqno = (uint32_t)fence_id;
+@@ -114,9 +155,9 @@ render_state_cb_retire_fence(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_
+ }
+ 
+ static void
+-render_state_cb_context_fatal(uint32_t ctx_id)
++render_state_cb_context_fatal(uint32_t key)
+ {
+-   struct render_context *ctx = render_state_lookup_context(ctx_id);
++   struct render_context *ctx = render_state_lookup_context(key);
+    if (ctx)
+       render_context_on_fatal(ctx);
+ }
+@@ -170,6 +211,10 @@ render_state_init(uint32_t init_flags)
+          return false;
+ 
+       list_inithead(&state.contexts);
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++      vkr_renderer_set_ring_wait_hooks(render_state_ring_wait_begin,
++                                       render_state_ring_wait_end);
++#endif
+    }
+ 
+    state.init_count++;
+@@ -185,8 +230,11 @@ render_state_create_context(struct render_context *ctx,
+ {
+    {
+       SCOPE_LOCK_RENDERER();
+-      if (!vkr_renderer_create_context(ctx->ctx_id, flags, name_len, name))
++      const uint32_t key = ++state.last_key;
++      if (!vkr_renderer_create_context(key, flags, name_len, name))
+          return false;
++      vkr_renderer_set_context_client_id(key, ctx->ctx_id);
++      ctx->key = key;
+    }
+ 
+    render_state_add_context(ctx);
+@@ -195,39 +243,39 @@ render_state_create_context(struct render_context *ctx,
+ }
+ 
+ void
+-render_state_destroy_context(uint32_t ctx_id)
++render_state_destroy_context(uint32_t key)
+ {
+-   struct render_context *ctx = render_state_lookup_context(ctx_id);
++   struct render_context *ctx = render_state_lookup_context(key);
+    if (!ctx)
+       return;
+ 
+    {
+       SCOPE_LOCK_RENDERER();
+-      vkr_renderer_destroy_context(ctx_id);
++      vkr_renderer_destroy_context(key);
+    }
+ 
+    render_state_remove_context(ctx);
+ }
+ 
+ bool
+-render_state_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size)
++render_state_submit_cmd(uint32_t key, void *cmd, uint32_t size)
+ {
+    SCOPE_LOCK_RENDERER();
+-   return vkr_renderer_submit_cmd(ctx_id, cmd, size);
++   return vkr_renderer_submit_cmd(key, cmd, size);
+ }
+ 
+ bool
+-render_state_submit_fence(uint32_t ctx_id,
++render_state_submit_fence(uint32_t key,
+                           uint32_t flags,
+                           uint64_t ring_idx,
+                           uint64_t fence_id)
+ {
+    SCOPE_LOCK_RENDERER();
+-   return vkr_renderer_submit_fence(ctx_id, flags, ring_idx, fence_id);
++   return vkr_renderer_submit_fence(key, flags, ring_idx, fence_id);
+ }
+ 
+ bool
+-render_state_create_resource(uint32_t ctx_id,
++render_state_create_resource(uint32_t key,
+                              uint32_t res_id,
+                              uint64_t blob_id,
+                              uint64_t blob_size,
+@@ -238,25 +286,25 @@ render_state_create_resource(uint32_t ctx_id,
+                              struct virgl_resource_vulkan_info *out_vulkan_info)
+ {
+    SCOPE_LOCK_RENDERER();
+-   return vkr_renderer_create_resource(ctx_id, res_id, blob_id, blob_size, blob_flags,
++   return vkr_renderer_create_resource(key, res_id, blob_id, blob_size, blob_flags,
+                                        out_fd_type, out_res_fd, out_map_info,
+                                        out_vulkan_info);
+ }
+ 
+ bool
+-render_state_import_resource(uint32_t ctx_id,
++render_state_import_resource(uint32_t key,
+                              uint32_t res_id,
+                              enum virgl_resource_fd_type fd_type,
+                              int fd,
+                              uint64_t size)
+ {
+    SCOPE_LOCK_RENDERER();
+-   return vkr_renderer_import_resource(ctx_id, res_id, fd_type, fd, size);
++   return vkr_renderer_import_resource(key, res_id, fd_type, fd, size);
+ }
+ 
+ void
+-render_state_destroy_resource(uint32_t ctx_id, uint32_t res_id)
++render_state_destroy_resource(uint32_t key, uint32_t res_id)
+ {
+    SCOPE_LOCK_RENDERER();
+-   vkr_renderer_destroy_resource(ctx_id, res_id);
++   vkr_renderer_destroy_resource(key, res_id);
+ }
+diff --git a/server/render_state.h b/server/render_state.h
+index 98de272265aff88a1d85f6cc47f78c7a5587008a..6dd95a0bc77d6b1506158a550396321834dbfa0a 100644
+--- a/server/render_state.h
++++ b/server/render_state.h
+@@ -21,19 +21,19 @@ render_state_create_context(struct render_context *ctx,
+                             const char *name);
+ 
+ void
+-render_state_destroy_context(uint32_t ctx_id);
++render_state_destroy_context(uint32_t key);
+ 
+ bool
+-render_state_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size);
++render_state_submit_cmd(uint32_t key, void *cmd, uint32_t size);
+ 
+ bool
+-render_state_submit_fence(uint32_t ctx_id,
++render_state_submit_fence(uint32_t key,
+                           uint32_t flags,
+                           uint64_t ring_idx,
+                           uint64_t fence_id);
+ 
+ bool
+-render_state_create_resource(uint32_t ctx_id,
++render_state_create_resource(uint32_t key,
+                              uint32_t res_id,
+                              uint64_t blob_id,
+                              uint64_t blob_size,
+@@ -44,13 +44,13 @@ render_state_create_resource(uint32_t ctx_id,
+                              struct virgl_resource_vulkan_info *out_vulkan_info);
+ 
+ bool
+-render_state_import_resource(uint32_t ctx_id,
++render_state_import_resource(uint32_t key,
+                              uint32_t res_id,
+                              enum virgl_resource_fd_type fd_type,
+                              int fd,
+                              uint64_t size);
+ 
+ void
+-render_state_destroy_resource(uint32_t ctx_id, uint32_t res_id);
++render_state_destroy_resource(uint32_t key, uint32_t res_id);
+ 
+ #endif /* RENDER_STATE_H */
+diff --git a/server/render_worker.c b/server/render_worker.c
+index 3e1cb6eea4bfaf08058f9450a24e7030be40fc91..fc5c556039952edbaf1d4ba86cd473ce2a332fdb 100644
+--- a/server/render_worker.c
++++ b/server/render_worker.c
+@@ -37,12 +37,30 @@
+ #endif
+ #include <unistd.h>
+ 
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++#include <stdatomic.h>
++
++#include "vkr_renderer.h"
++
++/* A destroyed context's thread may still run a command of one of its rings, a
++ * shader compile for one, and it keeps its memory until that ends.  This many
++ * are left to end by themselves; the next is waited for.
++ */
++#define RENDER_WORKER_MAX_ENDING 8
++#endif
++
+ struct minijail;
+ 
+ struct render_worker_jail {
+    int max_worker_count;
+ 
++   /* readable when a worker may be reaped: SIGCHLD for processes, the read
++    * end of the pipe an ending thread writes to for threads
++    */
+    int sigchld_fd;
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++   int thread_end_fd;
++#endif
+    struct minijail *minijail;
+ 
+    struct list_head workers;
+@@ -52,6 +70,10 @@ struct render_worker_jail {
+ struct render_worker {
+ #ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
+    thrd_t thread;
++   int (*thread_func)(void *thread_data);
++   int end_fd;
++   /* set as the thread's last act but one */
++   atomic_bool ended;
+ #else
+    pid_t pid;
+ #endif
+@@ -241,6 +263,43 @@ create_sigchld_fd(void)
+ 
+ #endif /* !ENABLE_RENDER_SERVER_WORKER_THREAD */
+ 
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++
++static bool
++create_thread_end_fds(int fds[static 2])
++{
++   if (pipe(fds))
++      return false;
++
++   for (int i = 0; i < 2; i++) {
++      if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) ||
++          fcntl(fds[i], F_SETFL, O_NONBLOCK)) {
++         close(fds[0]);
++         close(fds[1]);
++         return false;
++      }
++   }
++
++   return true;
++}
++
++static int
++render_worker_thread(void *arg)
++{
++   struct render_worker *worker = arg;
++   const int ret = worker->thread_func(worker->thread_data);
++
++   /* the server joins a destroyed worker once it reads this */
++   atomic_store(&worker->ended, true);
++   const char byte = 0;
++   const ssize_t written = write(worker->end_fd, &byte, sizeof(byte));
++   (void)written;
++
++   return ret;
++}
++
++#endif /* ENABLE_RENDER_SERVER_WORKER_THREAD */
++
+ static void
+ render_worker_jail_add_worker(struct render_worker_jail *jail,
+                               struct render_worker *worker)
+@@ -263,8 +322,16 @@ static struct render_worker *
+ render_worker_jail_reap_any_worker(struct render_worker_jail *jail, bool block)
+ {
+ #ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
+-   (void)jail;
+-   (void)block;
++   /* only a destroyed worker is joined; a blocking caller takes one that has
++    * not ended yet, too
++    */
++   list_for_each_entry (struct render_worker, worker, &jail->workers, head) {
++      if (worker->destroyed && (block || atomic_load(&worker->ended))) {
++         thrd_join(worker->thread, NULL);
++         worker->reaped = true;
++         return worker;
++      }
++   }
+    return NULL;
+ #else
+    const int options = WEXITED | (block ? 0 : WNOHANG);
+@@ -299,7 +366,13 @@ render_worker_jail_create(int max_worker_count,
+    jail->sigchld_fd = -1;
+    list_inithead(&jail->workers);
+ 
+-#ifndef ENABLE_RENDER_SERVER_WORKER_THREAD
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++   int end_fds[2];
++   if (!create_thread_end_fds(end_fds))
++      goto fail;
++   jail->sigchld_fd = end_fds[0];
++   jail->thread_end_fd = end_fds[1];
++#else
+    jail->sigchld_fd = create_sigchld_fd();
+    if (jail->sigchld_fd < 0)
+       goto fail;
+@@ -319,10 +392,30 @@ render_worker_jail_create(int max_worker_count,
+    return jail;
+ 
+ fail:
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++   if (jail->sigchld_fd >= 0) {
++      close(jail->sigchld_fd);
++      close(jail->thread_end_fd);
++   }
++#endif
+    free(jail);
+    return NULL;
+ }
+ 
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++
++/* Tells the renderer how many destroyed workers have not been joined. */
++static void
++render_worker_jail_note_ending(const struct render_worker_jail *jail)
++{
++   uint32_t count = 0;
++   list_for_each_entry (struct render_worker, worker, &jail->workers, head)
++      count += worker->destroyed;
++   vkr_renderer_set_ending_contexts(count);
++}
++
++#endif /* ENABLE_RENDER_SERVER_WORKER_THREAD */
++
+ static void
+ render_worker_jail_wait_workers(struct render_worker_jail *jail)
+ {
+@@ -334,6 +427,9 @@ render_worker_jail_wait_workers(struct render_worker_jail *jail)
+          render_worker_jail_remove_worker(jail, worker);
+       }
+    }
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++   render_worker_jail_note_ending(jail);
++#endif
+ }
+ 
+ void
+@@ -347,6 +443,9 @@ render_worker_jail_destroy(struct render_worker_jail *jail)
+ 
+    if (jail->sigchld_fd >= 0)
+       close(jail->sigchld_fd);
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++   close(jail->thread_end_fd);
++#endif
+ 
+    free(jail);
+ }
+@@ -363,7 +462,17 @@ render_worker_jail_drain_sigchld_fd(struct render_worker_jail *jail)
+    if (jail->sigchld_fd < 0)
+       return true;
+ 
+-#ifdef __APPLE__
++#if defined(ENABLE_RENDER_SERVER_WORKER_THREAD)
++   char bytes[64];
++   ssize_t r;
++   do {
++      r = read(jail->sigchld_fd, bytes, sizeof(bytes));
++   } while (r > 0 || (r < 0 && errno == EINTR));
++   if (r == 0 || errno != EAGAIN) {
++      render_log("failed to read the worker pipe");
++      return false;
++   }
++#elif defined(__APPLE__)
+    /* On macOS, drain kqueue events */
+    do {
+       struct kevent events[8];
+@@ -404,12 +513,9 @@ render_worker_jail_drain_sigchld_fd(struct render_worker_jail *jail)
+    return true;
+ }
+ 
+-bool
+-render_worker_jail_reap_workers(struct render_worker_jail *jail)
++static void
++render_worker_jail_remove_reaped(struct render_worker_jail *jail)
+ {
+-   if (!render_worker_jail_drain_sigchld_fd(jail))
+-      return false;
+-
+    do {
+       struct render_worker *worker =
+          render_worker_jail_reap_any_worker(jail, false /* block */);
+@@ -421,9 +527,36 @@ render_worker_jail_reap_workers(struct render_worker_jail *jail)
+          render_worker_jail_remove_worker(jail, worker);
+    } while (true);
+ 
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++   render_worker_jail_note_ending(jail);
++#endif
++}
++
++bool
++render_worker_jail_reap_workers(struct render_worker_jail *jail)
++{
++   if (!render_worker_jail_drain_sigchld_fd(jail))
++      return false;
++
++   render_worker_jail_remove_reaped(jail);
++
+    return true;
+ }
+ 
++void
++render_worker_jail_join_destroyed_workers(struct render_worker_jail *jail)
++{
++#ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
++   struct render_worker *worker;
++   while ((worker = render_worker_jail_reap_any_worker(jail, true /* block */)))
++      render_worker_jail_remove_worker(jail, worker);
++   render_worker_jail_note_ending(jail);
++#else
++   /* a destroyed process has been killed */
++   (void)jail;
++#endif
++}
++
+ void
+ render_worker_jail_detach_workers(struct render_worker_jail *jail)
+ {
+@@ -541,7 +674,9 @@ render_worker_create(struct render_worker_jail *jail,
+ #endif
+    (void)thread_func;
+ #elif defined(ENABLE_RENDER_SERVER_WORKER_THREAD)
+-   ok = thrd_create(&worker->thread, thread_func, worker->thread_data) == thrd_success;
++   worker->thread_func = thread_func;
++   worker->end_fd = jail->thread_end_fd;
++   ok = thrd_create(&worker->thread, render_worker_thread, worker) == thrd_success;
+ #elif defined(ENABLE_RENDER_SERVER_WORKER_MINIJAIL)
+    worker->pid = fork_minijail(jail->minijail);
+    ok = worker->pid >= 0;
+@@ -563,19 +698,31 @@ render_worker_destroy(struct render_worker_jail *jail, struct render_worker *wor
+    assert(render_worker_is_record(worker));
+ 
+ #ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
+-   /* we trust the thread to clean up and exit in finite time */
+-   thrd_join(worker->thread, NULL);
+-   worker->reaped = true;
++   /* we trust the thread to clean up and exit in finite time, but the server
++    * does not wait for it: every other context's request is read here
++    */
++   worker->destroyed = true;
++
++   uint32_t ending = 0;
++   list_for_each_entry (struct render_worker, iter, &jail->workers, head)
++      ending += iter->destroyed && !atomic_load(&iter->ended);
++   if (ending > RENDER_WORKER_MAX_ENDING) {
++      thrd_join(worker->thread, NULL);
++      worker->reaped = true;
++      render_worker_jail_remove_worker(jail, worker);
++   }
++
++   render_worker_jail_remove_reaped(jail);
+ #else
+    /* kill to make sure the worker exits in finite time */
+    if (!worker->reaped)
+       kill(worker->pid, SIGKILL);
+-#endif
+ 
+    worker->destroyed = true;
+ 
+    if (worker->reaped)
+       render_worker_jail_remove_worker(jail, worker);
++#endif
+ }
+ 
+ bool
+diff --git a/server/render_worker.h b/server/render_worker.h
+index c18938b355730d5dec9800cd36525760b5f29bfe..ddeb038258df6c1f36385724e241e44ebe19b8b8 100644
+--- a/server/render_worker.h
++++ b/server/render_worker.h
+@@ -32,6 +32,10 @@ render_worker_jail_get_sigchld_fd(const struct render_worker_jail *jail);
+ bool
+ render_worker_jail_reap_workers(struct render_worker_jail *jail);
+ 
++/* Waits for every destroyed worker to have ended. */
++void
++render_worker_jail_join_destroyed_workers(struct render_worker_jail *jail);
++
+ void
+ render_worker_jail_detach_workers(struct render_worker_jail *jail);
+ 
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index df5fd95dc10a91f24cd9d982d15e340b67e2c296..d258d70ffc976de8ea46be78102764a53af8abeb 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -582,7 +582,9 @@ vkr_context_destroy_resource(struct vkr_context *ctx, uint32_t res_id)
+          vkr_context_set_fatal(ctx);
+ 
+          mtx_unlock(&ctx->ring_mutex);
++         vkr_renderer_ring_wait_begin();
+          vkr_ring_stop(ring);
++         vkr_renderer_ring_wait_end();
+          mtx_lock(&ctx->ring_mutex);
+ 
+          vkr_ring_destroy(ring);
+@@ -646,6 +648,7 @@ vkr_context_wait_ring_seqno(struct vkr_context *ctx,
+ 
+    bool ok = true;
+ 
++   vkr_renderer_ring_wait_begin();
+    mtx_lock(&ctx->wait_ring.mutex);
+    ctx->wait_ring.id = ring->id;
+    ctx->wait_ring.seqno = ring_seqno;
+@@ -655,6 +658,7 @@ vkr_context_wait_ring_seqno(struct vkr_context *ctx,
+    }
+    ctx->wait_ring.id = 0;
+    mtx_unlock(&ctx->wait_ring.mutex);
++   vkr_renderer_ring_wait_end();
+ 
+    return ok;
+ }
+@@ -714,7 +718,8 @@ vkr_context_ring_monitor_thread(void *arg)
+    struct vkr_context *ctx = arg;
+ 
+    char thread_name[16];
+-   snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-ringmon-%d", ctx->ctx_id);
++   snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-ringmon-%d",
++            ctx->client_ctx_id);
+    u_thread_setname(thread_name);
+ 
+    struct timespec abs_ts;
+@@ -801,8 +806,12 @@ vkr_context_destroy(struct vkr_context *ctx)
+    /* TODO Move the entire teardown process to a separate thread so that the main thread
+     * cannot get blocked by the vkDeviceWaitIdle upon device destruction.
+     */
++   /* Nothing runs a command of the context after the one a ring is in. */
++   vkr_context_set_fatal(ctx);
+    list_for_each_entry_safe (struct vkr_ring, ring, &ctx->rings, head) {
++      vkr_renderer_ring_wait_begin();
+       vkr_ring_stop(ring);
++      vkr_renderer_ring_wait_end();
+       vkr_ring_destroy(ring);
+    }
+    mtx_destroy(&ctx->ring_mutex);
+@@ -813,7 +822,7 @@ vkr_context_destroy(struct vkr_context *ctx)
+       vkr_context_ring_monitor_fini(ctx);
+ 
+    if (ctx->instance) {
+-      vkr_log("destroying context %d (%s) with a valid instance", ctx->ctx_id,
++      vkr_log("destroying context %d (%s) with a valid instance", ctx->client_ctx_id,
+               vkr_context_get_name(ctx));
+ 
+       vkr_instance_destroy(ctx, ctx->instance, false);
+@@ -830,6 +839,8 @@ vkr_context_destroy(struct vkr_context *ctx)
+ 
+    vkr_library_unload(&ctx->vulkan_library);
+ 
++   /* listed until here, so that a later context of its number finds it */
++   list_del(&ctx->head);
+    free(ctx->debug_name);
+    free(ctx);
+ }
+@@ -897,6 +908,8 @@ vkr_context_create(uint32_t ctx_id,
+    }
+ 
+    ctx->ctx_id = ctx_id;
++   ctx->client_ctx_id = ctx_id;
++   atomic_init(&ctx->memory_ctx_id, ctx_id);
+    ctx->retire_fence = cb;
+    ctx->debug_name = malloc(debug_len + 1);
+    if (!ctx->debug_name)
+diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
+index f37c62cd72f6a43a7d6cbfdf87bef510e73afab7..a58991a5ee86dfe1be382a760675e0ca17aa400b 100644
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -74,6 +74,12 @@ enum vkr_context_validate_level {
+ 
+ struct vkr_context {
+    uint32_t ctx_id;
++   /* the client's number, ctx_id unless the renderer was told otherwise, and
++    * the number the host is told for the context's device memory: the same, or
++    * 0 once a later context has it
++    */
++   uint32_t client_ctx_id;
++   atomic_uint memory_ctx_id;
+    vkr_renderer_retire_fence_callback_type retire_fence;
+    /* optional */
+    vkr_renderer_context_fatal_callback_type context_fatal;
+@@ -187,6 +193,12 @@ vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id)
+    return likely(entry) ? entry->data : NULL;
+ }
+ 
++static inline uint32_t
++vkr_context_memory_ctx_id(struct vkr_context *ctx)
++{
++   return atomic_load_explicit(&ctx->memory_ctx_id, memory_order_relaxed);
++}
++
+ static inline void
+ vkr_context_set_fatal(struct vkr_context *ctx)
+ {
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..fe103efaf94e11ec014948e0b4cd13b8e3d5d075 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -265,12 +265,14 @@ vkr_device_memory_create_waiting(struct vkr_context *ctx,
+       args->ret = vk->AllocateMemory(args->device, args->pAllocateInfo, NULL,
+                                      &mem->base.handle.device_memory);
+       if (args->ret != VK_ERROR_OUT_OF_DEVICE_MEMORY ||
+-          !vkr_renderer_device_memory_wait(
+-             ctx->ctx_id, args->pAllocateInfo->allocationSize, attempt))
++          !vkr_renderer_device_memory_wait(vkr_context_memory_ctx_id(ctx),
++                                           args->pAllocateInfo->allocationSize,
++                                           attempt))
+          break;
+    }
+    if (attempt)
+-      vkr_renderer_device_memory_waited(ctx->ctx_id, args->ret == VK_SUCCESS);
++      vkr_renderer_device_memory_waited(vkr_context_memory_ctx_id(ctx),
++                                        args->ret == VK_SUCCESS);
+    if (args->ret != VK_SUCCESS) {
+       free(mem);
+       return NULL;
+@@ -466,15 +468,17 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+       const VkDeviceSize charge = align(alloc_info->allocationSize, getpagesize());
+       uint32_t attempt = 0;
+       for (; !vkr_renderer_device_memory_reserve(charge); attempt++) {
+-         if (!vkr_renderer_device_memory_wait(ctx->ctx_id, charge, attempt)) {
++         if (!vkr_renderer_device_memory_wait(vkr_context_memory_ctx_id(ctx),
++                                              charge, attempt)) {
+             if (attempt)
+-               vkr_renderer_device_memory_waited(ctx->ctx_id, false);
++               vkr_renderer_device_memory_waited(vkr_context_memory_ctx_id(ctx),
++                                                 false);
+             args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+             return;
+          }
+       }
+       if (attempt)
+-         vkr_renderer_device_memory_waited(ctx->ctx_id, true);
++         vkr_renderer_device_memory_waited(vkr_context_memory_ctx_id(ctx), true);
+       *reserved = charge;
+ 
+       host_shm = virgl_host_shm_alloc(
+@@ -622,10 +626,10 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+    /* The host learns which context holds the memory the driver made for it.
+     * Pages the driver imports are the renderer's or another resource's.
+     */
+-   mem->ctx_id = ctx->ctx_id;
++   mem->context = ctx;
+    if (!host_shm && !host_mapping && !imported_native_resource_id) {
+       mem->accounted_size = alloc_info->allocationSize;
+-      vkr_renderer_device_memory_account(mem->ctx_id,
++      vkr_renderer_device_memory_account(vkr_context_memory_ctx_id(ctx),
+                                          (int64_t)mem->accounted_size);
+    }
+ 
+@@ -795,7 +799,7 @@ void
+ vkr_device_memory_release(struct vkr_device_memory *mem)
+ {
+    if (mem->accounted_size) {
+-      vkr_renderer_device_memory_account(mem->ctx_id,
++      vkr_renderer_device_memory_account(vkr_context_memory_ctx_id(mem->context),
+                                          -(int64_t)mem->accounted_size);
+       mem->accounted_size = 0;
+    }
+diff --git a/src/venus/vkr_device_memory.h b/src/venus/vkr_device_memory.h
+index e8e9b8d791af8108e3b4c9b5d3af2cbab1038364..2efa9566157a38a565b40b8a0191e1d1c7dc3cae 100644
+--- a/src/venus/vkr_device_memory.h
++++ b/src/venus/vkr_device_memory.h
+@@ -45,7 +45,7 @@ struct vkr_device_memory {
+    /* The context that allocated the memory, and the bytes of it the host was
+     * told the guest holds: none for host pages the driver only imports.
+     */
+-   uint32_t ctx_id;
++   struct vkr_context *context;
+    uint64_t accounted_size;
+ 
+    /* A memory backs at most one resource at a time: the one named here while
+diff --git a/src/venus/vkr_queue.c b/src/venus/vkr_queue.c
+index 1a45cb64ceeff944e6d09e367206bb1843bd1614..caa0e7aed6bf24e3a999566d943050d43f411e02 100644
+--- a/src/venus/vkr_queue.c
++++ b/src/venus/vkr_queue.c
+@@ -157,7 +157,8 @@ vkr_queue_thread(void *arg)
+    const uint64_t ns_per_sec = 1000000000llu;
+    char thread_name[16];
+ 
+-   snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-queue-%d", ctx->ctx_id);
++   snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-queue-%d",
++            ctx->client_ctx_id);
+    u_thread_setname(thread_name);
+ 
+    mtx_lock(&queue->sync_thread.mutex);
+diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+index b741e40591884f5d7693cc1610427b88c2d0a879..c5ee47955661ffd21536526e7e09897effba6fe8 100644
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -22,6 +22,10 @@ struct vkr_renderer_state {
+    /* track the vkr_context */
+    struct list_head contexts;
+ 
++   /* called around a wait for a ring's thread */
++   void (*ring_wait_begin)(void);
++   void (*ring_wait_end)(void);
++
+    /* how much host-visible blob memory the transport can keep mapped into the
+     * guest at once, or zero when it has no such bound
+     */
+@@ -35,6 +39,42 @@ struct vkr_renderer_state {
+ 
+ struct vkr_renderer_state vkr_state;
+ 
++/* the render server writes it, the host reads it from any thread */
++static atomic_uint vkr_ending_contexts;
++
++void
++vkr_renderer_set_ending_contexts(uint32_t count)
++{
++   atomic_store_explicit(&vkr_ending_contexts, count, memory_order_relaxed);
++}
++
++uint32_t
++vkr_renderer_get_ending_contexts(void)
++{
++   return atomic_load_explicit(&vkr_ending_contexts, memory_order_relaxed);
++}
++
++void
++vkr_renderer_set_ring_wait_hooks(void (*begin)(void), void (*end)(void))
++{
++   vkr_state.ring_wait_begin = begin;
++   vkr_state.ring_wait_end = end;
++}
++
++void
++vkr_renderer_ring_wait_begin(void)
++{
++   if (vkr_state.ring_wait_begin)
++      vkr_state.ring_wait_begin();
++}
++
++void
++vkr_renderer_ring_wait_end(void)
++{
++   if (vkr_state.ring_wait_end)
++      vkr_state.ring_wait_end();
++}
++
+ /* Set before vkr_renderer_init and left alone by vkr_renderer_fini: the
+  * transport's aperture is a property of the host, not of one renderer run.
+  */
+@@ -331,6 +371,7 @@ vkr_renderer_fini(void)
+    list_inithead(&vkr_state.contexts);
+ 
+    vkr_state.cbs = NULL;
++   vkr_renderer_set_ring_wait_hooks(NULL, NULL);
+ }
+ 
+ static struct vkr_context *
+@@ -383,10 +424,28 @@ vkr_renderer_destroy_context(uint32_t ctx_id)
+    if (!ctx)
+       return;
+ 
+-   list_del(&ctx->head);
+    vkr_context_destroy(ctx);
+ }
+ 
++void
++vkr_renderer_set_context_client_id(uint32_t ctx_id, uint32_t client_id)
++{
++   struct vkr_context *ctx = vkr_renderer_lookup_context(ctx_id);
++   if (!ctx)
++      return;
++
++   /* The host knows a context by the client's number alone: what an ending one
++    * that had this number frees from now on is not the new one's.
++    */
++   list_for_each_entry (struct vkr_context, iter, &vkr_state.contexts, head) {
++      if (iter->client_ctx_id == client_id)
++         atomic_store_explicit(&iter->memory_ctx_id, 0, memory_order_relaxed);
++   }
++
++   ctx->client_ctx_id = client_id;
++   atomic_store_explicit(&ctx->memory_ctx_id, client_id, memory_order_relaxed);
++}
++
+ bool
+ vkr_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size)
+ {
+diff --git a/src/venus/vkr_renderer.h b/src/venus/vkr_renderer.h
+index 23ff5932f9887c5b208ad4b84b3594ba12cf4b6c..6a76143c1f14553a3a5dcce485de2f37622258df 100644
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -189,6 +189,36 @@ vkr_renderer_create_context(uint32_t ctx_id,
+ void
+ vkr_renderer_destroy_context(uint32_t ctx_id);
+ 
++/* The ctx_id a context is made with is the renderer's own, which no other live
++ * context has.  A renderer whose client numbers contexts differently, and may
++ * give a number again while the context that had it is still being destroyed,
++ * tells it the client's number here, before the context has any ring: the
++ * host's callbacks and figures are told that number.
++ */
++void
++vkr_renderer_set_context_client_id(uint32_t ctx_id, uint32_t client_id);
++
++/* Has the renderer call these around every wait for a ring's thread, which may
++ * be compiling a shader, on the thread that waits; NULL for neither.
++ */
++void
++vkr_renderer_set_ring_wait_hooks(void (*begin)(void), void (*end)(void));
++
++void
++vkr_renderer_ring_wait_begin(void);
++
++void
++vkr_renderer_ring_wait_end(void);
++
++/* The destroyed contexts whose threads have not ended: see
++ * virgl_renderer_get_venus_ending_contexts.
++ */
++void
++vkr_renderer_set_ending_contexts(uint32_t count);
++
++uint32_t
++vkr_renderer_get_ending_contexts(void);
++
+ bool
+ vkr_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size);
+ 
+diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
+index 9fb99d18336b7ee0110f0dd4579dfaaf37ab11ef..78afef3cadd15b1566b89feb705f705ab3b431c1 100644
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -211,7 +211,8 @@ vkr_ring_figures_claim(struct vkr_ring *ring)
+ 
+       /* The figures wait for the claim's count to move before they change. */
+       atomic_thread_fence(memory_order_release);
+-      atomic_store_explicit(&slot->ctx_id, ctx->ctx_id, memory_order_relaxed);
++      atomic_store_explicit(&slot->ctx_id, ctx->client_ctx_id,
++                            memory_order_relaxed);
+       atomic_store_explicit(&slot->ring_id, ring->id, memory_order_relaxed);
+       atomic_store_explicit(&slot->version, 0, memory_order_relaxed);
+       atomic_store_explicit(&slot->start_ns, 0, memory_order_relaxed);
+@@ -529,7 +530,8 @@ vkr_ring_thread(void *arg)
+    struct vkr_context *ctx = ring->dispatch.data;
+    char thread_name[16];
+ 
+-   snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-ring-%d", ctx->ctx_id);
++   snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-ring-%d",
++            ctx->client_ctx_id);
+    u_thread_setname(thread_name);
+    /* The thread dispatches this ring's commands for as long as it lives. */
+    vkr_context_set_dispatching(ctx);
+diff --git a/src/venus/vkr_transport.c b/src/venus/vkr_transport.c
+index 61167bbd9d579edd7392d83efde04756f645c719..b70fa65577fa9e5068cbd4d621719d53a5e49292 100644
+--- a/src/venus/vkr_transport.c
++++ b/src/venus/vkr_transport.c
+@@ -276,7 +276,15 @@ vkr_dispatch_vkDestroyRingMESA(struct vn_dispatch_context *dispatch,
+    }
+ 
+    struct vkr_ring *ring = lookup_ring(ctx, args->ring);
+-   if (!ring || !vkr_ring_stop(ring)) {
++   if (!ring) {
++      vkr_context_set_fatal(ctx);
++      return;
++   }
++
++   vkr_renderer_ring_wait_begin();
++   const bool stopped = vkr_ring_stop(ring);
++   vkr_renderer_ring_wait_end();
++   if (!stopped) {
+       vkr_context_set_fatal(ctx);
+       return;
+    }
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index db7fe147457eac5531814e99082132016e5e6c56..bba18c09860c3253484a9a759676282b78d68b0f 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1920,6 +1920,16 @@ virgl_renderer_release_cached_vulkan_memory(void)
+ #endif
+ }
+ 
++uint32_t
++virgl_renderer_get_venus_ending_contexts(void)
++{
++#ifdef ENABLE_VENUS
++   return vkr_renderer_get_ending_contexts();
++#else
++   return 0;
++#endif
++}
++
+ uint32_t
+ virgl_renderer_get_venus_ring_figures(struct virgl_venus_ring_figures *figures,
+                                       uint32_t max)
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index 43fc255dbdcf65b1f8f0d95732433141c2172a37..377a638b30a64cbdc16b892efe176cd827fd066c 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -829,6 +829,16 @@ VIRGL_EXPORT uint32_t
+ virgl_renderer_get_venus_ring_figures(struct virgl_venus_ring_figures *figures,
+                                       uint32_t max);
+ 
++/*
++ * How many destroyed Vulkan contexts are still ending.  Such a context waits
++ * for the command its ring is in, a shader compile for one, and keeps its
++ * memory until then, while the renderer goes on with every other context.
++ * May be called from any thread, takes no lock, and reads 0 when the renderer
++ * has no render server thread.
++ */
++VIRGL_EXPORT uint32_t
++virgl_renderer_get_venus_ending_contexts(void);
++
+ /* vtest semi-private APIs: */
+ VIRGL_EXPORT int virgl_renderer_attach_fence(int ctx_id, int fence_fd);
+ VIRGL_EXPORT int virgl_renderer_get_fence_fd(uint64_t fence_id);

@@ -200,6 +200,13 @@ within the deadline and a short grace, so a queue that cannot finish loses the
 device instead of holding the stop. The renderer destroys a Venus context only
 after the context's fenced work has returned.
 
+**A context that ends in a long command.** A ring command can take as long as a
+shader compile. Destroying its context, releasing its ring's memory, or a
+guest's wait for or destroy of that ring holds up no other context. A destroyed
+context's number is free at once; the context keeps its memory until the
+command returns. Past eight such contexts, the render server waits for the
+next one.
+
 ## Holding the host's GPU still
 
 The host holds the GPU still for a suspended or backgrounded app in three
