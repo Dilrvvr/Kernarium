@@ -1897,13 +1897,14 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     /// A shut-down that does not end the run leaves the guest as it was, and a completion that arrived meanwhile
-    /// is taken up now (`reached`).
+    /// is taken up now (`reached`), unless the person has stopped the guest or Android is going down, which the
+    /// completion would take back.
     private func takeUpHeldBoot() {
         let completed = bootCompletionHeld
         let ready = bootReadyHeld
         bootCompletionHeld = false
         bootReadyHeld = false
-        guard runActive, completed || ready else { return }
+        guard runActive, !userStopped, !androidIsGoingDown, completed || ready else { return }
         reached(ready ? [.ready] : [], bootCompleted: completed, recoveryStarted: false)
     }
 
@@ -1935,6 +1936,9 @@ final class LiveRuntime: RuntimeDriver {
         // reaching sys.boot_completed itself, and its console is read afresh.
         let previousBootCompleted = reachedBootCompleted
         reachedBootCompleted = false
+        // What a shut-down held was the old boot's.
+        bootCompletionHeld = false
+        bootReadyHeld = false
         // The ramdisk of the boot that follows is picked again, so it is Recovery only if its console says so.
         bootIsRecovery = false
         androidIsGoingDown = false
