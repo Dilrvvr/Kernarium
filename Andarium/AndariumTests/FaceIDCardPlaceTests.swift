@@ -16,7 +16,7 @@ struct FaceIDCardPlaceTests {
         var area = CGRect.zero
     }
 
-    private func model(failure: Bool) -> AppModel {
+    private func model(failure: Bool, screen: ScreenReading? = nil) -> AppModel {
         let host = HostDevice(
             name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
             freeStorageBytes: 40_000_000_000)
@@ -24,8 +24,16 @@ struct FaceIDCardPlaceTests {
             guest: Guest.fresh(on: host), host: host,
             system: SystemInfo(
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
-                appVersion: "1"),
+                displayEdges: 1, appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
+        if let screen {
+            model.screenNativeScale = 1
+            model.screenArea = .whole
+            model.screen = screen
+            model.releaseTakesEdgesAtBoot = true
+            model.refreshPlan()
+            model.edgesRunBegan(told: model.edgesNeed?.payload)
+        }
         model.phase = .running(.normal)
         model.faceID.offered = true
         model.faceID.biometry = .faceID
@@ -40,7 +48,7 @@ struct FaceIDCardPlaceTests {
     /// The session's notices in a display of `size`, and the card's frame and the display's once `placed` accepts them.
     private func check(
         size: CGSize, turn: AndroidTurn = .upright, rightToLeft: Bool = false, failure: Bool,
-        _ placed: @escaping (_ card: CGRect, _ area: CGRect) -> Bool
+        model given: AppModel? = nil, _ placed: @escaping (_ card: CGRect, _ area: CGRect) -> Bool
     ) async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -52,7 +60,7 @@ struct FaceIDCardPlaceTests {
             .environment(\.androidTurn, turn)
             .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
             .dynamicTypeSize(.large)
-        _ = ScreenTree.host(hud, model: model(failure: failure), in: lease)
+        _ = ScreenTree.host(hud, model: given ?? model(failure: failure), in: lease)
         let fits = await ScreenTree.eventuallyTrue {
             seen.cards.count == 1 && seen.area.width > 0 && placed(seen.cards[0], seen.area)
         }
@@ -81,6 +89,23 @@ struct FaceIDCardPlaceTests {
             // The person's width lies along the display's height.
             let free = turn == .left ? fromLeft : fromRight
             return free >= ClosedKeysPlacement.neighbourInset - 1 && free + card.height <= area.height / 3 + 1
+        }
+    }
+
+    /// With Android on an iPhone's whole screen its picture runs past the safe area at the prompt's free side, and
+    /// the card ends at the picture's third, not at the safe area's.
+    @Test(arguments: [AndroidTurn.left, .right], [false, true])
+    func onTheWholeScreenItStandsInTheThirdOfAndroidsPicture(_ turn: AndroidTurn, failure: Bool) async throws {
+        let screen = ScreenFixtures.island()
+        let model = model(failure: failure, screen: screen)
+        let picture = try #require(model.guestArea)
+        #expect(picture.minY < screen.safeArea.minY, "the picture runs past the safe area")
+        // The hosted display stands for the safe area, whose top the card's distance is from.
+        let end = picture.height / 3 - (screen.safeArea.minY - picture.minY)
+        try await check(size: screen.safeArea.size, turn: turn, failure: failure, model: model) { card, area in
+            let (fromLeft, fromRight) = Self.fromPersonsSides(card, in: area, turn: turn)
+            let free = turn == .left ? fromLeft : fromRight
+            return free >= ClosedKeysPlacement.neighbourInset - 1 && free + card.height <= end + 1
         }
     }
 

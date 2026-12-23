@@ -120,7 +120,7 @@ final class ScreenReaderSession {
     var focusReturn = KeyBarFocusReturn()
     /// Settings closed over the key bar and VoiceOver's focus is being taken back to the bar's Settings key:
     /// the display's direct-touch element does not take it meanwhile, as it does where nothing was asked
-    /// for. A landing elsewhere ends it.
+    /// for. Any landing once the bar has named the key ends it, and so does `KeyBarFocusReturn.bound`.
     var focusKeptOnKeyBar: Bool { focusReturn.keeps }
     /// The sentence that says what the run is, announced as the run began, is
     /// still being spoken to VoiceOver: neither the card that asks nor the

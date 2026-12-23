@@ -115,9 +115,9 @@ import typing
 import unicodedata
 
 # The languages of an application's catalogs, besides English: each application has its own set. The default is the
-# set of Deckarium's catalog (Kernarium has no catalog of its own); Andarium adds more, and `check` holds its
-# catalogs to that set. A language joins the set in the change that gives every text in it, with the project's
-# language list; the rules below already know the languages that may join.
+# set an application starts with (Kernarium has no catalog of its own); Andarium adds more, and `check` holds its
+# catalogs to that set, while Deckarium's test names its own. A language joins a set in the change that gives every
+# text in it, with the project's language list; the rules below already know the languages that may join.
 LANGUAGES = ("ja", "zh-Hans", "zh-Hant")
 ANDARIUM_LANGUAGES = LANGUAGES + (
     "es",

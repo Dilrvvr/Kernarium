@@ -61,9 +61,13 @@ slirp_ssize_t SlirpProvider::enqueue_received(
 	destination.length = frame.size();
 	std::ranges::copy(frame, destination.data.begin());
 	receive_head_ = next;
+	/* One byte for every frame: the kernel watches the pipe edge-triggered,
+	 * so each frame raises the interrupt again. read() takes the bytes back
+	 * in batches. */
 	if (receive_pipe_[1].get() >= 0) {
 		const std::byte value{1};
-		(void)::write(receive_pipe_[1].get(), &value, sizeof(value));
+		if (::write(receive_pipe_[1].get(), &value, sizeof(value)) == 1)
+			++receive_signals_;
 	}
 	return static_cast<slirp_ssize_t>(frame.size());
 }
@@ -273,9 +277,31 @@ int SlirpProvider::read(std::span<std::byte> buffer)
 #if UML_SLIRP_TESTING
 		pause_read_before_notification_for_testing();
 #endif
-		if (receive_pipe_[0].get() >= 0) {
-			std::byte value{};
-			(void)::read(receive_pipe_[0].get(), &value, sizeof(value));
+		/* The pipe stays readable while the ring holds a frame. Its bytes
+		 * are taken when the ring empties, and before a stream that never
+		 * empties it could fill the pipe. More than one batch may be
+		 * waiting: any number of frames arrive between two reads. */
+		const bool empty = receive_tail_ == receive_head_;
+		if (receive_pipe_[0].get() >= 0 && receive_signals_ != 0 &&
+		    (empty || receive_signals_ > ring_size)) {
+			const std::size_t kept = empty ? 0 : 1;
+			std::array<std::byte, ring_size> values{};
+			while (receive_signals_ > kept) {
+				const auto taken = ::read(receive_pipe_[0].get(),
+					values.data(), std::min(values.size(),
+						receive_signals_ - kept));
+				if (taken > 0) {
+					receive_signals_ -=
+						static_cast<std::size_t>(taken);
+					continue;
+				}
+				if (taken < 0 && errno == EINTR)
+					continue;
+				/* An empty pipe holds none of the counted bytes. */
+				if (taken == 0 || errno == EAGAIN)
+					receive_signals_ = 0;
+				break;
+			}
 		}
 	}
 	return static_cast<int>(length);
@@ -320,11 +346,16 @@ int SlirpProvider::write(std::span<const std::byte> frame)
 				return -EAGAIN;
 		}
 		const auto next = (transmit_head_ + 1) % ring_size;
+		const bool was_empty = transmit_head_ == transmit_tail_;
 		auto &destination = transmit_ring_[transmit_head_];
 		destination.length = frame.size();
 		std::ranges::copy(frame, destination.data.begin());
 		transmit_head_ = next;
-		wake();
+		/* A ring that held frames has a wake the loop has not yet acted on,
+		 * or a loop still draining it: it takes frames until the ring is
+		 * empty before it polls again. */
+		if (was_empty)
+			wake();
 	}
 	return 0;
 }

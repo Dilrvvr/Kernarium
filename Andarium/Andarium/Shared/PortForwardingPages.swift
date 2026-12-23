@@ -241,8 +241,9 @@ private struct PortForwardList: View {
 
     private func copyAddress(_ forward: PortForward) {
         let address = PortForwardAddress(forward, wifi: model.session.portForwarding.wifiAddress)
-        UIPasteboard.general.string = address.primary
-        UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
+        PasteboardCopy.write(address.primary) {
+            UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
+        }
     }
 
     // MARK: Footers

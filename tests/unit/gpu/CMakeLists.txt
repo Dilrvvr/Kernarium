@@ -160,6 +160,16 @@ if(TARGET uml_gpu_mesa_shader_cache)
     )
 endif()
 
+# A reclaim of cached GPU memory and the hold of a backgrounded application.
+uml_add_gpu_unit_test(
+    gpu-reclaim-gate
+    uml_gpu_reclaim_gate_tests
+    reclaim_gate_tests.cpp
+    LIBRARIES Threads::Threads
+    INCLUDES ${_uml_gpu_device_directory}
+    TIMEOUT 60
+)
+
 # Guest allocations and the host GPU driver's own share one reserving pool.
 if(TARGET uml_gpu_device_memory_pool)
     uml_add_gpu_unit_test(

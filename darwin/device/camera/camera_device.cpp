@@ -371,6 +371,7 @@ public:
         ArrangementOptions arrangement;
         arrangement.tier = options.tier;
         arrangement.sensorOrientation = options.sensorOrientation;
+        arrangement.largestStillPixels = options.use.largestStillPixels;
         const auto infos = host->cameras();
         const auto sets = host->concurrentSets();
         auto cameras = arrangeCameras(infos, sets, model, *calibration, arrangement);
