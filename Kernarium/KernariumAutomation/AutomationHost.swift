@@ -389,7 +389,8 @@ private struct Executor {
     }
 
     /// Why nothing may be pressed now: nil when one of our applications is in
-    /// front, with no system alert over it.
+    /// front, shows no password field, and no alert, sheet or password field of
+    /// the system is up.
     private static func reasonNotToPress(_ app: XCUIApplication, bundle: String) -> String? {
         let automation = Bundle(for: AutomationHost.self).bundleIdentifier ?? ""
         guard AutomationPolicy.isOurs(bundle, automation: automation) else {
@@ -399,10 +400,12 @@ private struct Executor {
         guard state == .runningForeground else {
             return "\(bundle) is not in front (state \(state.rawValue))"
         }
-        if XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists {
-            return "a system alert is in front"
-        }
-        return nil
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        return AutomationPolicy.obstacle(
+            appSecureField: { app.secureTextFields.firstMatch.exists },
+            systemAlert: { system.alerts.firstMatch.exists },
+            systemSheet: { system.sheets.firstMatch.exists },
+            systemSecureField: { system.secureTextFields.firstMatch.exists })
     }
 
     private func requireInFront(_ app: XCUIApplication, bundle: String) throws {
@@ -537,14 +540,16 @@ private struct Executor {
                 guard x >= 0, y >= 0, x < size.width, y < size.height else {
                     throw Failure(message: "the point is outside the application")
                 }
+                try requireInFront(app, bundle: bundle(command))
                 point(app, x: x, y: y).doubleTap()
                 return [:]
             }
             let target = try element(command, in: app)
+            // Before the wait and after it, which can be long.
+            try requireInFront(app, bundle: bundle(command))
             guard target.waitForExistence(timeout: limit) else {
                 throw Failure(message: "no such element")
             }
-            // After the wait, which can be long.
             try requireInFront(app, bundle: bundle(command))
             target.doubleTap()
             return ["label": target.label]
@@ -633,7 +638,7 @@ private struct Executor {
                 AutomationPolicy.leavesTheApplication(
                     key: $0["key"] as? String ?? "", modifiers: $0["modifiers"] as? [String] ?? [])
             }) {
-                throw Failure(message: "command+space, command+tab and command+h leave the application")
+                throw Failure(message: "a shortcut of the system is not pressed")
             }
             let app = application(command)
             let name = bundle(command)

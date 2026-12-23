@@ -48,7 +48,7 @@ for (name, count, gap, lead) in refusals {
 }
 for bundle in [
     "org.example.App", "org.example.Automation", "org.example.Automation.xctrunner",
-    "org.exampleother.App", "com.apple.springboard", "",
+    "org.exampleother.App", "com.apple.springboard", "", "org.example.", "org.example.App.",
 ] {
     said["ours " + bundle] = AutomationPolicy.isOurs(bundle, automation: "org.example.Automation")
 }
@@ -56,6 +56,9 @@ said["ours without a namespace"] = AutomationPolicy.isOurs("App", automation: "A
 let shortcuts: [(String, [String])] = [
     (" ", ["command"]), ("\t", ["shift", "command"]), ("H", ["command"]), ("\t", ["shift"]),
     ("a", ["command"]), (" ", ["control"]),
+    ("d", ["command", "option"]), ("D", ["option", "command"]), ("3", ["command", "shift"]),
+    ("4", ["shift", "command"]), ("#", ["command", "shift"]), ("d", ["command"]),
+    ("3", ["command"]), ("d", ["option"]),
 ]
 said["leaves"] = shortcuts.map {
     AutomationPolicy.leavesTheApplication(key: $0.0, modifiers: $0.1)
@@ -65,6 +68,21 @@ said["pressing time"] = [nil, 120, 5, -1, Double.nan, Double.infinity].map {
 }
 
 var events: [String] = []
+for inTheWay in 0...4 {
+    events = []
+    func look(_ which: Int) -> Bool {
+        events.append(String(which))
+        return which == inTheWay
+    }
+    said["obstacle \(inTheWay)"] = [
+        AutomationPolicy.obstacle(
+            appSecureField: { look(0) }, systemAlert: { look(1) }, systemSheet: { look(2) },
+            systemSecureField: { look(3) }) ?? none,
+        events.joined(),
+    ]
+}
+
+events = []
 var asked = 0
 let pressed = AutomationPolicy.press(
     ["a", "b", "c"], gap: 0.5,
@@ -165,6 +183,8 @@ class AutomationPolicyTests(unittest.TestCase):
             {key[5:]: value for key, value in self.said.items() if key.startswith("ours ")},
             {
                 "org.example.App": True,
+                "org.example.": False,
+                "org.example.App.": False,
                 "org.example.Automation": False,
                 "org.example.Automation.xctrunner": False,
                 "org.exampleother.App": False,
@@ -175,7 +195,22 @@ class AutomationPolicyTests(unittest.TestCase):
         )
 
     def test_a_shortcut_that_hands_the_keyboard_to_the_system_is_known(self) -> None:
-        self.assertEqual(self.said["leaves"], [True, True, True, False, False, False])
+        self.assertEqual(
+            self.said["leaves"],
+            [True] * 3 + [False] * 3 + [True] * 5 + [False] * 3,
+        )
+
+    def test_a_password_field_an_alert_or_a_sheet_stops_the_press(self) -> None:
+        self.assertEqual(
+            [self.said[f"obstacle {index}"] for index in range(5)],
+            [
+                ["the application shows a password field", "0"],
+                ["a system alert is in front", "01"],
+                ["a system sheet is in front", "012"],
+                ["the system shows a password field", "0123"],
+                ["none", "0123"],
+            ],
+        )
 
     def test_the_time_of_pressing_is_bounded(self) -> None:
         self.assertEqual(self.said["pressing time"], [60, 60, 5, 0, 60, 60])
@@ -192,9 +227,22 @@ class AutomationPolicyTests(unittest.TestCase):
         # The host's side of it runs only on a device or a Simulator: this says
         # no more than that it goes through these, and nothing else types keys.
         host = HOST.read_text()
-        for call in ("AutomationPolicy.press(", "AutomationPolicy.isOurs(", "reasonNotToPress("):
+        for call in (
+            "AutomationPolicy.press(",
+            "AutomationPolicy.isOurs(",
+            "reasonNotToPress(",
+            "AutomationPolicy.obstacle(",
+            "app.secureTextFields.firstMatch.exists",
+            "system.alerts.firstMatch.exists",
+            "system.sheets.firstMatch.exists",
+            "system.secureTextFields.firstMatch.exists",
+        ):
             with self.subTest(call=call):
                 self.assertIn(call, host)
+        # A double tap looks before it waits for its element, not only after.
+        look = "try requireInFront(app, bundle: bundle(command))"
+        before_the_wait = host[: host.index("target.waitForExistence(timeout: limit)")]
+        self.assertIn(look, before_the_wait[before_the_wait.rindex("element(command, in: app)") :])
 
 
 if __name__ == "__main__":

@@ -677,6 +677,150 @@ class LldbTests(unittest.TestCase):
         )
 
 
+class Unwritable(io.StringIO):
+    """A stream whose reader is gone."""
+
+    def write(self, _text: str) -> int:
+        raise BrokenPipeError(32, "the reader is gone")
+
+
+class ReleaseTests(unittest.TestCase):
+    """Whatever goes wrong, what the debugger holds is let go."""
+
+    def test_a_line_that_cannot_be_written_does_not_stop_the_release(self) -> None:
+        fake = FakeLldb([])
+        result = mock.Mock()
+        with (
+            mock.patch.dict(sys.modules, {"lldb": fake.module()}),
+            contextlib.redirect_stderr(Unwritable()),
+            mock.patch.object(debugger, "_serve_attached", side_effect=RuntimeError("lost")),
+        ):
+            debugger.serve(fake, "--timeout 5", None, result, None)
+        self.assertEqual(fake.detaches(), [("detach", False)])
+        result.SetError.assert_called_once()
+
+    def test_a_process_that_cannot_be_released_does_not_keep_the_next(self) -> None:
+        class Numbered(FakeLldb):
+            def __init__(self, number: int, broken: bool = False) -> None:
+                super().__init__([])
+                self.number, self.broken = number, broken
+
+            def GetProcessID(self) -> int:
+                return self.number
+
+            def Detach(self, keep_stopped: bool = True):
+                if self.broken:
+                    raise RuntimeError("lost")
+                return super().Detach(keep_stopped)
+
+        first, second = Numbered(1, broken=True), Numbered(2)
+
+        class Both(FakeLldb):
+            def GetSelectedTarget(self):
+                return first
+
+            def GetNumTargets(self) -> int:
+                return 2
+
+            def GetTargetAtIndex(self, index: int):
+                return (first, second)[index]
+
+        messages: list[str] = []
+        with mock.patch.dict(sys.modules, {"lldb": first.module()}):
+            debugger.release(Both([]), messages.append)
+        self.assertEqual(second.detaches(), [("detach", False)])
+        outcomes = [line for line in messages if line.startswith("detach")]
+        self.assertEqual(outcomes, ["detach failed: RuntimeError", "detached"])
+
+    def test_a_region_is_not_made_runnable_past_the_deadline(self) -> None:
+        clock = [1000.0]
+
+        class Slow(FakeLldb):
+            def WriteMemory(self, address: int, data: bytes, error) -> int:
+                clock[0] += 10.0
+                return super().WriteMemory(address, data, error)
+
+        fake = Slow([(debugger.PREPARE, REGION, 50 * PAGE), (debugger.DETACH, 0, 0)])
+        with mock.patch.object(debugger.time, "monotonic", side_effect=lambda: clock[0]):
+            fake.serve(timeout=60, mode=debugger.parse_bless_mode("sbwrite"))
+        written = [event for event in fake.events if event[0] == "write"]
+        self.assertEqual(len(written), 6)
+        self.assertEqual(fake.results, [0])
+        self.assertEqual(fake.detaches(), [("detach", False)])
+
+
+class LldbChoiceTests(unittest.TestCase):
+    """The lldb that attaches is chosen by the version it says it is."""
+
+    XCODE = "/xcode/usr/bin/lldb"
+
+    @property
+    def tools(self) -> str:
+        return debugger.COMMAND_LINE_TOOLS_LLDB
+
+    def chosen(self, versions: dict, named: str | None = None, variable: str = ""):
+        environment = {debugger.LLDB_VARIABLE: variable} if variable else {}
+        with (
+            mock.patch.dict(debugger.os.environ, environment, clear=True),
+            mock.patch.object(debugger, "selected_lldb", return_value=self.XCODE),
+            mock.patch.object(debugger, "lldb_version", side_effect=versions.get),
+        ):
+            return debugger.choose_lldb(named)
+
+    def test_the_selected_one_unless_its_version_is_known_to_fail(self) -> None:
+        good = {self.XCODE: "2103.0.34.103", self.tools: "2103.0.34.103"}
+        self.assertEqual(self.chosen(good), (self.XCODE, "2103.0.34.103"))
+        bad = {**good, self.XCODE: "2103.0.37.1"}
+        self.assertEqual(self.chosen(bad), (self.tools, "2103.0.34.103"))
+        for versions, words in (
+            ({self.XCODE: "2103.0.37.1"}, "lldb-2103.0.37.1 does not attach"),
+            ({}, "no lldb runs here"),
+        ):
+            with self.subTest(versions=versions):
+                with self.assertRaisesRegex(debugger.DebuggerError, words):
+                    self.chosen(versions)
+
+    def test_a_named_one_is_taken_and_the_option_goes_before_the_variable(self) -> None:
+        versions = {"/a/lldb": "2103.0.37.1", "/b/lldb": "1600"}
+        self.assertEqual(self.chosen(versions, variable="/a/lldb"), ("/a/lldb", "2103.0.37.1"))
+        self.assertEqual(
+            self.chosen(versions, "/b/lldb", variable="/a/lldb"), ("/b/lldb", "1600")
+        )
+        with self.assertRaisesRegex(debugger.DebuggerError, "does not run as an lldb"):
+            self.chosen(versions, "/c/lldb")
+
+    def test_the_version_is_the_one_lldb_prints(self) -> None:
+        for output, status, version in (
+            (b"lldb-2103.0.34.103\nApple Swift version 6.3\n", 0, "2103.0.34.103"),
+            (b"lldb-2103.0.34.103\n", 1, None),
+            (b"no such thing\n", 0, None),
+        ):
+            done = subprocess.CompletedProcess([], status, stdout=output)
+            with self.subTest(output=output, status=status):
+                with mock.patch.object(debugger.subprocess, "run", return_value=done):
+                    self.assertEqual(debugger.lldb_version("/x/lldb"), version)
+        with mock.patch.object(debugger.subprocess, "run", side_effect=FileNotFoundError()):
+            self.assertIsNone(debugger.lldb_version("/x/lldb"))
+
+
+class AttachWaitTests(unittest.TestCase):
+    def test_an_attach_that_shows_no_target_ends_as_nothing_attached(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            log = pathlib.Path(name) / "log"
+            log.write_text("12:00:00 waiting\n")
+            for status, timeout, words in (
+                (None, 0.0, "nothing attached within 0 seconds"),
+                (1, 60.0, "nothing attached: lldb ended with status 1"),
+            ):
+                lldb = mock.Mock(**{"poll.return_value": status})
+                with self.subTest(status=status):
+                    with self.assertRaisesRegex(debugger.DebuggerError, words):
+                        debugger.wait_for_attach(lldb, log, 0, 123, timeout)
+            with log.open("a") as file:
+                file.write("12:00:01 attached to pid 123\n")
+            debugger.wait_for_attach(mock.Mock(), log, 0, 123, 0.0)
+
+
 class HostSideTests(unittest.TestCase):
     """The debugger attaches to the process of its own launch. The device's
     list of processes can still hold an older instance of the application, and
@@ -702,6 +846,13 @@ class HostSideTests(unittest.TestCase):
             ]
         }
     }
+
+    def setUp(self) -> None:
+        chosen = mock.patch.object(
+            debugger, "choose_lldb", return_value=("/toolchain/lldb", "1")
+        )
+        chosen.start()
+        self.addCleanup(chosen.stop)
 
     def test_every_pid_of_the_application_is_found(self) -> None:
         self.assertEqual(debugger.find_pids(self.LISTING, "Andarium"), {1234, 2345})
@@ -799,7 +950,7 @@ class HostSideTests(unittest.TestCase):
 
     def test_lldb_attaches_to_the_pid_and_serves_with_a_log_and_a_bound(self) -> None:
         command = debugger.attach_command("device", 77, pathlib.Path("/work/serve.log"), 900)
-        self.assertEqual(command[:3], ["xcrun", "lldb", "-b"])
+        self.assertEqual(command[:2], ["/toolchain/lldb", "-b"])
         script = " ".join(command)
         self.assertIn("device select device", script)
         self.assertIn("device process attach -p 77", script)
@@ -1049,6 +1200,9 @@ class MainOptionTests(unittest.TestCase):
                 mock.patch.object(debugger, "launched_pid", return_value=123),
                 mock.patch.object(debugger, "end_unserved"),
                 mock.patch.object(debugger, "start_serving") as serving,
+                mock.patch.object(debugger, "choose_lldb", return_value=("/toolchain/lldb", "1")),
+                mock.patch.object(debugger, "wait_for_attach"),
+                mock.patch.object(debugger, "was_served", return_value=True),
                 mock.patch.object(debugger.ios_device, "device_redactor"),
                 mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
                 contextlib.redirect_stdout(io.StringIO()),
@@ -1080,6 +1234,8 @@ class MainOptionTests(unittest.TestCase):
 class UnservedLaunchTests(unittest.TestCase):
     """A launch is made stopped: one the debugger never served is ended."""
 
+    SERVED = "12:00:00 attached to pid 123\n12:00:09 detached\n"
+
     def run_main(self, served: str, *, launched=123, failure=None) -> mock.Mock:
         with tempfile.TemporaryDirectory() as name:
             log = pathlib.Path(name) / "log"
@@ -1101,7 +1257,7 @@ class UnservedLaunchTests(unittest.TestCase):
                 with (log / "jit-debugger.log").open("a") as file:
                     file.write(served)
                 self.assertEqual(options["program"], APPLICATION)
-                return mock.Mock(**{"wait.side_effect": failure})
+                return mock.Mock(**{"poll.return_value": 1, "wait.side_effect": failure})
 
             with (
                 mock.patch.object(debugger.ios_device_reports, "preflight"),
@@ -1118,21 +1274,29 @@ class UnservedLaunchTests(unittest.TestCase):
                 ),
                 mock.patch.object(debugger, "end_unserved") as ended,
                 mock.patch.object(debugger, "start_serving", side_effect=serving),
+                mock.patch.object(debugger, "choose_lldb", return_value=("/toolchain/lldb", "1")),
                 mock.patch.object(debugger.ios_device, "stop_console"),
                 mock.patch.object(debugger.ios_device, "device_redactor"),
                 mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
                 contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
             ):
                 start.return_value.poll.return_value = 0
-                if launched is None or failure is not None:
-                    with self.assertRaises(Exception if failure is None else type(failure)):
+                if failure is not None:
+                    with self.assertRaises(type(failure)):
                         debugger.main(command)
                 else:
-                    self.assertEqual(debugger.main(command), 0)
+                    wanted = 0 if "detached" in served or "process ended" in served else 1
+                    self.assertEqual(debugger.main(command), wanted)
             return ended
 
     def test_a_served_launch_is_left_alone(self) -> None:
-        self.run_main("12:00:00 attached to pid 123\n").assert_not_called()
+        for served in (
+            self.SERVED,
+            "12:00:00 attached to pid 123\n12:00:09 the process ended (state 10)\n",
+        ):
+            with self.subTest(served=served):
+                self.run_main(served).assert_not_called()
 
     def test_a_launch_that_was_not_served_is_ended(self) -> None:
         for served, options in (
@@ -1140,7 +1304,10 @@ class UnservedLaunchTests(unittest.TestCase):
             ("12:00:00 the process is not stopped; nothing to serve\n", {}),
             ("12:00:00 attached to pid 1234\n", {}),
             ("", {"launched": None}),
-            ("", {"failure": subprocess.TimeoutExpired("lldb", 1)}),
+            # attached, and the debugger ended without having let the process go
+            ("12:00:00 attached to pid 123\n", {}),
+            ("12:00:00 attached to pid 123\n12:00:09 detach failed: x\n", {}),
+            ("12:00:00 attached to pid 123\n", {"failure": subprocess.TimeoutExpired("lldb", 1)}),
         ):
             with self.subTest(served=served, options=options):
                 self.run_main(served, **options).assert_called_once_with(
@@ -1160,6 +1327,20 @@ class UnservedLaunchTests(unittest.TestCase):
         self.assertEqual(command[command.index("--pid") + 1], "7")
         self.assertIn("terminate", command)
         self.assertIn("--kill", command)
+
+    def test_a_signal_does_not_interrupt_the_ending_of_a_launch(self) -> None:
+        def terminate(command, **_keywords):
+            signal.raise_signal(signal.SIGTERM)
+            return subprocess.CompletedProcess(command, 0)
+
+        with (
+            debugger.interrupted_by_signals(),
+            mock.patch.object(debugger, "bundle_pids", return_value={5, 7}),
+            mock.patch.object(debugger.subprocess, "run", side_effect=terminate) as run,
+            contextlib.redirect_stderr(Unwritable()),
+        ):
+            debugger.end_unserved("device", "com.example.Orchid", set())
+        self.assertEqual(run.call_count, 2)
 
     def test_a_signal_ends_the_run_through_its_finally_blocks(self) -> None:
         before = signal.getsignal(signal.SIGTERM)
@@ -1211,6 +1392,9 @@ class LaunchEnvironmentTests(unittest.TestCase):
                 mock.patch.object(debugger, "launched_pid", return_value=123),
                 mock.patch.object(debugger, "end_unserved"),
                 mock.patch.object(debugger, "start_serving"),
+                mock.patch.object(debugger, "choose_lldb", return_value=("/toolchain/lldb", "1")),
+                mock.patch.object(debugger, "wait_for_attach"),
+                mock.patch.object(debugger, "was_served", return_value=True),
                 mock.patch.object(debugger.ios_device, "device_redactor"),
                 mock.patch.object(debugger.ios_device.DeviceLog, "start") as start,
                 contextlib.redirect_stdout(io.StringIO()),

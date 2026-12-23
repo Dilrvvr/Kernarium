@@ -68,15 +68,17 @@ and reports `longestGap`, the longest time it took from one press to the next.
 Both need a host built from a checkout that has them; an older one answers that
 it does not know the operation.
 Both press only with one of our own applications (`--bundle`). Before each press
-the host looks that it is the one in front and that no system alert is up, and
-`keys` ends at the first thing that stops it: another application, an XCTest
-failure, its sender giving up, or the command's time. One command takes at most
-64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s, command+space,
-command+tab and command+h are not pressed, and a double tap waits at most 60 s
-for its element. A switch made between that look and the press is not seen:
-XCTest brings the application back to the front, presses there, and `keys` goes
-on. XCTest does not say which of two visible applications has the keyboard, so
-in Split View or Stage Manager name the one that does.
+and before and after each wait the host looks that it is the one in front, that
+it shows no password field, and that no alert, sheet or password field of the
+system is up. `keys` ends at the first thing that stops it: one of those, an
+XCTest failure, its sender giving up, or the command's time. One command takes
+at most 64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s,
+command+space, command+tab, command+h, command+option+d and command+shift+3 or 4
+are not pressed, and a double tap waits at most 60 s for its element. A switch
+made between that look and the press is not seen: XCTest brings the application
+back to the front, presses there, and `keys` goes on. XCTest does not say which
+of two visible applications has the keyboard, so in Split View or Stage Manager
+name the one that does.
 
 No command ends the host: a failed command reports its error, and the host
 prints it to its log. If every command starts taking about 60 s, a system
@@ -608,10 +610,12 @@ MAXIMUM_KEYS = 64
 MAXIMUM_KEY_PAUSE = 2
 MAXIMUM_PLANNED_PAUSES = 30
 MAXIMUM_DOUBLE_TAP_WAIT = 60
-# The shortcuts that hand the keyboard to the system (with command held: space,
-# tab and h): what followed them would be typed into something that is not the
-# application.
+# The shortcuts that are the system's. With command held, space, tab and h hand
+# it the keyboard, and what followed would be typed into something that is not
+# the application; with command and option, d shows the Dock over it; with
+# command and shift, 3 and 4 take a picture of the screen.
 SYSTEM_SHORTCUT_KEYS = (" ", "\t", "h")
+SYSTEM_SHORTCUT_PAIRS = {"option": ("d",), "shift": ("3", "4", "#", "$")}
 # The modifiers a key press can hold.
 KEY_MODIFIERS = ("shift", "control", "option", "command")
 
@@ -712,9 +716,11 @@ def require_before_command():
         )
 
 
-def devicectl(args, device, timeout):
-    """Runs one devicectl device subcommand; returns (status, output)."""
-    require_before_command()
+def devicectl(args, device, timeout, checked=True):
+    """Runs one devicectl device subcommand; returns (status, output). The
+    caller's command before it is left out only where `checked` is false."""
+    if checked:
+        require_before_command()
     command = ["xcrun", "devicectl", "device", *args, "--device", device]
     try:
         done = subprocess.run(
@@ -753,12 +759,15 @@ def pull(options, source, destination, timeout=60):
     return status == 0 and pathlib.Path(destination).exists()
 
 
-def push(options, sources, destination, timeout=60):
+def push(options, sources, destination, timeout=60, checked=True):
     args = ["copy", "to"]
     for source in sources:
         args += ["--source", str(source)]
     status, output = devicectl(
-        [*args, "--destination", destination, *container_args(options)], options.device, timeout
+        [*args, "--destination", destination, *container_args(options)],
+        options.device,
+        timeout,
+        checked,
     )
     if status != 0:
         raise NoHost(f"cannot copy into the runner's container: {output.strip()[-400:]}")
@@ -2009,7 +2018,9 @@ def telling_the_host_to_stop(options, op, ident, scratch):
         cancel = scratch / f"{ident}.cancel"
         try:
             cancel.write_text("")
-            push(options, [cancel], f"{CHANNEL}/inbox", 10)
+            # It only ends this process's own command, so nothing the caller
+            # holds, a lease since lost included, stands in its way.
+            push(options, [cancel], f"{CHANNEL}/inbox", 10, checked=False)
         except Exception as error:  # noqa: BLE001 - what ended the sending is raised
             log(f"the host could not be told to stop: {error}")
         raise
@@ -5560,8 +5571,20 @@ def own_application(bundle, runner):
         bool(namespace)
         and ios_jit_debugger.BUNDLE_IDENTIFIER.fullmatch(bundle) is not None
         and bundle.startswith(namespace + ".")
+        and not bundle.endswith(".")
         and bundle != automation
         and not bundle.endswith(".xctrunner")
+    )
+
+
+def system_shortcut(press):
+    """Whether one press of `keys` is the system's and not the application's."""
+    modifiers, key = press["modifiers"], press["key"].lower()
+    return "command" in modifiers and (
+        key in SYSTEM_SHORTCUT_KEYS
+        or any(
+            other in modifiers and key in keys for other, keys in SYSTEM_SHORTCUT_PAIRS.items()
+        )
     )
 
 
@@ -5580,12 +5603,11 @@ def keys_fields(options):
     if pauses > most:
         raise ValueError(f"the pauses add up to {pauses:g} s; one command takes at most {most} s")
     keys = [key_press(spec) for spec in options.keys]
-    for press in keys:
-        if "command" in press["modifiers"] and press["key"].lower() in SYSTEM_SHORTCUT_KEYS:
-            raise ValueError(
-                "command+space, command+tab and command+h leave the application: "
-                "`keys` does not press them"
-            )
+    if any(system_shortcut(press) for press in keys):
+        raise ValueError(
+            "command+space, command+tab, command+h, command+option+d and command+shift+3 or 4 "
+            "are the system's: `keys` does not press them"
+        )
     # `within` is how long this sender waits: the host presses nothing after it.
     return {"keys": keys, "gap": gap, "lead": lead, "within": options.timeout}
 
@@ -5593,7 +5615,12 @@ def keys_fields(options):
 def build_command(options):
     """The host command for an application operation."""
     op = options.command
-    if op in PRESSING_COMMANDS and not own_application(options.bundle, options.runner):
+    # Under the built-in identifier too: a --runner of the caller's choosing does
+    # not widen what is ours.
+    if op in PRESSING_COMMANDS and not (
+        own_application(options.bundle, options.runner)
+        and own_application(options.bundle, RUNNER)
+    ):
         raise ValueError(
             f"{op} presses only with one of our own applications: {options.bundle!r} is not one"
         )

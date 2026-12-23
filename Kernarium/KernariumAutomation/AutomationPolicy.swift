@@ -15,14 +15,36 @@ enum AutomationPolicy {
     /// the automation itself is built with, and not the automation.
     static func isOurs(_ bundle: String, automation: String) -> Bool {
         let namespace = automation.split(separator: ".").dropLast().joined(separator: ".")
-        return !namespace.isEmpty && bundle.hasPrefix(namespace + ".") && bundle != automation
-            && !bundle.hasSuffix(".xctrunner")
+        return !namespace.isEmpty && bundle.hasPrefix(namespace + ".") && !bundle.hasSuffix(".")
+            && bundle != automation && !bundle.hasSuffix(".xctrunner")
     }
 
-    /// Whether a press hands the keyboard to the system, so that what follows
-    /// would be typed into something that is not the application.
+    /// Whether a press is the system's and not the application's: command-space,
+    /// command-tab and command-h hand it the keyboard, command-option-d shows
+    /// the Dock over the application, and command-shift-3 and -4 take a picture
+    /// of the screen.
     static func leavesTheApplication(key: String, modifiers: [String]) -> Bool {
-        modifiers.contains("command") && [" ", "\t", "h"].contains(key.lowercased())
+        guard modifiers.contains("command") else { return false }
+        let key = key.lowercased()
+        return [" ", "\t", "h"].contains(key)
+            || modifiers.contains("option") && key == "d"
+            || modifiers.contains("shift") && ["3", "4", "#", "$"].contains(key)
+    }
+
+    /// What in the application or of the system would take the keys and the
+    /// touches, or must not be typed into: nil when nothing does. Each is asked
+    /// only when the ones before it said no.
+    static func obstacle(
+        appSecureField: () -> Bool,
+        systemAlert: () -> Bool,
+        systemSheet: () -> Bool,
+        systemSecureField: () -> Bool
+    ) -> String? {
+        if appSecureField() { return "the application shows a password field" }
+        if systemAlert() { return "a system alert is in front" }
+        if systemSheet() { return "a system sheet is in front" }
+        if systemSecureField() { return "the system shows a password field" }
+        return nil
     }
 
     /// Why these keys are not pressed at all; nil when they may be.

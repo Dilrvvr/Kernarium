@@ -18,6 +18,7 @@ import importlib.util
 import json  # noqa: E402
 from pathlib import Path
 import signal  # noqa: E402
+import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 import unittest
 from unittest import mock  # noqa: E402
@@ -28,6 +29,7 @@ SPEC = importlib.util.spec_from_file_location("ipad_automation", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 automation = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(automation)
+REAL_PUSH = automation.push
 
 DEVICE = ["--device", "00000000-0000000000000000"]
 
@@ -153,11 +155,23 @@ class KeysCommandTests(unittest.TestCase):
             )
 
     def test_a_shortcut_that_leaves_the_application_is_not_pressed(self) -> None:
-        for spec in ("command+space", "command+tab", "command+h", "command+H", "shift+command+tab"):
+        for spec in (
+            "command+space",
+            "command+tab",
+            "command+h",
+            "command+H",
+            "shift+command+tab",
+            "command+option+d",
+            "option+command+D",
+            "command+shift+3",
+            "shift+command+4",
+            "command+shift+#",
+        ):
             with self.subTest(spec=spec):
-                with self.assertRaisesRegex(ValueError, "leave the application"):
+                with self.assertRaisesRegex(ValueError, "are the system's"):
                     keys_command("a", spec)
-        self.assertEqual(len(keys_command("shift+tab", "command+a", "control+space")["keys"]), 3)
+        kept = ("shift+tab", "command+a", "control+space", "command+d", "command+3", "option+d")
+        self.assertEqual(len(keys_command(*kept)["keys"]), len(kept))
 
     def test_keys_are_pressed_only_with_one_of_our_applications(self) -> None:
         for bundle in (
@@ -179,6 +193,18 @@ class KeysCommandTests(unittest.TestCase):
             )["op"],
             "keys",
         )
+
+    def test_a_runner_of_the_caller_s_choosing_does_not_widen_what_is_ours(self) -> None:
+        for bundle, runner in (
+            ("org.example.App", "org.example.Runner.xctrunner"),
+            ("com.imxieyi.", None),
+        ):
+            words = [*DEVICE, "--bundle", bundle]
+            if runner:
+                words += ["--runner", runner]
+            with self.subTest(bundle=bundle):
+                with self.assertRaisesRegex(ValueError, "one of our own applications"):
+                    automation.build_command(automation.parse([*words, "keys", "a"]))
 
 
 class MovedClock:
@@ -226,7 +252,7 @@ class KeysSenderTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def push(self, options, sources, destination, timeout=60) -> None:
+    def push(self, options, sources, destination, timeout=60, checked=True) -> None:
         self.published.append([source.suffix for source in sources])
 
     def pull(self, options, source, destination, timeout=60) -> bool:
@@ -253,6 +279,29 @@ class KeysSenderTests(unittest.TestCase):
         with self.assertRaises(automation.NoHost):
             self.send(self.options("keys", "a"))
         self.assertEqual(self.published, [[".json", ".ready"], [".cancel"]])
+
+    def test_a_caller_s_refusal_since_the_publication_does_not_stop_the_cancel(self) -> None:
+        copies: list[list[str]] = []
+        real = subprocess.run
+
+        def copy(command, **keywords):
+            if command[:3] != ["xcrun", "devicectl", "device"]:
+                return real(command, **keywords)
+            copies.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        # The command before a device command lets the publication through and
+        # then refuses, as after a lease was lost.
+        refusals = [None] + [automation.CommandRefused("the lease is lost")] * 8
+        with (
+            mock.patch.object(automation, "push", REAL_PUSH),
+            mock.patch.object(automation, "require_before_command", side_effect=refusals),
+            mock.patch.object(automation.subprocess, "run", copy),
+        ):
+            with self.assertRaises(automation.NoHost):
+                self.send(self.options("keys", "a"))
+        self.assertEqual(len(copies), 2)
+        self.assertTrue(any(word.endswith(".cancel") for word in copies[-1]), copies[-1])
 
     def test_an_answered_command_is_not_cancelled(self) -> None:
         self.answer = {"ok": True}
