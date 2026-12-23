@@ -757,11 +757,11 @@ class FailureTests(WatchTestCase):
 
     def test_a_relaunched_runner_whose_outcome_comes_late_is_not_retired_unrecorded(self) -> None:
         # Rule (R1, sequence 1): the relaunched runner's approval outcome
-        # arrives beyond the scaled runner wait (8 s after the runner came
-        # up). The watch records that the device may have been asked before
-        # it ends the runner, and
+        # does not arrive within the scaled runner wait (never here, so that
+        # no delay on the watch's side lets it in). The watch records that
+        # the device may have been asked before it ends the runner, and
         # starts no second host that would put a second prompt up.
-        self.device.scenarios([{"kind": "serve", "relaunch_after": 8}])
+        self.device.scenarios([{"kind": "serve", "relaunch_after": 3600}])
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "relaunch-authentication")
@@ -844,13 +844,21 @@ class FailureTests(WatchTestCase):
 
     def test_a_runner_that_does_not_come_up_in_time_asked_nothing(self) -> None:
         # The runner is the first thing that can ask for an approval; one that
-        # never came up cannot have.
+        # never came up cannot have. The watch's wait for it begins when the
+        # launch that never brings one up has been made, and is over at once.
         self.device.scenarios([{"kind": "serve"}, {"kind": "no-runner"}])
-        self.tune(WATCH_RUNNER_WAIT=1.0)
+        wait_for_the_runner = automation.Watch.await_launch
+
+        def once_launched(watch, launch):
+            self.device.wait(lambda: len(self.device.invocations()) == 2, 30, "the second launch")
+            watch.options.wait = 0
+            return wait_for_the_runner(watch, launch)
+
+        self.patch(automation.Watch, "await_launch", once_launched)
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "die")
-        self.assertEqual(watch.join(), automation.EXIT_WATCH_GAVE_UP, self.messages)
+        self.assertEqual(watch.join(90), automation.EXIT_WATCH_GAVE_UP, self.messages)
         self.invoked(2)
         self.assertIn("did not come up", self.record()["detail"])
         self.assertIsNone(automation.ApprovalLatch(self.options("status")).read())
@@ -1357,6 +1365,13 @@ class CommandTests(WatchTestCase):
         thread.start()
         return thread
 
+    def finished(self, thread: threading.Thread, timeout: int = 20) -> None:
+        """Waits for a sender to end. It ends by its own bounds, the wait for
+        a replacement and then its command's, so this join is a hang guard
+        beyond them and a sender that fails says why."""
+        thread.join(automation.WATCH_COMMAND_WAIT + timeout + 30 + 10)
+        self.assertFalse(thread.is_alive(), self.messages)
+
     def test_a_command_waits_through_a_replacement(self) -> None:
         # Rule: a command sent while the watch is starting a host waits for it
         # and is answered by it.
@@ -1375,7 +1390,7 @@ class CommandTests(WatchTestCase):
         self.assertEqual(results, [])
         second = self.device.invocations()[1]["nonce"]
         self.device.control(second, "go")
-        thread.join(30)
+        self.finished(thread)
         self.assertEqual(len(results), 1, self.messages)
         self.assertEqual(results[0]["nonce"], second)
 
@@ -1397,7 +1412,7 @@ class CommandTests(WatchTestCase):
             "the watch has not seen the host beat lately",
         )
         results: list = []
-        self.ping(results).join(30)
+        self.finished(self.ping(results))
         self.assertEqual(len(results), 1, self.messages)
         second = self.device.invocations()[-1]["nonce"]
         self.assertNotEqual(second, first)
@@ -1421,7 +1436,7 @@ class CommandTests(WatchTestCase):
             lambda options, timeout=60: dict(real(options, timeout) or {}, time=time.time() + 7200),
         )
         results: list = []
-        self.ping(results).join(30)
+        self.finished(self.ping(results))
         self.assertEqual(len(results), 1, self.messages)
         self.assertEqual(results[0]["nonce"], host.nonce)
         self.assertFalse(any("waiting up to" in message for message in self.messages))
