@@ -1411,7 +1411,10 @@ void store_from_bounce(std::byte *to, const std::byte *from, std::size_t size) n
  * such operand on any vCPU, in either engine. The first call loads the
  * operand into the bounce buffer, checks it for the store, and returns the
  * copy with the lock held; the op runs on the copy, and the COMMIT call stores
- * it back and unlocks. A fault in the first call leaves memory unchanged. */
+ * it back and unlocks. A fault in the first call leaves memory unchanged.
+ *
+ * x86's LOCK is a full barrier and the lock's acquire and release are not, so
+ * a fence stands before the one and after the other. */
 uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSpace &memory,
 	std::uint64_t address, std::size_t size, std::uint64_t info, ExitAt at)
 {
@@ -1432,6 +1435,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		if (written)
 			publish_store(space, memory, stored, length);
 		split_operand_lock.unlock();
+		std::atomic_thread_fence(std::memory_order_seq_cst);
 		if (!written) {
 			record_fault(frame, memory, stored, MemoryAccess::write, at);
 			return 0;
@@ -1446,6 +1450,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		record_code_write(frame, at);
 		return 0;
 	}
+	std::atomic_thread_fence(std::memory_order_seq_cst);
 	split_operand_lock.lock();
 	/* A locked operand faults as a write, on the first byte its pages refuse
 	 * in operand order: the write check comes before the copy, so a lower
@@ -1460,6 +1465,92 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 	space.split_address = address;
 	space.split_size = size;
 	return reinterpret_cast<uintptr_t>(bounce);
+}
+
+void fill_read_entry(Space &space, std::uint64_t address, const std::byte *pointer) noexcept
+{
+	const auto page = address >> 12U;
+	auto &entry = space.tlb_entry(page);
+	entry.ReadDelta = reinterpret_cast<std::uint64_t>(pointer) - address;
+	entry.ReadTag = ~page;
+}
+
+/* Fills the write entry of `address`'s page, whose byte there is at
+ * `pointer`, unless a store to the page owes a publication: false then, and
+ * no entry.
+ *
+ * A page some translator holds code for never gets a write entry, so each
+ * store to it comes to the miss handler and publishes once it has landed: a
+ * vCPU that took a publication made before the store and translated the page
+ * again would keep the old bytes. The registry is shared with the other
+ * vCPUs, one of which may be adding this very page, so the entry is settled
+ * like a sequence lock: fill, then re-read the change count, and take the
+ * entry back if it moved. The adder retires this entry after its own count
+ * bump, so either it sees the fill or the fill sees the bump. */
+[[nodiscard]] bool fill_write_entry(Space &space, GuestAddressSpace &memory,
+	std::uint64_t address, const std::byte *pointer)
+{
+	const auto page = address >> 12U;
+	const auto delta = reinterpret_cast<std::uint64_t>(pointer) - address;
+	auto &entry = space.tlb_entry(page);
+	for (;;) {
+		const auto changes = space.code_changes();
+		/* A frame that a translator holds at another address owes this
+		 * store a publication whatever this page holds: it is read with
+		 * the fill and settled like the registry's count. */
+		::uml::memory::FrameFill fill;
+		const bool framed = memory.frame_fill(address, space.engine->execution_context, fill);
+		if (space.publishes_by_page(memory, address) || (framed && fill.other_holder))
+			return false;
+		std::atomic_ref<std::uint64_t>{entry.WriteDelta}.store(delta, std::memory_order_relaxed);
+		std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(~page, std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_seq_cst);
+		if (space.code_changes() == changes && (!framed || memory.frame_fill_unchanged(fill)))
+			return true;
+		std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(0, std::memory_order_relaxed);
+	}
+}
+
+/* Completes an ordered load or store that crosses a 16-byte granule within
+ * one page on the host bytes its software TLB entry names, filling the entry
+ * when it has none. A write entry stands only while no store to its page owes
+ * a publication, so such a store asks nothing about code. False when the page
+ * refuses the access or a store there owes a publication.
+ *
+ * The bounce buffer holds a store's bytes and takes a load's, and the
+ * access's own release or acquire instruction then runs on it. The copy adds
+ * what that instruction cannot: a store after every access before it, and a
+ * load before every access after it. */
+[[nodiscard]] bool ordered_split_in_page(Space &space, GuestAddressSpace &memory,
+	std::uint64_t address, std::size_t size, bool store, bool writes, std::byte *bounce)
+{
+	const auto page = address >> 12U;
+	auto &entry = space.tlb_entry(page);
+	std::byte *host = nullptr;
+	/* Another vCPU retires a write entry; only this one fills either. */
+	if (!writes) {
+		if (entry.ReadTag == ~page)
+			host = reinterpret_cast<std::byte *>(address + entry.ReadDelta);
+	} else if (std::atomic_ref<std::uint64_t>{entry.WriteTag}.load(std::memory_order_relaxed) == ~page) {
+		host = reinterpret_cast<std::byte *>(address +
+			std::atomic_ref<std::uint64_t>{entry.WriteDelta}.load(std::memory_order_relaxed));
+	}
+	if (host == nullptr) {
+		host = memory.atomic_pointer(address, size, writes ? MemoryAccess::write : MemoryAccess::read);
+		if (host == nullptr)
+			return false;
+		if (!writes)
+			fill_read_entry(space, address, host);
+		else if (!fill_write_entry(space, memory, address, host))
+			return false;
+	}
+	if (store) {
+		store_from_bounce(host, bounce, size);
+	} else {
+		std::memcpy(bounce, host, size);
+		std::atomic_thread_fence(std::memory_order_acquire);
+	}
+	return true;
 }
 
 /* Returns the host address of a guest access the software TLB missed, or 0
@@ -1499,65 +1590,37 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 			record_fault(*frame, memory, address, access, at);
 			return 0;
 		}
-		const auto page = address >> 12U;
-		const auto delta = reinterpret_cast<std::uint64_t>(pointer) - address;
-		auto &entry = space.tlb_entry(page);
 		if (!writes) {
-			entry.ReadDelta = delta;
-			entry.ReadTag = ~page;
+			fill_read_entry(space, address, pointer);
 			return reinterpret_cast<uintptr_t>(pointer);
 		}
-		/* A page some translator holds code for never gets a write entry,
-		 * so each store to it comes here and publishes once it has landed:
-		 * a vCPU that took a publication made before the store and
-		 * translated the page again would keep the old bytes. The
-		 * registry is shared with the other vCPUs, one of which may be
-		 * adding this very page, so the entry is settled like a sequence
-		 * lock: fill, then re-read the change count, and take the entry
-		 * back if it moved. The adder retires this entry after its own count
-		 * bump, so either it sees the fill or the fill sees the bump. */
-		for (;;) {
-			const auto changes = space.code_changes();
-			/* A frame that a translator holds at another address owes this
-			 * store a publication whatever this page holds: it is read with
-			 * the fill and settled like the registry's count. */
-			::uml::memory::FrameFill fill;
-			const bool framed = memory.frame_fill(address, engine.execution_context, fill);
-			if (space.publishes_by_page(memory, address) || (framed && fill.other_holder)) {
-				if (store_ends_unit(space, memory, address, size)) {
-					record_code_write(*frame, at);
-					return 0;
-				}
-				/* A store the cold path left in the bounce buffer lands
-				 * here, and the store's own code then writes the bounce
-				 * buffer again. */
-				if ((info & Core::EMBEDDER_ACCESS_VALUE) != 0) {
-					store_from_bounce(pointer, reinterpret_cast<std::byte *>(frame->Embedder.Bounce), size);
-					engine.publish_code_write(space, address, size);
-					return reinterpret_cast<uintptr_t>(frame->Embedder.Bounce);
-				}
-				/* A locked op runs on the operand in the cold path, whose
-				 * COMMIT call then publishes. */
-				if (atomic) {
-					space.publish_address = address;
-					space.publish_size = size;
-					frame->Embedder.PublishAfter = 1;
-					return reinterpret_cast<uintptr_t>(pointer);
-				}
-				/* The load of a read-modify-write publishes nothing: its
-				 * store comes here again. Every store's own access hands
-				 * over its bytes, so a write access without them is a
-				 * probe, which stores nothing (CLZERO, which would be
-				 * another, is not decoded). */
-				return reinterpret_cast<uintptr_t>(pointer);
-			}
-			std::atomic_ref<std::uint64_t>{entry.WriteDelta}.store(delta, std::memory_order_relaxed);
-			std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(~page, std::memory_order_relaxed);
-			std::atomic_thread_fence(std::memory_order_seq_cst);
-			if (space.code_changes() == changes && (!framed || memory.frame_fill_unchanged(fill)))
-				return reinterpret_cast<uintptr_t>(pointer);
-			std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(0, std::memory_order_relaxed);
+		if (fill_write_entry(space, memory, address, pointer))
+			return reinterpret_cast<uintptr_t>(pointer);
+		/* The page's stores publish. */
+		if (store_ends_unit(space, memory, address, size)) {
+			record_code_write(*frame, at);
+			return 0;
 		}
+		/* A store the cold path left in the bounce buffer lands here, and
+		 * the store's own code then writes the bounce buffer again. */
+		if ((info & Core::EMBEDDER_ACCESS_VALUE) != 0) {
+			store_from_bounce(pointer, reinterpret_cast<std::byte *>(frame->Embedder.Bounce), size);
+			engine.publish_code_write(space, address, size);
+			return reinterpret_cast<uintptr_t>(frame->Embedder.Bounce);
+		}
+		/* A locked op runs on the operand in the cold path, whose COMMIT
+		 * call then publishes. */
+		if (atomic) {
+			space.publish_address = address;
+			space.publish_size = size;
+			frame->Embedder.PublishAfter = 1;
+			return reinterpret_cast<uintptr_t>(pointer);
+		}
+		/* The load of a read-modify-write publishes nothing: its store
+		 * comes here again. Every store's own access hands over its bytes,
+		 * so a write access without them is a probe, which stores nothing
+		 * (CLZERO, which would be another, is not decoded). */
+		return reinterpret_cast<uintptr_t>(pointer);
 	}
 
 	/* A plain access across two guest pages completes through the bounce
@@ -1567,6 +1630,9 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 		return 0;
 	}
 	auto *bounce = reinterpret_cast<std::byte *>(frame->Embedder.Bounce);
+	if (ordered_split && (address & ~guest_page_mask) + size <= guest_page_size &&
+		ordered_split_in_page(space, memory, address, size, store, writes, bounce))
+		return reinterpret_cast<uintptr_t>(bounce);
 	if (ordered)
 		std::atomic_thread_fence(std::memory_order_seq_cst);
 	if (store) {
