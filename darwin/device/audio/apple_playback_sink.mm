@@ -1651,15 +1651,15 @@ private:
 
     /* The last question before an activation that only the claim excused from
      * asking about other audio, on whichever thread activates: the
-     * application is still in front, or nobody else plays. */
+     * application is still in front. It runs under the session's lock, so it
+     * asks the system nothing: an application that has left is refused, and
+     * the muted stream's poll asks about other audio. A hold is refused with
+     * every activation (Claim::Decision). */
     [[nodiscard]] session::Guard frontGuard() const noexcept
     {
         return {[](const void* context) noexcept {
-                    const auto& hub =
-                        *static_cast<const AudioBackground*>(context);
-                    return (hub.mode() == BackgroundMode::front &&
-                               !hub.hold().on) ||
-                        !session::otherAudioPlaying();
+                    return static_cast<const AudioBackground*>(context)
+                               ->mode() == BackgroundMode::front;
                 },
             background_.get()};
     }

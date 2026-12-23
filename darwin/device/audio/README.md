@@ -56,10 +56,10 @@ device reset, so single-stream guests allocate only one audio-session client.
   session back when iOS advises resuming or no other app plays. One rule lets
   it take the session whatever plays: iOS has said that the interruption is
   over, the application is in front, and it came to front, or the guest started
-  there, since that interruption began. It is asked at a start, at the muted
-  stream's poll and again right before the activation, until the output has
-  taken the session back and plays, another interruption begins or the
-  application leaves. A take that fails is
+  there, since that interruption began. It is asked at a start and at the muted
+  stream's poll, until the output has taken the session back and plays, another
+  interruption begins or the application leaves; an activation it allowed is
+  refused if the application has left the front by then. A take that fails is
   made again at the poll's pace a bounded number of times. A host that never
   sets a mode has no such front, and media the host holds are left as they are.
   Stale engines from lost routes are replaced and retried on a bounded

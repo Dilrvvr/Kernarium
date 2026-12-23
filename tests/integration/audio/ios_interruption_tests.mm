@@ -125,11 +125,20 @@ std::atomic<bool> beginInsideNextProbe {};
 // its activation).
 std::atomic<uml::audio::AudioBackground*> leaveInsideNextProbe {};
 std::atomic<uml::audio::AudioBackground*> leaveInsideNextPreference {};
+// The other app goes quiet at that same moment, and the questions asked about
+// it up to then are kept.
+std::atomic<bool> quietOnLeaving {};
+std::atomic<std::uint64_t> hintQueriesAtLeaving {};
 
 void leaveFront(std::atomic<uml::audio::AudioBackground*>& pending)
 {
-    if (auto* const background = pending.exchange(nullptr))
+    if (auto* const background = pending.exchange(nullptr)) {
+        if (quietOnLeaving.exchange(false)) {
+            otherAudioPlaying = false;
+            hintQueriesAtLeaving = hintQueries.load();
+        }
         background->setMode(uml::audio::BackgroundMode::media);
+    }
 }
 
 // The output route of the engines. An engine made while it is down, or alive
@@ -2186,6 +2195,45 @@ void anAppThatLeftBeforeTheActivationTakesNothing()
         background->setMode(BackgroundMode::front);
         check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit,
             (name + ": back in front it plays").c_str());
+        stream.close();
+        otherAudioPlaying = false;
+    }
+}
+
+// The question asked right before such an activation is answered by the front
+// alone: an app that has left is refused with nothing asked about other audio,
+// and the muted stream's poll, which does ask, takes a session nobody uses.
+void anAppThatLeftIsAskedNothingBeforeTheActivation()
+{
+    using uml::audio::BackgroundMode;
+    for (const bool byStart : {false, true}) {
+        const std::string name = byStart ? "a start" : "a running stream";
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Stream stream(background);
+        leaveMutedBehindAnEnd(stream, *background, name);
+        if (byStart)
+            stream.close();
+        const auto mark = activations.load();
+        auto& leave = byStart ? leaveInsideNextPreference : leaveInsideNextProbe;
+        quietOnLeaving = true;
+        leave = background.get();
+        background->setMode(BackgroundMode::front);
+        if (byStart)
+            check(stream.open(), (name + ": the guest starts in front").c_str());
+        stream.pump(300ms);
+        check(leave.load() == nullptr && !quietOnLeaving.load(),
+            (name + ": the application left before the activation").c_str());
+        check(activations.load() == mark &&
+                hintQueries.load() == hintQueriesAtLeaving.load(),
+            (name + ": nothing is asked and nothing activated").c_str(),
+            std::to_string(hintQueries.load() - hintQueriesAtLeaving.load()) +
+                " question(s), " +
+                std::to_string(activations.load() - mark) + " activation(s)");
+        check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit &&
+                background->mode() == BackgroundMode::media,
+            (name + ": the poll takes it behind").c_str());
+        leave = nullptr;
+        quietOnLeaving = false;
         stream.close();
         otherAudioPlaying = false;
     }
@@ -6496,6 +6544,7 @@ int main(int argc, char** argv)
         {"aTakeThatFailsInFrontIsMadeAgain", aTakeThatFailsInFrontIsMadeAgain},
         {"aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften", aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften},
         {"anAppThatLeftBeforeTheActivationTakesNothing", anAppThatLeftBeforeTheActivationTakesNothing},
+        {"anAppThatLeftIsAskedNothingBeforeTheActivation", anAppThatLeftIsAskedNothingBeforeTheActivation},
         {"theFiguresSayMutedWhenARestartIsInterrupted", theFiguresSayMutedWhenARestartIsInterrupted},
         {"theSoundFiguresSayWhatHappened", theSoundFiguresSayWhatHappened},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
