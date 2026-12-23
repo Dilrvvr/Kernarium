@@ -23,7 +23,8 @@ enum class Client : std::uint8_t {
  * input (audio_session_category.hpp has the options and what they cost the
  * headset's output). The category is set only when the plan or the session's
  * reported settings changed. The session is deactivated when no client is
- * left.
+ * left; one still in play-and-record returns to playback first, mixing with
+ * other audio.
  *
  * acquire() reports whether the session was activated, refused by the system
  * (the client then is not counted), or superseded: the caller's guard said
@@ -35,7 +36,8 @@ enum class Client : std::uint8_t {
  * returns `superseded`. A client that is not given the session, superseded or
  * refused, may have had the category changed for it by then (play-and-record
  * for the microphone), and the clients that remain get the category they need
- * again, with no activation. The guard runs under the session's lock, so it
+ * again, with no activation; with none left the session returns from
+ * play-and-record to playback. The guard runs under the session's lock, so it
  * must be quick, never call back into this layer, and read live values only. A
  * null `check` always says yes. The call itself, once begun, and the window
  * between the last answer and it, are not covered. */
@@ -64,8 +66,9 @@ enum class Acquired : std::uint8_t {
 }
 
 /* Takes back the client's need. The session is deactivated only when no client
- * is left; while the other client still needs it, release sets the category
- * that client needs and sends its cycle, and never activates the session. */
+ * is left, after it left the recording category if it was in it; while the
+ * other client still needs it, release sets the category that client needs and
+ * sends its cycle, and never activates the session. */
 void release(Client client) noexcept;
 
 /* The IO cycle, in seconds, that `client` asks for while it holds the session

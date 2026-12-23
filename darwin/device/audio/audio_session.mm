@@ -206,14 +206,34 @@ Applied apply(const Guard& guard, bool activate) noexcept
     }
 }
 
+/* With no client left, a session the microphone left in play-and-record goes
+ * back to playback (idlePlan()), with no activation and no deactivation. A
+ * session in any other category is not touched: nothing of the recording is in
+ * it, and it may be the host application's. */
+void leaveRecordingCategory() noexcept
+{
+    @try {
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        if (![session.category
+                isEqualToString:AVAudioSessionCategoryPlayAndRecord])
+            return;
+        NSError* error = nil;
+        (void)setCategory(session, idlePlan(), &error);
+    } @catch (NSException*) {
+    }
+}
+
 /* A client that was not given the session took its need back. The category
  * the acquire set for it (play-and-record, for a microphone that then did not
- * open) is not what the clients that remain need: they get theirs again, and
- * nothing is activated. */
+ * open) is not what the clients that remain need: they get theirs again, or,
+ * with none left, the session leaves the recording category. Nothing is
+ * activated. */
 void restoreCategory() noexcept
 {
-    if (!anyNeeds())
+    if (!anyNeeds()) {
+        leaveRecordingCategory();
         return;
+    }
     @try {
         AVAudioSession* session = [AVAudioSession sharedInstance];
         const CategoryPlan wanted = categoryPlan(captureNeeds(), !bluetoothRefused);
@@ -271,6 +291,9 @@ void release(Client client) noexcept
         (void)apply({}, false);
         return;
     }
+    // Before the deactivation: a session left in play-and-record opens a
+    // headset's voice link again as soon as something activates it.
+    leaveRecordingCategory();
     @try {
         NSError* error = nil;
         [[AVAudioSession sharedInstance]
