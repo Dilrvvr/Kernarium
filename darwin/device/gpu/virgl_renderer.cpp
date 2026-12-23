@@ -475,6 +475,8 @@ VirglRenderer::VirglRenderer()
         initialized = true;
         uml::platform::graphicsWaitFigures().setRingFiguresSource(
             &VirglRenderer::readVenusRingFigures);
+        uml::platform::graphicsWaitFigures().setEndingContextsSource(
+            &VirglRenderer::readVenusEndingContexts);
         if (deviceMemoryPool) {
             std::lock_guard lock(deviceMemoryReadMutex);
             deviceMemoryReadable = true;
@@ -535,6 +537,7 @@ VirglRenderer::VirglRenderer()
         }
         if (initialized) {
             uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
+            uml::platform::graphicsWaitFigures().setEndingContextsSource(nullptr);
             virgl_renderer_cleanup(this);
         }
 #if !UML_GPU_SOFTWARE_RENDERER
@@ -632,6 +635,11 @@ std::size_t VirglRenderer::readVenusRingFigures(
     return count;
 }
 
+std::uint32_t VirglRenderer::readVenusEndingContexts() noexcept
+{
+    return virgl_renderer_get_venus_ending_contexts();
+}
+
 VirglRenderer::~VirglRenderer()
 {
     // The render server's threads stop with the cleanup below, and nothing
@@ -648,6 +656,7 @@ VirglRenderer::~VirglRenderer()
     if (deviceMemoryPool)
         deviceMemoryPool->setReclaim({});
     uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
+    uml::platform::graphicsWaitFigures().setEndingContextsSource(nullptr);
     // A context the cleanup destroys ends its worker in the cleanup, and a
     // Venus device waits for its queues' work there: that wait has a bound,
     // which holds until the render server's threads have ended.

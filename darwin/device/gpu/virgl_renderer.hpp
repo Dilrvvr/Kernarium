@@ -162,6 +162,7 @@ public:
      * platform's wait figures read it for as long as it is up. */
     static std::size_t readVenusRingFigures(
         uml::platform::GraphicsRingFigures* out, std::size_t max) noexcept;
+    static std::uint32_t readVenusEndingContexts() noexcept;
 
     VirglRenderer(const VirglRenderer&) = delete;
     VirglRenderer& operator=(const VirglRenderer&) = delete;

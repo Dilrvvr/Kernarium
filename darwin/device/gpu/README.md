@@ -48,6 +48,10 @@ record may read it on any thread. The ring thread's cost is one clock read and
 two stores for each command, and one more of each when it has run out of
 commands.
 
+A destroyed Venus context that still waits for its ring's command is counted
+(`VirglRenderer::readVenusEndingContexts`), and the record names the count
+when it is not 0.
+
 ## Virgl fence timelines
 
 The device always offers `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`
