@@ -397,7 +397,8 @@ extension AppModel {
             end.yield(false)
         }
         defer { limit.cancel() }
-        return await ends.first { _ in true } ?? false
+        for await heard in ends { return heard }
+        return false
     }
 
     /// A fresh read of Android's state, through the runtime or, in the
