@@ -212,14 +212,15 @@ permission prompt can appear.
   afterwards (`audio_session_category.hpp`). A capture that is superseded or
   refused after it set the category gives the remaining clients their category
   back; with none left the session returns from play-and-record to playback,
-  mixing with other audio, and nothing is activated or deactivated. When the
-  last client releases the session, one still in play-and-record returns the
-  same way before it is deactivated, so that a headset is not left in call
-  mode. These returns are best effort: a change the system refuses, as while a
-  call holds the audio, is tried again, with no activation, when an
-  interruption ends or the route changes, unless another category was set
-  meanwhile. Route changes rebuild the input engine and remeasure output
-  latency.
+  mixing with other audio, and nothing is activated. The last release
+  deactivates the session and then returns one still in play-and-record the
+  same way, so that a headset is not left in call mode. These returns are best
+  effort: a change the system refuses, as while a call holds the audio, is
+  tried again, with no activation, when an interruption ends or the route
+  changes, unless another category was set meanwhile. A category changed on an
+  active session can stop another app's sound, so the microphone, when it
+  takes the session alone, also deactivates it before it changes the category.
+  Route changes rebuild the input engine and remeasure output latency.
 - Opening and closing the input never wait for the system on the thread that
   serves the guest. `MicrophoneActor` (`microphone_actor.hpp`) makes the engine
   what is wanted on a serial queue of its own: the session, the engine and the

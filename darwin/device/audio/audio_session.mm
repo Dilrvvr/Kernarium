@@ -201,10 +201,27 @@ enum class Applied : std::uint8_t {
     superseded,
 };
 
+/* Gives the session's activation back. */
+void deactivate(AVAudioSession* session) noexcept
+{
+    NSError* error = nil;
+    if (![session
+              setActive:NO
+            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                  error:&error])
+        noteRefused(platform::SoundCall::deactivate, error, session.category,
+            session.mode);
+}
+
 /* Sets the category the current clients need, when the session does not hold
  * it, and sends the preferred cycle; with `activate`, then activates the
  * session. The guard is asked before each system call, and the activation is
- * the statement right after its last answer. */
+ * the statement right after its last answer.
+ *
+ * A microphone that takes the session alone deactivates it before it changes
+ * the category. Something may have activated the session since its last
+ * release, and a category changed on an active one can stop another app's
+ * sound, mixing or not. */
 Applied apply(const Guard& guard, bool activate) noexcept
 {
     @try {
@@ -213,6 +230,12 @@ Applied apply(const Guard& guard, bool activate) noexcept
         const bool recording = captureNeeds();
         const CategoryPlan wanted = categoryPlan(recording, !bluetoothRefused);
         if (!holds(session, wanted)) {
+            if (activate && recording && !needs[slot(Client::playback)] &&
+                !needs[slot(Client::playbackSecond)]) {
+                if (!guard())
+                    return Applied::superseded;
+                deactivate(session);
+            }
             if (!guard())
                 return Applied::superseded;
             if (!setCategory(session, wanted, &error)) {
@@ -424,21 +447,14 @@ void release(Client client) noexcept
             oweRestore();
         return;
     }
-    // Before the deactivation: a session left in play-and-record opens a
-    // headset's voice link again as soon as something activates it.
-    leaveRecordingCategory();
     @try {
-        AVAudioSession* const session = [AVAudioSession sharedInstance];
-        NSError* error = nil;
-        if (![session
-                  setActive:NO
-                withOptions:
-                    AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                      error:&error])
-            noteRefused(platform::SoundCall::deactivate, error,
-                session.category, session.mode);
+        deactivate([AVAudioSession sharedInstance]);
     } @catch (NSException*) {
     }
+    // After the deactivation: a category changed on a session that is still
+    // active can stop another app's sound. A session left in play-and-record
+    // opens a headset's voice link again as soon as something activates it.
+    leaveRecordingCategory();
 }
 
 void preferIoCycle(Client client, double seconds) noexcept
