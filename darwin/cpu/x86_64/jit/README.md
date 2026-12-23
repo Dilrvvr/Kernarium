@@ -44,9 +44,11 @@ the default, and `--memory-limit=` states another limit when no name is given.
 A launch without `ncpus=` takes the device's count, at most the host's.
 `--jit-cache-budget=` replaces the derived budget.
 
-It differs from a device in these ways, none of which changes a figure:
+It differs from a device in these ways, none of which changes a figure for a
+guest of 2 GiB or more:
 
-- No debugger takes part: the process makes its own pages executable.
+- No debugger takes part: the process prepares the region itself, which costs
+  some tens of milliseconds once at start.
 - The guest's RAM, the GPU budget and the gadget cache are the Mac's unless
   `--memory-limit=` states a limit.
 - The host is a Mac: its cores and caches, and no jetsam.
