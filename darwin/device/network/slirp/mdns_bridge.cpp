@@ -391,8 +391,16 @@ void Bridge::handle_question(const dns::Endpoints& from, std::span<const std::ui
         if (std::ranges::none_of(answers, same) && std::ranges::none_of(beside, same))
             beside.push_back(std::move(answer));
     }
-    if (!answers.empty())
+    if (answers.empty())
+        return;
+    const std::size_t sent =
         announce(answers, beside, unicast ? &from : nullptr, legacy, get16(message, 0), echoed);
+    /* What the second's frames cannot hold follows in the next ones. */
+    answers.insert(answers.end(), beside.begin(), beside.end());
+    for (const auto& left : std::span{answers}.subspan(sent))
+        for (auto& [key, instance] : instances_)
+            if (instance.wire == left.name)
+                mark_changed(instance);
 }
 
 void Bridge::want(std::size_t index) {
@@ -471,6 +479,7 @@ void Bridge::add_instance(std::size_t type, std::uint32_t interface_index, const
     instance.type = type;
     instance.wire = name;
     instance.interfaces.insert(interface_index);
+    instance.text_due = surroundings_.now() + text_wait;
     ++types_[type].instances;
     const auto text = dns::presentation_name(name);
     for (const auto& [kind, operation, token] :
@@ -502,7 +511,7 @@ void Bridge::flush_goodbyes() {
     const std::size_t sent = announce(leaving_, {}, nullptr, false, 0, {});
     leaving_.erase(leaving_.begin(), leaving_.begin() + static_cast<std::ptrdiff_t>(sent));
     if (!leaving_.empty())
-        announce_at_ = window_ + std::chrono::seconds{1};
+        wake_at(window_ + std::chrono::seconds{1});
 }
 
 /* A service that is told again is not taken back afterwards. */
@@ -656,10 +665,14 @@ void Bridge::resolved(Discovery::Token token, bool added, std::uint32_t interfac
     }
 }
 
+void Bridge::wake_at(Clock::time_point when) {
+    if (!announce_at_ || when < *announce_at_)
+        announce_at_ = when;
+}
+
 void Bridge::mark_changed(Instance& instance) {
     instance.changed = true;
-    if (!announce_at_)
-        announce_at_ = surroundings_.now() + settle;
+    wake_at(surroundings_.now() + settle);
 }
 
 void Bridge::mark_host_changed(const std::string& key) {
@@ -675,14 +688,22 @@ bool Bridge::on_link(const Instance& instance, const Record& address) {
         [&](std::uint32_t index) { return instance.interfaces.contains(index); });
 }
 
-/* A service without an address the guest can use is not told. */
+/* Not yet told, no TXT record yet, and the query for one may still bring it. */
+bool Bridge::awaits_text(const Instance& instance) const {
+    return !instance.announced && instance.txt_records.empty() && instance.txt != 0 &&
+        surroundings_.now() < instance.text_due;
+}
+
+/* A service that awaits its TXT record, or has no address the guest can use, is
+ * not told. */
 bool Bridge::usable(const Instance& instance) const {
-    return std::ranges::any_of(instance.srv_records, [&](const Record& record) {
-        const auto host = hosts_.find(key_of(std::span{record.data}.subspan(6)));
-        return host != hosts_.end() &&
-            std::ranges::any_of(host->second.addresses,
-                [&](const Record& address) { return on_link(instance, address); });
-    });
+    return !awaits_text(instance) &&
+        std::ranges::any_of(instance.srv_records, [&](const Record& record) {
+            const auto host = hosts_.find(key_of(std::span{record.data}.subspan(6)));
+            return host != hosts_.end() &&
+                std::ranges::any_of(host->second.addresses,
+                    [&](const Record& address) { return on_link(instance, address); });
+        });
 }
 
 void Bridge::collect(const Instance& instance, std::vector<Answer>& into) const {
@@ -787,7 +808,9 @@ void Bridge::announce_changed() {
             if (instance.announced)
                 goodbye(instance);
             instance.announced = false;
-            instance.changed = false;
+            instance.changed = awaits_text(instance);
+            if (instance.changed)
+                wake_at(instance.text_due);
             continue;
         }
         std::vector<Answer> extra;
@@ -799,7 +822,7 @@ void Bridge::announce_changed() {
             told(instance);
         if (sent <= extra.size()) {
             /* The budget is spent: the rest waits for the next second. */
-            announce_at_ = window_ + std::chrono::seconds{1};
+            wake_at(window_ + std::chrono::seconds{1});
             break;
         }
         instance.changed = false;
@@ -904,8 +927,10 @@ void Bridge::failed(Discovery::Token token, std::int32_t error) noexcept {
         for (auto& [key, instance] : instances_) {
             if (instance.srv == token)
                 instance.srv = 0;
-            if (instance.txt == token)
+            if (instance.txt == token) {
                 instance.txt = 0;
+                mark_changed(instance);
+            }
         }
         for (auto& [key, host] : hosts_)
             if (host.query == token)

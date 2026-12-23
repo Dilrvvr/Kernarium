@@ -636,6 +636,7 @@ void anAddressTheGuestCannotUseIsNotTold() {
     guest.ask_type();
     guest.find_instance();
     guest.answer_srv();
+    guest.answer_txt(txt_data("rp=ipp/print"));
     const std::array<std::array<std::uint8_t, 4>, 7> unusable{{{192, 0, 2, 30}, {127, 0, 0, 1},
         {0, 0, 0, 0}, {224, 0, 0, 251}, {255, 255, 255, 255}, {10, 0, 2, 2}, {10, 0, 2, 15}}};
     for (const auto& address : unusable)
@@ -841,7 +842,7 @@ void aHostileRecordIsNotBelieved() {
         require(guest.discovery.find(name, type_srv) != 0, name);
         guest.answer_srv(name);
     }
-    guest.advance(mdns::settle);
+    guest.advance(mdns::text_wait);
     bool zero = false;
     for (const auto& reply : guest.replies())
         for (const auto& answer : reply.answers)
@@ -906,7 +907,7 @@ void announcementsWaitForTheBudget() {
         require(guest.serve_instance(
             index < mdns::type_instance_limit ? "_ipp._tcp" : "_t1._tcp", index));
     guest.answer_address({192, 0, 2, 20});
-    guest.advance(mdns::settle);
+    guest.advance(mdns::text_wait);
     require(guest.frames.size() == mdns::frame_budget);
     require(guest.bridge->deadline().has_value());
     guest.advance(1s);
@@ -1296,20 +1297,111 @@ void anAddressOfAnotherLinkIsNotTold() {
 }
 
 void aServiceWithoutTextIsToldWithAnEmptyOne() {
-    for (const bool refused : {false, true}) {
+    /* The query is not answered, is refused before the service would be told,
+     * or is refused while it waits. */
+    for (const int refused : {0, 1, 2}) {
         Harness guest;
         guest.ask_type();
         guest.find_instance();
+        const auto asked = guest.now;
         guest.answer_srv();
-        if (refused)
+        if (refused == 1)
             guest.bridge->failed(guest.discovery.find(instance_name, type_txt), -65554);
         guest.answer_address({192, 0, 2, 20});
         guest.advance(mdns::settle);
+        if (refused == 0) {
+            require(guest.frames.empty(), "not yet known to have none");
+            require(guest.bridge->deadline() == asked + 2s, "waits until then");
+            guest.advance(asked + 2s - guest.now - 1ms);
+            require(guest.frames.empty());
+            guest.advance(1ms);
+        } else if (refused == 2) {
+            require(guest.frames.empty());
+            guest.bridge->failed(guest.discovery.find(instance_name, type_txt), -65554);
+            guest.advance(mdns::settle);
+        }
         const auto replies = guest.replies();
         require(replies.size() == 1);
         const auto* text = record_of(replies[0].extra, type_txt);
         require(text != nullptr && text->data == Bytes{0});
     }
+}
+
+void aTextThatComesLateIsToldAtOnce() {
+    Harness guest;
+    guest.ask_type();
+    guest.find_instance();
+    guest.answer_srv();
+    guest.answer_address({192, 0, 2, 20});
+    guest.advance(mdns::settle);
+    guest.advance(200ms - mdns::settle);
+    require(guest.frames.empty());
+    guest.answer_txt(txt_data("rp=ipp/print"));
+    guest.advance(mdns::settle);
+    const auto replies = guest.replies();
+    require(replies.size() == 1, "one announcement");
+    require(record_of(replies[0].extra, type_txt)->data == txt_data("rp=ipp/print"));
+    /* Once told, a record that goes does not take the service back. */
+    guest.answer_txt(txt_data("rp=ipp/print"), instance_name, false);
+    guest.advance(mdns::settle);
+    const auto without = guest.replies();
+    require(without.size() == 1 && without[0].answers[0].ttl == 120);
+    guest.advance(2s);
+    require(guest.frames.empty());
+}
+
+void aQuestionWhileTheTextIsAwaitedIsNotAnswered() {
+    Harness guest;
+    guest.ask_type();
+    guest.find_instance();
+    guest.answer_srv();
+    guest.answer_address({192, 0, 2, 20});
+    guest.advance(mdns::settle);
+    guest.ask_type();
+    guest.ask({.questions = {{instance_name, type_srv}}});
+    guest.ask({.questions = {{instance_name, type_txt}}});
+    guest.ask({.questions = {{instance_name, type_any}}});
+    require(guest.frames.empty(), "no stand-in in the gap");
+}
+
+/* What the frames of one second cannot hold follows in the next ones. */
+void aCutAnswerFollowsInTheNextSecond() {
+    Harness guest({"_ipp._tcp", "_t1._tcp"});
+    guest.ask_type();
+    guest.ask_type("_t1._tcp.local.");
+    Bytes large;
+    for (int index = 0; index < 5; ++index) {
+        large.push_back(199);
+        large.insert(large.end(), 199, 'x');
+    }
+    std::set<Bytes> names;
+    for (std::size_t index = 0; index < 2 * mdns::type_instance_limit; ++index) {
+        const std::string type = index < mdns::type_instance_limit ? "_ipp._tcp" : "_t1._tcp";
+        const auto name = "p" + std::to_string(index) + "." + type + ".local.";
+        require(guest.serve_instance(type, index));
+        guest.answer_txt(large, name);
+        names.insert(wire(name));
+    }
+    guest.answer_address({192, 0, 2, 20});
+    for (int second = 0; second < 4; ++second)
+        guest.advance(1s);
+    guest.frames.clear();
+    guest.now += 2s;
+    guest.ask({.questions = {{ipp, type_ptr}, {"_t1._tcp.local.", type_ptr}}});
+    require(guest.frames.size() == mdns::frame_budget, "cut");
+    for (int second = 0; second < 3; ++second)
+        guest.advance(1s);
+    std::set<Bytes> services;
+    std::set<Bytes> texts;
+    for (const auto& reply : guest.replies())
+        for (const auto* records : {&reply.answers, &reply.extra})
+            for (const auto& record : *records) {
+                if (record.type == type_srv)
+                    services.insert(record.name);
+                if (record.type == type_txt)
+                    texts.insert(record.name);
+            }
+    require(services == names && texts == names, "each follows");
 }
 
 /* The relay's thread, without the thread (mdns::turn). */
@@ -1340,6 +1432,8 @@ struct Driven {
         bridge->discovered(discovery.browse_of("_ipp._tcp"), true, 4, instance_name);
         bridge->resolved(
             discovery.find(instance_name, type_srv), true, 4, type_srv, srv_data(631, host_name));
+        bridge->resolved(
+            discovery.find(instance_name, type_txt), true, 4, type_txt, txt_data("rp=ipp/print"));
         bridge->resolved(discovery.find(host_name, type_a), true, 4, type_a,
             std::array<std::uint8_t, 4>{192, 0, 2, 20});
         guest.now += mdns::settle;
@@ -1421,6 +1515,9 @@ int main() {
     oneTypeCannotStarveTheOthers();
     anAddressOfAnotherLinkIsNotTold();
     aServiceWithoutTextIsToldWithAnEmptyOne();
+    aTextThatComesLateIsToldAtOnce();
+    aQuestionWhileTheTextIsAwaitedIsNotAnswered();
+    aCutAnswerFollowsInTheNextSecond();
     aChangedListIsAppliedBeforeAnythingElse();
     aLostConnectionIsSeenBeforeTheQuestions();
     return 0;

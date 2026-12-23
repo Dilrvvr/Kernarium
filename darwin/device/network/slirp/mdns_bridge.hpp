@@ -71,6 +71,9 @@ inline constexpr std::size_t frame_budget = 32;
 inline constexpr std::chrono::seconds idle_limit{150};
 /* SRV, TXT and A results usually arrive together. */
 inline constexpr std::chrono::milliseconds settle{60};
+/* Android takes a service with a TXT record for complete and tells an app of no
+ * later one: the empty one is not told before the real one had this long. */
+inline constexpr std::chrono::seconds text_wait{2};
 /* A browse the system refused, as when local network access is not allowed, is
  * tried again no sooner than this. */
 inline constexpr std::chrono::seconds retry_delay{10};
@@ -193,6 +196,7 @@ private:
         std::set<std::uint32_t> interfaces;
         Discovery::Token srv{};
         Discovery::Token txt{};
+        Clock::time_point text_due{}; /* until then a TXT record is awaited */
         std::vector<Record> srv_records;
         std::vector<Record> txt_records;
         bool announced{};
@@ -230,9 +234,12 @@ private:
     [[nodiscard]] bool change_record(std::vector<Record>& records, bool added,
         std::uint32_t interface_index, Bytes data, std::size_t limit);
     void release(Discovery::Token& token) noexcept;
+    /* Has tick() announce no later than `when`. */
+    void wake_at(Clock::time_point when);
     void mark_changed(Instance& instance);
     void mark_host_changed(const std::string& key);
     [[nodiscard]] std::optional<std::size_t> type_of(std::span<const std::uint8_t> name) const;
+    [[nodiscard]] bool awaits_text(const Instance& instance) const;
     [[nodiscard]] bool usable(const Instance& instance) const;
     void collect(const Instance& instance, std::vector<Answer>& into) const;
     [[nodiscard]] static bool on_link(const Instance& instance, const Record& address);
