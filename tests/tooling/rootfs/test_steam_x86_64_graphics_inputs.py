@@ -631,10 +631,14 @@ class BuildScript(unittest.TestCase):
             check=False,
         )
 
-    def graphics(self, receipt_inputs: Path) -> Path:
+    def graphics(self, receipt_inputs: Path, i386_inputs: Path | None = None) -> Path:
         graphics = self.root / "graphics"
-        (graphics / "runtime").mkdir(parents=True)
-        built_in(receipt_inputs, graphics / "runtime.receipt.json")
+        for name, inputs in (
+            ("runtime", receipt_inputs),
+            ("runtime-i386", i386_inputs or receipt_inputs),
+        ):
+            (graphics / name).mkdir(parents=True)
+            built_in(inputs, graphics / f"{name}.receipt.json")
         return graphics
 
     def test_the_import_is_refused_before_any_work_when_the_roots_differ(self) -> None:
@@ -658,13 +662,38 @@ class BuildScript(unittest.TestCase):
 
     def test_a_runtime_of_an_older_graphics_build_is_refused(self) -> None:
         inputs = prepared(self.root / "a")
-        graphics = self.root / "graphics"
-        (graphics / "runtime").mkdir(parents=True)
-        (graphics / "runtime.receipt.json").write_text(json.dumps(SOURCE_RECEIPT))
-        result = self.run_build(inputs, graphics)
+        graphics = self.graphics(inputs)
+        for name in ("runtime", "runtime-i386"):
+            with self.subTest(name):
+                receipt = graphics / f"{name}.receipt.json"
+                bound = receipt.read_text()
+                receipt.unlink()
+                receipt.write_text(json.dumps(SOURCE_RECEIPT))
+                result = self.run_build(inputs, graphics)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("records no prepared roots", result.stderr)
+                self.assertFalse((self.root / "work").exists())
+                receipt.write_text(bound)
+
+    def test_the_i386_runtime_is_bound_to_the_same_roots(self) -> None:
+        current = prepared(self.root / "b")
+        graphics = self.graphics(current, prepared(self.root / "a", builder="gcc\t16-1\n"))
+        result = self.run_build(current, graphics)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("records no prepared roots", result.stderr)
+        self.assertIn("builder package inventory", result.stderr)
         self.assertFalse((self.root / "work").exists())
+
+    def test_the_image_build_needs_both_runtimes(self) -> None:
+        inputs = prepared(self.root / "a")
+        graphics = self.graphics(inputs)
+        for name in ("runtime", "runtime-i386"):
+            with self.subTest(name):
+                (graphics / name).rmdir()
+                result = self.run_build(inputs, graphics)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"no guest graphics runtime in {graphics}: {name}", result.stderr)
+                self.assertFalse((self.root / "work").exists())
+                (graphics / name).mkdir()
 
 
 class Scripts(unittest.TestCase):
@@ -692,6 +721,9 @@ class Scripts(unittest.TestCase):
         gate = script.index(
             'graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime.receipt.json"'
         )
+        i386_gate = script.index(
+            'graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime-i386.receipt.json"'
+        )
         for later in (
             'mkdir -p "$work_dir"',
             "--sample-inputs",
@@ -700,7 +732,10 @@ class Scripts(unittest.TestCase):
             'provenance.py" --inputs',
         ):
             self.assertLess(gate, script.index(later), later)
+            self.assertLess(i386_gate, script.index(later), later)
         self.assertLess(script.index('prepare-inputs.py" --root "$inputs" --verify'), gate)
+        # The i386 runtime needs files of the x86-64 one.
+        self.assertLess(script.index("--architecture amd64"), script.index("--architecture i386"))
 
 
 if __name__ == "__main__":

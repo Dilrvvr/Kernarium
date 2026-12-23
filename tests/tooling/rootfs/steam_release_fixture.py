@@ -50,12 +50,12 @@ INSTALLER = {
 DIRECTORY = f"{image_release.DIRECTORY_PREFIX}{RELEASE_ID}"
 LEGACY_DIRECTORY = f"{image_release.LEGACY_DIRECTORY_PREFIX}{RELEASE_ID}"
 ARCH_SNAPSHOT = "2026/12/15"
-# The fixture's own lock: the keys a schema 6 lock has, with synthetic values. Its graphics
+# The fixture's own lock: the keys a schema 7 lock has, with synthetic values. Its graphics
 # digest is that of the fixture's copy of the pinned sources, added when the repository is made.
 LOCK = {
-    "schema": 6,
+    "schema": 7,
     "arch_snapshot": ARCH_SNAPSHOT,
-    "arch_repositories": {"core": "01" * 32, "extra": "02" * 32},
+    "arch_repositories": {"core": "01" * 32, "extra": "02" * 32, "multilib": "06" * 32},
     "arch_keyring": {
         "package": "archlinux-keyring",
         "version": "20261204-1",
@@ -104,7 +104,14 @@ TEXT_FILES = {
     f"{RELATIVE}/publish-release.py": "# publisher\n",
     f"{RELATIVE}/verify-image.py": "# audit\n",
 }
-VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv")
+VULKAN_FILES = (
+    "sources.tsv",
+    "patches/mesa/series.tsv",
+    "patches/venus-protocol/series.tsv",
+    "seal-in-vm.py",
+)
+# The library of the fixture's i386 runtime.
+I386_LIBRARY = "usr/lib32/libvulkan_virtio.so"
 # The prepared roots a build is made in: the policy and the package inventories of the builder and base roots.
 POLICY_DIGEST = "11" * 32
 INVENTORY_DIGESTS = {"builder.packages.tsv": "33" * 32, "base.packages.tsv": "44" * 32}
@@ -191,10 +198,12 @@ def erofs(
     return bytes(image)
 
 
-def graphics_runtime(rows: dict[str, dict[str, str]], vulkan: Path) -> dict:
+def graphics_runtime(
+    rows: dict[str, dict[str, str]], vulkan: Path, architecture: str = "amd64"
+) -> dict:
     """The installed runtime's record for the tracked pins: what a build from them leaves in the image."""
-    sections = {}
-    for section, component in steam_inputs.RUNTIME_SECTIONS:
+    sections: dict = {"architecture": {"debian": architecture}}
+    for section, component in steam_inputs.runtime_sections(sections):
         row = rows[component]
         record = {
             key: row[key]
@@ -207,7 +216,10 @@ def graphics_runtime(rows: dict[str, dict[str, str]], vulkan: Path) -> dict:
         )
         record["release"] = row["release_ref"]
         sections[section] = record
-    return {**sections, "source_receipt_sha256": "22" * 32}
+    if architecture == "i386":
+        sections["mesa"]["cross_file"] = image_release.i386_cross_file(ROOT)
+        sections["installed_files"] = [{"path": f"/{I386_LIBRARY}", "sha256": "55" * 32}]
+    return {**sections, "source_receipt_sha256": ("22" if architecture == "amd64" else "33") * 32}
 
 
 class Fixture:
@@ -265,11 +277,16 @@ class Fixture:
         lock = json.loads((self.repo / image_release.LOCK).read_text())
         vulkan = self.repo / "tools/rootfs/vulkan"
         rows = steam_inputs.graphics_rows(vulkan / "sources.tsv")
-        runtime = graphics_runtime(rows, vulkan)
-        for section, _, name, _, _, identifier in image_release.licences.GRAPHICS:
-            runtime[section]["licence"] = image_release.licences.notice_record(
-                f"Fixture notice for {name}\n".encode(), identifier
-            )
+        runtime, second = (
+            graphics_runtime(rows, vulkan, architecture) for architecture in ("amd64", "i386")
+        )
+        for record in (runtime, second):
+            for section, _, name, _, _, identifier in image_release.licences.graphics_components(
+                record
+            ):
+                record[section]["licence"] = image_release.licences.notice_record(
+                    f"Fixture notice for {name}\n".encode(), identifier
+                )
         return {
             **lock,
             "policy_sha256": POLICY_DIGEST,
@@ -292,6 +309,8 @@ class Fixture:
             ],
             "vulkan_runtime": runtime,
             "vulkan_runtime_receipt_sha256": "22" * 32,
+            "vulkan_runtime_i386": second,
+            "vulkan_runtime_i386_receipt_sha256": "33" * 32,
             "vulkan_runtime_prepared_roots": {
                 "policy_sha256": POLICY_DIGEST,
                 "builder_packages_sha256": INVENTORY_DIGESTS["builder.packages.tsv"],
@@ -338,6 +357,7 @@ class Fixture:
         *,
         pending: tuple[str, ...] = (),
         listed: list[str] | None = None,
+        binaries: str | None = None,
         **overrides: object,
     ) -> Path:
         """The producer's output directory for all three variants.
@@ -348,7 +368,9 @@ class Fixture:
         """
         candidate = self.root / "candidate"
         shutil.rmtree(candidate, ignore_errors=True)
-        binaries = b"path\tformat\tarchitecture\nusr/bin/bash\tELF\tAMD64\n"
+        if binaries is None:
+            binaries = f"usr/bin/bash\tELF\tAMD64\n{I386_LIBRARY}\tELF\tI386\n"
+        binaries = ("path\tformat\tarchitecture\n" + binaries).encode()
         for variant in image_release.VARIANTS:
             directory = candidate / "variants" / variant
             directory.mkdir(parents=True)

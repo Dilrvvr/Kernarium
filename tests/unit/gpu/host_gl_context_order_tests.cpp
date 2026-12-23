@@ -3,14 +3,15 @@
 // Each guest context renders on a driver thread of its own, and the guest
 // orders what one context reads after what another wrote only by submission
 // order: it sends the writer's commands, then the reader's, and the host used
-// to run them one after the other on one thread. A context's fence and its
-// release no longer wait for the context's work to run, so a reader's first
-// use of what another context wrote waits, on its own driver thread, until
-// the writer's work has been handed to the GPU.
+// to run them one after the other on one thread. A context's fence no longer
+// waits for its work to run, but a switch to another context does, so on the
+// renderer's thread the writer's work has left its driver thread when the
+// reader's commands arrive; a reader on a thread of its own waits, on its own
+// driver thread, until that work has been handed to the GPU.
 //
 // The contract under test: what a context wrote and flushed is what another
-// context reads, whichever way the reader reads it, with the writer's work
-// still compiling when the reader's commands arrive. The writer's draw is
+// context reads, whichever way the reader reads it, with the writer's draw
+// still behind a compile when the reader's turn comes. The writer's draw is
 // the first use of a fresh fragment shader, which takes the writer's driver
 // thread a hundred milliseconds or more, and the reader's commands, already
 // compiled, would run ahead of it without the wait. A texture's own zero
@@ -19,15 +20,24 @@
 // context uploads into it must not be overwritten by a fill that is still
 // queued behind that context's compile.
 //
-// The other half of the contract is that nothing waits that need not: a
-// context's fence retires with that context's own work, whatever another
-// context still has queued, and the copy of a texture to the shared-memory
-// segment of its importer is carried by the fence of the context that wrote it,
-// so one application's export is never queued behind another's work. Naming
-// the Metal texture of a resource the writer's queued draw still has to write
-// answers "not yet" at once, because it comes from the thread that serves every
-// context. A case that leaves the writer's fence busy first requires it to be
-// busy when the reader submits, or it would order nothing.
+// A context also sees what another wrote when it is the first to use the
+// texture as something its storage was not made for: a shader image, a view
+// of it in another format, or a framebuffer in another format. The host
+// replaces the storage for that when the object is bound, ahead of the draw
+// that uses it, so the writer's work has to have reached the GPU by then, or
+// what it writes afterwards is lost with the old storage. A process that binds
+// many such textures at once while the writer's driver thread is making views
+// of them also does not die.
+//
+// The other half of the contract is that fences and exports wait for no more:
+// one context's unfinished fence holds back no other context's, and the copy of
+// a texture to the shared-memory segment of its importer is carried by the
+// fence of the context that wrote it, so one application's export is never
+// queued behind another's work. Naming the Metal texture of a resource the GPU
+// has not finished writing answers "not yet" without waiting for the GPU,
+// because it comes from the thread that serves every context. A case that
+// orders one context after another first requires the writer's work to be
+// outstanding when the reader's turn comes, or it would order nothing.
 
 #include "host_gl_child_stats.hpp"
 #include "host_gl_stream_support.hpp"
@@ -42,6 +52,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -73,6 +84,15 @@ using uml::testing::Watchdog;
 constexpr std::uint32_t commandBlit = 16;
 constexpr std::uint32_t commandResourceCopyRegion = 17;
 constexpr std::uint32_t commandClear = 7;
+constexpr std::uint32_t commandDestroyObject = 3;
+constexpr std::uint32_t commandSetShaderImages = 35;
+constexpr std::uint32_t commandMemoryBarrier = 36;
+constexpr std::uint32_t commandLaunchGrid = 37;
+constexpr std::uint32_t commandClearTexture = 47;
+constexpr std::uint32_t shaderCompute = 5;
+constexpr std::uint32_t virglFormatR32Uint = 193;
+constexpr std::uint32_t imageRead = 1;
+constexpr std::uint32_t imageWrite = 2;
 constexpr std::uint32_t writerContext = contextId;
 constexpr std::uint32_t readerContext = 2;
 constexpr std::uint32_t readerVertexBuffer = 3;
@@ -145,6 +165,27 @@ struct Env {
 {
     (void)env.renderer.pollContextFences(context);
     return env.renderer.contextFenceStatus(context, 0, cookie) == EBUSY;
+}
+
+/* A case that orders one context's work after another's means something only
+ * while the writer's work is outstanding when the reader's commands arrive.
+ * The poll leaves the writer's context: it returns with the work still queued,
+ * or, as a switch waits for the old context's driver thread, it has waited for
+ * the compile that kept it queued. */
+[[nodiscard]] bool outstanding(
+    Env& env, std::uint32_t context, std::uint64_t cookie)
+{
+    const auto began = std::chrono::steady_clock::now();
+    const bool busy = fenceBusy(env, context, cookie);
+    return busy ||
+        std::chrono::steady_clock::now() - began >
+        std::chrono::milliseconds {50};
+}
+
+void requireOutstanding(Env& env, std::uint32_t context, std::uint64_t cookie,
+    const char* what)
+{
+    require(outstanding(env, context, cookie), what);
 }
 
 void awaitFence(Env& env, std::uint32_t context, std::uint64_t cookie)
@@ -257,11 +298,11 @@ public:
         const auto cookie = asyncFence(env_, context_);
         if (!check)
             return cookie;
-        // The case orders something only while the draw is still queued
-        // behind its compile when the reader's commands arrive.
-        require(fenceBusy(env_, context_, cookie),
-            "the writer's fence had retired before the reader submitted, so "
-            "the case orders nothing");
+        // The case orders something only while the draw is still behind its
+        // compile when the reader's commands arrive.
+        requireOutstanding(env_, context_, cookie,
+            "the writer's draw had run before the reader submitted, so the "
+            "case orders nothing");
         return cookie;
     }
 
@@ -307,6 +348,51 @@ private:
     Env& env_;
     std::uint32_t id_;
     Image image_;
+};
+
+/* Work that keeps the GPU busy for some tens of milliseconds after it is
+ * submitted, long after the switch of context that submits it has returned:
+ * copies between two large buffers. */
+constexpr std::uint32_t loadBytes = 64U << 20U;
+constexpr unsigned loadCopies = 96;
+/* Loads that keep the GPU busy for a few hundred milliseconds. */
+constexpr unsigned longLoad = 32;
+
+class GpuLoad final {
+public:
+    GpuLoad(Env& env, std::uint32_t id, std::uint32_t context = writerContext)
+        : env_ {env}
+        , id_ {id}
+        , context_ {context}
+        , from_(env.renderer, id, pipeBuffer, virglFormatR8Unorm,
+              virglBindVertexBuffer, loadBytes, 1, 0, loadBytes, context)
+        , into_(env.renderer, id + 1, pipeBuffer, virglFormatR8Unorm,
+              virglBindVertexBuffer, loadBytes, 1, 0, loadBytes, context)
+    {
+    }
+
+    /* The copies go into the context's queue: what the context does after
+     * them ends on the GPU after they do. `times` of them keep it busy as
+     * many times as long. */
+    void queue(unsigned times = 1)
+    {
+        for (unsigned time = 0; time < times; ++time) {
+            Commands commands;
+            for (unsigned copy = 0; copy < loadCopies; ++copy) {
+                commands.add(commandResourceCopyRegion, 0,
+                    {id_ + 1, 0, 0, 0, 0, id_, 0, 0, 0, 0, loadBytes, 1, 1});
+            }
+            require(commands.submit(env_.renderer, context_) == 0,
+                "the load could not be queued");
+        }
+    }
+
+private:
+    Env& env_;
+    std::uint32_t id_;
+    std::uint32_t context_;
+    Image from_;
+    Image into_;
 };
 
 void requirePicture(
@@ -519,15 +605,19 @@ private:
 }
 
 /* A context's fence retires with that context's own work: the reader's, made
- * after the writer's draw, does not wait behind the compile. */
+ * after the writer's, does not wait behind what the writer's GPU work is
+ * still doing. */
 void fencesRetireByContext(Env& env)
 {
+    GpuLoad load(env, 64000);
     Scene scene(env, env.writer, writerContext);
-    const auto slow = scene.draw();
+    (void)scene.draw(false);
+    load.queue();
+    const auto slow = asyncFence(env, writerContext);
     const auto quick = asyncFence(env, readerContext);
     awaitFence(env, readerContext, quick);
     require(fenceBusy(env, writerContext, slow),
-        "the reader's fence retired only after the writer's draw had run");
+        "the reader's fence retired only after the writer's work had run");
     scene.finish(slow);
 }
 
@@ -566,13 +656,12 @@ void clear(Env& env, Pipeline& pipeline, std::uint32_t context,
 }
 
 /* Each context writes a texture its importer reads from a segment. The
- * writer's draw is queued behind a compile, and the writer then clears its
- * texture again and has no fence yet, so the texture's copy to the segment is
- * owed. The reader's fence carries the reader's copy and retires with the
- * reader's own work, without the writer's; the writer's fence, when it comes,
- * carries the writer's copy. The reader's first copy compiles what it needs,
- * which takes as long as the writer's draw, so it runs once before the
- * writer's. */
+ * writer's draw is behind a compile, and the writer then clears its texture
+ * again and has no fence yet, so the texture's copy to the segment is owed.
+ * The reader's fence carries the reader's copy and not the writer's; the
+ * writer's fence, when it comes, carries the writer's copy. The reader's first
+ * copy compiles what it needs, which takes as long as the writer's draw, so it
+ * runs once before the writer's. */
 void exportsOfOthers(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
@@ -589,13 +678,13 @@ void exportsOfOthers(Env& env)
     require(hasColour(*ownSegment, 255, 0, 0),
         "the reader's fence did not carry the copy of its texture");
 
-    const auto slow = scene.draw();
+    (void)scene.draw();
     clear(env, env.writer, writerContext, scene.target(), 10, 200, 30);
 
     awaitFence(env, readerContext, clearAndFence(env, own.id(), 64, 128, 191));
-    require(fenceBusy(env, writerContext, slow),
-        "the reader's fence waited for the writer's draw: the copy of the "
-        "writer's texture to its segment was carried by the reader's fence");
+    require(!hasColour(*writerSegment, 10, 200, 30),
+        "the reader's fence carried the copy of the writer's texture to its "
+        "segment");
     require(hasColour(*ownSegment, 64, 128, 191),
         "the reader's fence did not carry the copy of its texture");
 
@@ -604,20 +693,24 @@ void exportsOfOthers(Env& env)
         "the writer's fence did not carry the copy of its texture");
 }
 
-/* The display asks for the Metal texture of a scanout while the writer's draw
- * is still queued behind its compile. The answer is "not yet", at once: the
- * request comes from the one thread that serves every guest context, so
- * waiting for the compile would hold up all of them. Once the writer's fence
- * has retired the texture is named. */
-void aTextureTheWriterHasNotSubmittedIsNotReady(Env& env)
+/* The display asks for the Metal texture of a scanout that the writer's work
+ * has not finished writing. The answer is "not yet", at once: the request
+ * comes from the one thread that serves every guest context, so waiting for
+ * the GPU would hold up all of them. Once the writer's fence has retired the
+ * texture is named. (A request that leaves the writer's context waits for its
+ * driver thread, as any switch of context does, so this asks after the
+ * switch.) */
+void aTextureTheGpuHasNotWrittenIsNotReady(Env& env)
 {
+    GpuLoad load(env, 64100);
     Scene scene(env, env.writer, writerContext);
+    load.queue();
     const auto slow = scene.draw();
     VirglRenderer::NativeTexture native;
     const auto begin = std::chrono::steady_clock::now();
     const int busy = env.renderer.resourceMetalTexture(scene.target(), native);
     const auto asked = std::chrono::steady_clock::now() - begin;
-    std::fprintf(stderr, "a texture queued behind a compile answered %d in %lld ms\n",
+    std::fprintf(stderr, "a texture the GPU has not written answered %d in %lld ms\n",
         busy,
         static_cast<long long>(
             std::chrono::duration_cast<std::chrono::milliseconds>(asked).count()));
@@ -627,10 +720,10 @@ void aTextureTheWriterHasNotSubmittedIsNotReady(Env& env)
         return;
     }
     require(busy == EAGAIN,
-        "a texture the writer's queued draw would write was named or refused "
+        "a texture the writer's unfinished draw writes was named or refused "
         "for another reason");
     require(asked < std::chrono::milliseconds {10},
-        "naming a texture waited for the writer's compile");
+        "naming a texture waited for the writer's work");
     require(native.texture == nullptr, "a texture that is not ready was named");
     require(fenceBusy(env, writerContext, slow),
         "the writer's draw had run, so the case orders nothing");
@@ -769,7 +862,9 @@ void releasedMemoryOutlivesTheReadersQueue(Env& env)
     require(segmentsOfSize(bytes) == 2,
         "the two pinned buffers did not each hold a segment");
 
-    const auto slow = scene.draw();
+    /* No poll until the look: the writer's context stays the current one, so
+     * the copy stays queued behind the compile of the draw. */
+    const auto slow = scene.draw(false);
     Commands commands;
     commands.add(commandResourceCopyRegion, 0,
         {copy, 0, 0, 0, 0, source, 0, 0, 0, 0, static_cast<std::uint32_t>(bytes),
@@ -778,10 +873,11 @@ void releasedMemoryOutlivesTheReadersQueue(Env& env)
         "the copy of the pinned buffer failed");
     env.renderer.unrefResource(source);
     env.renderer.unrefResource(copy);
-    require(fenceBusy(env, writerContext, slow),
-        "the writer's draw had run, so the case orders nothing");
     std::this_thread::sleep_for(std::chrono::milliseconds {20});
-    require(segmentsOfSize(bytes) == 2,
+    const unsigned held = segmentsOfSize(bytes);
+    requireOutstanding(env, writerContext, slow,
+        "the writer's draw had run, so the case orders nothing");
+    require(held == 2,
         "the host memory of a released resource was freed while a command "
         "that reads it was queued");
     scene.finish(slow);
@@ -819,19 +915,17 @@ void writerDestroyed(Env& env)
         "a copy of what a destroyed context drew did not read it");
 }
 
-/* The time a hold gives the renderer to settle is the most it waits, also
- * when the context with the work is the one that is current: the writer's
- * draws are three compiles in one batch, a timed wait on its fence would last
- * for all of them, and a quiesce of 50 ms is back in about that, with the work
- * still there and the renderer's promise that nothing it holds is freed
- * early. A quiesce whose time is over has put a fence nowhere. Once the work
- * is done a quiesce succeeds.
- * (One batch: leaving a context flushes it, and a flush into a queue with no
- * batch left waits for the driver thread, which every switch of the renderer
- * does; the case is about the quiesce's own waiting.)
- * Mutants: the quiesce waits for the current context's fence with the
- * driver's own timed wait, or walks the contexts after its time. */
-void quiesceEndsAtItsTime(Env& env)
+/* A hold whose time runs out while the current context compiles says so. The
+ * walk leaves that context first, which waits for its driver thread, as every
+ * switch of context does, so the quiesce is back only when the compile is;
+ * it then starts no visit, its time being up, and has put no fence anywhere.
+ * Once the work is done a quiesce succeeds.
+ * (One batch: the writer's draws are three compiles in it.)
+ * With nothing to compile the walk is quick, and the time runs out while the
+ * fences are polled, behind a load on the GPU.
+ * Mutants: a quiesce whose time is over says it succeeded; the poll waits for
+ * the GPU (glFinish), or does not look at the time. */
+void quiesceReportsItsTimeAsSpent(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
     using Clock = std::chrono::steady_clock;
@@ -842,16 +936,34 @@ void quiesceEndsAtItsTime(Env& env)
     const auto took = Clock::now() - asked;
     scene.finish(last);
     const auto total = Clock::now() - began;
+    std::fprintf(stderr, "a quiesce of 50 ms took %lld ms of %lld ms of work\n",
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(took).count()),
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(total)
+                .count()));
     require(total > std::chrono::milliseconds {250},
         "the writer's draws were done too soon to order anything");
     require(result == ETIMEDOUT,
         "a quiesce of work that was still compiling did not say it timed out");
-    require(took < std::chrono::milliseconds {200} && took * 2 < total,
-        "a quiesce ran on after its time while the current context compiled");
     require(env.renderer.quiesce(std::chrono::milliseconds {0}) == ETIMEDOUT,
         "a quiesce with no time left did not say so");
     require(env.renderer.quiesce(std::chrono::milliseconds {5000}) == 0,
         "a quiesce of work that had finished did not succeed");
+
+    GpuLoad load(env, 64200);
+    load.queue(longLoad);
+    const std::uint64_t loaded = asyncFence(env, writerContext);
+    const auto polling = Clock::now();
+    const int behind = env.renderer.quiesce(std::chrono::milliseconds {50});
+    const auto polled = Clock::now() - polling;
+    require(behind == ETIMEDOUT,
+        "a quiesce of work the GPU had not done did not say it timed out");
+    require(polled < std::chrono::milliseconds {200},
+        "a quiesce waited for the GPU past its time");
+    require(fenceBusy(env, writerContext, loaded),
+        "the GPU had done the load, so the case orders nothing");
+    awaitFence(env, writerContext, loaded);
 }
 
 using Clock = std::chrono::steady_clock;
@@ -864,13 +976,13 @@ using Clock = std::chrono::steady_clock;
 struct Churn {
     unsigned pinned {};
     Clock::duration longest {};
-    /* The writer's draws were still behind their compile when the churn was
-     * done, which is what lets the case order anything. */
+    /* The writer's work was still unfinished when the churn was done, which
+     * is what lets the case order anything. */
     bool behind {};
 };
 
 constexpr const char* ordersNothing =
-    "the writer's draws were done before the churn was, so the case orders nothing";
+    "the writer's work was done before the churn was, so the case orders nothing";
 
 struct Step {
     unsigned rounds {};
@@ -878,23 +990,29 @@ struct Step {
 };
 
 /* Creates, takes as a blob and releases `rounds` buffers of `bytes` bytes, for
- * each step, that the guest maps, while the writer's six fresh draws compile.
- * With `held` the buffers are the compiling context's own: their release is
- * queued behind its compile, and the host memory stays retired until that is
- * over, which only the bound of the kind allows for. With `settle` the memory
+ * each step, that the guest maps. Without a `load` the buffers are the writer's
+ * own while its six fresh draws compile: their release is queued behind the
+ * compile, and the host memory stays retired until that is over, which only the
+ * bound of the kind allows for. With a `load` they are the reader's, while the
+ * GPU does the writer's copies and nothing compiles. With `settle` the memory
  * the driver has finished with is given back around the churn, as a guest's
  * idle time does; without it the churn is all the host is asked. */
 [[nodiscard]] Churn churn(Env& env, Scene& scene, std::uint32_t& next,
-    std::initializer_list<Step> steps, bool held, bool settle)
+    std::initializer_list<Step> steps, GpuLoad* load, bool settle)
 {
     if (settle) {
         for (const Step& step : steps)
             awaitReleased(step.bytes);
     }
-    const std::uint32_t context = held ? writerContext : readerContext;
+    const std::uint32_t context = load ? readerContext : writerContext;
     std::uint64_t last = 0;
-    for (unsigned draw = 0; draw < 6; ++draw)
-        last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(next));
+    if (load) {
+        load->queue(longLoad);
+        last = asyncFence(env, writerContext);
+    } else {
+        for (unsigned draw = 0; draw < 6; ++draw)
+            last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(next));
+    }
     Churn result;
     unsigned rounds = 0;
     const auto started = Clock::now();
@@ -903,17 +1021,14 @@ struct Step {
             const auto began = Clock::now();
             if (pinnedBufferRoundTrip(env, context, next++, step.bytes))
                 ++result.pinned;
-            /* The first round is the first command of the reader after the
-             * writer's draws, which waits for them to reach the GPU, as the
-             * ordering of the contexts requires. */
-            if (rounds != 0)
-                result.longest = std::max(result.longest, Clock::now() - began);
+            result.longest = std::max(result.longest, Clock::now() - began);
         }
     }
-    result.behind = fenceBusy(env, writerContext, last);
+    result.behind = load ? fenceBusy(env, writerContext, last)
+                         : outstanding(env, writerContext, last);
     std::fprintf(stderr, "pinned memory: %u rounds took %lld ms, the writer %s\n", rounds,
         milliseconds(Clock::now() - started),
-        result.behind ? "was still behind its compile" : "was done");
+        result.behind ? "had not finished" : "was done");
     scene.finish(last);
     if (settle) {
         for (const Step& step : steps)
@@ -922,20 +1037,22 @@ struct Step {
     return result;
 }
 
-/* While one context compiles for a long time and another keeps creating and
- * releasing buffers the guest maps, buffers are pinned and no creation
- * waits for the compile: the host memory the compiling context may still
- * read is kept by the driver's own count, and what the reader's own finished
- * batches hold is given back before a buffer that the guest maps is refused
- * a pin. A buffer the guest maps cannot be copied, so none of them loses its
- * map when the memory released behind the compile (160 MiB, past the ceiling
- * of 128 MiB that the other pages stop at and within the bound of this kind)
- * is more than a trim can give back; once the work is done the memory is all
+/* While one context's work is unfinished and buffers the guest maps are created
+ * and released, buffers are pinned and no creation waits for that work: another
+ * context's creations do not wait for the GPU, and the compiling context's own
+ * do not wait for its compile. The host memory the compiling context may still
+ * read is kept by the driver's own count, and what a context's own finished
+ * batches hold is given back before a buffer that the guest maps is refused a
+ * pin. A buffer the guest maps cannot be copied, so none of them loses its map
+ * when the memory released behind the compile (160 MiB, past the ceiling of
+ * 128 MiB that the other pages stop at and within the bound of this kind) is
+ * more than a trim can give back; once the work is done the memory is all
  * released and buffers are pinned again.
- * Mutants: a creation waits for the GPU (glFinish), a buffer is bound by the
- * ceiling of the other pages (the 160 MiB case, with the renderer relinked),
- * or the memory is not released. */
-void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
+ * Mutants: a creation waits for the GPU (glFinish in the context that creates,
+ * or in every context), a buffer is bound by the ceiling of the other pages
+ * (the 160 MiB case, with the renderer relinked), or the memory is not
+ * released. */
+void pinnedMemoryIsNotRefusedBehindUnfinishedWork(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
     constexpr std::uint32_t firstId = 40000;
@@ -946,19 +1063,24 @@ void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
         return;
     }
 
-    /* Three host pages at a time, many of them. */
-    const auto small = churn(env, scene, next, {{120, 3U * 16384U}}, false, true);
+    /* Three host pages at a time, many of them, behind enough of the GPU's
+     * work that a creation that waits for it shows. */
+    GpuLoad load(env, 64300);
+    const auto small =
+        churn(env, scene, next, {{120, 3U * 16384U}}, &load, true);
     std::fprintf(stderr, "pinned memory: %u of 120 buffers of 48 KiB pinned, longest creation %lld ms\n",
         small.pinned, milliseconds(small.longest));
     require(small.longest < std::chrono::milliseconds {250},
         "a buffer's creation waited for the other context's work");
-    require(small.pinned == 120, "a buffer was not pinned while another context compiled");
+    require(small.pinned == 120,
+        "a buffer of another context than the writing one was not pinned");
     require(small.behind, ordersNothing);
     /* Eight MiB at a time, twenty of them, the compiling context's own:
      * 160 MiB, which is past the ceiling of the others and within this kind's
      * own. Every one of them is mapped by the guest, and every map has a
      * buffer to be made over. */
-    const auto large = churn(env, scene, next, {{20, 8U << 20U}}, true, true);
+    const auto large =
+        churn(env, scene, next, {{20, 8U << 20U}}, nullptr, true);
     std::fprintf(stderr, "pinned memory: %u of 20 buffers of 8 MiB pinned, longest creation %lld ms\n",
         large.pinned, milliseconds(large.longest));
     require(large.longest < std::chrono::milliseconds {250},
@@ -988,7 +1110,8 @@ void creationsAboveTheCeilingDoNotWaitForTheCompile(Env& env)
             stderr);
         return;
     }
-    const auto many = churn(env, scene, next, {{80, 4U << 20U}}, true, true);
+    const auto many =
+        churn(env, scene, next, {{80, 4U << 20U}}, nullptr, true);
     std::fprintf(stderr, "pinned memory: %u of 80 buffers of 4 MiB pinned, longest creation %lld ms\n",
         many.pinned, milliseconds(many.longest));
     require(many.longest < std::chrono::milliseconds {250},
@@ -1050,6 +1173,8 @@ void theTrimIsAskedOncePerExcursion(Env&)
 constexpr const char* selector = "gpu-cross-context-order";
 constexpr const char* childVariable = "UML_ORDER_TEST_CHILD";
 constexpr const char* trimMode = "trim";
+constexpr const char* bindsMode = "binds";
+constexpr const char* fillsMode = "fills";
 constexpr auto childBudget = std::chrono::seconds {150};
 /* Creations of the child past the ceiling, and the most batches one context
  * may flush for them: the first creation past it asks, and the others find
@@ -1067,7 +1192,7 @@ void creationsAboveTheCeiling(Env& env)
     /* 160 MiB, the compiling context's own, then forty-eight more buffers of
      * three pages, all above the ceiling of 128 MiB. */
     const auto made = churn(env, scene, next,
-        {{20, 8U << 20U}, {48, 3U * 16384U}}, true, false);
+        {{20, 8U << 20U}, {48, 3U * 16384U}}, nullptr, false);
     require(made.pinned == 20 + 48, "a buffer above the ceiling was not pinned");
     require(made.behind, ordersNothing);
     std::fprintf(stderr, "pinned memory: longest creation above the ceiling %lld ms\n",
@@ -1123,6 +1248,595 @@ void creationsAboveTheCeilingAskForOneTrim(Env& env)
         "above the ceiling");
 }
 
+/* The shaders of the first-bind cases. A compute shader's group is the whole
+ * texture, one invocation a texel. */
+[[nodiscard]] std::string computeHeader()
+{
+    return "COMP\n"
+           "PROPERTY CS_FIXED_BLOCK_WIDTH 16\n"
+           "PROPERTY CS_FIXED_BLOCK_HEIGHT 16\n"
+           "PROPERTY CS_FIXED_BLOCK_DEPTH 1\n"
+           "DCL SV[0], THREAD_ID\n";
+}
+
+/* Copies image 0 to image 1 texel for texel, both of the named format. */
+[[nodiscard]] std::string copyImageShader(const char* format)
+{
+    const std::string name = format;
+    return computeHeader() + "DCL IMAGE[0], 2D, " + name +
+        "\n"
+        "DCL IMAGE[1], 2D, " +
+        name +
+        ", WR\n"
+        "DCL TEMP[0..1]\n"
+        "  0: MOV TEMP[0].xy, SV[0].xyyy\n"
+        "  1: LOAD TEMP[1], IMAGE[0], TEMP[0], 2D, " +
+        name +
+        "\n"
+        "  2: STORE IMAGE[1], TEMP[0], TEMP[1], 2D, " +
+        name +
+        "\n"
+        "  3: END\n";
+}
+
+/* Writes (x, y, seed, 255) to texel (x, y) of image 0. */
+[[nodiscard]] std::string fillImageShader(unsigned seed)
+{
+    char constants[96];
+    std::snprintf(constants, sizeof(constants),
+        "IMM[0] FLT32 {0.0039215686, 0.0, %.10f, 1.0}\n", seed / 255.0);
+    return computeHeader() +
+        "DCL IMAGE[0], 2D, PIPE_FORMAT_R8G8B8A8_UNORM, WR\n"
+        "DCL TEMP[0..1]\n" +
+        constants +
+        "  0: MOV TEMP[0].xy, SV[0].xyyy\n"
+        "  1: U2F TEMP[1].xy, TEMP[0].xyyy\n"
+        "  2: MUL TEMP[1].xy, TEMP[1].xyyy, IMM[0].xxxx\n"
+        "  3: MOV TEMP[1].zw, IMM[0].xyzw\n"
+        "  4: STORE IMAGE[0], TEMP[0], TEMP[1], 2D, PIPE_FORMAT_R8G8B8A8_UNORM\n"
+        "  5: END\n";
+}
+
+/* Shows the four bytes of an r32ui view of an RGBA8 texture as they are. */
+constexpr const char* unpackFragmentShader =
+    "FRAG\n"
+    "DCL IN[0], GENERIC[0], PERSPECTIVE\n"
+    "DCL OUT[0], COLOR\n"
+    "DCL SAMP[0]\n"
+    "DCL SVIEW[0], 2D, UINT\n"
+    "DCL TEMP[0..1]\n"
+    "IMM[0] UINT32 {0, 8, 16, 24}\n"
+    "IMM[1] UINT32 {255, 255, 255, 255}\n"
+    "IMM[2] FLT32 {0.0039215686, 0.0039215686, 0.0039215686, 0.0039215686}\n"
+    "  0: TEX TEMP[0], IN[0], SAMP[0], 2D\n"
+    "  1: USHR TEMP[1], TEMP[0].xxxx, IMM[0]\n"
+    "  2: AND TEMP[1], TEMP[1], IMM[1]\n"
+    "  3: U2F TEMP[1], TEMP[1]\n"
+    "  4: MUL OUT[0], TEMP[1], IMM[2]\n"
+    "  5: END\n";
+
+/* Every byte of the texel set, for an RGBA8 and for an r32ui attachment. */
+constexpr const char* whiteFragmentShader =
+    "FRAG\n"
+    "DCL OUT[0], COLOR\n"
+    "IMM[0] FLT32 {1.0, 1.0, 1.0, 1.0}\n"
+    "  0: MOV OUT[0], IMM[0]\n"
+    "  1: END\n";
+constexpr const char* allOnesFragmentShader =
+    "FRAG\n"
+    "DCL OUT[0], COLOR\n"
+    "IMM[0] UINT32 {4294967295, 4294967295, 4294967295, 4294967295}\n"
+    "  0: MOV OUT[0], IMM[0]\n"
+    "  1: END\n";
+
+/* A compute shader of a context, created and not yet used. */
+[[nodiscard]] std::uint32_t createCompute(
+    Env& env, Pipeline& pipeline, std::uint32_t context, const std::string& text)
+{
+    const auto handle = pipeline.newHandle();
+    Commands commands;
+    commands.addShader(handle, shaderCompute, text);
+    require(commands.submit(env.renderer, context) == 0,
+        "the compute shader could not be created");
+    return handle;
+}
+
+[[nodiscard]] std::uint32_t createFragment(
+    Env& env, Pipeline& pipeline, std::uint32_t context, const char* text)
+{
+    const auto handle = pipeline.newHandle();
+    Commands commands;
+    commands.addShader(handle, shaderFragment, text);
+    require(commands.submit(env.renderer, context) == 0,
+        "the fragment shader could not be created");
+    return handle;
+}
+
+/* Binds the images of a compute shader and runs it over one group. */
+void runCompute(Env& env, std::uint32_t context, std::uint32_t shader,
+    std::initializer_list<std::uint32_t> images)
+{
+    Commands commands;
+    commands.add(commandBindShader, 0, {shader, shaderCompute});
+    require(commands.submit(env.renderer, context) == 0, "the bind failed");
+    std::vector<std::uint32_t> payload {shaderCompute, 0};
+    payload.insert(payload.end(), images.begin(), images.end());
+    commands.addWords(commandSetShaderImages, payload);
+    commands.add(commandLaunchGrid, 0, {16, 16, 1, 1, 1, 1, 0, 0});
+    commands.add(commandMemoryBarrier, 0, {0xffffffffU});
+    require(commands.submit(env.renderer, context) == 0, "the dispatch failed");
+}
+
+/* The words of one image of a shader: its format, access, layers, level and
+ * resource. */
+[[nodiscard]] std::array<std::uint32_t, 5> imageSlot(
+    std::uint32_t resource, std::uint32_t format, std::uint32_t access)
+{
+    return {format, access, 0, 0, resource};
+}
+
+/* A draw of the context over the lower or upper half of its framebuffer, or
+ * over all of it. */
+void drawStrip(Commands& commands, bool half)
+{
+    const float width = static_cast<float>(size) / 2.0F;
+    const float height = width / (half ? 2.0F : 1.0F);
+    commands.add(commandSetViewportState, 0,
+        {0, bits(width), bits(height), bits(0.5F), bits(width), bits(height),
+            bits(0.5F)});
+    commands.add(commandDrawVbo, 0,
+        {0, 4, primitiveTriangleStrip, 0, 1, 0, 0, 0, 0, 0, 3, 0});
+}
+
+/* One half of the picture written over, the other as it was. */
+[[nodiscard]] bool halfWritten(const std::vector<std::uint8_t>& got,
+    const std::vector<std::uint8_t>& expected)
+{
+    constexpr std::size_t half = imageBytes / 2U;
+    const auto written = [&got](std::size_t from) {
+        return std::all_of(got.begin() + static_cast<std::ptrdiff_t>(from),
+            got.begin() + static_cast<std::ptrdiff_t>(from + half),
+            [](std::uint8_t byte) { return byte == 0xff; });
+    };
+    const auto kept = [&got, &expected](std::size_t from) {
+        return std::equal(got.begin() + static_cast<std::ptrdiff_t>(from),
+            got.begin() + static_cast<std::ptrdiff_t>(from + half),
+            expected.begin() + static_cast<std::ptrdiff_t>(from));
+    };
+    return (written(0) && kept(half)) || (written(half) && kept(0));
+}
+
+/* How the writer puts the picture into the texture, and how the reader first
+ * uses it. */
+enum class Writer : unsigned { draw, clear, textureClear, upload, compute };
+enum class Binder : unsigned {
+    image,
+    imageOtherFormat,
+    viewOtherFormat,
+    attachmentOtherFormat,
+    view,
+    attachment,
+};
+
+constexpr std::array<const char*, 5> writerNames {"a draw", "a clear",
+    "a texture clear", "an upload", "a compute shader"};
+constexpr std::array<const char*, 6> binderNames {
+    "a shader image", "an r32ui shader image", "an r32ui view",
+    "an r32ui framebuffer", "a view", "a framebuffer"};
+
+/* The reader's shaders, created once. */
+struct FirstBindShaders {
+    std::uint32_t copyImage {};
+    std::uint32_t copyImageOtherFormat {};
+    std::uint32_t unpack {};
+    std::uint32_t white {};
+    std::uint32_t allOnes {};
+};
+
+/* One writer and one first bind. The writer's work, a fresh shader's draw and
+ * then what it writes into the texture, is queued behind the compile when the
+ * reader, which has never had the texture, first binds it. Says whether the
+ * reader saw and the texture then holds what the writer wrote. */
+[[nodiscard]] bool firstBind(Env& env, const FirstBindShaders& shaders,
+    Writer writer, Binder binder, unsigned number)
+{
+    Scene scene(env, env.writer, writerContext);
+    const std::uint32_t base = 50000 + 4 * number;
+    const std::uint32_t texture = base;
+    Image own(env.renderer, texture, pipeTexture2d, virglFormatR8g8b8a8Unorm,
+        renderAndSample, size, size, 0, imageBytes, writerContext);
+    require(env.renderer.attachResource(readerContext, texture) == 0,
+        "the texture could not be attached to the reader");
+    std::vector<std::uint8_t> expected(imageBytes, 0xff);
+    /* The fresh shader of this draw, into a target of its own, keeps the
+     * writer's queue busy while what follows is put into it. */
+    (void)scene.draw(false);
+    switch (writer) {
+    case Writer::draw: {
+        const auto view = env.writer.createView(
+            scene.source(), virglFormatR8g8b8a8Unorm, 0);
+        const auto surface = env.writer.newHandle();
+        Commands commands;
+        commands.add(commandCreateObject, objectSurface,
+            {surface, texture, virglFormatR8g8b8a8Unorm, 0, 0});
+        commands.add(commandSetFramebufferState, 0, {1, 0, surface});
+        commands.add(commandSetSamplerViews, 0, {shaderFragment, 0, view});
+        commands.add(commandBindShader, 0,
+            {uml::gpu::testing::stream::fragmentShaderHandle, shaderFragment});
+        drawStrip(commands, false);
+        require(commands.submit(env.renderer, writerContext) == 0,
+            "the writer's draw failed");
+        expected = scene.expected();
+        break;
+    }
+    case Writer::clear:
+        clear(env, env.writer, writerContext, texture, 10, 200, 30);
+        for (std::size_t at = 0; at < imageBytes; at += 4) {
+            expected[at] = 10;
+            expected[at + 1] = 200;
+            expected[at + 2] = 30;
+        }
+        break;
+    case Writer::textureClear: {
+        Commands commands;
+        commands.add(commandClearTexture, 0,
+            {texture, 0, 0, 0, 0, size, size, 1, 0xff1ec80aU, 0, 0, 0});
+        require(commands.submit(env.renderer, writerContext) == 0,
+            "the writer's texture clear failed");
+        for (std::size_t at = 0; at < imageBytes; at += 4) {
+            expected[at] = 0x0a;
+            expected[at + 1] = 0xc8;
+            expected[at + 2] = 0x1e;
+        }
+        break;
+    }
+    case Writer::upload:
+        /* The clear keeps the texture busy, so the upload is queued. */
+        clear(env, env.writer, writerContext, texture, 0, 0, 0);
+        expected = picture(env.variant);
+        std::copy(expected.begin(), expected.end(), own.bytes().begin());
+        own.writeBox(size * 4U, 0, 0, size, size);
+        break;
+    case Writer::compute: {
+        const auto fill = createCompute(env, env.writer, writerContext,
+            fillImageShader(env.variant % 256U));
+        const auto slot =
+            imageSlot(texture, virglFormatR8g8b8a8Unorm, imageWrite);
+        runCompute(env, writerContext, fill,
+            {slot[0], slot[1], slot[2], slot[3], slot[4]});
+        for (std::size_t at = 0; at < imageBytes; at += 4) {
+            const std::size_t index = at / 4U;
+            expected[at] = static_cast<std::uint8_t>(index % size);
+            expected[at + 1] = static_cast<std::uint8_t>(index / size);
+            expected[at + 2] = static_cast<std::uint8_t>(env.variant % 256U);
+        }
+        break;
+    }
+    }
+    const auto slow = asyncFence(env, writerContext);
+    requireOutstanding(env, writerContext, slow,
+        "the writer's work had run before the reader bound, so the case "
+        "orders nothing");
+
+    Image output(env.renderer, base + 1, pipeTexture2d,
+        virglFormatR8g8b8a8Unorm, renderAndSample, size, size, 0, imageBytes,
+        readerContext);
+    const bool draws = binder == Binder::attachment ||
+        binder == Binder::attachmentOtherFormat;
+    if (binder == Binder::image || binder == Binder::imageOtherFormat) {
+        const std::uint32_t format = binder == Binder::image
+            ? virglFormatR8g8b8a8Unorm
+            : virglFormatR32Uint;
+        const auto from = imageSlot(texture, format, imageRead);
+        const auto to = imageSlot(base + 1, format, imageWrite);
+        runCompute(env, readerContext,
+            binder == Binder::image ? shaders.copyImage
+                                    : shaders.copyImageOtherFormat,
+            {from[0], from[1], from[2], from[3], from[4], to[0], to[1], to[2],
+                to[3], to[4]});
+    } else {
+        const std::uint32_t format = binder == Binder::viewOtherFormat ||
+                binder == Binder::attachmentOtherFormat
+            ? virglFormatR32Uint
+            : virglFormatR8g8b8a8Unorm;
+        const auto surface = env.reader.newHandle();
+        Commands commands;
+        commands.add(commandCreateObject, objectSurface,
+            {surface, draws ? texture : base + 1,
+                draws ? format : virglFormatR8g8b8a8Unorm, 0, 0});
+        commands.add(commandSetFramebufferState, 0, {1, 0, surface});
+        std::uint32_t fragment = 0;
+        if (draws) {
+            fragment = binder == Binder::attachment ? shaders.white
+                                                    : shaders.allOnes;
+        } else {
+            const auto view = env.reader.createView(texture, format, 0);
+            commands.add(commandSetSamplerViews, 0, {shaderFragment, 0, view});
+            if (binder == Binder::viewOtherFormat)
+                fragment = shaders.unpack;
+        }
+        if (fragment != 0)
+            commands.add(commandBindShader, 0, {fragment, shaderFragment});
+        drawStrip(commands, draws);
+        /* The pipeline's own shader is bound again for what follows. */
+        commands.add(commandBindShader, 0,
+            {uml::gpu::testing::stream::fragmentShaderHandle, shaderFragment});
+        require(commands.submit(env.renderer, readerContext) == 0,
+            "the reader's draw failed");
+    }
+    waitFor(env, readerContext);
+
+    const auto kept = readImage(env, texture);
+    bool right = false;
+    if (draws) {
+        right = halfWritten(kept, expected);
+    } else {
+        right = readImage(env, base + 1) == expected && kept == expected;
+    }
+    scene.finish(slow);
+    require(env.renderer.detachResource(readerContext, texture) == 0,
+        "the texture could not be detached from the reader");
+    return right;
+}
+
+/* A context's first use of a texture that another context has just written,
+ * as something the texture's storage was not made for. */
+void firstBindAfterAnotherContextsWork(Env& env)
+{
+    const FirstBindShaders shaders {
+        .copyImage = createCompute(env, env.reader, readerContext,
+            copyImageShader("PIPE_FORMAT_R8G8B8A8_UNORM")),
+        .copyImageOtherFormat = createCompute(env, env.reader, readerContext,
+            copyImageShader("PIPE_FORMAT_R32_UINT")),
+        .unpack =
+            createFragment(env, env.reader, readerContext, unpackFragmentShader),
+        .white =
+            createFragment(env, env.reader, readerContext, whiteFragmentShader),
+        .allOnes = createFragment(
+            env, env.reader, readerContext, allOnesFragmentShader),
+    };
+    const unsigned own = env.variant;
+    unsigned number = 0;
+    unsigned lost = 0;
+    for (unsigned writer = 0; writer < writerNames.size(); ++writer) {
+        for (unsigned binder = 0; binder < binderNames.size(); ++binder) {
+            env.variant = 100 + number;
+            const bool right = firstBind(env, shaders,
+                static_cast<Writer>(writer), static_cast<Binder>(binder), number);
+            ++number;
+            if (!right)
+                ++lost;
+            std::fprintf(stderr, "first bind: %s, then %s: %s\n",
+                writerNames[writer], binderNames[binder],
+                right ? "right" : "LOST");
+        }
+    }
+    env.variant = own;
+    std::fprintf(stderr, "first bind: %u of %u lost what the writer wrote\n",
+        lost, number);
+    require(lost == 0,
+        "a context's first use of a texture lost what another context wrote");
+}
+
+/* A child binds eight textures at once, as images for the first time, while the
+ * driver thread of the context that wrote them is still at it: the storage that
+ * a bind replaces is not freed under it. The writer is either a guest context
+ * that clears each texture through a view of its own, or the renderer's context
+ * 0, which fills every new texture with zeros, with only one guest context. The
+ * writer's own work in front varies from round to round, so that the two meet at
+ * different places. */
+enum class Filled { byAContext, byTheRenderer };
+constexpr unsigned bindRounds = 800;
+constexpr unsigned boundTextures = 8;
+constexpr unsigned longestLead = 10;
+/* A child that ends at all does so in seconds; one whose heap was damaged may
+ * spin in the allocator instead of dying. */
+constexpr auto bindsBudget = std::chrono::seconds {60};
+
+void manyFirstBinds(Env& env, Filled filled)
+{
+    const bool cleared = filled == Filled::byAContext;
+    std::string text = computeHeader();
+    for (unsigned image = 0; image < boundTextures; ++image) {
+        text += "DCL IMAGE[" + std::to_string(image) +
+            "], 2D, PIPE_FORMAT_R8G8B8A8_UNORM" +
+            (image == 0 ? ", WR\n" : "\n");
+    }
+    text += "DCL TEMP[0..2]\n"
+            "  0: MOV TEMP[0].xy, SV[0].xyyy\n"
+            "  1: LOAD TEMP[1], IMAGE[0], TEMP[0], 2D, "
+            "PIPE_FORMAT_R8G8B8A8_UNORM\n";
+    unsigned line = 2;
+    for (unsigned image = 1; image < boundTextures; ++image) {
+        text += std::to_string(line++) + ": LOAD TEMP[2], IMAGE[" +
+            std::to_string(image) +
+            "], TEMP[0], 2D, PIPE_FORMAT_R8G8B8A8_UNORM\n";
+        text += std::to_string(line++) + ": MIN TEMP[1], TEMP[1], TEMP[2]\n";
+    }
+    text += std::to_string(line++) +
+        ": STORE IMAGE[0], TEMP[0], TEMP[1], 2D, PIPE_FORMAT_R8G8B8A8_UNORM\n";
+    text += std::to_string(line) + ": END\n";
+    const auto reader = createCompute(env, env.reader, readerContext, text);
+
+    constexpr std::uint32_t dummy = 60000;
+    std::unique_ptr<Image> scratch;
+    if (cleared) {
+        scratch = std::make_unique<Image>(env.renderer, dummy, pipeTexture2d,
+            virglFormatR8g8b8a8Unorm, renderAndSample, size, size, 0,
+            imageBytes, writerContext);
+    }
+    const auto create = [&env](std::uint32_t texture) {
+        require(Image::create(env.renderer, texture, pipeTexture2d,
+                    virglFormatR8g8b8a8Unorm, renderAndSample, size, size,
+                    0) == 0,
+            "a texture could not be created");
+    };
+    /* A surface of `texture` is made, cleared and destroyed. */
+    const auto clearOnce = [&env](Commands& commands, std::uint32_t texture) {
+        const auto surface = env.writer.newHandle();
+        commands.add(commandCreateObject, objectSurface,
+            {surface, texture, virglFormatR8g8b8a8Unorm, 0, 0});
+        commands.add(commandSetFramebufferState, 0, {1, 0, surface});
+        commands.add(commandClear, 0,
+            {4U, bits(1.0F), bits(1.0F), bits(1.0F), bits(1.0F), 0, 0, 0});
+        commands.add(commandDestroyObject, objectSurface, {surface});
+    };
+    const std::vector<std::uint8_t> filledWith(imageBytes, cleared ? 0xff : 0);
+    unsigned seed = static_cast<unsigned>(::getpid());
+    unsigned wrong = 0;
+    for (unsigned round = 0; round < bindRounds; ++round) {
+        std::array<std::uint32_t, boundTextures> textures {};
+        const std::uint32_t first =
+            dummy + 1 + round * (boundTextures + longestLead);
+        const unsigned lead = static_cast<unsigned>(rand_r(&seed)) %
+            (longestLead + 1U);
+        if (!cleared) {
+            /* The query leaves context 0 current, where the fills then run. */
+            (void)env.renderer.capset(uml::gpu::protocol::virglCapsetId);
+            for (unsigned step = 0; step < lead; ++step)
+                create(first + boundTextures + step);
+        }
+        for (unsigned index = 0; index < boundTextures; ++index) {
+            textures[index] = first + index;
+            create(textures[index]);
+            require(env.renderer.attachResource(readerContext, textures[index]) ==
+                    0,
+                "a texture could not be attached to the reader");
+            if (cleared) {
+                require(env.renderer.attachResource(
+                            writerContext, textures[index]) == 0,
+                    "a texture could not be attached to the writer");
+            }
+        }
+        if (cleared) {
+            waitFor(env, writerContext);
+            Commands commands;
+            for (unsigned step = 0; step < lead; ++step)
+                clearOnce(commands, dummy);
+            for (const auto texture : textures)
+                clearOnce(commands, texture);
+            require(commands.submit(env.renderer, writerContext) == 0,
+                "the writer's clears failed");
+        }
+        std::vector<std::uint32_t> payload {shaderCompute, 0};
+        for (const auto texture : textures) {
+            const auto slot = imageSlot(
+                texture, virglFormatR8g8b8a8Unorm, imageRead | imageWrite);
+            payload.insert(payload.end(), slot.begin(), slot.end());
+        }
+        Commands reading;
+        reading.add(commandBindShader, 0, {reader, shaderCompute});
+        reading.addWords(commandSetShaderImages, payload);
+        reading.add(commandLaunchGrid, 0, {16, 16, 1, 1, 1, 1, 0, 0});
+        require(reading.submit(env.renderer, readerContext) == 0,
+            "the reader's dispatch failed");
+        waitFor(env, readerContext);
+        if (readImage(env, textures[0]) != filledWith)
+            ++wrong;
+        std::vector<std::uint32_t> none(2U + 5U * boundTextures, 0);
+        none[0] = shaderCompute;
+        Commands release;
+        release.addWords(commandSetShaderImages, none);
+        require(release.submit(env.renderer, readerContext) == 0,
+            "the unbind failed");
+        for (const auto texture : textures) {
+            if (cleared)
+                (void)env.renderer.detachResource(writerContext, texture);
+            (void)env.renderer.detachResource(readerContext, texture);
+            env.renderer.unrefResource(texture);
+        }
+        if (!cleared) {
+            for (unsigned step = 0; step < lead; ++step)
+                env.renderer.unrefResource(first + boundTextures + step);
+        }
+    }
+    std::fprintf(stderr, "first bind: %u rounds of %u textures, %u lost\n",
+        bindRounds, boundTextures, wrong);
+    require(wrong == 0,
+        "a bind of many textures lost what was written into them");
+}
+
+/* The child of `mode` runs to its end, and reads what the writer wrote in each
+ * round. */
+void childEndsWell(const char* mode)
+{
+    const auto run = uml::gpu::testing::runChildWithStatistics(
+        {selector}, {std::string {childVariable} + "=" + mode}, bindsBudget);
+    require(run.code == 0, "the child that binds many textures at once failed");
+}
+
+void manyFirstBindsDoNotEndTheProcess(Env&)
+{
+    childEndsWell(bindsMode);
+}
+
+void firstBindsAfterZeroFillsDoNotEndTheProcess(Env&)
+{
+    childEndsWell(fillsMode);
+}
+
+/* A vertex buffer another context wrote is read by the draw, which waits for
+ * it. The state tracker fills the slots of this bind after its call is queued,
+ * so nothing waits at the bind. */
+void vertexBufferWrittenByAnotherContext(Env& env)
+{
+    constexpr std::uint32_t staging = 62000;
+    constexpr std::uint32_t vertices = 62001;
+    constexpr std::uint32_t bytes = 4U * vertexStride;
+    Scene scene(env, env.writer, writerContext);
+    Image from(env.renderer, staging, pipeBuffer, virglFormatR8Unorm,
+        virglBindVertexBuffer, bytes, 1, 0, bytes, writerContext);
+    Image into(env.renderer, vertices, pipeBuffer, virglFormatR8Unorm,
+        virglBindVertexBuffer, bytes, 1, 0, bytes, writerContext);
+    require(env.renderer.attachResource(readerContext, vertices) == 0,
+        "the vertices could not be attached to the reader");
+    /* A strip over the whole viewport; `into` starts as four times the origin,
+     * which draws nothing. */
+    const float corners[4][8] = {
+        {-1, -1, 0, 1, 0, 0, 0, 1},
+        {1, -1, 0, 1, 1, 0, 0, 1},
+        {-1, 1, 0, 1, 0, 1, 0, 1},
+        {1, 1, 0, 1, 1, 1, 0, 1},
+    };
+    std::memcpy(from.bytes().data(), corners, sizeof(corners));
+    from.writeBox(bytes, 0, 0, bytes, 1);
+    std::fill(into.bytes().begin(), into.bytes().end(), 0);
+    into.writeBox(bytes, 0, 0, bytes, 1);
+    const auto white = createFragment(
+        env, env.reader, readerContext, whiteFragmentShader);
+    Output output(env, 62002);
+    const auto slow = scene.draw();
+    Commands writing;
+    writing.add(commandResourceCopyRegion, 0,
+        {vertices, 0, 0, 0, 0, staging, 0, 0, 0, 0, bytes, 1, 1});
+    require(writing.submit(env.renderer, writerContext) == 0,
+        "the writer's copy failed");
+    const auto fence = asyncFence(env, writerContext);
+    requireOutstanding(env, writerContext, fence,
+        "the writer's copy had run before the reader drew, so the case orders "
+        "nothing");
+    const auto surface = env.reader.newHandle();
+    Commands commands;
+    commands.add(commandCreateObject, objectSurface,
+        {surface, output.id(), virglFormatR8g8b8a8Unorm, 0, 0});
+    commands.add(commandSetFramebufferState, 0, {1, 0, surface});
+    commands.add(commandBindShader, 0, {white, shaderFragment});
+    commands.add(commandSetVertexBuffers, 0, {vertexStride, 0, vertices});
+    drawStrip(commands, false);
+    commands.add(
+        commandSetVertexBuffers, 0, {vertexStride, 0, readerVertexBuffer});
+    commands.add(commandBindShader, 0,
+        {uml::gpu::testing::stream::fragmentShaderHandle, shaderFragment});
+    require(commands.submit(env.renderer, readerContext) == 0,
+        "the reader's draw failed");
+    waitFor(env, readerContext);
+    requirePicture(output.read(), std::vector<std::uint8_t>(imageBytes, 0xff),
+        "a draw read the vertices before the writer's copy reached the GPU");
+    scene.finish(slow);
+    require(env.renderer.detachResource(readerContext, vertices) == 0,
+        "the vertices could not be detached from the reader");
+}
+
 struct Case {
     const char* name;
     void (*run)(Env&);
@@ -1146,10 +1860,16 @@ int main()
     Pipeline reader(*renderer, copyFragmentShader, readerContext, readerVertexBuffer);
     Env env {*renderer, writer, reader};
 
-    if (const char* const child = std::getenv(childVariable);
-        child != nullptr && std::strcmp(child, trimMode) == 0) {
+    if (const char* const child = std::getenv(childVariable); child != nullptr) {
         Watchdog watchdog {child, caseLimit};
-        creationsAboveTheCeiling(env);
+        if (std::strcmp(child, trimMode) == 0)
+            creationsAboveTheCeiling(env);
+        else if (std::strcmp(child, bindsMode) == 0)
+            manyFirstBinds(env, Filled::byAContext);
+        else if (std::strcmp(child, fillsMode) == 0)
+            manyFirstBinds(env, Filled::byTheRenderer);
+        else
+            require(false, "the child has no such mode");
         return 0;
     }
 
@@ -1163,19 +1883,28 @@ int main()
         {"each context reading the other's", eachReadsTheOthers},
         {"fences retiring by context", fencesRetireByContext},
         {"exports of other contexts", exportsOfOthers},
-        {"a texture queued behind a compile is not ready",
-            aTextureTheWriterHasNotSubmittedIsNotReady},
+        {"a texture the GPU has not written is not ready",
+            aTextureTheGpuHasNotWrittenIsNotReady},
         {"released memory outliving the reader's queue",
             releasedMemoryOutlivesTheReadersQueue},
-        {"a quiesce ending at its time", quiesceEndsAtItsTime},
+        {"a quiesce that runs out of time says so",
+            quiesceReportsItsTimeAsSpent},
         {"the trim is asked once per excursion above the ceiling",
             theTrimIsAskedOncePerExcursion},
-        {"pinned memory not refused while another context compiles",
-            pinnedMemoryIsNotRefusedWhileAnotherContextCompiles},
+        {"pinned memory not refused behind unfinished work",
+            pinnedMemoryIsNotRefusedBehindUnfinishedWork},
         {"a creation above the ceiling does not wait for the compile",
             creationsAboveTheCeilingDoNotWaitForTheCompile},
         {"creations above the ceiling ask for one trim",
             creationsAboveTheCeilingAskForOneTrim},
+        {"a first bind after another context's work",
+            firstBindAfterAnotherContextsWork},
+        {"many first binds at once do not end the process",
+            manyFirstBindsDoNotEndTheProcess},
+        {"first binds after zero fills do not end the process",
+            firstBindsAfterZeroFillsDoNotEndTheProcess},
+        {"a vertex buffer another context wrote",
+            vertexBufferWrittenByAnotherContext},
         /* Last: it destroys the writer's context. */
         {"a destroyed writer", writerDestroyed},
     };

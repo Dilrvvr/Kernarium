@@ -358,10 +358,14 @@ controls are gated on runtime `Capabilities`.
   insufficient address space for a VM) display a persistent `EntitlementNotice`
   card linking to sideloading setup. A start the host refuses for memory on
   such an installation ends on the failure screen under the same notice: its
-  title and How to fix button, a text that points at the button to install
-  again (`EntitlementNotice.explaining`), and a report line that names the
+  title, a text for this installation (`Installation`), the How to fix button
+  except in the AltStore PAL build, and a report line that names the
   capability. The failure screen's column scrolls where the text size makes
   it taller than the screen.
+- **Start failures.** `StartCause` is what the application knows stopped a
+  start, and `EndCard` chooses what the failure screen says for it: a cause a
+  person can act on has its own words, and every other end keeps the general
+  ones. Only the failure screen reports a restart loop.
 - **Virtual machines.** A process runs one virtual machine. The ordinary one
   keeps `Library/Guest/` and the install's earlier keys and records; each
   other one (`VirtualMachines.swift`, a name of up to 24 characters in any
@@ -689,10 +693,12 @@ wait).
   frame keeps out of all these. What is beside a card gets no touches while it is
   up.
   VoiceOver's focus stays in the open side keys, which have a Close element of
-  VoiceOver's own, close as a notice or card comes up, and close after their
-  Settings key switches the screen reader. While VoiceOver runs, Settings
-  over a session has the full height only, and the screen reader's switch
-  follows the apps and file sections.
+  VoiceOver's own, close as a notice or card comes up, close after their
+  Settings key switches the screen reader, and, with Android's screen reader on,
+  close after Back and Home, which send VoiceOver to Android's screen. While
+  VoiceOver runs, no tip shows beside the closed keys, Settings over a session
+  has the full height only, and the screen reader's switch follows the apps and
+  file sections.
   Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
@@ -815,7 +821,9 @@ authorized via `android_adb_public_key`.
   (`AppModel.screenReaderAction`). The run's start sentence, and the key bar's
   where the bar comes up in a run, are spoken at high priority, and the card,
   the news that a reader is on, Android's alerts and the display's focus wait
-  until VoiceOver has spoken them. During Android's setup the display's hint
+  until VoiceOver has spoken them. The display takes VoiceOver's focus only
+  while no screen, sheet, alert or question of Andarium's is over it and the
+  text message bar is closed. During Android's setup the display's hint
   says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed

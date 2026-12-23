@@ -185,6 +185,14 @@ struct SideKeysOverlay: View {
         focus = .closed
     }
 
+    /// Back and Home lead to a screen of Android's. With VoiceOver and Android's screen reader on, the open
+    /// keys hold VoiceOver, which would stay on them: they close, and VoiceOver goes to that screen.
+    private func makeWayForAndroid() {
+        guard modal, let model, model.session.reader.isOn else { return }
+        setOpen(false)
+        model.session.displayFocusRequests += 1
+    }
+
     /// VoiceOver runs: its focus stays in the open keys.
     private var modal: Bool { voiceOver || model?.voiceOverIsOn == true }
 
@@ -283,9 +291,11 @@ struct SideKeysOverlay: View {
                     // keys or Home, where its card takes their touches.
                     // SwiftUI dismisses its popover with the closed keys.
                     .popover(
-                        // A popover cannot turn: the tip waits while Android is turned.
+                        // A popover cannot turn: the tip waits while Android is turned. Under VoiceOver it
+                        // would be a place to go that nobody asked for, so it is not shown and not counted.
                         isPresented: Binding(
-                            get: { tipShown && !sheetOverScreens && turn == .upright }, set: { tipShown = $0 }),
+                            get: { tipShown && !sheetOverScreens && turn == .upright && !modal },
+                            set: { tipShown = $0 }),
                         arrowEdge: leading ? .leading : .trailing
                     ) {
                         SideKeysTipCard(
@@ -347,8 +357,14 @@ struct SideKeysOverlay: View {
         GuestKeys(
             settings: openSettings,
             readerSwitched: { closeUnderVoiceOver() },
-            back: { pressed(actions.back) },
-            home: { pressed(actions.home) }
+            back: {
+                pressed(actions.back)
+                makeWayForAndroid()
+            },
+            home: {
+                pressed(actions.home)
+                makeWayForAndroid()
+            }
         )
         .transition(guestKeysTransition)
     }

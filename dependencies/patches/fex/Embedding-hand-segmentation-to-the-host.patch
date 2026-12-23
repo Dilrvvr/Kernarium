@@ -22,18 +22,21 @@ for the widest access. A string instruction, XLAT, a gather, a masked
 store, an extended-state image or a store through CS goes to the host
 instead, unless Embedder.SegmentBypass is set. Either stops the
 dispatch with EMBEDDER_SIGNAL_SEGMENT_CHECK, and the host checks the
-access exactly and runs the instruction alone under the bypass. A
-context made with SetEmbedderSegmented, for a task whose ES, SS or DS
-has a base or a limit, adds each memory operand's segment base: SS for
-an address based on ESP or EBP, and DS otherwise.
+access exactly and runs the instruction alone under the bypass. A flat
+segment admits every offset, so the host names with
+SetEmbedderSegmentChecks the registers that can refuse one, and a
+context emits no check for the others. A context made with
+SetEmbedderSegmented, for a task whose ES, SS or DS has a base or a
+limit, adds each memory operand's segment base: SS for an address
+based on ESP or EBP, and DS otherwise.
 
 Selectors read from state in either mode, PUSH of a segment register
 pushes its selector, and Embedder.SegmentBases and SegmentPresent go.
 ---
- FEXCore/Source/Interface/Context/Context.h    |   7 +
+ FEXCore/Source/Interface/Context/Context.h    |  13 +
  FEXCore/Source/Interface/Core/Core.cpp        |   5 +
  FEXCore/Source/Interface/Core/Frontend.cpp    |  14 +
- .../Interface/Core/OpcodeDispatcher.cpp       | 241 +++++++++++++-----
+ .../Interface/Core/OpcodeDispatcher.cpp       | 251 +++++++++++++-----
  .../Source/Interface/Core/OpcodeDispatcher.h  |  13 +-
  .../OpcodeDispatcher/SecondaryGroupTables.h   |   8 +
  .../Core/OpcodeDispatcher/SecondaryTables.h   |   3 +
@@ -41,25 +44,28 @@ pushes its selector, and Embedder.SegmentBases and SegmentPresent go.
  .../Core/X86Tables/SecondaryGroupTables.cpp   |  24 +-
  .../Core/X86Tables/SecondaryTables.cpp        |   8 +-
  .../Interface/Core/X86Tables/X86Tables.h      |   2 +
- FEXCore/include/FEXCore/Core/Context.h        |   9 +
+ FEXCore/include/FEXCore/Core/Context.h        |  20 ++
  FEXCore/include/FEXCore/Core/CoreState.h      |  32 ++-
- 13 files changed, 286 insertions(+), 92 deletions(-)
+ 13 files changed, 313 insertions(+), 92 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index da4d44936eb5e05040cd9f19296ea3003f43decd..74a157666bf3ee2d43c5db5c3886b5077f8cb19f 100644
+index da4d44936eb5e05040cd9f19296ea3003f43decd..c374cdddd691f4fb31327ee9891456fbce981721 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
-@@ -184,6 +184,9 @@ public:
+@@ -184,6 +184,12 @@ public:
    void SetEmbedderFPMode(uint32_t Mode) override {
      EmbedderFPMode = Mode;
    }
 +  void SetEmbedderSegmented(bool Segmented) override {
 +    EmbedderSegmented = Segmented;
 +  }
++  void SetEmbedderSegmentChecks(uint32_t Mask) override {
++    EmbedderSegmentChecks = Mask;
++  }
    void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst, uint32_t SingleInstFPMode) override;
  
    void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
-@@ -438,6 +441,10 @@ public:
+@@ -438,6 +444,13 @@ public:
    // During ExecuteEmbedded(): the mode its single instruction is translated
    // for, if not zero.
    uint32_t EmbedderSingleInstFPMode {};
@@ -67,6 +73,9 @@ index da4d44936eb5e05040cd9f19296ea3003f43decd..74a157666bf3ee2d43c5db5c3886b507
 +  // segment override add the base of DS, or of SS for one based on ESP or
 +  // EBP.
 +  bool EmbedderSegmented {false};
++
++  // Set by SetEmbedderSegmentChecks().
++  uint32_t EmbedderSegmentChecks {3};
  
    uint32_t StrictSplitLockMutex {};
  
@@ -119,7 +128,7 @@ index 962752889a6b81e781dc3becf1bfb77e374be2a9..666987ceb1048659b65d46e7dd6be2ad
        // AVX not enabled.
        return DecodedBlockStatus::INVALID_INST;
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40eb67333b6 100644
+index 8ca203532ca342dfe50059ab134500006fe2b3fd..87a1d530a696a54dc74b9ab119f9d9a6e16ad471 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -166,6 +166,10 @@ RSP
@@ -346,7 +355,7 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
  }
  
  void OpDispatchBuilder::INTOp(OpcodeArgs) {
-@@ -5668,6 +5648,137 @@ void OpDispatchBuilder::BreakpointOp(OpcodeArgs, uint32_t BP) {
+@@ -5668,6 +5648,147 @@ void OpDispatchBuilder::BreakpointOp(OpcodeArgs, uint32_t BP) {
    BlockSetRIP = true;
  }
  
@@ -406,8 +415,8 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
 +    }
 +  }
 +  // What the check of one offset cannot cover: a string instruction's or
-+  // XLAT's implicit operand, a masked store's, a gather's elements, and the
-+  // images of more than the check's slack.
++  // XLAT's implicit operand, a masked store's, a gather's elements, a bit
++  // string's unit, and the images of more than the check's slack.
 +  const bool Implicit = Fn == &OpDispatchBuilder::MOVSOp || Fn == &OpDispatchBuilder::CMPSOp || Fn == &OpDispatchBuilder::STOSOp ||
 +                        Fn == &OpDispatchBuilder::LODSOp || Fn == &OpDispatchBuilder::SCASOp || Fn == &OpDispatchBuilder::XLATOp ||
 +                        Fn == &OpDispatchBuilder::MASKMOVOp || Fn == &OpDispatchBuilder::AVX128_MASKMOV ||
@@ -416,13 +425,18 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
 +                                Fn == &OpDispatchBuilder::XSaveOp || Fn == &OpDispatchBuilder::LoadFenceOrXRSTOR ||
 +                                Fn == &OpDispatchBuilder::MemFenceOrXSAVEOPT || Fn == &OpDispatchBuilder::X87FNSAVE ||
 +                                Fn == &OpDispatchBuilder::X87FRSTOR);
++  // A register bit offset moves a bit string's access away from the operand.
++  const bool BitString = Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTNone> ||
++                         Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTSet> ||
++                         Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTClear> ||
++                         Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTComplement>;
 +  bool Guard {};
 +  if (CS) {
 +    // CS is the flat code segment, which every read passes and every write
 +    // faults: only an operand the instruction may write needs the host.
 +    Guard = Memory == &Op->Dest || Implicit || Large;
 +  } else {
-+    Guard = Implicit || Large;
++    Guard = Implicit || Large || (Memory && BitString);
 +  }
 +  const auto GPRSize = GetGPROpSize();
 +  if (Guard) {
@@ -446,7 +460,9 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
 +    StartNewBlock();
 +    return;
 +  }
-+  if (CS || !Memory) {
++  // A flat segment admits every offset, so a context built for one has
++  // nothing to check.
++  if (CS || !Memory || (CTX->EmbedderSegmentChecks & (GS ? 2U : 1U)) == 0) {
 +    return;
 +  }
 +  // The offset, before the segment's base, at the address size.
@@ -462,8 +478,11 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
 +  Ref Span = _LoadContextGPR(OpSize::i64Bit, GS ? offsetof(FEXCore::Core::CpuStateFrame, Embedder.SegmentChecks[1].Span) :
 +                                                   offsetof(FEXCore::Core::CpuStateFrame, Embedder.SegmentChecks[0].Span));
 +  Ref Relative = _Sub(OpSize::i64Bit, Offset, Low);
++  // A jump compares its value with a constant only, so the comparison with
++  // the span is a select.
++  Ref Refused = _Select(OpSize::i64Bit, OpSize::i64Bit, CondClass::UGT, Relative, Span, Constant(1), Constant(0));
 +  CalculateDeferredFlags();
-+  auto CondJump_ = CondJump(Relative, Span, InvalidNode, InvalidNode, CondClass::UGT, OpSize::i64Bit);
++  auto CondJump_ = CondJump(Refused, CondClass::NEQ);
 +  auto FaultBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
 +  SetTrueJumpTarget(CondJump_, FaultBlock);
 +  SetCurrentCodeBlock(FaultBlock);
@@ -701,10 +720,10 @@ index a00f46d93f607ef5a321e247070654f5213fcc12..12c4c83ac259b9cb9aa6acc0187c4a3d
  extern const std::array<X86InstInfo, MAX_REP_MOD_TABLE_SIZE> RepModOps;
  extern const std::array<X86InstInfo, MAX_REPNE_MOD_TABLE_SIZE> RepNEModOps;
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index b76e5d644975c9d22472f54df5e17b4a5963e158..56f8dc14af2360c375a806ca7aa5571d0c1b682c 100644
+index b76e5d644975c9d22472f54df5e17b4a5963e158..b3ed76b8db904f6bf9a72e5887c7bd922ed06221 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
-@@ -91,6 +91,15 @@ public:
+@@ -91,6 +91,26 @@ public:
     */
    FEX_DEFAULT_VISIBILITY virtual void SetEmbedderFPMode(uint32_t Mode) = 0;
  
@@ -716,6 +735,17 @@ index b76e5d644975c9d22472f54df5e17b4a5963e158..56f8dc14af2360c375a806ca7aa5571d
 +   * accesses add none; the host runs those itself. Call before InitCore.
 +   */
 +  FEX_DEFAULT_VISIBILITY virtual void SetEmbedderSegmented(bool Segmented) = 0;
++
++  /**
++   * @brief Names the segments, bit 0 FS and bit 1 GS, whose limit can refuse
++   * an access of a compatibility-mode context: an operand through a segment
++   * with a clear bit gets no inline check. Both are set until called. Call
++   * before InitCore. A later call, while the context runs no code, applies to
++   * what it translates from then on: translations made under a set bit stay
++   * right, as a check compares the descriptor's bounds, but one made under a
++   * clear bit checks nothing, so set a bit only after ClearCodeCache.
++   */
++  FEX_DEFAULT_VISIBILITY virtual void SetEmbedderSegmentChecks(uint32_t Mask) = 0;
 +
    /**
     * @brief Runs a thread until it exits through an embedder exit.

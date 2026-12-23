@@ -40,7 +40,7 @@ private func device(_ idiom: HostDevice.Idiom, hasHaptics: Bool = false) -> Host
     HostDevice(
         name: "\(idiom)", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [3072]),
         freeStorageBytes: 40_000_000_000, idiom: idiom, hasHaptics: hasHaptics, hasCompass: false, hasCamera: false,
-        memoryEntitlements: .notApplicable)
+        memoryEntitlements: .notApplicable, installation: .standalone)
 }
 
 private let iPhone = device(.phone, hasHaptics: true)
