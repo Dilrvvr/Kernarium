@@ -21,6 +21,16 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The service types Android's apps find devices by: Info.plist's list, which
+# the application hands the runtime, is one the user network takes whole.
+uml_add_tooling_test(
+    NAME andarium-local-discovery-types
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_local_discovery_types.py
+    LABELS andarium
+    TIMEOUT 30
+)
+
 uml_add_tooling_test(
     NAME andarium-device-support
     COMMAND ${Python3_EXECUTABLE} -B
