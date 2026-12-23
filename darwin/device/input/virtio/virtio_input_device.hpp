@@ -206,8 +206,7 @@ private:
     const std::chrono::milliseconds settle_;
     uml::platform::UniqueDescriptor poll_;
     bool settling_{};
-    /* Names the settle time in force: the timer of an earlier one, which may
-     * still be on its way, ends nothing. */
+    /* Names the settle time in force: an earlier one's timer ends nothing. */
     std::uintptr_t settleTimer_{};
     mutable std::mutex mutex_;
     std::deque<protocol::InputEvent> events_;

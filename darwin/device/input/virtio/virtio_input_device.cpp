@@ -222,6 +222,10 @@ bool EventQueue::startSettleLocked() noexcept {
     if (poll_.get() < 0)
         return false;
     struct kevent timer{};
+    /* The timer of the settle time before, should it still be there, ends
+     * nothing now and goes. */
+    EV_SET(&timer, settleTimer_, EVFILT_TIMER, EV_DELETE, 0, 0, nullptr);
+    (void)::kevent(poll_.get(), &timer, 1, nullptr, 0, nullptr);
     /* EVFILT_TIMER uses milliseconds by default. */
     EV_SET(&timer, ++settleTimer_, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, settle_.count(), nullptr);
     while (::kevent(poll_.get(), &timer, 1, nullptr, 0, nullptr) != 0) {
@@ -237,15 +241,22 @@ bool EventQueue::startSettleLocked() noexcept {
 void EventQueue::collectSettle() noexcept {
     constexpr timespec noWait{};
     std::array<struct kevent, 4> ready{};
-    const int count =
-        ::kevent(poll_.get(), nullptr, 0, ready.data(), static_cast<int>(ready.size()), &noWait);
-    std::lock_guard lock(mutex_);
-    for (int index = 0; index < count; ++index) {
-        const auto& event = ready[static_cast<std::size_t>(index)];
-        if (event.filter == EVFILT_TIMER && settling_ && event.ident == settleTimer_) {
-            settling_ = false;
-            (void)releaseHeldLocked();
+    /* Everything that is ready, so that nothing is left to wake for. */
+    for (;;) {
+        const int count = ::kevent(
+            poll_.get(), nullptr, 0, ready.data(), static_cast<int>(ready.size()), &noWait);
+        if (count < 0 && errno == EINTR)
+            continue;
+        std::lock_guard lock(mutex_);
+        for (int index = 0; index < count; ++index) {
+            const auto& event = ready[static_cast<std::size_t>(index)];
+            if (event.filter == EVFILT_TIMER && settling_ && event.ident == settleTimer_) {
+                settling_ = false;
+                (void)releaseHeldLocked();
+            }
         }
+        if (count < static_cast<int>(ready.size()))
+            return;
     }
 }
 
@@ -404,10 +415,14 @@ int EventQueue::descriptor() const noexcept {
 }
 
 void EventQueue::drain() {
-    if (poll_.get() >= 0)
-        collectSettle();
     switch (wake_.drain()) {
     case uml::platform::WakeSocket::Drained::empty:
+        /* The wake goes first: the kqueue keeps its entry for the socket until
+         * a collect finds it empty, so the other order leaves the descriptor
+         * readable. A wake that comes after this queues a byte, which the
+         * collect sees and leaves for the next call. */
+        if (poll_.get() >= 0)
+            collectSettle();
         return;
     case uml::platform::WakeSocket::Drained::closed:
         throw std::runtime_error("closed virtio-input event source");

@@ -630,6 +630,48 @@ void anUnplugWhileTheReadersOpenReplaysNothing() {
     require(sameEvents(receivedWhenReady(*device), {event(key, 30, 1), syncEvent()}));
 }
 
+// Whether the queue's descriptor has something to say at this moment.
+bool readableNow(VirtioInputDevice& device) {
+    pollfd ready{.fd = device.eventDescriptor(), .events = POLLIN};
+    return ::poll(&ready, 1, 0) > 0;
+}
+
+// The transport polls the descriptor and drains it once: a wake must not be
+// left there to fire a second time, and one that follows must still be seen.
+void oneDrainAnswersAWake() {
+    VirtioInputDevice* device = nullptr;
+    const auto queue = settlingKeyboard(device);
+    const std::unique_ptr<VirtioInputDevice> owned{device};
+    require(readableNow(*device));
+    device->drainEventSource();
+    require(!readableNow(*device));
+    require(queue->setConnected(false));
+    require(readableNow(*device));
+    device->drainEventSource();
+    require(!readableNow(*device));
+}
+
+// Keyboards that came and went within one settle time leave their timers
+// behind; one drain answers all of it, and the time in force ends.
+void oneDrainEndsTheSettleTimeAfterKeyboardsThatCameAndWent() {
+    VirtioInputDevice* device = nullptr;
+    const auto queue = settlingKeyboard(device);
+    const std::unique_ptr<VirtioInputDevice> owned{device};
+    for (int round = 0; round < 6; ++round) {
+        Rig::registers(*device);
+        require(queue->setConnected(false));
+        require(queue->setConnected(true));
+    }
+    (void)queue->enqueue(Events{event(key, 30, 1), syncEvent()});
+    Rig::registers(*device);
+    require(Rig::received(*device).empty());
+    // Long past every settle time of 100 ms.
+    std::this_thread::sleep_for(std::chrono::milliseconds{600});
+    device->drainEventSource();
+    require(sameEvents(Rig::received(*device), {event(key, 30, 1), syncEvent()}));
+    require(!readableNow(*device));
+}
+
 // An application plugs the devices before the guest's kernel has probed them,
 // as it can at the start of a run or after a restart.
 void aPlugBeforeTheGuestProbesIsToldWhenItDoes() {
@@ -843,6 +885,8 @@ int main() {
     aPlugBeforeTheGuestProbesIsToldWhenItDoes();
     keysWaitForTheGuestsReadersAfterTheRegistration();
     anUnplugWhileTheReadersOpenReplaysNothing();
+    oneDrainAnswersAWake();
+    oneDrainEndsTheSettleTimeAfterKeyboardsThatCameAndWent();
     theUnregistrationThatAnswersAnUnplugReachesTheCallback();
     theApplicationHearsTheKeyboardAndThePointerRegister();
     aBootsEndTakesTheRegistrationsAway();
