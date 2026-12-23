@@ -433,11 +433,13 @@ public final class GamepadSession: @unchecked Sendable {
     }
 
     /// Stops every rumble the session started. The guest's own vibrator is the
-    /// haptics session's, so it is left alone.
+    /// haptics session's, so it is left alone. The engine goes with the rumble:
+    /// a cancel given as the application leaves the front can be lost, and the
+    /// controller then rumbles on at the return until the tone's own end.
     private func letGo() {
         for index in slots.indices {
             guard let slot = slots[index] else { continue }
-            for target in slot.tones.keys { player.stop(target) }
+            for target in slot.tones.keys { player.forget(target) }
             slots[index]?.tones.removeAll()
         }
     }

@@ -55,8 +55,8 @@ nonisolated protocol HapticEngineSource: Sendable {
 }
 
 /// Plays the guest's scores on Core Haptics engines. One engine serves a
-/// target, made when it first plays and kept until the target's actuator is
-/// gone (`forget`, a game controller that disconnected); the engine is
+/// target, made when it first plays and kept until it is forgotten (`forget`:
+/// a game controller that disconnected, or a rumble let go of); the engine is
 /// started for a score and stopped when the application leaves the front, and
 /// starts again by itself when the system stopped it, a second after a failure
 /// at the soonest. A score makes a player for each element that has a shape: a

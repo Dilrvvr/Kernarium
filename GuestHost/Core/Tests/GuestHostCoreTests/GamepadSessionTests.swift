@@ -778,7 +778,7 @@ struct GamepadSessionTests {
         #expect(report[5] == 0)
         // The neutral report is written before the rumble is stopped, in the same step of the session.
         rig.session.settle()
-        #expect(rig.player.calls.contains(.stop(.controller(slot: 0, locality: .leftHandle))))
+        #expect(rig.player.calls.contains(.forget(.controller(slot: 0, locality: .leftHandle))))
         // The guest's vibrator is not this session's to stop.
         #expect(!rig.player.calls.contains(.stopAll))
     }
@@ -1107,7 +1107,7 @@ struct GamepadSessionTests {
         rig.guest.dropLatest()
         #expect(gamepadEventually { !rig.session.isConnected })
         // What the guest played is stopped, since its device went with the connection.
-        #expect(gamepadEventually { rig.player.calls.contains(.stop(.controller(slot: 0, locality: .leftHandle))) })
+        #expect(gamepadEventually { rig.player.calls.contains(.forget(.controller(slot: 0, locality: .leftHandle))) })
         #expect(gamepadEventually { rig.guest.connections == 2 })
         rig.guest.send(.hello(version: 1, slotCount: 8))
         #expect(rig.guest.nextFrame() == createFrame(pad, slot: 0))
