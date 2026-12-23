@@ -926,7 +926,7 @@ public final class ClipboardHost {
         settling {
             guard phase != .away else { return }
             trace("H16")
-            if automaticRead?.resigned == nil { automaticRead?.resigned = env.now }
+            automaticRead?.resigned = true
             if automatic {
                 note(count())
                 latestLook = nil

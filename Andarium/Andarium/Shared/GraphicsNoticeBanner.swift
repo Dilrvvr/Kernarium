@@ -103,6 +103,7 @@ struct SessionNoticesOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
         .animation(.easeInOut(duration: 0.2), value: model.locationConfirmationShowing)
         .animation(.easeInOut(duration: 0.2), value: model.clipboardNotice)
+        .animation(.easeInOut(duration: 0.2), value: model.clipboardStopNoticeShowing)
         .animation(.easeInOut(duration: 0.25), value: model.faceID.request?.id)
         .animation(.easeInOut(duration: 0.25), value: model.faceID.failure)
         .animation(.easeInOut(duration: 0.2), value: opening)
@@ -181,6 +182,13 @@ struct SessionNoticesOverlay: View {
             if model.locationConfirmationShowing {
                 LocationOnBanner()
                     .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if model.clipboardStopNoticeShowing {
+                ClipboardStopNoticeBanner(
+                    openSettings: { model.openSettingsFromClipboardNotice() },
+                    notNow: { model.dismissClipboardStopNotice() }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
             if let kind = model.clipboardNotice {
                 ClipboardNoticeBanner(kind: kind)

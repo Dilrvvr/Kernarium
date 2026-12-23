@@ -212,6 +212,7 @@ struct AppEntry {
         "home-camera-alert": "capabilities", "home-camera-restricted-alert": "capabilities",
         "home-camera-ask": "capabilities",
         "home-clipboard": "capabilities", "home-clipboard-on": "capabilities",
+        "home-clipboard-refused": "capabilities",
         "home-backup": "backup",
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
         "home-jit-reopen": "performance", "home-jit-failed": "performance",
@@ -335,7 +336,9 @@ struct AppEntry {
         model.cameraAccess = .notDetermined
         // The mock release names the clipboard only on the screens of its row, which show it as a release that
         // offers sync would.
-        model.clipboardOffered = ["home-clipboard", "home-clipboard-on"].contains(screen)
+        model.clipboardOffered = [
+            "home-clipboard", "home-clipboard-on", "home-clipboard-refused",
+        ].contains(screen)
         if model.clipboardOffered { model.clipboardSyncOffered = true }
         if screen == "session-clipboard-offer" { model.clipboardPaste = PreviewClipboardPasting(model: model) }
         if voiceOver {
@@ -510,6 +513,10 @@ struct AppEntry {
             model.cameraAccess = .unavailable
         case "home-clipboard-on":
             model.guest?.clipboard = true
+        case "home-clipboard-refused":
+            model.guest?.clipboard = true
+            model.clipboardAccess = .denied
+            model.clipboardStopped = true
         case "busy-create":
             model.busy = BusyState(title: String(localized: "Creating virtual machine"), detail: String(localized: "Setting up Andarium with \(Formats.size(gib: 16))."), progress: 0.42)
         case "busy-erase":
@@ -570,7 +577,8 @@ struct AppEntry {
              "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
              "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
              "session-thermal-off", "session-location-off", "session-location-not-allowed",
-             "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer":
+             "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer",
+             "session-clipboard-stopped":
             // `-statsOn YES` puts the statistics capsule over any of these screens.
             model.session.showStats = screen == "session-stats" || UserDefaults.standard.bool(forKey: "statsOn")
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
@@ -604,6 +612,7 @@ struct AppEntry {
             if screen == "session-location-services-off" { model.previewLocationNotice(.servicesOff) }
             if screen == "session-location-on" { model.previewLocationConfirmation() }
             if screen == "session-clipboard-offer" { model.previewClipboardOffer() }
+            if screen == "session-clipboard-stopped" { model.previewClipboardStopNotice() }
             // A measuring run reads the screen reader card's words from the frames this writes.
             if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",

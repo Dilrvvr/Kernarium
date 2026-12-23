@@ -74,6 +74,7 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     public private(set) var automaticReads: [(number: Int, count: Int)] = []
     public private(set) var stops: [ClipboardHost.ReadStop] = []
     public private(set) var allowedReports = 0
+    public private(set) var askedReports = 0
 
     public init() {}
 
@@ -197,6 +198,11 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     }
     public func automaticReadsStopped(_ why: ClipboardHost.ReadStop) { stops.append(why) }
     public func automaticReadAllowed() { allowedReports += 1 }
+    public var iOSHasAsked = false
+    public func automaticReadAsked() {
+        askedReports += 1
+        iOSHasAsked = true
+    }
 
     /// What the application's look finds now: the count and whether there is text.
     public func look() -> (count: Int, hasStrings: Bool) {

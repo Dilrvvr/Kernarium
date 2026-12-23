@@ -1270,6 +1270,27 @@ final class AppModel {
     /// `ClipboardFeature`'s two values, which tests state otherwise.
     var clipboardSyncOffered = ClipboardFeature.automaticSyncOffered
     var clipboardCopiesWithoutSync = ClipboardFeature.androidCopiesWithoutSync
+    /// What the last read showed of iOS's setting for reading what other apps copied, whether iOS has ever asked,
+    /// whether a Deny turned the switch off, whether the person was guided or told since the switch was turned on,
+    /// and the pasteboard's change count after the application last wrote to it (`ClipboardAccessPreference` keeps
+    /// all five for the install). While stopped the Clipboard switch shows off, and a run that starts sends and
+    /// takes nothing.
+    var clipboardAccess = ClipboardAccessPreference.State.unknown
+    var clipboardIOSHasAsked = false
+    var clipboardStopped = false
+    var clipboardGuideOver = false
+    var clipboardOwnWrite: Int?
+    /// The guided setup of the reads since the switch was turned on (`Model+Clipboard.swift`), for a sheet to show.
+    var clipboardSetup = ClipboardSetup()
+    /// The device's side of it. The device application has one (`ClipboardTurnOn`); a preview or a test without one
+    /// guides nobody.
+    @ObservationIgnored var clipboardDevice: (any ClipboardSetupDevice)?
+    /// The setup's last step under way, so that a test can wait for it.
+    @ObservationIgnored var clipboardSetupTask: Task<Void, Never>?
+    /// The notice over the session that this run's copies no longer go by themselves is up (`ClipboardNotice.swift`).
+    var clipboardStopNoticeShowing = false
+    /// The run's clipboard reads on when the application is next in front: the notice's Open Settings.
+    @ObservationIgnored var clipboardResumesReads: (@MainActor () -> Void)?
     /// The run's clipboard, for the Paste control on the offer's card: set while
     /// a run has the capability (a release that offers the clipboard), and nil
     /// otherwise.
@@ -3619,32 +3640,6 @@ final class AppModel {
     var interfaceFeedbackPlays: Bool {
         if hapticsSilencedByLaunch { return false }
         return true
-    }
-
-    /// Whether Home has the Clipboard row: a release that offers the clipboard,
-    /// in a version that offers automatic sync.
-    var clipboardRowShown: Bool { clipboardOffered && clipboardSyncOffered }
-
-    /// The Clipboard switch as the screens show it: the guest's choice, which
-    /// is off until the person turns it on, and only where the row is shown.
-    var clipboardShownOn: Bool { clipboardRowShown && guest?.clipboard == true }
-
-    /// Whether a run with the switch `switchOn` writes Android's copies to this
-    /// device (`ClipboardFeature`).
-    func clipboardReceivesAndroidCopies(switchOn: Bool) -> Bool {
-        ClipboardFeature.receivesAndroidCopies(
-            switchOn: switchOn, syncOffered: clipboardSyncOffered, withoutSync: clipboardCopiesWithoutSync)
-    }
-
-    /// The Clipboard switch. It exists on Home, so it can only change between
-    /// runs, and the start reads it (`LiveRuntime`). It asks iOS for nothing:
-    /// the pasteboard is read only where the person pastes.
-    func setClipboard(_ on: Bool) {
-        // Where nothing draws the row, what the guest stored stays as it is for
-        // the version and release that draw it.
-        guard clipboardRowShown, guest != nil else { return }
-        guest?.clipboard = on
-        persistNow()
     }
 
     /// The Haptics switch. It asks for nothing and applies at once, in a run

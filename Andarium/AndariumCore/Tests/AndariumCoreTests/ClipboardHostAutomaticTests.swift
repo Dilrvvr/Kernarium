@@ -9,19 +9,23 @@ import Testing
 enum PasteSetting: Sendable { case allow, ask, deny }
 
 /// The application's and iOS's side of the automatic reads: it looks while in front, and answers a read when the test
-/// says, from what the pasteboard holds then. Under Ask the question takes the front soon after the read begins.
+/// says, from what the pasteboard holds then. Under Ask the question takes the front soon after the read begins, on a
+/// phone and not on a tablet.
 @MainActor
 final class AutomaticPhone {
     let rig: ClipboardRig
     var setting: PasteSetting
+    var takesFront = true
     private(set) var inFront = true
     private(set) var questionUp = false
     private(set) var open: (number: Int, count: Int)?
     private var answered = 0
     private var allowed: Set<Int> = []
 
+    /// On a device where iOS has asked before, unless the test says otherwise.
     init(_ setting: PasteSetting = .allow, up: Bool = true) {
         rig = ClipboardRig(automatic: true)
+        rig.env.iOSHasAsked = true
         self.setting = setting
         if up {
             rig.bringUp()
@@ -62,7 +66,7 @@ final class AutomaticPhone {
         if setting == .ask, !allowed.contains(last.count), inFront {
             questionUp = true
             rig.wait(50)
-            leave()
+            if takesFront { leave() }
         }
     }
 
@@ -270,8 +274,9 @@ struct ClipboardHostAutomaticTests {
     }
 
     @Test func androidCopiesWhileTheQuestionIsUpAndWins() {
-        for first in [false, true] {
+        for (first, takesFront) in [(false, true), (true, true), (false, false)] {
             let p = AutomaticPhone(.ask)
+            p.takesFront = takesFront
             p.copyHere("p1")
             p.poll()
             #expect(p.questionUp)
@@ -282,25 +287,30 @@ struct ClipboardHostAutomaticTests {
             #expect(p.guest.clip.body?.plain == "a1")
             #expect(p.env.text == "a1")
             #expect(p.sent.isEmpty)
-            #expect(p.env.stops == [.asked])
+            #expect(p.env.stops.isEmpty)
+            #expect(p.env.askedReports == 1)
         }
     }
 
-    @Test func theQuestionAnsweredYesSendsThatCopyAndEndsTheReads() {
-        for first in [false, true] {
+    @Test func theQuestionAnsweredYesSendsThatCopyAndTheRunReadsOn() {
+        for (first, takesFront) in [(false, true), (true, true), (false, false)] {
             let p = AutomaticPhone(.ask)
+            p.takesFront = takesFront
             p.copyHere("p1")
             p.poll()
             p.finish(allow: true, activeFirst: first)
             p.settle()
             #expect(p.sent == ["p1"])
-            #expect(p.env.stops == [.asked])
+            #expect(p.env.stops.isEmpty)
+            #expect(p.env.askedReports == 1)
             #expect(p.env.allowedReports == 0)
-            // The next copy is the Paste control's; Android's copies still arrive.
+            // The next copy is read too, with another question; Android's copies arrive.
             p.env.copyElsewhere("p2")
             p.settle()
-            #expect(p.env.automaticReads.count == 1)
-            #expect(p.host.pasteOfferDue())
+            #expect(p.sent == ["p1", "p2"])
+            #expect(p.env.automaticReads.count == 2)
+            #expect(p.env.askedReports == 2)
+            #expect(!p.host.pasteOfferDue())
             p.guest.copy("a1")
             p.rig.pump()
             p.settle()
@@ -309,45 +319,63 @@ struct ClipboardHostAutomaticTests {
     }
 
     @Test func aRefusalEndsTheReadsAndOffersNothingForThatCopy() {
-        let p = AutomaticPhone(.ask)
-        p.copyHere("p1")
-        p.poll()
-        p.finish(allow: false)
-        p.settle()
-        #expect(p.env.stops == [.refused])
-        #expect(p.sent.isEmpty)
-        #expect(!p.host.pasteOfferDue())
-        p.guest.copy("a1")
-        p.rig.pump()
-        p.settle()
-        #expect(p.env.text == "a1")
-        #expect(p.env.automaticReads.count == 1)
-    }
-
-    @Test func aQuestionIsToldFromAReadThatOnlyLostTheFront() {
-        let limits = [
-            (took: Int64(300), after: Int64?(500), background: false, asked: true),
-            (took: 299, after: 500, background: false, asked: false),
-            (took: 2_000, after: 501, background: false, asked: false),
-            (took: 2_000, after: nil, background: false, asked: false),
-            (took: 2_000, after: 100, background: true, asked: false),
-        ]
-        for row in limits {
-            #expect(
-                ClipboardHost.iOSAsked(took: row.took, resignedAfter: row.after, background: row.background)
-                    == row.asked)
+        for takesFront in [true, false] {
+            let p = AutomaticPhone(.ask)
+            p.takesFront = takesFront
+            p.copyHere("p1")
+            p.poll()
+            p.finish(allow: false)
+            p.settle()
+            #expect(p.env.stops == [.refused])
+            #expect(p.env.askedReports == 1)
+            #expect(p.sent.isEmpty)
+            #expect(!p.host.pasteOfferDue())
+            p.guest.copy("a1")
+            p.rig.pump()
+            p.settle()
+            #expect(p.env.text == "a1")
+            // The run's next copy is the Paste control's.
+            p.env.copyElsewhere("p2")
+            p.settle()
+            #expect(p.env.automaticReads.count == 1)
+            #expect(p.host.pasteOfferDue())
         }
     }
 
-    @Test func aReadThatLostTheFrontLateOrInTheBackgroundStopsNothing() {
+    @Test func onlyTheReadsTimeTellsAnAskedOne() {
+        #expect(!ClipboardHost.iOSAsked(took: 500, background: false))
+        #expect(ClipboardHost.iOSAsked(took: 501, background: false))
+        #expect(!ClipboardHost.iOSAsked(took: 5_000, background: true))
+    }
+
+    /// Universal Clipboard can take a silent read this long: its text goes, and it is taken for a question, which at
+    /// worst brings one needless hint.
+    @Test func aSlowReadIsTakenForAnAskedOne() {
+        for milliseconds: Int64 in [500, 600] {
+            let p = AutomaticPhone()
+            p.copyHere("p1")
+            p.poll()
+            p.rig.wait(milliseconds)
+            p.finish()
+            p.settle()
+            #expect(p.sent == ["p1"])
+            #expect(p.env.stops.isEmpty)
+            #expect(p.env.askedReports == (milliseconds > 500 ? 1 : 0))
+            #expect(p.env.allowedReports == 0)
+        }
+    }
+
+    @Test func aReadThatLostTheFrontOrRanIntoTheBackgroundStopsNothing() {
         for background in [false, true] {
             let p = AutomaticPhone()
             p.copyHere("p1")
             p.poll()
-            p.rig.wait(background ? 100 : 900)
+            p.rig.wait(100)
             p.leave()
-            if background { p.host.didEnterBackground() }
-            p.rig.wait(2_000)
+            if background {
+                p.host.didEnterBackground()
+                p.rig.wait(2_000)
+            }
             p.finish()
             p.returnToFront()
             p.settle()
@@ -357,17 +385,50 @@ struct ClipboardHostAutomaticTests {
     }
 
     @Test func aReadThatEndsEmptyAfterALossOfFrontIsReadAgain() {
+        for background in [false, true] {
+            let p = AutomaticPhone(.deny)
+            p.copyHere("p1")
+            p.poll()
+            p.rig.wait(100)
+            p.leave()
+            if background {
+                p.host.didEnterBackground()
+                p.rig.wait(2_000)
+            }
+            p.finish()
+            p.setting = .allow
+            p.returnToFront()
+            p.settle()
+            #expect(p.sent == ["p1"])
+            #expect(p.env.stops.isEmpty)
+        }
+    }
+
+    @Test func anEmptyReadThatLostTheFrontDoesNotCountTowardsDeny() {
         let p = AutomaticPhone(.deny)
         p.copyHere("p1")
         p.poll()
-        p.rig.wait(900)
+        p.rig.wait(100)
         p.leave()
         p.finish()
-        p.setting = .allow
         p.returnToFront()
         p.settle()
-        #expect(p.sent == ["p1"])
-        #expect(p.env.stops.isEmpty)
+        #expect(p.env.stops == [.denied])
+        #expect(p.env.automaticReads.count == 3, "the read again, then the two looks Deny needs")
+    }
+
+    @Test func nothingIsReadBeforeTheApplicationIsActive() {
+        let rig = ClipboardRig(automatic: true)
+        rig.boot()
+        rig.connect()
+        rig.env.copyElsewhere("p1")
+        rig.look()
+        rig.wait(5_000)
+        #expect(rig.env.automaticReads.isEmpty)
+        rig.activate()
+        rig.look()
+        rig.wait(5_000)
+        #expect(rig.env.automaticReads.count == 1)
     }
 
     @Test func denyNeedsTwoLooksAtAFreshCopy() {
@@ -418,19 +479,34 @@ struct ClipboardHostAutomaticTests {
         #expect(p.sent == ["p1", "p3"])
     }
 
-    @Test func theCopyAllowedOnceIsNotSentAgainAfterSettings() {
+    @Test func theCopyAllowedOnceIsNotSentAgain() {
         let p = AutomaticPhone(.ask)
         p.copyHere("p1")
         p.poll()
         p.finish()
-        #expect(p.env.stops == [.asked])
+        #expect(p.env.stops.isEmpty)
         p.leave()
         p.returnToFront()
-        p.host.resumeAutomaticReads()
         p.setting = .allow
         p.settle()
         #expect(p.sent == ["p1"])
         #expect(p.env.automaticReads.count == 1)
+    }
+
+    @Test func beforeIosHasAskedAnEmptyAnswerSaysNothingOfTheSetting() {
+        let p = AutomaticPhone(.deny)
+        p.env.iOSHasAsked = false
+        p.copyHere("p1")
+        p.settle()
+        #expect(p.env.stops.isEmpty)
+        #expect(p.env.automaticReads.count == 1)
+        #expect(p.host.pasteOfferDue())
+        #expect(p.env.askedReports == 0)
+        // Once iOS has asked, the same answer counts.
+        p.env.iOSHasAsked = true
+        p.copyHere("p2")
+        p.settle()
+        #expect(p.env.stops == [.denied])
     }
 
     @Test func anOldCopyThatReadsNilSaysNothingOfTheSetting() {
@@ -445,16 +521,17 @@ struct ClipboardHostAutomaticTests {
         #expect(p.host.pasteOfferDue())
     }
 
-    @Test func anEmptyAnswerThatTookLongSaysNothingOfTheSetting() {
+    /// Nothing but its time tells a refused question from a fetch that failed late.
+    @Test func anEmptyAnswerThatTookLongIsTakenForARefusal() {
         let p = AutomaticPhone(.deny)
         p.copyHere("p1")
         p.poll()
         p.rig.wait(1_000)
         p.finish()
         p.settle()
-        #expect(p.env.stops.isEmpty)
+        #expect(p.env.stops == [.refused])
         #expect(p.env.automaticReads.count == 1)
-        #expect(p.host.pasteOfferDue())
+        #expect(!p.host.pasteOfferDue())
     }
 
     @Test func aCopyOverTheLimitSaysItFailedAndIsNotSent() {
@@ -802,8 +879,7 @@ struct ClipboardHostAutomaticTests {
         if applied.contains(where: { $0.hasPrefix("a") }) { return "Android got its own text back: \(applied)" }
         if Set(applied).count != applied.count { return "sent twice: \(applied)" }
         if setting != .allow, env.stops.count > 1 { return "\(env.stops.count) notices" }
-        // A long simulated read with an unrelated loss of the front counts as iOS asking: the reads then stop.
-        if setting == .allow, !env.stops.isEmpty { return nil }
+        if setting == .allow, !env.stops.isEmpty { return "the reads ended under Allow: \(env.stops)" }
         // The two sides agree when both hold text that may cross.
         if setting == .allow, case .text(let body) = env.item, guest.clip.state == .text, guest.clipMadeEligible,
             !guest.clip.sensitive

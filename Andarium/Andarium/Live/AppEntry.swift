@@ -369,6 +369,16 @@ struct AppEntry {
             stated: HighRefreshLaunch.stated(in: environment))
         model.highRefreshOn = refresh.isOn
         model.highRefreshDecidedByLaunch = !refresh.keepsChanges
+        // What is kept about reading this device's pasteboard, and the device's side of the Clipboard switch's
+        // guided setup (`ClipboardTurnOn`).
+        let clipboard = ClipboardAccessPreference()
+        model.clipboardAccess = clipboard.state
+        model.clipboardIOSHasAsked = clipboard.iOSHasAsked
+        model.clipboardStopped = clipboard.stopped
+        model.clipboardGuideOver = clipboard.guideOver
+        model.clipboardOwnWrite = clipboard.ownWrite
+        model.clipboardDevice = ClipboardTurnOn()
+        ClipboardTurnOn.follow(model)
         // The Display sheet's "Wide colour" is the person's last choice, on at first, unless the launch
         // is a harness's and decides for its run alone (`WideColourPreference`).
         let wideColour = WideColourPreference().launch(

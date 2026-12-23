@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import AndariumCore
 import Foundation
 import SwiftUI
 
@@ -60,10 +61,58 @@ extension AppModel {
     /// The run is over, or its clipboard is gone: nothing shows, and no offer is up.
     func endClipboardNotice() {
         endClipboardOffer()
+        clipboardStopNoticeShowing = false
+        clipboardResumesReads = nil
         heldClipboardNotice = nil
         clipboardNoticeExpiry?.cancel()
         clipboardNoticeExpiry = nil
         clipboardNotice = nil
+    }
+}
+
+/// The notice over the session that this run's copies no longer go by themselves, in the shape of the location
+/// notice: Open Settings, where the setting is, and Not now. It stays until the person answers it or the run ends,
+/// and comes once in a run.
+struct ClipboardStopNoticeBanner: View {
+    let openSettings: () -> Void
+    let notNow: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title3)
+                .foregroundStyle(Color.orange)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ClipboardWords.stoppedTitle)
+                        .noticeTitleText()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(ClipboardWords.accessMessage.keepingTogether)
+                        .noticeBodyText()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button(NetworkWords.settingsLabel, action: openSettings)
+                        .noticePrimaryButton(first: true)
+                        .accessibilityHint(NetworkWords.settingsHint)
+                        .accessibilityIdentifier("clipboard-notice-settings")
+                    Button(action: notNow) { Text(LocationNoticeWords.notNow).noticeButtonWords() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("clipboard-notice-not-now")
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: 480, alignment: .leading)
+        .noticeBacking()
+        .padding(.horizontal, 24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("clipboard-notice-stopped")
+        .turnedSlot(.clipboardStop)
     }
 }
 

@@ -189,7 +189,7 @@ enum TurnedReadingRank {
 /// capsule, then the notices' column from its top. A piece of a later place is read after.
 enum TurnedSlot: Int, CaseIterable {
     case capsule, faceID, paste, appOpenPill, appOpenFailure, network, graphics, edges, thermal, camera, location,
-        locationOn, clipboardNotice
+        locationOn, clipboardStop, clipboardNotice
 
     /// Above the layer's own priority and below every rank of `TurnedReadingRank`.
     var rank: Double { Double(Self.allCases.count - rawValue + 1) }

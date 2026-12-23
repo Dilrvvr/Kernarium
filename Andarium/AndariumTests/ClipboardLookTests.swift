@@ -10,7 +10,7 @@ import UIKit
 /// A pasteboard whose service can stop answering, for the count and for the kind: a read waits until it answers again,
 /// and gets what is there then, as `UIPasteboard`'s do. It notes the reads, and those the main thread made.
 nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchecked Sendable {
-    enum Read { case count, kind }
+    enum Read { case count, kind, content }
 
     private let state = NSCondition()
     private var stalled: Set<Read> = []
@@ -37,6 +37,9 @@ nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchec
     var changeCount: Int { read(.count) { $0 } }
     var numberOfItems: Int { read(.kind) { _ in 1 } }
     var hasStrings: Bool { read(.kind) { _ in true } }
+    func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?) {
+        read(.content) { _ in (true, ClipboardFrame.Body(plain: "held")) }
+    }
 
     var reads: [Read] { state.withLock { made } }
     var readsOnMain: Int { state.withLock { mainReads } }
@@ -181,6 +184,38 @@ struct ClipboardLookTests {
         rig.canOffer = true
         rig.sync.checkOffer()
         #expect(try await until { rig.offers == 1 }, "the copy was not marked as offered")
+        rig.sync.stop()
+    }
+
+    /// iOS holds a read until the person answers its question. The read waits off the main thread, and the looks
+    /// and the bridge go on.
+    @Test func aReadThatIosHoldsKeepsTheMainThreadFreeAndIsSentWhenItEnds() async throws {
+        let pasteboard = StallingPasteboard()
+        let rig = SyncRig(
+            automatic: true, pasteboard: pasteboard, looks: ClipboardSync.offMainThread,
+            reads: ClipboardSync.readOffMainThread)
+        rig.bringUp()
+        #expect(try await until { rig.sync.host.settledCounts != nil })
+        pasteboard.copy()
+        pasteboard.stall([.content])
+        let began = ContinuousClock.now
+        rig.sync.checkOffer()
+        #expect(try await until { pasteboard.readsWaiting == 1 }, "the read waits")
+        rig.sync.willResignActive()
+        rig.sync.didBecomeActive()
+        rig.pump()
+        rig.sync.linkEvent(.lost)
+        rig.connect()
+        for _ in 0..<5 { rig.sync.checkOffer() }
+        #expect(ContinuousClock.now - began < .seconds(3), "the main thread waited for the read")
+        #expect(rig.guest.appliedSets.isEmpty)
+        pasteboard.stall([])
+        #expect(
+            try await until {
+                rig.pump()
+                return rig.guest.appliedSets == [ClipboardFrame.Body(plain: "held")]
+            }, "the text read is sent once the read ends")
+        #expect(pasteboard.readsOnMain == 0)
         rig.sync.stop()
     }
 

@@ -131,16 +131,18 @@ struct ClipboardSwitchTests {
         _ = try await show(model, count: 4, in: lease)
     }
 
-    @Test func thisVersionDrawsNoRowAndTakesNothingFromAndroid() {
+    @Test func thisVersionDrawsTheRowWhereTheReleaseNamesTheClipboard() {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
             system: SystemInfo(
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1
         )
-        model.clipboardOffered = true
         #expect(!model.clipboardRowShown)
-        #expect(!model.clipboardReceivesAndroidCopies(switchOn: true))
+        model.clipboardOffered = true
+        #expect(model.clipboardRowShown && !model.clipboardShownOn, "off until the person turns it on")
+        #expect(model.clipboardReceivesAndroidCopies(switchOn: true))
+        #expect(!model.clipboardReceivesAndroidCopies(switchOn: false))
     }
 
     @Test func theStartReadsTheChoiceOnlyWhereSyncIsOffered() {

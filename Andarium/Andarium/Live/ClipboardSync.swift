@@ -8,16 +8,20 @@ import os
 
 /// The device's pasteboard as the clipboard host uses it. `changeCount`,
 /// `numberOfItems` and `hasStrings` are metadata: they never read content and
-/// never prompt. `readText` is the one read of content, and the host calls it
-/// only inside `paste(_:)`. Each of them is a request to the system's pasteboard
-/// service that ends when the service answers and has no other bound, so the
-/// metadata can be read off the main thread, and the offer does.
+/// never prompt. `readText` and `readFirstText` read content: the host calls
+/// the first only inside `paste(_:)`, and the second only for a copy it sends
+/// by itself. Each request to the system's pasteboard service ends when the
+/// service answers and has no other bound, so the metadata and the second read
+/// run off the main thread.
 @MainActor
 protocol ClipboardPasteboard: AnyObject, Sendable {
     nonisolated var changeCount: Int { get }
     nonisolated var numberOfItems: Int { get }
     nonisolated var hasStrings: Bool { get }
     func readText() -> ClipboardFrame.Body?
+    /// The text of the first item that has any, and whether an item has. iOS may ask the person about it, and the
+    /// call then ends when the person has answered.
+    nonisolated func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?)
     func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions)
     func clear()
 }
@@ -43,10 +47,29 @@ final class SystemPasteboard: ClipboardPasteboard {
             html: { pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: zero)?.first })
     }
 
+    nonisolated func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?) {
+        let types = pasteboard.types(forItemSet: nil) ?? []
+        // No type at all for an item that holds text is iOS withholding them: an unreadable text, as an empty value.
+        if types.allSatisfy(\.isEmpty) { return (true, nil) }
+        guard let index = types.firstIndex(where: { $0.contains(where: Self.isPlainText) }) else { return (false, nil) }
+        let item = IndexSet(integer: index)
+        return (
+            true,
+            Self.body(
+                types: types[index],
+                value: { pasteboard.values(forPasteboardType: $0, inItemSet: item)?.first },
+                html: { pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: item)?.first })
+        )
+    }
+
+    nonisolated private static func isPlainText(_ type: String) -> Bool {
+        UTType(type)?.conforms(to: .plainText) == true
+    }
+
     /// The copy of one item from what it offers: its types in the item's order, the value of one of them and the
     /// item's markup. The markup is read only for a copy with text: an empty copy takes the host's rows for it.
-    static func body(types: [String], value: (String) -> Any?, html: () -> Data?) -> ClipboardFrame.Body? {
-        guard let textType = types.first(where: { UTType($0)?.conforms(to: .plainText) == true }),
+    nonisolated static func body(types: [String], value: (String) -> Any?, html: () -> Data?) -> ClipboardFrame.Body? {
+        guard let textType = types.first(where: isPlainText),
             let plain = value(textType).flatMap({ text($0, declaredAs: textType) })
         else { return nil }
         guard !plain.isEmpty else { return ClipboardFrame.Body(plain: plain) }
@@ -56,7 +79,7 @@ final class SystemPasteboard: ClipboardPasteboard {
     /// A string as it is; data in the encoding its type declares. The UTF-16 types honour a byte-order mark and
     /// otherwise take their own order: the external representation is big-endian, the plain type is the device's
     /// own. Any other text type is UTF-8.
-    static func text(_ value: Any, declaredAs type: String) -> String? {
+    nonisolated static func text(_ value: Any, declaredAs type: String) -> String? {
         if let text = value as? String { return text }
         guard let data = value as? Data else { return nil }
         switch type {
@@ -66,7 +89,7 @@ final class SystemPasteboard: ClipboardPasteboard {
         }
     }
 
-    private static func utf16(_ data: Data, littleEndianWithoutMark: Bool) -> String? {
+    nonisolated private static func utf16(_ data: Data, littleEndianWithoutMark: Bool) -> String? {
         var littleEndian = littleEndianWithoutMark
         var units = data
         if data.starts(with: [0xFE, 0xFF]) {
@@ -131,6 +154,21 @@ nonisolated struct PasteboardLook: Equatable, Sendable {
     }
 }
 
+/// One automatic read, off the main thread: the text of the copy counted `count`, or what stood in its place.
+nonisolated enum PasteboardRead {
+    static func take(at pasteboard: any ClipboardPasteboard, count: Int) -> ClipboardRead {
+        let before = pasteboard.changeCount
+        guard before == count else {
+            return ClipboardRead(count: before, hasStrings: pasteboard.hasStrings, body: nil)
+        }
+        let found = pasteboard.readFirstText()
+        // A copy that came meanwhile may be what the read gave.
+        let after = pasteboard.changeCount
+        return ClipboardRead(
+            count: after, hasStrings: found.hasText && pasteboard.hasStrings, body: after == count ? found.body : nil)
+    }
+}
+
 /// The connection to the guest's clipboard service, which `ClipboardStream` is.
 protocol ClipboardLink: AnyObject {
     func open()
@@ -157,13 +195,15 @@ nonisolated struct ClipboardConnector: GuestStreamOpener {
 /// one at a time on the main thread, and the machine's deadlines run from one
 /// timer that exists only while one is due.
 ///
-/// The outcomes (a paste that could not be made, a tap that was confirmed) and
-/// the offer of the Paste control (a copy on this device is there to send, and
-/// the offer is over) are slots: they do nothing until something is attached to
-/// them. While the application is in front the pasteboard's change count is
-/// looked at once a second, for the offer: the count and whether it holds text,
-/// never the text. A look runs off the main thread, one at a time: a pasteboard
-/// service that does not answer holds back the offer and nothing else.
+/// The outcomes (a paste that could not be made, a tap that was confirmed), the
+/// offer of the Paste control (a copy on this device is there to send, and the
+/// offer is over) and what iOS shows of the reads (they ended, or one was silent)
+/// are slots: they do nothing until something is attached to them. While the
+/// application is in front the pasteboard's change count is looked at once a
+/// second: the count and whether it holds text, never the text. In a run that
+/// sends copies by itself, a new copy is then read once, off the main thread,
+/// on a queue of its own: a read iOS asks the person about holds back that
+/// queue and nothing else.
 @MainActor
 final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Andarium", category: "clipboard")
@@ -178,6 +218,14 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     /// Whether the person can be shown an offer now. It is asked before a copy is marked as offered, so a copy that
     /// came while it said no is offered when it says yes.
     var canOffer: (@MainActor () -> Bool)?
+    /// Called when iOS shows that the run's reads cannot go on. `first` says it is the run's first such end, which
+    /// the person is told about.
+    var readsStopped: (@MainActor (_ why: ClipboardHost.ReadStop, _ first: Bool) -> Void)?
+    /// Called for a read iOS answered with text and no question, of a copy made elsewhere.
+    var readAllowed: (@MainActor () -> Void)?
+    /// Called for a read iOS asked the person about, and whether it has ever asked on this device.
+    var readAsked: (@MainActor () -> Void)?
+    var iOSHasAsked: (@MainActor () -> Bool)?
 
     /// How often the pasteboard's change count is looked at while the application is in front. Another application's
     /// copy raises no notification.
@@ -192,7 +240,10 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private var guestPaused = false
     private var offerUp = false
     private var stopped = false
+    private var readsEnded = false
+    private var resumesOnReturn = false
     private let looks: LookRunner
+    private let reads: ReadRunner
     /// The look that has not ended, and whether it still counts (`voidLook`).
     private var pendingLook: OSAllocatedUnfairLock<Bool>?
     private var pasteboardChanges: (any NSObjectProtocol)?
@@ -211,11 +262,29 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         }
     }
 
-    /// `deliver` hands a key to Android (it must not come back through the gate).
-    /// `makeLink` builds the connection, which reports its events to the handler it is given.
+    /// Runs an automatic read where it may wait, and says on the main thread what it found.
+    typealias ReadRunner =
+        @MainActor (
+            _ read: @escaping @Sendable () -> ClipboardRead, _ done: @escaping @MainActor (ClipboardRead) -> Void
+        )
+        -> Void
+
+    /// One queue for every run: iOS asks about one read at a time, and a run's read waits for the one before it.
+    nonisolated private static let readQueue = DispatchQueue(label: "andarium.pasteboard.read", qos: .userInitiated)
+    nonisolated static let readOffMainThread: ReadRunner = { read, done in
+        readQueue.async {
+            let result = read()
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(result) } }
+        }
+    }
+
+    /// `automatic` is whether this run sends a new copy of this device's by itself. `deliver` hands a key to
+    /// Android (it must not come back through the gate). `makeLink` builds the connection, which reports its events
+    /// to the handler it is given.
     init(
-        capability: Bool, receivesAndroidCopies: Bool, pasteboard: (any ClipboardPasteboard)? = nil,
-        looks: @escaping LookRunner = ClipboardSync.offMainThread,
+        capability: Bool, receivesAndroidCopies: Bool, automatic: Bool = false,
+        pasteboard: (any ClipboardPasteboard)? = nil, looks: @escaping LookRunner = ClipboardSync.offMainThread,
+        reads: @escaping ReadRunner = ClipboardSync.readOffMainThread,
         deliver: @escaping (UInt32, Bool) -> Void,
         clock: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
         continuousClock: @escaping () -> Int64 = {
@@ -226,10 +295,13 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         }
     ) {
         self.looks = looks
+        self.reads = reads
         bridge = Bridge(
             pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock,
             continuousClock: continuousClock)
-        host = ClipboardHost(capability: capability, receivesAndroidCopies: receivesAndroidCopies, environment: bridge)
+        host = ClipboardHost(
+            capability: capability, receivesAndroidCopies: receivesAndroidCopies, automatic: automatic,
+            environment: bridge)
         bridge.sync = self
         bridge.link = makeLink { [weak self] event in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.linkEvent(event) } }
@@ -280,9 +352,19 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
 
     func didBecomeActive() {
         run { host.didBecomeActive() }
+        if resumesOnReturn {
+            resumesOnReturn = false
+            run { host.resumeAutomaticReads() }
+        }
         startOfferPoll()
         checkOffer()
     }
+
+    /// The application is in the background: a read that ends there says nothing of the setting.
+    func didEnterBackground() { run { host.didEnterBackground() } }
+
+    /// The person goes to Settings to allow the reads: they go on when the application is in front again.
+    func resumeReadsOnReturn() { resumesOnReturn = true }
 
     /// The run is over for good: the connection and the timers go.
     func stop() {
@@ -339,19 +421,23 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         offerPoll = nil
     }
 
-    /// Looks whether a copy on this device is to be offered now, and says so when it is; ends the offer when the
-    /// control can no longer start a tap. The poll, the application's activation and the link's frames call it.
+    /// Looks whether a copy on this device is to be sent or offered now: says so when it is to be offered; ends the
+    /// offer when the control can no longer start a tap. The poll, the application's activation and the link's frames
+    /// call it.
     func checkOffer() {
         guard !stopped else { return }
         guard host.controlAvailable else {
             endOffer()
             return
         }
-        guard mayOffer else { return }
+        guard mayOffer || readsByItself else { return }
         look()
     }
 
     private var mayOffer: Bool { !guestPaused && canOffer?() != false }
+
+    /// The run reads new copies itself, whether or not a card can be shown now.
+    private var readsByItself: Bool { !guestPaused && host.automatic && host.readStop == nil }
 
     /// One look at a time: the poll comes back to a pasteboard whose last look has not ended.
     private func look() {
@@ -379,6 +465,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         pendingLook = nil
         guard !stopped else { return }
         run { host.lookedAtPasteboard(count: look?.prompt == true ? look?.count : nil) }
+        if let look { run { host.pasteboardLooked(count: look.count, hasStrings: look.hasStrings) } }
         guard let look, !look.hasStrings || look.isFresh else {
             checkOffer()
             return
@@ -386,6 +473,24 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         guard mayOffer, run({ host.pasteOfferDue(count: look.count, hasStrings: look.hasStrings) }) else { return }
         offerUp = true
         pasteOffered?()
+    }
+
+    /// Reads the copy counted `count` for the machine.
+    private func startRead(_ number: Int, count: Int) {
+        let pasteboard = bridge.pasteboard
+        reads({ PasteboardRead.take(at: pasteboard, count: count) }) { [weak self] found in
+            guard let self, !self.stopped else { return }
+            self.run { self.host.automaticReadFinished(number: number, read: found) }
+            self.checkOffer()
+        }
+    }
+
+    /// The machine ended the run's reads.
+    private func endedReads(_ why: ClipboardHost.ReadStop) {
+        let first = !readsEnded
+        readsEnded = true
+        endOffer()
+        readsStopped?(why, first)
     }
 
     /// What was offered is over: said once, until the next offer.
@@ -490,6 +595,11 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
             pasteboard.write(body, options: options)
         }
         func clearPasteboard() { pasteboard.clear() }
+        func startAutomaticRead(_ number: Int, count: Int) { sync?.startRead(number, count: count) }
+        func automaticReadsStopped(_ why: ClipboardHost.ReadStop) { sync?.endedReads(why) }
+        func automaticReadAllowed() { sync?.readAllowed?() }
+        func automaticReadAsked() { sync?.readAsked?() }
+        var iOSHasAsked: Bool { sync?.iOSHasAsked?() ?? false }
         func deliverKey(usage: UInt32, pressed: Bool) { deliver(usage, pressed) }
         func pasteFailed() { sync?.pasteFailed?() }
         func pasteConfirmed() { sync?.pasteConfirmed?() }
@@ -504,17 +614,29 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
 
 extension ClipboardSync {
     /// The run's clipboard offers the Paste control on the model's card: a copy on this device raises it (not while
-    /// Settings covers it), and the end of the offer takes it down.
+    /// Settings or the notice that the reads ended covers it), and the end of the offer takes it down. What iOS
+    /// shows of the reads is the model's to keep and tell.
     func offer(on model: AppModel) {
         pasteOffered = { [weak model] in model?.offerClipboardPaste() }
         pasteOfferEnded = { [weak model] in model?.endClipboardOffer() }
-        canOffer = { [weak model] in model?.session.reader.settingsOpen == 0 }
+        canOffer = { [weak model] in
+            model?.session.reader.settingsOpen == 0 && model?.clipboardStopNoticeShowing == false
+        }
+        readsStopped = { [weak model] why, first in model?.clipboardReadsStopped(why, notify: first) }
+        readAllowed = { [weak model] in model?.clipboardReadAllowed() }
+        readAsked = { [weak model] in model?.clipboardReadAsked() }
+        iOSHasAsked = { [weak model] in model?.clipboardIOSHasAsked ?? false }
+        model.clipboardResumesReads = { [weak self] in self?.resumeReadsOnReturn() }
     }
 
-    /// The offer's slots are cleared: the run is over.
+    /// The model's slots are cleared: the run is over.
     func stopOffering() {
         pasteOffered = nil
         pasteOfferEnded = nil
         canOffer = nil
+        readsStopped = nil
+        readAllowed = nil
+        readAsked = nil
+        iOSHasAsked = nil
     }
 }

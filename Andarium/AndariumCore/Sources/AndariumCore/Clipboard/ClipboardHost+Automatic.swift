@@ -4,28 +4,24 @@ import Foundation
 
 /// The rows A0 to A5 of the copies that go to Android by themselves, in a run that started with the switch on. The
 /// application looks at the pasteboard while in front and says what it found (A0); a new copy with text is read once
-/// (A1); what iOS answers says whether it lets the reads through (A2); the text is sent as a SET (A3); an iOS setting
-/// that asks or refuses ends the run's reads (A4), until the person comes back from Settings (A5). Android's copies
-/// arrive as ever.
+/// (A1); what iOS answers says whether it lets the reads through (A2); the text is sent as a SET (A3); a refusal of
+/// iOS's question, or a setting that denies, ends the run's reads (A4), until the person comes back from Settings
+/// (A5). A question that is answered with yes ends nothing. Android's copies arrive as ever.
 extension ClipboardHost {
     /// Why this run's reads ended.
     public enum ReadStop: Equatable, Sendable {
-        /// iOS asked the person, who allowed that one copy.
-        case asked
         /// iOS asked, and the person refused.
         case refused
-        /// iOS gave no text without asking, twice: the setting is Deny.
+        /// iOS gave no text without asking, twice, having asked before on this device: the setting is Deny.
         case denied
     }
 
     /// The times that tell iOS's answers apart, in milliseconds.
     enum AutomaticLimits {
-        /// A person cannot answer iOS's question faster than this.
-        static let shortestAnswer: Int64 = 300
-        /// The question takes the front this soon after the read begins.
-        static let questionWindow: Int64 = 500
-        /// An empty answer within this long is iOS's own, not a fetch that failed.
-        static let fastNil: Int64 = 1_000
+        /// iOS answers a read it lets through, or refuses without a question, within this; a longer one is taken for
+        /// one it asked the person about. The question does not take the front everywhere, so only the time tells. A
+        /// slow silent read (Universal Clipboard, a long text) is taken for a question too.
+        static let longestSilentRead: Int64 = 500
         /// The second look at a copy that read nothing.
         static let secondLook: Int64 = 2_000
         /// iOS stops giving out a copy between 10 and 20 minutes after it was made.
@@ -43,8 +39,8 @@ extension ClipboardHost {
         /// The copy is younger than this.
         var age: Int64
         var second: Bool
-        /// When the application lost the front during the read.
-        var resigned: Int64?
+        /// The application lost the front during the read.
+        var resigned = false
         var background = false
     }
 
@@ -62,11 +58,10 @@ extension ClipboardHost {
         var hasStrings: Bool
     }
 
-    /// Whether iOS asked the person about a read: the application lost the front soon after the read began, without
-    /// going to the background, and the read took as long as a person takes to answer.
-    public nonisolated static func iOSAsked(took: Int64, resignedAfter: Int64?, background: Bool) -> Bool {
-        guard let resignedAfter, !background else { return false }
-        return resignedAfter <= AutomaticLimits.questionWindow && took >= AutomaticLimits.shortestAnswer
+    /// Whether iOS asked the person about a read, by how long it took. One that ran into the background says
+    /// nothing.
+    public nonisolated static func iOSAsked(took: Int64, background: Bool) -> Bool {
+        !background && took > AutomaticLimits.longestSilentRead
     }
 
     var automaticBusy: Bool { automaticRead != nil || automaticText != nil }
@@ -146,9 +141,8 @@ extension ClipboardHost {
                 note(found.count)
                 latestLook = Look(count: found.count, hasStrings: found.hasStrings)
             }
-            let took = env.now - read.started
-            let asked = Self.iOSAsked(
-                took: took, resignedAfter: read.resigned.map { $0 - read.started }, background: read.background)
+            let asked = Self.iOSAsked(took: env.now - read.started, background: read.background)
+            if asked { env.automaticReadAsked() }
             // A newer copy is A1's to read.
             if found.count == read.count {
                 if let body = found.body {
@@ -162,11 +156,12 @@ extension ClipboardHost {
                         }
                     }
                 } else if asked {
-                    // The person refused this copy: the card does not offer it either.
+                    // The person refused this copy: the card does not offer it either, and the run reads no more.
                     lastOffered = read.count
-                } else if read.resigned != nil || read.background {
+                    stopReads(.refused)
+                } else if read.resigned || read.background {
                     lastRead = nil
-                } else if found.hasStrings, took < AutomaticLimits.fastNil, read.age < AutomaticLimits.readableAge {
+                } else if env.iOSHasAsked, found.hasStrings, read.age < AutomaticLimits.readableAge {
                     if read.second {
                         cardFor = read.count
                         stopReads(.denied)
@@ -178,7 +173,6 @@ extension ClipboardHost {
                     cardFor = read.count
                 }
             }
-            if asked { stopReads(found.body == nil ? .refused : .asked) }
         }
     }
 
@@ -213,7 +207,7 @@ extension ClipboardHost {
             trace("A5")
             readStop = nil
             cardFor = nil
-            if lastRead != lastDelivered { lastRead = nil }
+            lastRead = nil
         }
     }
 

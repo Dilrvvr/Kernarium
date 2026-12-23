@@ -396,6 +396,25 @@ SHOTS: list[Shot] = [
         "Turning Microphone on while iOS refuses it: the alert that offers Settings.",
     ),
     s(
+        "home-capabilities-clipboard",
+        "Home",
+        "home-clipboard",
+        "Capabilities with the Clipboard switch off, and the note under the group about it.",
+    ),
+    s(
+        "home-capabilities-clipboard-on",
+        "Home",
+        "home-clipboard-on",
+        "Capabilities with Clipboard on.",
+    ),
+    s(
+        "home-capabilities-clipboard-denied",
+        "Home",
+        "home-clipboard-refused",
+        "Capabilities after iOS asked about or refused reading copied text: the Clipboard row is dimmed, off, and says it is not allowed in Settings.",
+        dark=True,
+    ),
+    s(
         "home-capabilities-haptics-off",
         "Home",
         "home-haptics-off",
@@ -1498,6 +1517,13 @@ SHOTS: list[Shot] = [
         "Guest",
         "session-clipboard-offer",
         "The card over the running guest that offers the text just copied on this device: a caption, the system's Paste button and a close button.",
+        dark=True,
+    ),
+    s(
+        "session-clipboard-stopped",
+        "Guest",
+        "session-clipboard-stopped",
+        "The notice over the running guest that this device's copied text can no longer go to Android, with Open Settings and Not now.",
         dark=True,
     ),
     s(

@@ -521,33 +521,48 @@ wait).
   vsock 5557 (`HapticsProtocol`) while foregrounded; controlled by the
   per-guest Haptics switch or `ANDARIUM_HAPTICS=0` (neither governs game
   controller rumble).
-- **Clipboard.** Sends text copied on the device to Android over vsock 5562
+- **Clipboard.** Copies text between Android and the device over vsock 5562
   (`ClipboardProtocol`, state machine `ClipboardHost`, run glue
-  `ClipboardSync`), in every run of a release that offers the clipboard.
-  Automatic sync is not offered (`ClipboardFeature`): Home has no Clipboard
-  switch, and the text Android reports is dropped on arrival, never written to
-  the device. Where sync is offered, the per-guest switch decides at start
-  whether Android's copies are written while the app is in front, a sensitive
-  one with iOS's local-only and two-minute expiry options (the app requests
-  that handling, and what another device of the same account receives is iOS's
-  to decide). The device's pasteboard is read only where the person pastes:
-  the system Paste control on a card over the session, which offers each new
-  copy made on the device (found from the pasteboard's change count and
-  whether it holds text, never by reading it; a copy made before the run is
-  not offered, unless the run's first look came too late to tell). That look
-  runs off the main thread: iOS's pasteboard service answers it without a time
-  limit, so a silent service holds back only the card. The card goes after 8
-  seconds (not while VoiceOver or Switch Control runs), on a tap or a close,
-  when the next copy brings its own, or when the app leaves the front. iOS
-  pastes without a prompt only from an opaque, uncovered control, so nothing
-  over or around the card fades, covers or scales it, and an offer closes open
-  side keys. A card for whose control
-  iOS reports no size goes, as iOS draws that control blank. A paste that cannot be made and a tap of the control that went
-  through each show a short notice. Command-V is not claimed: keys go to
-  Android as typed. While Android is turned the card turns with the others and
-  takes its new place at once, with no fade; `TurnedViews.pasteCardTurns` is
-  the one switch that leaves this card upright, for an iPhone that refuses a
-  turned control.
+  `ClipboardSync`) in a release that offers the clipboard. The per-guest
+  Clipboard switch under Capabilities, off until the person turns it on and
+  read at start, governs both directions. With it off, the text Android reports
+  is dropped on arrival and the device's pasteboard is read only where the
+  person pastes. With it on, Android's copies are written while the app is in
+  front, a sensitive one with iOS's local-only and two-minute expiry options
+  (the app requests that handling, and what another device of the same account
+  receives is iOS's to decide), and a new copy made on the device goes to
+  Android by itself: it is read once while the app is in front, off the main
+  thread, on a queue of its own. No copy is marked as sensitive in Android.
+  iOS may ask about such a read (Paste from Other Apps in the app's page in
+  Settings, a row iOS shows only once it has asked), and only the time a read
+  takes tells that it did; the app keeps that it ever asked, in a file left out
+  of backups. After Allow Paste the reads go on. A refusal ends that run's
+  reads; a setting that denies ends them and shows the switch off, so a later
+  run copies neither way until the person turns it on again
+  (`ClipboardAccessPreference`). In the run where they end, Android's copies
+  still arrive and a notice says so once. Turning the switch on reads nothing:
+  where iOS has never asked, or was last seen to ask or to deny, it starts a
+  guided setup (`ClipboardSetup`, the device's side in `ClipboardTurnOn`), whose
+  first paste is one read with its text thrown away. The application holds it
+  for a sheet; no screen shows it yet.
+  The system Paste control on a card over the session offers each new copy made
+  on the device that does not go by itself: every one with the switch off or
+  after the reads ended, else one that could not be sent. A copy is found from
+  the pasteboard's change count and whether it holds text, never by reading it,
+  and a copy made before the run is not offered, unless the run's first look
+  came too late to tell. That look runs off the main thread: iOS's pasteboard
+  service answers it without a time limit, so a silent service holds back only
+  the card. The card goes after 8 seconds (not while VoiceOver or Switch
+  Control runs), on a tap or a close, when the next copy brings its own, or
+  when the app leaves the front. iOS pastes without a prompt only from an
+  opaque, uncovered control, so nothing over or around the card fades, covers
+  or scales it, and an offer closes open side keys. A card for whose control
+  iOS reports no size goes, as iOS draws that control blank. A paste that
+  cannot be made and a tap of the control that went through each show a short
+  notice. Command-V is not claimed: keys go to Android as typed. While Android
+  is turned the card turns with the others and takes its new place at once,
+  with no fade; `TurnedViews.pasteCardTurns` is the one switch that leaves this
+  card upright, for an iPhone that refuses a turned control.
   The link's deadlines and its retry run only while the guest can be asked, in
   front or kept running behind the screen for media
   (`PauseController.guestCanBeAsked`, followed by `ClipboardSync`). Each

@@ -33,4 +33,7 @@ extension AppModel {
         clipboardOfferNumber += 1
         clipboardOffer = ClipboardOffer(id: clipboardOfferNumber)
     }
+
+    /// The notice that this device's copies no longer go to Android by themselves.
+    func previewClipboardStopNotice() { clipboardStopNoticeShowing = true }
 }
