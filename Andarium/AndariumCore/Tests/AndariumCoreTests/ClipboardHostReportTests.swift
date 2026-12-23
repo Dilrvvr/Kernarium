@@ -617,4 +617,24 @@ struct ClipboardHostReportTests {
         rig.wait(600)
         #expect(rig.env.writes.map(\.body.plain) == (leftBeforeIt ? [] : ["before the link"]))
     }
+
+    /// A look that lands after the connection's echo gives the start nothing: a count kept from it would hold back
+    /// a later copy of Android's.
+    @Test func aLookAfterTheConnectionGivesTheStartNoCount() {
+        let rig = ClipboardRig()
+        rig.env.noCount = true
+        rig.host.guestWillStart()
+        rig.host.guestDidBoot()
+        rig.activate()
+        rig.connect()
+        rig.env.noCount = false
+        rig.host.lookedAtPasteboard(count: rig.env.pasteboardCount)
+        rig.env.copyElsewhere("on the device")
+        rig.host.willResignActive()
+        rig.guest.copy("while away")
+        rig.pump()
+        rig.comeBack()
+        rig.wait(600)
+        #expect(rig.env.writes.map(\.body.plain) == ["while away"])
+    }
 }
