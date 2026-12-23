@@ -51,7 +51,7 @@ EXPECTATIONS = {"en": "b1-card-handover-en", "zh-Hans": "b1-card-handover-zh-han
 CARD = "screen-reader-card"
 CARD_TURN_ON = "screen-reader-card-turn-on"
 ACTIVATE_KEY = ("key", "space", "--modifiers", "control,option")
-CARD_WAIT_S = 90
+CARD_WAIT_S = 150
 # Measured on an iPad mini 6 a kit command and its foreground probes take about 10 s,
 # so a run with a slow first boot passes the general 180 s.
 RECORD_MAX_S = 300.0

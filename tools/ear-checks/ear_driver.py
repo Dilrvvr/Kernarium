@@ -75,6 +75,7 @@ PLACEHOLDER_DEVICE = "00000000-0000000000000000"
 DRY_CAPTURE_DEVICE = "dry-run-capture-device"
 DRY_PUSH_S = 0.3
 STEP_TIMEOUT_S = 90.0
+WAIT_MARGIN_S = 30.0
 RECORDER_SLOW_COMMAND_TIMEOUT_S = {"start": 30.0, "stop": 30.0, "quit": 30.0, "authorize": 300.0}
 
 KIT = "kit"
@@ -311,23 +312,33 @@ class KitTransport:
             head += ["--device", self.device]
         if step.bundle:
             head += ["--bundle", step.bundle]
+        if "--element-timeout" in step.argv:  # the kit's own wait for the reply, 120 s by default
+            head += ["--timeout", str(round(self.limit_s(step) - WAIT_MARGIN_S / 2))]
         return [*head, *step.argv]
+
+    def limit_s(self, step: Step) -> float:
+        """A command that waits for an element gets that wait on top of a command's own time."""
+        if "--element-timeout" not in step.argv:
+            return self.timeout_s
+        waits = float(step.argv[step.argv.index("--element-timeout") + 1])
+        return max(self.timeout_s, waits + WAIT_MARGIN_S)
 
     def push(self, step: Step) -> Reply:
         started = ear_files.limit_ns()
+        limit_s = self.limit_s(step)
         try:
             done = subprocess.run(
                 self.command(step),
                 capture_output=True,
                 text=True,
-                timeout=self.timeout_s,
+                timeout=limit_s,
                 stdin=subprocess.DEVNULL,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             return Reply(False, f"{type(error).__name__}: {error}")
-        if ear_files.limit_ns() - started > self.timeout_s * 1e9:  # the Mac slept
-            return Reply(False, f"the kit command took more than {self.timeout_s:.0f} s")
+        if ear_files.limit_ns() - started > limit_s * 1e9:  # the Mac slept
+            return Reply(False, f"the kit command took more than {limit_s:.0f} s")
         return Reply(done.returncode == 0, (done.stdout + done.stderr).strip()[-400:])
 
 
