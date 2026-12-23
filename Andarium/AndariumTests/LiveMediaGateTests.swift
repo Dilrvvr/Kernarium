@@ -47,9 +47,11 @@ struct LiveMediaGateTests {
         let systemDirectory = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
         let release = try SystemFolder.release(in: systemDirectory)
         let storage = TwoDiskStorage(
-            locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: systemDirectory)
+            locations: GuestLocations(directory: directory), release: release.identity,
+            releaseDirectory: systemDirectory)
         var host = HostDevice(
-            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 41_000_000_000)
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 41_000_000_000)
         host.supportsPictureInPicture = pictureInPicture
         var guest = Guest.fresh(on: host)
         guest.background = background
@@ -129,7 +131,8 @@ struct LiveMediaGateTests {
     @Test func theSoundOfAGuestWithNoReaderReachesThePolicyAndRestartsWithTheGuest() throws {
         let rig = try rig(background: .pictureInPicture)
         var state: (stream: Int32, silence: Int32)? = (
-            Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED), Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
+            Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED), Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND)
+        )
         rig.runtime.media.audioState = { state }
         rig.runtime.pause.guestDidStart()
         rig.runtime.beginMedia()
@@ -230,7 +233,8 @@ struct LiveMediaGateTests {
         window.supported = { true }
         rig.model.start(.normal)
         let view = GuestMetalView(frame: .zero, device: nil)
-        rig.runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+        rig.runtime.viewDidLayout(
+            view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
         try #require(await until { rig.runtime.runActive }, "the run never started")
 
         #expect(rig.model.guest?.background == .pictureInPicture)

@@ -145,14 +145,16 @@ extension LiveRuntime {
         // output already is.
         defer { beginSoundObserver() }
         guard let model, model.mediaPassthroughOffered, !media.active,
-              let source = makeMediaSource(operations)
+            let source = makeMediaSource(operations)
         else { return }
         media.active = true
         pauseEffects.owner.advance()
-        let center = media.nowPlaying ?? NowPlayingCenter(
-            sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
-            apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
-            handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
+        let center =
+            media.nowPlaying
+            ?? NowPlayingCenter(
+                sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
+                apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
+                handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
         center.refresh = { [weak self] in self?.updateNowPlaying() }
         media.nowPlaying = center
         // The pictures of the source, where it has any, for the card.
@@ -244,7 +246,8 @@ extension LiveRuntime {
         let now = MonotonicClock.continuousSeconds()
         let state = pause.mediaState
         let plan = NowPlayingPlan.make(
-            state: state, mode: effectiveBackgroundMode, now: now, appLabel: center.appLabel(for: state.session?.package))
+            state: state, mode: effectiveBackgroundMode, now: now,
+            appLabel: center.appLabel(for: state.session?.package))
         center.show(plan, now: now, run: pause.guestRun)
         media.cardTimer?.cancel()
         media.cardTimer = nil
