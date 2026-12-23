@@ -30,6 +30,7 @@
 #include "frame_accounting.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
 #include "require.hpp"
 #include "runtime/x86_jit_sync.hpp"
 #include "scratch_backing.hpp"
@@ -84,6 +85,17 @@ void *operator new(std::size_t size)
 	if (auto *block = std::malloc(size != 0 ? size : 1))
 		return block;
 	throw std::bad_alloc{};
+}
+
+/* The standard form of this comes to the one above, but a sanitizer's own
+ * does not, and the refusal would be lost. */
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept
+{
+	try {
+		return ::operator new(size);
+	} catch (const std::bad_alloc &) {
+		return nullptr;
+	}
 }
 
 void operator delete(void *block) noexcept
@@ -240,7 +252,8 @@ public:
 	}
 
 	[[nodiscard]] jit::JitRunResult run(x86_64::CpuState &cpu, bool single = false,
-		const PublicationBoundary::Action &before_publication = {})
+		const PublicationBoundary::Action &before_publication = {},
+		std::size_t budget = 1000)
 	{
 		require(darwin_uml_static_vm_execution_context_begin(context_,
 			cpu.rip) == 0, "the execution context was not entered");
@@ -253,7 +266,7 @@ public:
 		auto &memory = before_publication ? static_cast<uml::memory::GuestAddressSpace &>(boundary) : memory_;
 		const auto result = engine_.run(cpu, memory, {
 			.generation = generation_,
-			.instruction_budget = 1000,
+			.instruction_budget = budget,
 			.execution_context = context_,
 			.interrupt = &interrupt,
 			.orders_stores = false,
@@ -1174,6 +1187,9 @@ void test_translated_code_store()
 			"shifted call and return did not reach the expected exit");
 		require(cpu.gpr(x86_64::Register::rax) == pc + displacement, "shifted RIP-relative address is wrong");
 	};
+	/* The counts the session record reads, as the run goes. */
+	const auto counts = [] { return uml::platform::x86JitReading().figures; };
+	const auto start = counts();
 	jit::TranslatedCodeStore store;
 	{
 		Space producer{9501, true, &store};
@@ -1181,6 +1197,9 @@ void test_translated_code_store()
 		producer.map(stack, stack_frame, 0, rw, 0);
 		run(producer, source, 32);
 	}
+	const auto produced = counts();
+	require(produced.made > start.made && produced.placed == start.placed,
+		"the producer's units were not counted as made");
 	Space reader{9502, true, &store};
 	reader.map(destination, target, 0, rx, 1);
 	reader.map(stack, stack_frame, 0, rw, 0);
@@ -1190,6 +1209,12 @@ void test_translated_code_store()
 	run(reader, destination, 32);
 	require(reader.engine().diagnostics().translated_code_placements != 0,
 		"the shifted destination executed without placing stored code");
+	/* The reader needs the producer's units, each placed or made. */
+	require(counts().placed - produced.placed ==
+				reader.engine().diagnostics().translated_code_placements &&
+			counts().placed - produced.placed + counts().made - produced.made ==
+				produced.made - start.made,
+		"the reader's units were not counted as placed or made");
 #if UML_X86_TRANSLATED_CODE_REFERENCE
 	require(UmlX86CodeStoreChecked() > before, "shifted copy never reached the oracle");
 #endif
@@ -1234,15 +1259,25 @@ void test_translated_code_store()
 	stepping.map(source, original, 0, rx, 1);
 	auto cpu = Space::cpu_at(source);
 	cpu.rflags |= 0x100;
+	const auto before_step = counts();
 	const auto step = stepping.run(cpu).execution;
 	require(step.reason == ExitReason::single_step && step.retired_instructions == 1,
 		"an uncapped template ran with TF");
+	require(counts().made - before_step.made == 1 &&
+			counts().placed == before_step.placed,
+		"a single step was not counted as one unit made");
 	require(stepping.engine().diagnostics().translated_code_placements == 0,
 		"trap flag admitted a stored block");
 	Space capped{9506, true, &store};
 	capped.map(source, original, 0, rx, 1);
 	auto cap_cpu = Space::cpu_at(source);
+	const auto before_cap = counts();
 	const auto cap = capped.run(cap_cpu, true).execution;
+	/* The instruction, and the block after it, which is compiled before
+	 * the budget ends the run. */
+	require(counts().made - before_cap.made == 2 &&
+			counts().placed == before_cap.placed,
+		"a single instruction run was not counted as a unit made");
 	require(cap.reason == ExitReason::instruction_budget && cap.retired_instructions == 1 &&
 			cap_cpu.rip == source + 1 && capped.engine().diagnostics().translated_code_placements == 0,
 		"an uncapped template ran in a one-instruction compile without TF");
@@ -1250,6 +1285,71 @@ void test_translated_code_store()
 	require(UmlX86CodeStoreDifferences() == 0, "reference differences in shifted and remapped code");
 #endif
 	std::puts("translated code shift, remap, execute refusal, writer and allocation failure passed");
+}
+
+/* A stored unit placed at another address, and elsewhere in the code buffer
+ * than it was compiled at, names the place it runs at when its budget ends,
+ * when it faults and when it stores into its own page. */
+void test_translated_store_places_exits()
+{
+	using uml::cpu::ExitReason;
+	const Clean clean;
+	constexpr std::uint64_t source = 0x4a00'0000;
+	constexpr std::uint64_t destination = 0x4b00'0000;
+	constexpr std::uint64_t stack = 0x4c00'0000;
+	constexpr std::uint64_t unit = 64;
+	constexpr std::uint64_t own = 128;
+	ScratchBacking original{"uml-exit-source-XXXXXX", page};
+	ScratchBacking target{"uml-exit-target-XXXXXX", page};
+	ScratchBacking stack_frame{"uml-exit-stack-XXXXXX", page};
+	for (auto *backing : {&original, &target}) {
+		/* mov $7,%ecx; mov (%rbx),%eax; syscall */
+		put(*backing, unit, {0xb9, 0x07, 0x00, 0x00, 0x00, 0x8b, 0x03,
+			0x0f, 0x05});
+		/* movb $0x22 into the next instruction's immediate;
+		 * mov $0x11,%eax; syscall */
+		put(*backing, own, {0xc6, 0x05, 0x01, 0x00, 0x00, 0x00, 0x22,
+			0xb8, 0x11, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	}
+	/* The reader's own way into the unit: mov $1,%edx; mov $2,%esi; jmp.
+	 * Its code takes room the producer's buffer did not. */
+	put(target, 0, {0xba, 0x01, 0x00, 0x00, 0x00, 0xbe, 0x02, 0x00, 0x00,
+		0x00, 0xeb, unit - 12});
+	constexpr int rwx = PROT_READ | PROT_WRITE | PROT_EXEC;
+	jit::TranslatedCodeStore store;
+	{
+		Space producer{9510, true, &store};
+		producer.map(source, original, 0, rwx, 1);
+		producer.map(stack, stack_frame, 0, rw, 0);
+		require(producer.to_system_call(source + unit, stack) == 0);
+		require(producer.to_system_call(source + own) == 0x22);
+	}
+	Space reader{9511, true, &store};
+	reader.map(destination, target, 0, rwx, 1);
+	reader.map(stack, stack_frame, 0, rw, 0);
+	const auto placements = [&] {
+		return reader.engine().diagnostics().translated_code_placements;
+	};
+
+	auto cpu = Space::cpu_at(destination, stack);
+	auto output = reader.run(cpu, false, {}, 3).execution;
+	require(placements() == 1, "the unit was not placed from the store");
+	require(output.reason == ExitReason::instruction_budget &&
+			output.retired_instructions == 3 &&
+			cpu.rip == destination + unit,
+		"a placed unit left its budget at another address");
+
+	cpu = Space::cpu_at(destination + unit);
+	output = reader.run(cpu).execution;
+	require(output.reason == ExitReason::memory_fault &&
+			output.retired_instructions == 1 &&
+			cpu.rip == destination + unit + 5,
+		"a placed unit faulted at another address");
+
+	require(reader.to_system_call(destination + own) == 0x22,
+		"a placed unit's store into its own page was lost");
+	require(placements() > 1, "the storing unit was not placed");
+	std::puts("translated code exits at the place it runs at");
 }
 
 /* 40 90 cd 80 is inc eax, nop and int 0x80 in compatibility mode, and a nop
@@ -1557,6 +1657,7 @@ int main(int argc, char **argv)
 
 	if (argc == 2 && std::strcmp(argv[1], "translated-code") == 0) {
 		test_translated_code_store();
+		test_translated_store_places_exits();
 		test_translated_store_keeps_the_modes_apart();
 		test_translated_store_guest_write_handover();
 		return 0;

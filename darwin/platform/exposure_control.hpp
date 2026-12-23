@@ -348,7 +348,8 @@ struct ExposureDecision {
 // The first frames of a video that starts are held back while the manual exposure the newest write asks for is not in
 // them, to the wait's bound from the first one held, and never so long that the guest, which gives black pictures from the
 // start's limit (startLimit), waits past it for a frame that has come (videoStarts); the first frame shown ends it. An
-// interruption before that starts the video's time again (videoResumes).
+// interruption before that starts the video's time again, and no frame of it ends the start (videoInterrupted,
+// videoResumes).
 // A write is answered by the ticket the call gave: an answer that no call waits for (a second one, one for a target
 // given up, one from before a reset) counts for nothing. Frames and the handlers are on different threads. A handler that
 // never comes (a device that went away) lets go of the wait after a bound, and a target written after that starts afresh.
@@ -364,10 +365,11 @@ public:
     // From this long on a manual exposure's own frame is added to that limit.
     static constexpr std::uint64_t startLongExposureNanoseconds = 500'000'000;
     // A region written alone this long after the one before is a move of its own (a tap); one sooner is of the same run of
-    // moves. From the third of a run on they begin a wait at most this often: longer than the wait itself (about 400 ms),
-    // so that they see it end.
+    // moves. From the third of a run on they begin a wait at most this often: longer than the longest wait at four frames a
+    // second or faster (waitBound), so that one that runs out, for a device that goes on adjusting or a scene that
+    // flickers, is seen to end.
     static constexpr std::uint64_t regionPauseNanoseconds = 600'000'000;
-    static constexpr std::uint64_t regionRestartNanoseconds = 1'000'000'000;
+    static constexpr std::uint64_t regionRestartNanoseconds = 1'500'000'000;
     // A lock that a bias moves: a phone's ramps over two or three stops took 1.9 to 2.65 s, and a latch before the end of
     // one holds an exposure on the way.
     static constexpr std::uint64_t lockedMoveNanoseconds = 3'000'000'000;
@@ -393,9 +395,18 @@ public:
     {
         std::lock_guard lock(mutex_);
         starting_ = true;
+        resumePending_ = false;
         startedAt_ = nowNanoseconds;
         heldSince_.reset();
         searchedAt_.reset();
+    }
+
+    // The capture has been interrupted: until it is put back (videoResumes), no frame ends a start. A frame that comes
+    // before that is dropped by the device, and would end the start by the time from before the interruption.
+    void videoInterrupted()
+    {
+        std::lock_guard lock(mutex_);
+        resumePending_ = true;
     }
 
     // The capture has been put back after an interruption: a video that had shown no frame when it was interrupted waits
@@ -403,6 +414,7 @@ public:
     void videoResumes(std::uint64_t nowNanoseconds)
     {
         std::lock_guard lock(mutex_);
+        resumePending_ = false;
         if (!starting_) return;
         startedAt_ = nowNanoseconds;
         heldSince_.reset();
@@ -536,6 +548,7 @@ public:
         lastSettled_.reset();
         adjusting_.end();
         starting_ = false;
+        resumePending_ = false;
         heldSince_.reset();
         opened_ = false;
         openedAt_.reset();
@@ -732,6 +745,7 @@ private:
     bool holdAtStart(const ExposureFrameInput& in) noexcept
     {
         if (!starting_) return false;
+        if (resumePending_) return true;
         if (const std::optional<ExposureReading> awaited = manualAwaited(in)) {
             if (!heldSince_) heldSince_ = in.nowNanoseconds;
             const std::uint64_t interval = std::max(in.frameDurationNanoseconds, in.attachment.nanoseconds);
@@ -873,6 +887,7 @@ private:
     std::optional<Seen> lastSettled_;  // the latest frame stated converged or locked
     AdjustmentRun adjusting_;          // the device's flag that it adjusts its exposure, for a frame no target waits on
     bool starting_ {};                 // a video output has delivered no frame that was shown
+    bool resumePending_ {};            // the capture is interrupted, and not yet put back
     std::optional<std::uint64_t> heldSince_;
     std::uint64_t startedAt_ {};  // the clock when the video started, or was put back after an interruption
     bool opened_ {};                   // configured since the reset: no frame of `passOverNanoseconds` from the first

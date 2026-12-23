@@ -1336,8 +1336,19 @@ void register_pressure(bool compat)
 			.add({0x60})                    /* pushad */
 			.add({0x61})                    /* popad */
 			.add({0x31, 0xd2})              /* xor edx, edx */
-			.add({0xf7, 0x76, 0x20})        /* div dword [esi+32] */
-			.add({0x4f});                   /* dec edi */
+			.add({0xf7, 0x76, 0x20});       /* div dword [esi+32] */
+		/* The most: a block keeps a constant it uses again in a
+		 * register, so these sixteen, each stored twice, take every
+		 * one the translator has. */
+		for (const std::uint8_t copy : {std::uint8_t{2}, std::uint8_t{3}}) {
+			for (std::uint8_t n = 0; n < 16; ++n) {
+				/* mov dword [esi+copy*256+4*n], imm32 */
+				program.add({0xc7, 0x86,
+					static_cast<std::uint8_t>(4 * n), copy, 0x00, 0x00,
+					static_cast<std::uint8_t>(0x11 + n), 0x5a, 0xc3, 0x96});
+			}
+		}
+		program.add({0x4f});                    /* dec edi */
 	} else {
 		program.add({0x0f, 0xc7, 0x0e})         /* cmpxchg8b [rsi] */
 			.add({0x4b, 0x0f, 0xc7, 0x4c, 0xc8, 0x10}) /* cmpxchg16b [r8+r9*8+16] */

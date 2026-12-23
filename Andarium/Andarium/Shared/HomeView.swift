@@ -451,16 +451,9 @@ struct HomeView: View {
                 .accessibilitySortPriority(-2)
             }
             StartButton()
-            // Why Start is off: the alert at launch says it once, this stays.
             if model.carriesNoSystem {
-                Text(
-                    "Install Andarium again to start a virtual machine. Your virtual machine is erased if you delete Andarium first."
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("home-start-blocked")
+                NoSystemNote()
+                    .accessibilityIdentifier("home-start-blocked")
             }
         }
         .frame(maxWidth: wide ? 520 : .infinity)
@@ -601,6 +594,20 @@ struct IconTile: View {
     }
 }
 
+/// Why Start and Set up virtual machine are off in a copy that carries no system: the alert at launch says it once,
+/// this stays.
+private struct NoSystemNote: View {
+    var body: some View {
+        Text(
+            "Install Andarium again to set up a virtual machine. Any existing virtual machine is erased if you delete Andarium first."
+        )
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// First launch: there is no guest yet.
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
@@ -614,6 +621,7 @@ struct WelcomeView: View {
         column
             .scrollsWhenTall(
                 always: model.machines != nil || model.entitlementNoticeShowing != nil || !model.host.runsGuestGraphics
+                    || model.carriesNoSystem
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onCardHalf(.welcome)
@@ -657,6 +665,12 @@ struct WelcomeView: View {
             .buttonStyle(.glassProminent)
             .disabled(!model.host.runsGuestGraphics || model.carriesNoSystem)
             .padding(.top, 28)
+            if model.carriesNoSystem {
+                NoSystemNote()
+                    .frame(maxWidth: 400)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("welcome-setup-blocked")
+            }
             // A first start can be of another profile: the way to the others.
             ProfileLaunchCapsule()
                 .frame(maxWidth: 400)

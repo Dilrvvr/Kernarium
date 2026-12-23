@@ -13,6 +13,7 @@
 #include "cpu/x86_64/fp_model.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "cpu/x86_64/split_operand_lock.hpp"
+#include "platform/x86_jit_figures.hpp"
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/CodeCache.h>
@@ -39,6 +40,7 @@
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <iterator>
@@ -67,6 +69,9 @@ constexpr std::size_t tlb_entries = std::size_t{1} << Core::EMBEDDER_TLB_BITS;
  * its middle: one 16-byte record per instruction at most. */
 constexpr std::int64_t maximum_dispatch_budget = 64 * 1024;
 constexpr std::size_t callret_size = Core::InternalThreadState::CALLRET_STACK_SIZE;
+/* One in this many requests to the translated code store is timed: a read
+ * of the thread's CPU time costs many times what counting does. */
+constexpr std::uint64_t timed_store_requests = 64;
 static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 	"a dispatch cannot leave the call-return stack");
 /* The address spaces one vCPU keeps translations for at once, in each store
@@ -401,6 +406,8 @@ private:
 	StoreRequest store_request_{};
 	StorePlacement store_placement_{};
 	std::optional<::uml::memory::ExtendedCodePageStamp> store_stamp_;
+	/* The thread's CPU time when a timed request began, 0 otherwise. */
+	std::uint64_t timed_from_{};
 };
 
 /* FEXCore's call-return prediction stack, which generated code addresses
@@ -469,6 +476,9 @@ struct Space final {
 	/* Allocation failure can leave translated pages out of the set until
 	 * the next complete code-cache clear. */
 	bool code_pages_incomplete{};
+	/* The segments of the pool given up for this space's units that are
+	 * counted for the session record. */
+	std::uint64_t wraps_seen{};
 	/* The pages of the software TLB and lookup cache are given back: nothing
 	 * of them is named, and another thread's retirement writes nothing. */
 	std::atomic<bool> resting{};
@@ -659,7 +669,7 @@ struct Space final {
 	void settle_stuck() noexcept
 	{
 		if (stuck_lost) {
-			clear_code();
+			lose_code();
 			return;
 		}
 		for (auto record = stuck.begin(); record != stuck.end();) {
@@ -714,6 +724,10 @@ struct Space final {
 			registry->remove(page);
 		return true;
 	}
+
+	/* Counts the segments of the pool given up for this space's units that
+	 * are not yet counted. */
+	void count_wraps() noexcept;
 
 	void release_code_pages() noexcept
 	{
@@ -771,6 +785,10 @@ struct Space final {
 		trim_registry();
 		drop_stuck();
 	}
+
+	/* `clear_code` for a space whose translations are lost: counted, unless
+	 * it had none. */
+	void lose_code() noexcept;
 
 	/* Takes `key`, the floating-point mode and the check bits. A check
 	 * compares the descriptor's bounds, which admit every offset where a
@@ -855,6 +873,10 @@ struct FexEngine::Impl final {
 	/* One pool of translated code for every space; null where each has
 	 * FEXCore's own buffer. Made with the first space. */
 	fextl::shared_ptr<FEXCore::Context::EmbedderCodePool> pool;
+	/* This engine's counts for the session record, and its requests to the
+	 * store, some of which are timed (`timed_store_requests`). */
+	::uml::platform::X86JitCounters &figures{::uml::platform::claimX86JitCounters()};
+	std::uint64_t store_requests{};
 	std::vector<std::unique_ptr<Space>> spaces;
 	/* The held pages of the space being handed over, and which of them
 	 * changed: kept for their storage. */
@@ -957,6 +979,7 @@ struct FexEngine::Impl final {
 	 * for code that is gone or held without its code. */
 	void reclaim_code_pages(Space &space) noexcept
 	{
+		space.count_wraps();
 		released_code_pages += space.release_given_up_pages();
 		if (maximum_tracked_pages == 0)
 			return;
@@ -975,7 +998,7 @@ struct FexEngine::Impl final {
 				[](const auto &left, const auto &right) {
 					return left->code_pages.size() < right->code_pages.size();
 				});
-			(*largest)->clear_code();
+			(*largest)->lose_code();
 			++code_page_reclaims;
 		}
 	}
@@ -1001,7 +1024,10 @@ struct FexEngine::Impl final {
 		  generation_live{options.generation_live},
 		  maximum_tracked_pages{code_pool_bytes != 0 ?
 			  maximum_tracked_pages_for(code_pool_bytes) : 0U}
-	{}
+	{
+		if (store_scratch)
+			::uml::platform::noteX86JitTimed();
+	}
 
 	/* The scope every call that may allocate, write or free executable
 	 * memory runs in; none off the region route. */
@@ -1233,6 +1259,8 @@ void EmbeddedSyscallHandler::Begin(std::uint64_t rip, FEXCore::Context::StoreCon
 		static_cast<std::uint64_t>(space_.mode == ExecutionMode::compat32);
 	store_request_ = {rip, mode, config};
 	store_stamp_.reset();
+	timed_from_ = ++space_.engine->store_requests % timed_store_requests == 0 ?
+		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
 }
 
 bool EmbeddedSyscallHandler::pending_store_writer() const noexcept
@@ -1277,17 +1305,29 @@ void EmbeddedSyscallHandler::Compiled(TranslatedCodeStore::Page page,
 void EmbeddedSyscallHandler::Placed() noexcept
 {
 	++space_.engine->diagnostics.translated_code_placements;
+	space_.engine->figures.placed.fetch_add(1, std::memory_order_relaxed);
 	space_.engine->translated_store->placed(store_placement_);
 }
 
 void EmbeddedSyscallHandler::End() noexcept
 {
 	store_stamp_.reset();
+	if (timed_from_ == 0)
+		return;
+	space_.engine->figures.timedNs.fetch_add(
+		(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - timed_from_) * timed_store_requests,
+		std::memory_order_relaxed);
+	timed_from_ = 0;
 }
 
 std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::LookupExecutableFileSection(
 	Core::InternalThreadState *, uint64_t address)
 {
+	/* FEXCore asks here once for every block it compiles to keep, with the
+	 * store or without, and for nothing else: a placed one never comes here,
+	 * and neither does a single instruction run, which is counted where it
+	 * is dispatched. */
+	space_.engine->figures.made.fetch_add(1, std::memory_order_relaxed);
 	auto *recorder = space_.engine->code_map.get();
 	auto *memory = space_.engine->memory;
 	if (recorder == nullptr || memory == nullptr)
@@ -2299,6 +2339,11 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		released_restarts += restarts(**oldest);
 		released_wraps += wraps(**oldest);
 		released_splits += splits(**oldest);
+		(*oldest)->count_wraps();
+		/* A gone address space's space takes nothing that would be used
+		 * again with it. */
+		if (departed == spaces.end())
+			figures.evicted.fetch_add(1, std::memory_order_relaxed);
 		spaces.erase(oldest);
 		++evicted;
 	}
@@ -2530,6 +2575,22 @@ FexEngine::CodePageStorage FexEngine::code_page_storage() const noexcept
 	return storage;
 }
 
+void Space::count_wraps() noexcept
+{
+	const auto wraps = FexEngine::Impl::wraps(*this);
+	if (wraps == wraps_seen)
+		return;
+	engine->figures.wrapped.fetch_add(wraps - wraps_seen, std::memory_order_relaxed);
+	wraps_seen = wraps;
+}
+
+void Space::lose_code() noexcept
+{
+	if (!code_pages.empty() || code_pages_incomplete)
+		engine->figures.lost.fetch_add(1, std::memory_order_relaxed);
+	clear_code();
+}
+
 void Space::trim_registry() noexcept
 {
 	const auto limit = engine->maximum_tracked_pages;
@@ -2584,12 +2645,12 @@ void FexEngine::Impl::apply_code_changes(
 	const bool holds = !space.code_pages.empty() || space.code_pages_incomplete;
 	if (named) {
 		diagnostics.whole_drops_named += holds;
-		space.clear_code();
+		space.lose_code();
 		return;
 	}
 	if (changes.code_history_lost) {
 		if (!drop_changed_pages(space, changes))
-			space.clear_code();
+			space.lose_code();
 		return;
 	}
 	for (const auto &range : changes.code_ranges) {
@@ -2606,8 +2667,9 @@ void FexEngine::Impl::apply_code_changes(
 /* The history cannot name what changed, but it may still say which of the
  * pages this space holds code for did: those go, and every other translation
  * stays. False when the whole translation has to go: the pages cannot be told
- * apart, or so many changed that starting the code buffer over, which the
- * dropped pages' blocks otherwise fill, is the cheaper way. */
+ * apart, or so many changed that dropping the space's whole translation is
+ * the cheaper way. The count is bounded too, as each page costs a pass of its
+ * own over the thread's caches. */
 bool FexEngine::Impl::drop_changed_pages(
 	Space &space, const AddressSpaceChanges &changes) noexcept
 {
@@ -2630,7 +2692,7 @@ bool FexEngine::Impl::drop_changed_pages(
 		return false;
 	}
 	const auto marked = static_cast<std::size_t>(count);
-	if (2 * marked > asked_pages.size()) {
+	if (2 * marked > asked_pages.size() || marked > selective_page_limit) {
 		++diagnostics.whole_drops_broad;
 		return false;
 	}
@@ -2640,6 +2702,7 @@ bool FexEngine::Impl::drop_changed_pages(
 	diagnostics.selective_drops += !asked_pages.empty();
 	diagnostics.selective_pages_dropped += marked;
 	diagnostics.selective_pages_kept += asked_pages.size() - marked;
+	figures.kept.fetch_add(asked_pages.size() - marked, std::memory_order_relaxed);
 	return true;
 }
 
@@ -2882,6 +2945,14 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	/* Registrations of a page by another vCPU wait for this one to leave
 	 * the engine once, so a store it translated lands first. */
 	space->participant.engine_epoch.fetch_add(1, std::memory_order_seq_cst);
+	/* A run of a single instruction compiles a unit of one that nothing
+	 * keeps, without asking the hooks that count a compile. */
+	const auto run_one = [&](std::uint32_t mode) noexcept {
+		impl_->figures.made.fetch_add(1, std::memory_order_relaxed);
+		space->context->ExecuteEmbedded(thread, true, mode);
+	};
+	if (impl_->stepping || request.single_instruction)
+		impl_->figures.made.fetch_add(1, std::memory_order_relaxed);
 	space->context->ExecuteEmbedded(thread, request.single_instruction, 0);
 	for (;;) {
 		/* A store into the running unit's own code left before it
@@ -2889,7 +2960,11 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 		 * store publishes, and the dispatch goes on from freshly fetched
 		 * code. */
 		if (frame->Embedder.ExitReason == Core::EMBEDDER_EXIT_CODE_WRITE) {
-			space->context->ExecuteEmbedded(thread, true, 0);
+			/* The unit that left may have spent the whole budget: its
+			 * instruction, which has not retired, gets its own back. */
+			++frame->Embedder.Budget;
+			--frame->Embedder.Unretired;
+			run_one(0);
 			continue;
 		}
 		/* A fault the special checks did not settle in full: the
@@ -2902,8 +2977,7 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 			/* Its checks settle all its flags into MXCSR, so FPSR keeps
 			 * the guest's from before it. */
 			const auto fpsr = read_fpsr();
-			space->context->ExecuteEmbedded(thread, true,
-				(fp_mode & ~Core::EMBEDDER_FP_MODE_CHECK_SPECIAL) | Core::EMBEDDER_FP_MODE_CHECK_ALL);
+			run_one((fp_mode & ~Core::EMBEDDER_FP_MODE_CHECK_SPECIAL) | Core::EMBEDDER_FP_MODE_CHECK_ALL);
 			write_fpsr(fpsr);
 			space->fp_retrying = false;
 			continue;

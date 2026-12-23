@@ -105,7 +105,9 @@ final class StartCardUITests: XCTestCase {
         Page(
             card: "sideload", screen: "failed-memory", arguments: ["-entitlements", "iml"],
             headline: "Installed without Increased Memory Limit",
-            advice: "See How to fix to install Andarium again with this capability.", howToFix: true),
+            advice:
+                "Or see How to fix to install Andarium again with its memory capability. Your virtual machine is erased if you delete Andarium first.",
+            howToFix: true),
     ]
 
     private static let dialogs: [Dialog] = [

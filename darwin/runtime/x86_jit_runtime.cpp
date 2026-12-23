@@ -10,6 +10,7 @@
 #include "cpu/x86_64/jit/jit_memory_preparation.hpp"
 #include "cpu/x86_64/jit/translated_code_files_config.hpp"
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
 #include "runtime/x86_jit_sync.hpp"
 #include "runtime/x86_runtime_support.hpp"
 #include "uml_darwin_static_mmu.h"
@@ -133,10 +134,20 @@ bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 	}
 	/* The figures a run starts with, the same line on every system that
 	 * takes a plan. A window that does not keeps FEXCore's own sizes. */
+	::uml::platform::X86JitPlan plan{};
 	if (const auto committed =
-		    x86_64::jit::process_jit_cache_registry().committed())
+		    x86_64::jit::process_jit_cache_registry().committed()) {
 		std::fprintf(stderr, "Darwin x86 JIT: %s\n",
 			x86_64::jit::describe_jit_cache(*committed).data());
+		const auto &geometry = committed->geometry;
+		plan = {committed->executors,
+			static_cast<std::uint32_t>(geometry.spaces_per_executor),
+			static_cast<std::uint32_t>(geometry.code_pool_bytes >> 10U),
+			static_cast<std::uint32_t>(committed->store_bytes >> 10U),
+			static_cast<std::uint32_t>(geometry.executable_bytes() >> 20U)};
+	}
+	/* For the session record: what the run makes and loses, at these sizes. */
+	::uml::platform::beginX86JitRun(plan);
 	return true;
 }
 
@@ -156,6 +167,7 @@ void x86_jit_set_code_files(std::string_view directory,
 
 void x86_jit_end_cache_run() noexcept
 {
+	::uml::platform::endX86JitRun();
 	x86_64::jit::process_jit_cache_registry().end_run();
 }
 

@@ -1058,11 +1058,13 @@ struct TalkBackSwitchTests {
         await watcher.value
     }
 
-    /// The whole of a close: the sheet goes and is gone, and the wait that the ask started is under way.
+    /// The whole of a close: the sheet goes and is gone, the bar has named the key, and the wait that the ask
+    /// started is under way.
     private func openAndCloseSettings(_ model: AppModel, _ elements: Elements) async {
         let watcher = await openSettings(model, from: elements)
         await closeSettings(model, watcher)
         model.settingsDismissed()
+        model.settingsKeyAsked()
         await letRun()
     }
 
@@ -1161,6 +1163,7 @@ struct TalkBackSwitchTests {
             watcher.cancel()
             await watcher.value
             model.settingsDismissed()
+            model.settingsKeyAsked()
             await letRun()
             #expect(model.session.reader.focusReturn.asking)
             // The request is under way: the notice with no element comes before the key's landing, and
@@ -1216,6 +1219,32 @@ struct TalkBackSwitchTests {
             model.voiceOverLanded(on: elements.display)
             #expect(!model.session.reader.focusReturn.asking, "\(landing)")
             #expect(clock.limits.count == 1, "\(landing)")
+        }
+    }
+
+    /// The system can land on Android's screen or elsewhere between the sheet's going and the bar naming the
+    /// key: that landing is not the person's, and the request waits for the next one.
+    @Test func aLandingBeforeTheBarHasNamedTheKeyEndsNothing() async throws {
+        for talkBackOn in [true, false] {
+            let (model, _) = try await withTheBar(talkBackOn: talkBackOn)
+            let clock = askClock(of: model)
+            let elements = Elements()
+            let watcher = await openSettings(model, from: elements)
+            await closeSettings(model, watcher)
+            model.settingsDismissed()
+            for landing in [elements.display, elements.power] {
+                model.voiceOverLanded(on: landing)
+                #expect(model.session.reader.focusReturn.asking, "TalkBack on: \(talkBackOn)")
+                #expect(model.session.reader.focusKeptOnKeyBar)
+                #expect(!model.displayMayTakeFocus)
+                #expect(model.session.keyBarAskTimer != nil)
+            }
+            model.settingsKeyAsked()
+            model.voiceOverLanded(on: elements.settings)
+            #expect(!model.session.reader.focusReturn.asking)
+            #expect(model.displayMayTakeFocus)
+            await letRun()
+            #expect(clock.limits.count == 1)
         }
     }
 
@@ -1346,6 +1375,7 @@ struct TalkBackSwitchTests {
         #expect(GuestLayer.accessibility(of: model)?.focusKept == true)
         #expect(!model.displayMayTakeFocus)
         model.settingsDismissed()
+        model.settingsKeyAsked()
         #expect(GuestLayer.accessibility(of: model)?.focusKept == true)
         // The person's landing, wherever, ends it, and is no moment for the display to take the focus.
         model.voiceOverLanded(on: elements.power)

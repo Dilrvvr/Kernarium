@@ -35,6 +35,9 @@
 #include "cpu/x86_64/segments.hpp"
 #include "memory/guest_address_space.hpp"
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
+
+#include "jit_flat_memory.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -204,7 +207,8 @@ void expect(bool condition, std::string_view test, const char *what)
  * last, here the function's page once the flag has been read. Returns EAX at
  * the system call, and in `runs` how many runs that took. */
 std::uint64_t run_to_system_call(Memory &memory, unsigned long generation,
-	unsigned &runs, bool &finished, x86_64::CpuState *at_end = nullptr)
+	unsigned &runs, bool &finished, x86_64::CpuState *at_end = nullptr,
+	std::size_t budget = 1000)
 {
 	x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities()};
 	const x86_64::jit::GuestRange function{function_page, page_size};
@@ -229,7 +233,7 @@ std::uint64_t run_to_system_call(Memory &memory, unsigned long generation,
 		}
 		const auto result = engine.run(cpu, memory, {
 			.generation = generation,
-			.instruction_budget = 1000,
+			.instruction_budget = budget,
 			.execution_context = nullptr,
 			.interrupt = &interrupt,
 			.orders_stores = false,
@@ -289,7 +293,7 @@ void test_store(std::string_view name, unsigned long generation,
  * last way into the host was the caller's: the store has to name its own unit
  * there. */
 void test_own_store(std::string_view name, unsigned long generation,
-	std::initializer_list<std::uint8_t> function)
+	std::initializer_list<std::uint8_t> function, std::size_t budget = 1000)
 {
 	/* mov $0x11000, %esi; call *%rsi; syscall */
 	Memory memory{{0xbe, 0x00, 0x10, 0x01, 0x00, 0xff, 0xd6, 0x0f, 0x05}};
@@ -297,7 +301,7 @@ void test_own_store(std::string_view name, unsigned long generation,
 	unsigned runs = 0;
 	bool finished = false;
 	x86_64::CpuState at_end{};
-	(void)run_to_system_call(memory, generation, runs, finished, &at_end);
+	(void)run_to_system_call(memory, generation, runs, finished, &at_end, budget);
 	const auto edx = at_end.gpr(x86_64::Register::rdx);
 	expect(finished, name, "the program did not reach its system call");
 	expect(edx == 2, name, "the instruction after the store ran the old bytes");
@@ -446,9 +450,12 @@ void test_history_too_short(unsigned long generation)
 	memory.function_bytes()[1] = std::byte{2};
 	memory.second_bytes()[1] = std::byte{2};
 	Marked one{{function_page}};
+	const auto kept_before = uml::platform::x86JitReading().figures.kept;
 	behind(one);
 	run(2, 1, "a marked page ran old code, or an unmarked one was translated again");
 	auto counted = engine.diagnostics();
+	expect(uml::platform::x86JitReading().figures.kept - kept_before == 2, name,
+		"the session record's count of kept pages did not follow");
 	expect(counted.selective_drops == 1 &&
 		counted.selective_pages_dropped == 1 &&
 		counted.selective_pages_kept == 2 &&
@@ -483,6 +490,71 @@ void test_history_too_short(unsigned long generation)
 		std::printf("ok history: %llu pages dropped and %llu kept where the history was too short\n",
 			static_cast<unsigned long long>(counted.selective_pages_dropped),
 			static_cast<unsigned long long>(counted.selective_pages_kept));
+}
+
+/* Past its limit a drop takes everything, however small a part of the held
+ * pages is marked. */
+void test_drop_page_limit(unsigned long generation)
+{
+	constexpr std::string_view name = "history-limit";
+	constexpr auto limit = x86_64::jit::FexEngine::selective_page_limit;
+	constexpr std::size_t pages = 2 * limit + 8;
+	constexpr std::uint64_t base = 0x100'0000;
+	const auto failed_before = failures;
+	/* One block a page, "jmp" to the next, and a system call after all. */
+	uml::testing::FlatMemory memory;
+	std::byte *const code = memory.add_region(base, pages * page_size, true);
+	const std::uint8_t jump[] = {0xe9, 0xfb, 0x0f, 0x00, 0x00};
+	for (std::size_t page = 0; page + 1 < pages; ++page)
+		std::memcpy(code + page * page_size, jump, sizeof(jump));
+	const std::uint8_t end[] = {0x0f, 0x05};
+	std::memcpy(code + (pages - 1) * page_size, end, sizeof(end));
+	x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities()};
+	std::uint64_t sequence = 1;
+	engine.apply_changes(generation, x86_64::ExecutionMode::long64,
+		{.mapping_sequence = 1, .code_sequence = sequence}, false);
+	/* Translates the chain, which holds every page again after a drop. */
+	const auto run = [&] {
+		x86_64::CpuState cpu{};
+		cpu.rip = base;
+		cpu.rflags = 0x202;
+		uml::cpu::InterruptToken interrupt{};
+		auto reason = uml::cpu::ExitReason::instruction_budget;
+		for (int runs = 0; runs < 16 &&
+		     reason == uml::cpu::ExitReason::instruction_budget; ++runs)
+			reason = engine.run(cpu, memory, {
+				.generation = generation,
+				.instruction_budget = 3 * pages,
+				.execution_context = nullptr,
+				.interrupt = &interrupt,
+				.orders_stores = false,
+			}).execution.reason;
+		expect(reason == uml::cpu::ExitReason::system_call, name,
+			"the chain of pages did not end");
+	};
+	const auto mark = [&](std::size_t count) {
+		Marked marked;
+		for (std::size_t page = 0; page != count; ++page)
+			marked.marked.push_back(base + page * page_size);
+		engine.apply_changes(generation, x86_64::ExecutionMode::long64,
+			{.mapping_sequence = 1, .code_sequence = sequence += 9000,
+				.code_history_lost = true, .changed_pages = &Marked::ask,
+				.changed_pages_context = &marked},
+			false);
+	};
+	run();
+	mark(limit);
+	auto counted = engine.diagnostics();
+	expect(counted.selective_drops == 1 && counted.selective_pages_dropped == limit &&
+		counted.whole_drops_broad == 0, name, "the limit's pages were not dropped singly");
+	run();
+	mark(limit + 1);
+	counted = engine.diagnostics();
+	expect(counted.selective_drops == 1 && counted.whole_drops_broad == 1, name,
+		"more pages than the limit did not take everything");
+	if (failures == failed_before)
+		std::printf("ok history-limit: %zu of %zu pages singly, one more takes all\n",
+			limit, pages);
 }
 
 /* One vCPU running a program from the code page's first byte to its system
@@ -692,6 +764,11 @@ int main()
 	/* movb $2, 1f+1(%rip); 1: mov $1, %edx; ret */
 	test_own_store("own-store", 8, {0xc6, 0x05, 0x01, 0x00, 0x00, 0x00, 0x02,
 		0xba, 0x01, 0x00, 0x00, 0x00, 0xc3});
+	/* The first with the three instructions of the unit as the whole
+	 * budget: the unit that found its own store has spent it, and the
+	 * retry gets its instruction back. */
+	test_own_store("own-store-budget", 11, {0xc6, 0x05, 0x01, 0x00, 0x00,
+		0x00, 0x02, 0xba, 0x01, 0x00, 0x00, 0x00, 0xc3}, 3);
 	/* The same with lock xorb $3. */
 	test_own_store("own-locked", 9, {0xf0, 0x80, 0x35, 0x01, 0x00, 0x00, 0x00,
 		0x03, 0xba, 0x01, 0x00, 0x00, 0x00, 0xc3});
@@ -722,6 +799,7 @@ int main()
 		0x05});
 	test_stuck_participant(7);
 	test_history_too_short(1000);
+	test_drop_page_limit(1005);
 	test_drop_of_a_block_on_two_pages(1001);
 	test_drop_of_a_linked_target(1002);
 	test_drop_of_a_looked_up_target(1003);
