@@ -19,6 +19,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,6 +73,9 @@ public:
     unsigned refusals {};
     /* Building the boot numbered this fails (-1: none does). */
     int failStart {-1};
+    /* What the machine says that failure was; the library's runtime error
+     * when empty. */
+    std::optional<int> startFailureResult;
     bool endUnknown {};
     std::atomic_bool stop {};
     std::atomic_bool held {};
@@ -121,6 +125,12 @@ public:
         restarts_ = restarts;
         entered_.store(false);
         return static_cast<int>(restarts) != failStart;
+    }
+
+    int startBootFailure() noexcept override
+    {
+        return startFailureResult.value_or(
+            kernarium::restart::Machine::startBootFailure());
     }
 
     void setRunAttemptActive(bool active) override
@@ -846,6 +856,23 @@ void aBootThatCannotBeBuiltFailsTheLaunch()
             "a restarted boot that could not be built did not fail");
     require(restarted.count("enter") == 1U,
             "a restarted boot that failed to build ran");
+
+    /* A machine that knows why says so, on the first boot and on a restart. */
+    FakeMachine rootless;
+    rootless.script = {powersOff()};
+    rootless.failStart = 0;
+    rootless.startFailureResult = KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE;
+    require(kernarium::restart::run(rootless, quickly) ==
+                KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE,
+            "the first boot's cause was not the run's result");
+
+    FakeMachine full;
+    full.script = {restarts(), powersOff()};
+    full.failStart = 1;
+    full.startFailureResult = KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE;
+    require(kernarium::restart::run(full, quickly) ==
+                KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE,
+            "the restarted boot's cause was not the run's result");
 }
 
 void theBootedEventFollowsTheNewGuestsConsole()

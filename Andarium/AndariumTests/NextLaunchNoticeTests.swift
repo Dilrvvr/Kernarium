@@ -58,7 +58,9 @@ struct NextLaunchNoticeTests {
     private static let stoppedNotice = SessionEndNotice(
         title: "Android stopped", text: "Android stopped unexpectedly.")
     private static let crashedNotice = SessionEndNotice(
-        title: "Andarium crashed", text: "Andarium stopped on an error of its own while Android was running.")
+        title: "Andarium crashed", text: "Andarium stopped on an error of its own while Android was running.",
+        textAskingForFeedback:
+            "Andarium stopped on an error of its own while Android was running. Sending feedback helps fix it.")
 
     /// A kernel the loader refused (C20, with its own reason in the record) and one that returned with a
     /// status (C21) end as `failed`: the card is the generic one, whatever the status and reason.
