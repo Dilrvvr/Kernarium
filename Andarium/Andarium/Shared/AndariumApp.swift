@@ -243,11 +243,14 @@ struct RootView: View {
 /// The screens' alert (`AppModel.alert`). UIKit refuses it while a sheet is
 /// coming or going or another alert or a share sheet is up, and SwiftUI does
 /// not ask again: it is offered until it shows, and only its button puts it
-/// away. It waits while `AppModel.alertOfferWaits`.
+/// away, or the model taking it back. It waits while
+/// `AppModel.alertOfferWaits`.
 private struct RootAlert: ViewModifier {
     @Environment(AppModel.self) private var model
     /// The alert is taken away for a moment so that it is presented again.
     @State private var withdrawn = false
+    /// The title of the alert the model held last.
+    @State private var heldTitle: String?
 
     func body(content: Content) -> some View {
         content
@@ -267,10 +270,15 @@ private struct RootAlert: ViewModifier {
                 Text(alert.message.keepingTogether)
             }
             .taskFollowingActive(id: model.alertOfferWaits ? nil : model.alert?.id) { active in
-                guard active else { return }
-                await PresentedAlert.offer(
-                    $withdrawn, while: { model.alert != nil && !model.alertOfferWaits },
-                    unless: { PresentedAlert.holdsTheScreen })
+                if let title = model.alert?.title { heldTitle = title }
+                if active {
+                    await PresentedAlert.offer(
+                        $withdrawn, while: { model.alert != nil && !model.alertOfferWaits },
+                        unless: { PresentedAlert.holdsTheScreen })
+                }
+                guard !Task.isCancelled, model.alert == nil, let title = heldTitle else { return }
+                await PresentedAlert.takeDown(titled: title, while: { model.alert == nil })
+                if !Task.isCancelled { heldTitle = nil }
             }
     }
 }
@@ -318,23 +326,8 @@ extension LegacyInstallAlert {
                 $withdrawn, while: { model.legacyInstallQuestion != nil }, unless: { PresentedAlert.isUp })
         }
         guard !Task.isCancelled, model.legacyInstallQuestion == nil else { return }
-        await takeDownAlertOfGoneQuestion()
+        await PresentedAlert.takeDown(titled: LegacyInstallWords.title, while: { model.legacyInstallQuestion == nil })
     }
-
-    /// The question is gone and its alert goes with it. SwiftUI takes the alert down when its
-    /// binding turns false, but one that was offered again (above) can stay up with nothing to
-    /// answer, over the screens. After a moment, in which SwiftUI's own take-down ends, the alert
-    /// still up under the question's title is taken down here, until a question stands again.
-    private func takeDownAlertOfGoneQuestion() async {
-        do { try await Task.sleep(for: .seconds(1)) } catch { return }
-        for _ in 0..<50 {
-            guard model.legacyInstallQuestion == nil, let alert = Self.topAlert, alert.title == LegacyInstallWords.title else { return }
-            if !alert.isBeingDismissed { alert.dismiss(animated: true) }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-        }
-    }
-
-    private static var topAlert: UIAlertController? { PresentedAlert.top }
 }
 
 /// A task that starts again when `id` changes and when the application
@@ -396,6 +389,21 @@ enum PresentedAlert {
     /// Whether something is on its way on or off screen: SwiftUI may still bring
     /// the alert after it, and one withdrawn then would show and go.
     private static var isMoving: Bool { chains.joined().contains { $0.isBeingPresented || $0.isBeingDismissed } }
+
+    /// Takes down the alert titled `title` that has nothing to stand for, as long
+    /// as that is so (`gone`). SwiftUI takes an alert down when its binding turns
+    /// false, but one that was offered again (`offer`) can stay up with nothing
+    /// to answer, over the screens. After a moment, in which SwiftUI's own
+    /// take-down ends, the one still up is taken down here.
+    static func takeDown(titled title: String, while gone: () -> Bool) async {
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        for _ in 0..<50 {
+            let alerts = chains.joined().compactMap { $0 as? UIAlertController }
+            guard gone(), let alert = alerts.last(where: { $0.title == title }) else { return }
+            if !alert.isBeingDismissed { alert.dismiss(animated: true) }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+    }
 
     /// Takes an alert away and offers it again, every half second while it
     /// `stands`, unless something it waits for is `held` on screen.

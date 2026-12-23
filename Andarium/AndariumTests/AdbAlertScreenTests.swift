@@ -35,8 +35,9 @@ struct AdbAlertScreenTests {
         }
     }
 
-    /// The session's screen as Android comes up with Start with Android set.
-    private func onScreen(_ body: (Rig) async throws -> Void) async throws {
+    /// The session's screen as Android comes up with Start with Android set,
+    /// with Settings open at the end of the boot when `settingsOpen`.
+    private func onScreen(settingsOpen: Bool = false, _ body: (Rig) async throws -> Void) async throws {
         var guest = Guest.fresh(on: host)
         guest.keepAdbOverNetwork = true
         let model = AppModel(
@@ -57,6 +58,7 @@ struct AdbAlertScreenTests {
         lease.window.rootViewController = controller
         model.start(.normal)
         try await Task.sleep(for: .milliseconds(500))
+        model.sessionSettingsOpen = settingsOpen
         model.finishBoot(.normal)
         try await body(Rig(model: model, lease: lease, root: controller))
         model.alert = nil
@@ -99,42 +101,41 @@ struct AdbAlertScreenTests {
         #expect(ScreenTree.activate(button, over: alert))
     }
 
-    /// Whether Settings stands on screen with the ADB over network switch in
-    /// view. An iPad's half-height sheet ends at the commands under it.
-    private func adbSwitchShows(_ rig: Rig) -> Bool {
+    /// Whether Settings stands on screen with both switches of ADB over network
+    /// in view. An iPad's half-height sheet ends at the commands under them.
+    private func adbSwitchesShow(_ rig: Rig) -> Bool {
         guard let sheet = rig.sheet, !sheet.isBeingPresented, sheet.view.window != nil else { return false }
         let visible = sheet.view.convert(sheet.view.bounds, to: nil).intersection(rig.lease.window.bounds)
-        return ScreenTree.distinctNodes(in: sheet.view).contains { node in
-            let frame = node.accessibilityFrame
-            return node.accessibilityLabel == "ADB over network" && frame.height > 0 && frame.minY >= visible.minY
-                && frame.maxY <= visible.maxY
+        let nodes = ScreenTree.distinctNodes(in: sheet.view)
+        return ["ADB over network", "Start with Android"].allSatisfy { label in
+            nodes.contains { node in
+                let frame = node.accessibilityFrame
+                return node.accessibilityLabel == label && frame.height > 0 && frame.minY >= visible.minY
+                    && frame.maxY <= visible.maxY
+            }
         }
     }
 
-    @Test func theAlertsButtonShowsTheAdbRowsOfSettings() async throws {
+    @Test func theAlertsButtonShowsBothAdbSwitchesOfSettings() async throws {
         try await onScreen { rig in
             try tapOpenSettings(try await shownAlert(rig))
-            #expect(await eventually { adbSwitchShows(rig) }, "the ADB over network switch is not in view")
+            #expect(await eventually { adbSwitchesShow(rig) }, "the two switches are not in view")
         }
     }
 
-    /// Android restarts with the alert unanswered. Its button, tapped then,
-    /// would set Settings open with no session to show it over, and Settings
-    /// would not open again in the run that follows.
-    @Test func settingsOpensInTheNextRunAfterARestartUnderTheAlert() async throws {
-        try await onScreen { rig in
-            let first = try await shownAlert(rig)
+    /// The port closes with the alert unanswered, here by a restart: the alert
+    /// leaves the screen, and the next run's own alert opens Settings. With
+    /// Settings open at the end of the boot the alert is offered again, and
+    /// SwiftUI does not take down such an alert by itself.
+    @Test(arguments: [false, true])
+    func theAlertGoesWithThePortAndTheNextRunsAlertOpensSettings(settingsOpen: Bool) async throws {
+        try await onScreen(settingsOpen: settingsOpen) { rig in
+            _ = try await shownAlert(rig)
             rig.model.restart()
-            try await Task.sleep(for: .seconds(1))
-            #expect(rig.model.alert == nil, "the alert stands over the boot screen")
-            // One that stayed is answered as a person would.
-            if rig.alert === first, !first.isBeingDismissed {
-                try tapOpenSettings(first)
-                try await Task.sleep(for: .seconds(1))
-            }
+            #expect(await eventually { rig.alert == nil }, "the alert stays on screen: \(rig.presented)")
             rig.model.finishBoot(.normal)
             try tapOpenSettings(try await shownAlert(rig))
-            #expect(await eventually { adbSwitchShows(rig) }, "Settings did not open in the next run")
+            #expect(await eventually { adbSwitchesShow(rig) }, "Settings did not open in the next run")
         }
     }
 }
