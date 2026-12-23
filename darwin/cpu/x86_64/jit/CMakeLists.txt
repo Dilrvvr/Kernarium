@@ -19,7 +19,7 @@ uml_declare_architecture_target(uml_x86_64_jit cpu native)
 target_link_libraries(
     uml_x86_64_jit
     PUBLIC uml_x86_64_target
-    PRIVATE UML::CpuContract uml_cpu_executable_memory UML::ThirdPartyFEXCore
+    PRIVATE UML::CpuContract uml_cpu_executable_memory UML::PublishedFigures UML::ThirdPartyFEXCore
 )
 target_include_directories(uml_x86_64_jit PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
 # The macOS x86-64 product runs the JIT with an iOS device's sizes and rules

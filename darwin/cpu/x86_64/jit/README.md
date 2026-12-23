@@ -150,6 +150,14 @@ failing, as on a full disk, ends writing for the run. The writer makes
 the store waits for the writer at most 10 s. Without both options there is no
 file tier.
 
+## Counts for the session record
+
+Each engine counts what it compiles, places, evicts, wraps and loses, outside
+translated code, and times one store request in sixteen
+([`x86_jit_figures.hpp`](../../../platform/x86_jit_figures.hpp)). The
+[session record](../../../runtime/session_record.hpp) reads them at its
+checkpoints.
+
 ## State at every exit
 
 GPRs, `RFLAGS`, vectors, x87 stack and `TOP` are precise at every exit, and

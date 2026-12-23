@@ -94,6 +94,17 @@ namespace uml::runtime {
  * full table of direct links left unlinked, and the caches it recycled for
  * them (platform/jit_link_figures.hpp).
  *
+ * With the x86-64 JIT, a row ends in what it made and lost: the units it
+ * translated and the units it placed from its translated code store, in
+ * thousands rounded up, the address spaces it dropped to take another, the
+ * wraps of their code buffers, the address spaces whose whole translation it
+ * lost otherwise, and the milliseconds of vCPU time in making and placing
+ * ("-" for these without that JIT, and for the time without a store). Where
+ * the run has a plan, the line "jit-plan vcpus N spaces N buffer-kib N
+ * store-kib N region-mib N" says at what sizes: the vCPUs the budget covers,
+ * the address spaces each keeps, the size of a code buffer, the translated
+ * store and the executable region (platform/x86_jit_figures.hpp).
+ *
  * Everything that runs at an end only formats into static storage and makes
  * system calls: it takes no lock and allocates nothing, so a panic, a signal
  * handler or a process whose other threads are suspended can run it.

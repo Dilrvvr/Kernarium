@@ -11,7 +11,8 @@
  * translations exceed every figure of the geometry: more address spaces than
  * contexts, more code than a buffer holds, more blocks than the first level
  * of the lookup cache has entries. A region too small, a write outside the
- * alias or a block the engine failed to keep stops the process. */
+ * alias or a block the engine failed to keep stops the process. The engines'
+ * counts for the session record are read in the same scenes. */
 #include "cpu/execution_types.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #if UML_X86_JIT_REGION
@@ -22,7 +23,11 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "cpu/x86_64/jit/jit_cache_geometry.hpp"
 #include "cpu/x86_64/jit/jit_memory_preparation.hpp"
+#if UML_X86_JIT_REGION
+#include "cpu/x86_64/jit/translated_code_store.hpp"
+#endif
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
 
 #include "jit_flat_memory.hpp"
 #include "jit_region_wiring.hpp"
@@ -396,6 +401,16 @@ std::uint64_t run_chain(jit::FexEngine &engine, Program &program,
 	return cpu.gpr(x86_64::Register::rax);
 }
 
+/* What the engines have counted for the session record since `start`. */
+uml::platform::X86JitFigures counted_since(
+	const uml::platform::X86JitFigures &start)
+{
+	const auto now = uml::platform::x86JitReading().figures;
+	return {now.made - start.made, now.placed - start.placed,
+		now.evicted - start.evicted, now.wrapped - start.wrapped,
+		now.lost - start.lost, now.timedNs - start.timedNs};
+}
+
 void a_published_budget_prepares_the_region_and_admits_its_engines()
 {
 	const auto &host = uml::platform::apple::probed_host_capabilities();
@@ -459,6 +474,7 @@ void an_engine_keeps_no_more_contexts_than_the_geometry_allows()
 	every_generation_live = true;
 	auto options = jit::engine_options_for(geometry);
 	options.generation_live = &generation_live;
+	const auto start = uml::platform::x86JitReading().figures;
 	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
 	constexpr unsigned long generations = 12;
 	for (unsigned long generation = 1; generation <= generations; ++generation) {
@@ -481,6 +497,12 @@ void an_engine_keeps_no_more_contexts_than_the_geometry_allows()
 	expect(counters.reused_blocks ==
 			2 * (generations - geometry.spaces_per_executor),
 		"every released context's blocks serve the next one's");
+	auto counted = counted_since(start);
+	expect(counted.made == 3 * generations &&
+			counted.evicted == generations - geometry.spaces_per_executor &&
+			counted.placed == 0 && counted.wrapped == 0 && counted.lost == 0 &&
+			counted.timedNs == 0,
+		"the counts of an engine that released contexts");
 	/* A gone address space's context is made over, not released. */
 	every_generation_live = false;
 	for (unsigned long generation = 100; generation != 110; ++generation) {
@@ -490,6 +512,11 @@ void an_engine_keeps_no_more_contexts_than_the_geometry_allows()
 	}
 	expect(engine.space_count() <= geometry.spaces_per_executor,
 		"recycling grew the engine");
+	counted = counted_since(start);
+	expect(counted.made == 3 * (generations + 10) &&
+			counted.evicted == generations - geometry.spaces_per_executor &&
+			counted.lost == 0,
+		"a recycled context was counted as evicted or lost");
 	every_generation_live = true;
 }
 
@@ -508,6 +535,7 @@ void an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold()
 	every_generation_live = true;
 	auto options = jit::engine_options_for(geometry);
 	options.generation_live = &generation_live;
+	const auto start = uml::platform::x86JitReading().figures;
 	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
 	/* The count FEXCore received, not the one asked for: the workload above
 	 * is measured against it. */
@@ -542,6 +570,26 @@ void an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold()
 	/* What it wrote is mostly given back: at most the threshold, and a page
 	 * of each range, waits. */
 	expect(engine.space_count() == 1, "one address space, one context");
+	/* A dispatch counts the wraps before it, so one more that stops at the
+	 * second instruction counts every wrap there has been. */
+	const auto wraps = engine.code_buffer_wraps();
+	uml::cpu::InterruptToken interrupt{};
+	x86_64::CpuState cpu{};
+	cpu.rip = code_base;
+	cpu.rflags = 0x202;
+	(void)engine.run(cpu, program.memory, {
+		.generation = 1,
+		.instruction_budget = 2,
+		.execution_context = nullptr,
+		.interrupt = &interrupt,
+		.orders_stores = false,
+	});
+	const auto counted = counted_since(start);
+	expect(engine.code_buffer_wraps() == wraps && counted.wrapped == wraps &&
+			counted.made >= blocks && counted.evicted == 0 && counted.lost == 0,
+		"the counts of an engine whose buffer started over: " +
+			std::to_string(counted.wrapped) + " of " + std::to_string(wraps) +
+			" wraps");
 }
 
 /* `pages` blocks of `add eax, 1; jmp next`, each on a page of its own, the
@@ -576,6 +624,10 @@ struct ChainStorage final {
 	std::size_t most_entries{};
 	jit::FexEngine::CodePageStorage last{};
 	std::uint64_t wraps{};
+	/* The full invalidations applied, and what the engine counted for the
+	 * session record. */
+	std::uint64_t invalidations{};
+	uml::platform::X86JitFigures counted{};
 };
 
 /* Runs the chain of 20000 pages, a page for each block, in dispatches of 2000
@@ -601,6 +653,7 @@ ChainStorage run_page_chain(bool invalidate)
 	every_generation_live = true;
 	auto options = jit::engine_options_for(geometry);
 	options.generation_live = &generation_live;
+	const auto start = uml::platform::x86JitReading().figures;
 	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
 	expect(engine.maximum_tracked_pages() == chain.limit,
 		"the engine's limit is not the geometry's");
@@ -635,12 +688,14 @@ ChainStorage run_page_chain(bool invalidate)
 			engine.apply_changes(1, x86_64::ExecutionMode::long64,
 				{.mapping_sequence = 1, .code_sequence = ++code_sequence,
 					.all_code = true}, false);
+			++chain.invalidations;
 			measure();
 		}
 	}
 	chain.finished = chain.finished && cpu.gpr(x86_64::Register::rax) == pages;
 	chain.last = engine.code_page_storage();
 	chain.wraps = engine.code_buffer_wraps();
+	chain.counted = counted_since(start);
 	return chain;
 }
 
@@ -660,6 +715,14 @@ void an_engine_gives_back_the_pages_it_counted_past_its_limit()
 		static_cast<unsigned long long>(chain.wraps));
 	expect(chain.finished, "the page chain ran to its system call");
 	expect(chain.last.reclaims > 0, "no space ever gave its pages back");
+	/* Each time it gave them back it lost its translations, with them the
+	 * block it had compiled last and not yet run, which was made again. */
+	expect(chain.wraps == 0 && chain.counted.lost == chain.last.reclaims &&
+			chain.counted.wrapped == 0 &&
+			chain.counted.made == 20000 + chain.counted.lost,
+		"the counts of an engine past its page limit: " +
+			std::to_string(chain.counted.lost) + " lost, " +
+			std::to_string(chain.counted.made) + " made");
 	expect(chain.most_pages <= chain.limit + chain.dispatch_pages,
 		"a space counted more pages than the limit its buffer is charged for");
 	expect(chain.most_entries <= chain.limit + chain.dispatch_pages,
@@ -683,6 +746,15 @@ void an_engine_trims_its_registry_across_full_code_invalidations()
 		chain.limit, chain.most_pages, chain.most_entries,
 		static_cast<unsigned long long>(chain.last.reclaims));
 	expect(chain.finished, "the page chain ran to its system call");
+	/* Every invalidation found translations to lose, the block compiled
+	 * last among them. */
+	expect(chain.invalidations != 0 &&
+			chain.counted.lost == chain.invalidations &&
+			chain.counted.made == 20000 + chain.counted.lost,
+		"the counts of an engine whose code changed past the history: " +
+			std::to_string(chain.counted.lost) + " lost of " +
+			std::to_string(chain.invalidations) + ", " +
+			std::to_string(chain.counted.made) + " made");
 	expect(chain.most_pages <= chain.limit + chain.dispatch_pages,
 		"a space counted more pages than the limit its buffer is charged for");
 	expect(chain.most_entries <= chain.limit + chain.dispatch_pages,
@@ -690,6 +762,32 @@ void an_engine_trims_its_registry_across_full_code_invalidations()
 		"buffer is charged for");
 	expect(chain.last.registry_entries <= chain.limit + chain.dispatch_pages,
 		"the registry at the end is over the limit");
+}
+
+/* An engine with a translated code store times every sixteenth of its
+ * requests to it. This memory holds no frame, so nothing is placed and every
+ * block is a request. */
+void an_engine_times_its_store_requests()
+{
+	const auto geometry = *jit::published_jit_cache_geometry();
+	constexpr std::size_t blocks = 320;
+	Program program;
+	build_chain(program, blocks);
+	every_generation_live = true;
+	jit::TranslatedCodeStore store;
+	auto options = jit::engine_options_for(geometry);
+	options.generation_live = &generation_live;
+	options.translated_store = &store;
+	const auto start = uml::platform::x86JitReading().figures;
+	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
+	bool finished = false;
+	expect(run_chain(engine, program, 1, finished) == blocks && finished,
+		"the chain with a store");
+	const auto counted = counted_since(start);
+	expect(uml::platform::x86JitReading().timed && counted.made == blocks &&
+			counted.placed == 0 && counted.timedNs != 0,
+		"the counts of an engine with a store: " + std::to_string(counted.made) +
+			" made, " + std::to_string(counted.timedNs) + " ns");
 }
 
 /* The region's blocks are the engine's until it ends, and then the next
@@ -736,6 +834,7 @@ int main()
 	an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold();
 	an_engine_gives_back_the_pages_it_counted_past_its_limit();
 	an_engine_trims_its_registry_across_full_code_invalidations();
+	an_engine_times_its_store_requests();
 	a_second_engine_takes_the_blocks_the_first_gave_back();
 #endif
 	if (failures != 0) {
