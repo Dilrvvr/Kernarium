@@ -3407,6 +3407,10 @@ final class AppModel {
         runOnJit = nil
         androidAppsRunEnded()
         abandonOperation()
+        // Settings goes with the run's screen and SwiftUI writes nothing back to its flag, which would keep it shut in
+        // the next run. No key bar is left to take VoiceOver's focus back.
+        sessionSettingsOpen = false
+        displayCovered()
         fileBrowser?.reset()
         endAdbOverNetwork()
         endTextMessageSession()
@@ -3489,6 +3493,8 @@ final class AppModel {
     func restart() {
         androidAppsRunEnded()
         abandonOperation()
+        // As at the end of a run: Settings goes with the screen, and its flag with it.
+        sessionSettingsOpen = false
         fileBrowser?.reset()
         endAdbOverNetwork()
         endTextMessageSession()
