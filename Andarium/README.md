@@ -722,13 +722,13 @@ wait).
   seconds for about a minute, or until Android answers, a swipe or the end
   of the run, so the key does not keep a level Android does not have beyond that
   (`KeyBarVolume`). When Settings closes over the bar, VoiceOver's focus is taken
-  to the Settings key once, as the sheet is gone. Any landing it reports ends
-  the request, and so do two seconds without one (a notice with no element is
-  no landing); Android's screen reader's direct-touch display does not take
-  the focus meanwhile (`KeyBarFocusReturn`). Settings' row that opens Android's
+  to the Settings key once, as the sheet is gone. Any landing it reports once
+  the bar has named the key ends the request, and so do two seconds without one
+  (a notice with no element is no landing); Android's screen reader's
+  direct-touch display does not take the focus meanwhile (`KeyBarFocusReturn`). Settings' row that opens Android's
   Accessibility page is no such close: the focus is for the page, and the key
   is not asked for. Without VoiceOver a
-  slide up or down on it presses the key
+  slide up or down on Volume presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). While nothing plays, Android drops the
   keys that come as its panel does, so the slide shows the panel first and
