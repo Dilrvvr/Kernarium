@@ -559,7 +559,8 @@ struct Space final {
 	{
 		auto &space = *static_cast<Space *>(context);
 		/* A resting space's table is empty, and a store would make a page
-		 * of it resident again. */
+		 * of it resident again. `resting` changes under change_tlb, which
+		 * no call of this runs beside. */
 		if (space.resting.load(std::memory_order_relaxed))
 			return;
 		if (page == CodePageRegistry::all_pages) {
@@ -582,11 +583,26 @@ struct Space final {
 		}
 	}
 
+	/* `change` clears the whole software TLB, gives its pages back or takes
+	 * it into use again: it runs while no other vCPU's registration stores
+	 * into it. */
+	template <class Change>
+	void change_tlb(Change &&change) noexcept
+	{
+		if (registry)
+			registry->without_retirement(change);
+		else
+			change();
+	}
+
 	void flush_tlb() noexcept
 	{
 		if (resting.load(std::memory_order_relaxed))
 			return;
-		std::memset(static_cast<void *>(tlb_end - tlb_entries), 0, sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+		change_tlb([this]() noexcept {
+			std::memset(static_cast<void *>(tlb_end - tlb_entries), 0,
+				sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+		});
 	}
 
 	/* The entry translated code reads for guest page number `page`. */
@@ -704,8 +720,10 @@ struct Space final {
 	 * again, empty. */
 	void rest() noexcept
 	{
-		resting.store(true, std::memory_order_relaxed);
-		context->SetEmbedderThreadResting(thread, true);
+		change_tlb([this]() noexcept {
+			resting.store(true, std::memory_order_relaxed);
+			context->SetEmbedderThreadResting(thread, true);
+		});
 	}
 
 	void wake() noexcept
@@ -713,7 +731,9 @@ struct Space final {
 		if (!resting.load(std::memory_order_relaxed))
 			return;
 		context->SetEmbedderThreadResting(thread, false);
-		resting.store(false, std::memory_order_relaxed);
+		change_tlb([this]() noexcept {
+			resting.store(false, std::memory_order_relaxed);
+		});
 	}
 
 	bool release_code_page(std::uint64_t page) noexcept
@@ -972,6 +992,18 @@ struct FexEngine::Impl final {
 		}
 	}
 
+	/* Counts no more the pages whose code the pool gave up, and gives back
+	 * the registry entries that leaves idle: a long run would keep one for
+	 * every page the guest ever ran. */
+	void release_given_up(Space &space) noexcept
+	{
+		const auto released = space.release_given_up_pages();
+		if (released == 0)
+			return;
+		released_code_pages += released;
+		space.trim_registry();
+	}
+
 	/* At a boundary where `space` runs no code and compiles none, before a
 	 * dispatch: gives back the pages whose code the pool gave up, and when the
 	 * spaces together still count more pages than the pool is charged for,
@@ -980,7 +1012,7 @@ struct FexEngine::Impl final {
 	void reclaim_code_pages(Space &space) noexcept
 	{
 		space.count_wraps();
-		released_code_pages += space.release_given_up_pages();
+		release_given_up(space);
 		if (maximum_tracked_pages == 0)
 			return;
 		const auto counted = [&] {
@@ -992,7 +1024,7 @@ struct FexEngine::Impl final {
 		if (counted() <= maximum_tracked_pages)
 			return;
 		for (auto &held : spaces)
-			released_code_pages += held->release_given_up_pages();
+			release_given_up(*held);
 		while (counted() > maximum_tracked_pages) {
 			const auto largest = std::max_element(spaces.begin(), spaces.end(),
 				[](const auto &left, const auto &right) {

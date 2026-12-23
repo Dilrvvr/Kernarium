@@ -735,6 +735,85 @@ void an_engine_gives_back_the_pages_it_counted_past_its_limit()
 		"the storage at the end is over the limit");
 }
 
+/* A chain whose blocks are each on a page of their own and translate to more
+ * than the pool's bytes for a tracked page, in the smallest pool: segment
+ * turns give the pages back before the limit above is reached, and the
+ * registry gives back the entries they leave idle then. */
+void an_engine_trims_its_registry_as_its_pool_turns()
+{
+	constexpr std::size_t pages = 2000;
+	constexpr std::size_t page = 4096;
+	constexpr std::size_t loads = 16;
+	constexpr std::uint32_t data = 0x2000000;
+	constexpr std::size_t dispatch_instructions = 500;
+	Program program;
+	program.blocks = pages;
+	std::byte *const code = program.memory.add_region(code_base, pages * page, true);
+	program.memory.add_region(data, page, false);
+	for (std::size_t block = 0; block != pages; ++block) {
+		std::byte *at = code + block * page;
+		for (std::size_t load = 0; load != loads; ++load) {
+			const std::uint8_t mov[] = {0x8b, 0x1c, 0x25}; /* mov ebx, [data] */
+			std::memcpy(at, mov, sizeof mov);
+			std::memcpy(at + sizeof mov, &data, sizeof data);
+			at += sizeof mov + sizeof data;
+		}
+		const std::uint8_t add[] = {0x83, 0xc0, 0x01};
+		std::memcpy(at, add, sizeof add);
+		at += sizeof add;
+		if (block + 1 == pages) {
+			const std::uint8_t end[] = {0x0f, 0x05};
+			std::memcpy(at, end, sizeof end);
+		} else {
+			const auto distance = static_cast<std::uint32_t>(
+				page - (loads * 7 + sizeof add + 5));
+			*at = std::byte{0xe9};
+			std::memcpy(at + 1, &distance, sizeof distance);
+		}
+	}
+	every_generation_live = true;
+	auto options = jit::engine_options_for(*jit::published_jit_cache_geometry());
+	options.generation_live = &generation_live;
+	options.code_pool_bytes = options.code_pool_start_bytes = 64U * 1024U;
+	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
+	const auto limit = jit::maximum_tracked_pages_for(options.code_pool_bytes);
+	engine.apply_changes(1, x86_64::ExecutionMode::long64,
+		{.mapping_sequence = 1, .code_sequence = 1}, false);
+	uml::cpu::InterruptToken interrupt{};
+	x86_64::CpuState cpu{};
+	cpu.rip = code_base;
+	cpu.rflags = 0x202;
+	bool finished = false;
+	std::size_t most_entries = 0;
+	for (std::size_t runs = 0; runs != pages && !finished; ++runs) {
+		const auto result = engine.run(cpu, program.memory, {
+			.generation = 1,
+			.instruction_budget = dispatch_instructions,
+			.execution_context = nullptr,
+			.interrupt = &interrupt,
+			.orders_stores = false,
+		});
+		most_entries = std::max(most_entries, engine.code_page_storage().registry_entries);
+		finished = result.execution.reason == uml::cpu::ExitReason::system_call;
+		if (!finished && result.execution.reason != uml::cpu::ExitReason::instruction_budget)
+			break;
+	}
+	const auto storage = engine.code_page_storage();
+	std::printf("turning page chain: limit %zu; most registry entries %zu, %llu pages "
+		"given back, %llu segments given up\n",
+		limit, most_entries, static_cast<unsigned long long>(storage.released_pages),
+		static_cast<unsigned long long>(engine.code_buffer_wraps()));
+	expect(finished && cpu.gpr(x86_64::Register::rax) == pages,
+		"the turning page chain ran to its system call");
+	expect(storage.reclaims == 0 && storage.released_pages > pages / 2,
+		"the pages left with the segments, not by the limit");
+	/* The entries the trim leaves: up to its share of each stripe, the pages
+	 * the pool still holds, and what one boundary adds. */
+	expect(most_entries <= 3 * limit,
+		"a registry kept an entry for the pages whose code is gone: " +
+			std::to_string(most_entries));
+}
+
 /* The same chain under a guest that changes code past the bounded history
  * before every dispatch: each full invalidation gives the pages the space
  * counted back, so the space never counts more than the limit and the
@@ -837,6 +916,7 @@ int main()
 	an_engine_runs_more_code_than_its_pool_and_lookup_cache_hold();
 	an_engine_gives_back_the_pages_it_counted_past_its_limit();
 	an_engine_trims_its_registry_across_full_code_invalidations();
+	an_engine_trims_its_registry_as_its_pool_turns();
 	an_engine_times_its_store_requests();
 	a_second_engine_takes_the_blocks_the_first_gave_back();
 #endif

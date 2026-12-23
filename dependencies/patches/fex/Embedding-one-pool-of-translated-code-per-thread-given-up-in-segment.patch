@@ -15,15 +15,15 @@ TLB of a resting thread go back to the host.
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  FEXCore/Source/CMakeLists.txt                 |   7 +
- FEXCore/Source/Interface/Context/Context.h    |   3 +
+ FEXCore/Source/Interface/Context/Context.h    |   5 +
  FEXCore/Source/Interface/Core/CPUBackend.h    |   5 +-
- FEXCore/Source/Interface/Core/Core.cpp        |  45 +-
- .../Interface/Core/EmbedderCodePool.cpp       | 869 ++++++++++++++++++
- .../Source/Interface/Core/EmbedderCodePool.h  | 336 +++++++
- .../Interface/Core/EmbedderCodePoolCheck.cpp  | 310 +++++++
+ FEXCore/Source/Interface/Core/Core.cpp        |  51 +-
+ .../Interface/Core/EmbedderCodePool.cpp       | 912 ++++++++++++++++++
+ .../Source/Interface/Core/EmbedderCodePool.h  | 344 +++++++
+ .../Interface/Core/EmbedderCodePoolCheck.cpp  | 310 ++++++
  .../Source/Interface/Core/JIT/BranchOps.cpp   |  45 +-
  .../Interface/Core/JIT/EmbedderMemory.cpp     |  25 +-
- FEXCore/Source/Interface/Core/JIT/JIT.cpp     |  59 +-
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     |  82 +-
  FEXCore/Source/Interface/Core/JIT/JITClass.h  |  10 +-
  FEXCore/Source/Interface/Core/LookupCache.cpp |  26 +-
  FEXCore/Source/Interface/Core/LookupCache.h   |  54 +-
@@ -34,7 +34,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  FEXCore/Source/Interface/IR/IR.json           |   5 +-
  FEXCore/include/FEXCore/Core/Context.h        |  22 +
  .../include/FEXCore/Core/EmbedderCodePool.h   |  55 ++
- 20 files changed, 1913 insertions(+), 22 deletions(-)
+ 20 files changed, 1991 insertions(+), 26 deletions(-)
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.h
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
@@ -66,7 +66,7 @@ index ccdc1ae055fd8fb5d205b016ba607ea1f706dc67..74aad10c90ec37f697cfa457c9defae0
    list(APPEND DEFINES -DZYDIS_DISASSEMBLER=1)
  endif()
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 47724f1a7ff29dbcb8e65125a4bb0f1c4cf187c3..dad481a0bbeec391233c0bd6480774cae7c04454 100644
+index 47724f1a7ff29dbcb8e65125a4bb0f1c4cf187c3..140c5103fec8b9d9a70477c65ae8ae88613fb981 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -200,6 +200,9 @@ public:
@@ -79,6 +79,15 @@ index 47724f1a7ff29dbcb8e65125a4bb0f1c4cf187c3..dad481a0bbeec391233c0bd6480774ca
    void SetEmbedderLookupCacheL1Entries(size_t MaxEntries) override {
      LOGMAN_THROW_A_FMT(MaxEntries == 0 || std::has_single_bit(MaxEntries), "The first-level lookup cache is a power of two entries");
      Config.MaxL1Entries = MaxEntries;
+@@ -461,6 +464,8 @@ public:
+   // embedded unit then pushes nothing there, and a return is an indirect
+   // branch like any other: pushed zeros only let the host's return predictor
+   // be wrong on every return.
++  // (In a code pool a call pushes its predicted return all the same, and
++  // the pool empties those stacks itself: every user asks GetPool() first.)
+   bool CallsPushNothing() const {
+     return Embedded && !Config.Multiblock();
+   }
 diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
 index e469880a1eac510e82b8e3207ae05ba9e107a9e2..262b790f7cce8dc1e4acf0ccccec3a781b62700d 100644
 --- a/FEXCore/Source/Interface/Core/CPUBackend.h
@@ -96,7 +105,7 @@ index e469880a1eac510e82b8e3207ae05ba9e107a9e2..262b790f7cce8dc1e4acf0ccccec3a78
  
      /**
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 3bb67cd7c6def8252bc76e5e13cdaded3c990ce5..97d5741d987d4be870ef87622df4ba8cb5acc76b 100644
+index 3bb67cd7c6def8252bc76e5e13cdaded3c990ce5..c7507d6791dd014647c4f9a139f6055ec48e1c57 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -13,6 +13,7 @@ $end_info$
@@ -171,7 +180,25 @@ index 3bb67cd7c6def8252bc76e5e13cdaded3c990ce5..97d5741d987d4be870ef87622df4ba8c
        (static_cast<uint64_t>(Config.JITFeatures()) << 16),
    }};
  }
-@@ -1352,6 +1391,10 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
+@@ -966,11 +1005,17 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
+     if (!Equal) {
+       Decoder.ResetExecutableRangeCache();
+       Page = nullptr;
++      if (auto* Pool = GetPool()) {
++        Pool->TakeBack(Destination.BufferAllocationOffset);
++      }
+       return 0;
+     }
+   }
+ #endif
+   if (!CodeStore->ReadyToPublish()) {
++    if (auto* Pool = GetPool()) {
++      Pool->TakeBack(Destination.BufferAllocationOffset);
++    }
+     Thread->FrontendDecoder->ResetExecutableRangeCache();
+     Page = nullptr;
+     return 0;
+@@ -1352,6 +1397,10 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
    if (CodePtr == nullptr) {
      return 0;
    }
@@ -184,10 +211,10 @@ index 3bb67cd7c6def8252bc76e5e13cdaded3c990ce5..97d5741d987d4be870ef87622df4ba8c
    Thread->CPUBackend->ClearRelocations();
 diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8939b6191
+index 0000000000000000000000000000000000000000..6aeed769dcd7dd2bb82b54af029980c0dba41681
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
-@@ -0,0 +1,869 @@
+@@ -0,0 +1,912 @@
 +// SPDX-License-Identifier: MIT
 +#include "Interface/Core/EmbedderCodePool.h"
 +
@@ -294,7 +321,11 @@ index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8
 +
 +  const size_t UnitCount = Bytes / 256 + 1;
 +  const size_t BucketCount = std::bit_ceil(UnitCount);
-+  auto Map = [](size_t Size) { return FEXCore::Allocator::VirtualAlloc(FEXCore::AlignUp(Size, HostPage)); };
++  auto Map = [](size_t Size) -> void* {
++    // The mapping call answers a failure with MAP_FAILED, which is not null.
++    void* const Memory = FEXCore::Allocator::VirtualAlloc(FEXCore::AlignUp(Size, HostPage));
++    return Memory == MAP_FAILED ? nullptr : Memory;
++  };
 +  Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(Bytes, true));
 +  Units = {static_cast<Unit*>(Map(UnitCount * sizeof(Unit))), UnitCount};
 +  LinkCounts = {static_cast<uint8_t*>(Map(UnitCount)), UnitCount};
@@ -305,7 +336,7 @@ index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8
 +  }
 +  GhostShift = 64 - std::countr_zero(GhostBytes(Bytes) * 8);
 +  if (!Ptr || !Units.data() || !LinkCounts.data() || !Buckets.data() || !Pages.data() || !Ghosts[0].data() || !Ghosts[1].data()) {
-+    Units = {};
++    // The destructor gives back what could be had.
 +    return;
 +  }
 +
@@ -319,6 +350,7 @@ index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8
 +#ifdef FEXCORE_CODE_POOL_CHECK
 +  Seen.resize(UnitCount);
 +#endif
++  Complete = true;
 +}
 +
 +CodePool::~CodePool() {
@@ -438,7 +470,8 @@ index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8
 +  if (UnsyncedCount == 0) {
 +    return;
 +  }
-+#ifdef ARCHITECTURE_arm64
++#if defined(ARCHITECTURE_arm64) && defined(__APPLE__)
++  // Lines of 64 bytes, and the data cache needs no clean.
 +  asm volatile("dsb ish" ::: "memory");
 +  for (uint32_t Index = 0; Index < UnsyncedCount; ++Index) {
 +    for (auto Line = Unsynced[Index].Begin; Line < Unsynced[Index].End; Line += 64) {
@@ -771,6 +804,43 @@ index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8
 +  Pending = nullptr;
 +}
 +
++void CodePool::TakeBack(const uint8_t* Block) {
++  if (Block && Block == Pending) {
++    Cursor = Block - Ptr;
++    Pending = nullptr;
++  }
++}
++
++bool CodePool::Sound(std::span<const uint8_t> Code, size_t EntryOffset) {
++  CPUBackend::JITCodeHeader Header;
++  CPUBackend::JITCodeTail Tail;
++  if (Code.size() < sizeof(Header) + sizeof(Tail)) {
++    return false;
++  }
++  memcpy(&Header, Code.data(), sizeof(Header));
++  const size_t At = Header.OffsetToBlockTail;
++  if (At % alignof(CPUBackend::JITCodeTail) != 0 || At > Code.size() - sizeof(Tail) || EntryOffset < sizeof(Header) ||
++      EntryOffset >= At) {
++    return false;
++  }
++  memcpy(&Tail, Code.data() + At, sizeof(Tail));
++  const size_t Records = size_t {Tail.ExitRecords} * RecordStride;
++  if (Tail.Size != Code.size() || Records > At - sizeof(Header)) {
++    return false;
++  }
++  for (size_t Record = At - Records + RecordInThunk; Record < At; Record += RecordStride) {
++    Context::ExitFunctionLinkData Data;
++    memcpy(&Data, Code.data() + Record, sizeof(Data));
++    // The branch, counted from the thunk; a place before the unit wraps to one past it.
++    const uint64_t Caller = Record - RecordInThunk + static_cast<uint64_t>(Data.CallerOffset);
++    // A stored branch is linked to nothing: any other word would name a place in the pool.
++    if (Data.HostCode != 0 || Caller % 4 != 0 || Caller < sizeof(Header) || Caller > Code.size() - 4) {
++      return false;
++    }
++  }
++  return true;
++}
++
 +CodePool::LinkResult CodePool::Link(uint32_t Owner, Context::ExitFunctionLinkData* Record) {
 +  const auto Old = Word(Record);
 +  if (Old & GoneBit) {
@@ -1059,10 +1129,10 @@ index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8
 +} // namespace FEXCore::CPU
 diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.h b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c7579a18b9e204cc0b4e7c51a4ea6d3f28119aac
+index 0000000000000000000000000000000000000000..13e3bfa27257983e90734ce43f26baa1a0ca61e0
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,344 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
 +
@@ -1134,7 +1204,7 @@ index 0000000000000000000000000000000000000000..c7579a18b9e204cc0b4e7c51a4ea6d3f
 +
 +  // False when the memory could not be had.
 +  bool Valid() const {
-+    return Ptr && Units.data();
++    return Complete;
 +  }
 +
 +  uint8_t* Base() const {
@@ -1167,6 +1237,12 @@ index 0000000000000000000000000000000000000000..c7579a18b9e204cc0b4e7c51a4ea6d3f
 +  void Add(uint32_t Owner, uint64_t RIP, std::span<const uint64_t> GuestPages, const void* HostEntry);
 +  // The unit at Block runs once and no lookup finds it: its branches are never linked.
 +  void Abandon(const uint8_t* Block);
++  // The unit of the last allocation is not to be used: its room is the next one's.
++  void TakeBack(const uint8_t* Block);
++
++  // A unit from the embedder's store is read, and its branches written, through its header, its tail and
++  // its exit records. Whether all of them and the branches they name lie inside it.
++  static bool Sound(std::span<const uint8_t> Code, size_t EntryOffset);
 +
 +  uintptr_t Find(uint32_t Owner, uint64_t RIP) const {
 +    const auto Index = FindUnit(Owner, RIP);
@@ -1342,6 +1418,8 @@ index 0000000000000000000000000000000000000000..c7579a18b9e204cc0b4e7c51a4ea6d3f
 +  // The last allocation that no Add has taken.
 +  const uint8_t* Pending {};
 +  size_t PendingBytes {};
++  // Everything the pool needs was mapped.
++  bool Complete {};
 +
 +  uint32_t LastOwner {};
 +  fextl::vector<OwnerEntry> Owners;
@@ -1851,7 +1929,7 @@ index 0af5ea4d073b40fd50fcc01f7de343bf5dfe333f..5a5b296684482a1062a3501ad38549e8
  }
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index f104df9c4755d5ac377e41fa9a8c115a3dce1bd3..24eececd76e9a7d4f42fdb8dae26a1c33d93c3b8 100644
+index f104df9c4755d5ac377e41fa9a8c115a3dce1bd3..b6adab7d01916bec0f5e1e50c6b6c91e85f4faf7 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 @@ -594,6 +594,30 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
@@ -1968,6 +2046,65 @@ index f104df9c4755d5ac377e41fa9a8c115a3dce1bd3..24eececd76e9a7d4f42fdb8dae26a1c3
    };
  
    // Entries that live after the JITCodeTail.
+@@ -1458,8 +1515,19 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::PrepareStoredCode(uint64_t GuestR
+   }
+ 
+   auto Allocation = AllocateCodeBufferInSharedCache(Unit.Code.size());
+-  if (!Allocation.BufferAllocationOffset || Unit.SharedStubs != CurrentCodeBuffer->SharedStubsInReach()) {
++  if (!Allocation.BufferAllocationOffset) {
++    return {};
++  }
++  // A unit that is refused from here on leaves its room to the next one.
++  auto* const Pool = SharedCodeBuffers.GetPool();
++  const auto Refused = [&]() -> CodeBuffer::CodeBufferAllocation {
++    if (Pool) {
++      Pool->TakeBack(Allocation.BufferAllocationOffset);
++    }
+     return {};
++  };
++  if (Unit.SharedStubs != CurrentCodeBuffer->SharedStubsInReach()) {
++    return Refused();
+   }
+   const auto Delta = GuestRIP - Unit.SourceRIP;
+   for (const auto& Site : Unit.Sites) {
+@@ -1467,7 +1535,7 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::PrepareStoredCode(uint64_t GuestR
+                        Site.Kind == StoreSiteKind::Move32 || Site.Kind == StoreSiteKind::RIP64 ||
+                        Site.Kind == StoreSiteKind::RIP32 ? 8U : 4U;
+     if (Site.Offset % 4 != 0 || Site.Offset >= Unit.Code.size() || Width > Unit.Code.size() - Site.Offset) {
+-      return {};
++      return Refused();
+     }
+     auto* Address = Unit.Code.data() + Site.Offset;
+     switch (Site.Kind) {
+@@ -1475,7 +1543,7 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::PrepareStoredCode(uint64_t GuestR
+     case StoreSiteKind::BudgetStub:
+       if (!Unit.SharedStubs || !PatchStoreStub(Unit.Code.data(), Allocation, Site.Offset,
+               Site.Kind == StoreSiteKind::MissStub ? EmbedderStubMissOffset : EmbedderStubBudgetOffset)) {
+-        return {};
++        return Refused();
+       }
+       break;
+     case StoreSiteKind::RIP64:
+@@ -1492,7 +1560,7 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::PrepareStoredCode(uint64_t GuestR
+     case StoreSiteKind::Move64:
+     case StoreSiteKind::Move32: {
+       if (Site.Register >= 31) {
+-        return {};
++        return Refused();
+       }
+       uint64_t RIP {};
+       for (unsigned Offset = 0; Offset < Width; Offset += 4) {
+@@ -1507,6 +1575,10 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::PrepareStoredCode(uint64_t GuestR
+     }
+     }
+   }
++  // The pool reads the unit through these, as they are after the sites.
++  if (Pool && !CodePool::Sound(Unit.Code, Unit.EntryOffset)) {
++    return Refused();
++  }
+   return Allocation;
+ }
+ 
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 index 8627bb346efda0240627097f42eb8f863bf08d34..4af570ecfa07f9310b4321ad419cf18d33bffdaf 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h

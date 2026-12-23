@@ -117,15 +117,23 @@ private:
 };
 
 /* Flat memory whose executable pages keep one stamp, as the translated store
- * asks of memory. */
+ * asks of memory; while `moving`, a new one each time it is asked, as of a page
+ * that is written while a unit of it is placed. */
 class StampedMemory final : public uml::testing::FlatMemory {
 public:
+	bool moving{};
+
 	bool extended_code_page_stamp(std::uint64_t address, void *,
 		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
 	{
 		stamp = {};
+		if (moving)
+			stamp.stamp.version = ++moves_;
 		return is_executable(address);
 	}
+
+private:
+	std::uint64_t moves_{};
 };
 
 /* One address space: code in two regions, both writable, a page of data and
@@ -218,18 +226,19 @@ jit::FexEngineOptions pool(std::uint32_t bytes)
 }
 
 /* `mov ecx, 100; l: call f; dec ecx; jnz l; mov [data], eax; mov eax, [data];
- * syscall` with `f: add eax, step; ret` in the other region. */
-void write_loop(Guest &guest, std::uint32_t step)
+ * syscall` with `f: add eax, step; ret` in the other region, both `at` bytes
+ * into their regions. */
+void write_loop(Guest &guest, std::uint32_t step, std::uint64_t at = 0)
 {
-	Code code{guest.code, code_base};
+	Code code{guest.code + at, code_base + at};
 	code.mov_eax(0).mov_ecx(100);
 	const auto loop = code.here();
-	code.call(far_base).dec_ecx().jnz(loop);
+	code.call(far_base + at).dec_ecx().jnz(loop);
 	/* mov [data_base], eax; mov eax, [data_base] */
 	code.bytes({0x89, 0x04, 0x25}).word(data_base);
 	code.bytes({0x8b, 0x04, 0x25}).word(data_base);
 	code.system_call();
-	Code{guest.far, far_base}.add_eax(step).ret();
+	Code{guest.far + at, far_base + at}.add_eax(step).ret();
 }
 
 /* More spaces than are awake, with the same addresses and different code:
@@ -526,11 +535,15 @@ void what_goes_from_the_pool_leaves_no_trace()
 }
 
 /* Another vCPU registers code pages of an address space, and so retires the
- * write translations of every engine's copy of it, while this engine's copy
- * rests and wakes. */
+ * write translations of every engine's copy of it, while this engine clears
+ * the software TLB of its copy, rests it and wakes it. The other vCPU's
+ * program is on pages this engine holds none of, so that each of its
+ * translations gains a page. The thread sanitizer of this build does not see
+ * a clear by memset, so there this only runs the two at once. */
 void spaces_rest_while_another_vcpu_registers_code()
 {
 	constexpr unsigned rounds = 100;
+	constexpr std::uint64_t apart = 0x2000;
 	auto options = pool(512 * 1024);
 	options.awake_spaces = 1;
 	Guest mine;
@@ -538,23 +551,28 @@ void spaces_rest_while_another_vcpu_registers_code()
 	Guest theirs;
 	write_loop(mine, 1);
 	write_loop(other, 2);
-	write_loop(theirs, 1);
+	write_loop(theirs, 1, apart);
 	std::atomic<bool> stop{};
 	std::atomic<unsigned> theirs_failed{};
 	std::thread vcpu([&] {
 		Machine machine{pool(512 * 1024)};
 		for (unsigned round = 0; round < rounds || !stop.load(); ++round) {
-			machine.changed(1, code_base, 0x1000);
-			machine.changed(1, far_base, 0x1000);
-			const auto result = machine.run(theirs.memory, 1);
+			machine.changed(1, code_base + apart, 0x1000);
+			machine.changed(1, far_base + apart, 0x1000);
+			const auto result = machine.run(theirs.memory, 1, code_base + apart);
 			if (!result.finished || result.eax != 100)
 				++theirs_failed;
 		}
 	});
 	{
 		Machine machine{options};
+		std::uint64_t mapping = 1;
 		for (unsigned round = 0; round != rounds; ++round) {
 			const auto one = machine.run(mine.memory, 1);
+			for (unsigned clears = 0; clears != 64; ++clears)
+				machine.engine.apply_changes(1, x86_64::ExecutionMode::long64,
+					{.mapping_sequence = ++mapping, .code_sequence = 1,
+						.all_mappings = true}, false);
 			const auto two = machine.run(other.memory, 2);
 			expect(one.finished && one.eax == 100 && two.finished && two.eax == 200,
 				"round " + std::to_string(round) + " beside another vCPU: " +
@@ -730,6 +748,56 @@ void a_unit_the_pool_gave_up_comes_back_from_the_files()
 	expect(translated(store) == 0, "a unit that the files hold was translated again");
 }
 
+/* A unit that the files hold, and that is refused after it has its place as
+ * its page changes, leaves that room to the translation that follows: the pool
+ * turns as often as when every unit is placed. */
+void a_refused_unit_leaves_its_room_in_the_pool()
+{
+	constexpr unsigned blocks = 512;
+	const Folder folder;
+	expect(!folder.path.empty(), "no folder for the files");
+	jit::TranslatedFilesConfig files;
+	files.directory = folder.path;
+	arc4random_buf(files.key.data(), files.key.size());
+	files.flush_interval = std::chrono::seconds{60};
+	files.image = {5, 6, 7, 8};
+	Guest guest;
+	write_chain(guest, blocks, false);
+	struct Turned final {
+		std::uint64_t wraps{};
+		std::uint64_t placed{};
+	};
+	/* One run of an engine of its own with a store of its own. */
+	const auto run = [&](std::uint32_t bytes, bool moving) {
+		Turned turned;
+		jit::TranslatedCodeStore store{&files};
+		expect(store.files() != nullptr, "the store took no folder");
+		if (store.files() == nullptr)
+			return turned;
+		store.files()->wait_open();
+		guest.memory.moving = moving;
+		auto options = pool(bytes);
+		options.translated_store = &store;
+		Machine machine{options};
+		const auto result = machine.run(guest.memory, 1);
+		expect(result.finished && result.eax == blocks, "a run beside the files");
+		turned = {machine.engine.code_buffer_wraps(),
+			machine.engine.diagnostics().translated_code_placements};
+		store.files()->flush();
+		return turned;
+	};
+	(void)run(1024 * 1024, false);
+	const auto placed = run(64 * 1024, false);
+	const auto refused = run(64 * 1024, true);
+	expect(placed.placed >= blocks / 2 && placed.wraps > 1,
+		"the units from the files: " + std::to_string(placed.placed) + " placed, " +
+			std::to_string(placed.wraps) + " turns");
+	expect(refused.placed == 0, "a unit of a page that changed was placed");
+	expect(refused.wraps <= placed.wraps + 1,
+		"refused units took room: " + std::to_string(refused.wraps) + " turns against " +
+			std::to_string(placed.wraps));
+}
+
 void spin(std::uint64_t nanoseconds)
 {
 	const auto now = [] {
@@ -801,6 +869,7 @@ int main()
 	a_step_at_a_time_runs_the_same_program();
 	a_unit_at_the_top_of_the_compat32_space_goes_with_its_page();
 	a_unit_the_pool_gave_up_comes_back_from_the_files();
+	a_refused_unit_leaves_its_room_in_the_pool();
 	the_pool_grows_only_while_it_fills_quickly();
 	if (failures != 0) {
 		std::printf("%d failures\n", failures);
