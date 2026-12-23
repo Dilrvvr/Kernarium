@@ -18,8 +18,10 @@
 //    also while that one replaces storage of its own;
 //  - what a shared object records as bound is bound by some context, so a
 //    replacement, a clear, a blit and an overwrite of one context have to go
-//    by its own bindings; and
-//  - a context that is destroyed lets go of everything it had bound.
+//    by its own bindings;
+//  - a context that is destroyed lets go of everything it had bound; and
+//  - where the other context gave a bound buffer new storage, what the first
+//    writes after its own draws must not reach them.
 //
 // What the driver keeps back for a context is under test too, and one context
 // is enough for it: a clear waits for the next render pass. It stays with the
@@ -87,7 +89,7 @@ constexpr Colour blueColour{0, 0, 1, 1};
 /* The ways a row binds a buffer. */
 enum class Slot : unsigned { vertex, uniform, storage, texel };
 /* The ways the first context writes a new content into a buffer. */
-enum class Write : unsigned { data, map, subData };
+enum class Write : unsigned { data, map, subData, stream };
 
 constexpr const char* fullScreen = "#version 460 core\n"
                                    "void main() {\n"
@@ -506,6 +508,9 @@ void put(GLuint buffer, const Colour& colour, Write how) {
         break;
     case Write::subData:
         glBufferSubData(GL_COPY_WRITE_BUFFER, 0, sizeof(floats), floats.data());
+        break;
+    case Write::stream:
+        glBufferData(GL_COPY_WRITE_BUFFER, sizeof(floats), floats.data(), GL_STREAM_DRAW);
         break;
     case Write::map: {
         void* const map = glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, sizeof(floats),
@@ -1427,6 +1432,46 @@ void clearThenAWriteElsewhere(World& world, Kept row) {
     }
 }
 
+/* The first context has a buffer bound and the second gives it new storage. The
+ * first draws with it `draws` times and writes it before the draws have run:
+ * the write must not reach them. */
+void writtenBehindADraw(World& world, unsigned draws) {
+    const GLuint use = bufferProgram(Slot::uniform, 1);
+    for (const bool other : {false, true}) {
+        world.second();
+        GLuint kept = 0;
+        glGenBuffers(1, &kept);
+        put(kept, blueColour, Write::stream);
+        world.first();
+        const GLuint mine = texture(0);
+        attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+        glUseProgram(use);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, kept);
+        draw();
+        glFinish();
+        if (other)
+            world.second();
+        const std::uint32_t zero = 0;
+        glBindBuffer(GL_COPY_WRITE_BUFFER, kept);
+        glClearBufferSubData(
+            GL_COPY_WRITE_BUFFER, GL_R32UI, 0, 16, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+        put(kept, greenColour, Write::stream);
+        glFinish();
+        world.first();
+        /* GL shows one context another's change only after it binds again. */
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, kept);
+        for (unsigned at = 0; at < draws; ++at)
+            draw();
+        put(kept, redColour, Write::subData);
+        expectIn(other, pixel(world.firstRead, mine), green,
+            "a write reached the draws queued before it");
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, 0);
+        glDeleteBuffers(1, &kept);
+        drop(mine);
+    }
+    glDeleteProgram(use);
+}
+
 /* The first context has a depth texture attached and bound to sample. The
  * second binds it in the same slot and takes it away. The first then writes
  * depth and samples it with depth writes off. GL asks for a texture barrier
@@ -1557,6 +1602,12 @@ constexpr Row rows[]{
         [](World& world) { clearThenAWriteElsewhere(world, Kept::otherLayer); }},
     {"a clear of a smaller level kept when a larger one is uploaded",
         [](World& world) { clearThenAWriteElsewhere(world, Kept::smallerLevelUpload); }},
+    {"a buffer written behind 1 draw after another context replaced it",
+        [](World& world) { writtenBehindADraw(world, 1); }},
+    {"a buffer written behind 60 draws after another context replaced it",
+        [](World& world) { writtenBehindADraw(world, 60); }},
+    {"a buffer written behind 400 draws after another context replaced it",
+        [](World& world) { writtenBehindADraw(world, 400); }},
     {"an export of what another context wrote as an image", exported},
     {"attachments taken off while another context writes them", attachmentsTakenOff},
     {"vertex buffers replaced under another context",
