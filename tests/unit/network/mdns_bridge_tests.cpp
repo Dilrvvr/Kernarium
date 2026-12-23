@@ -490,6 +490,27 @@ void knownAnswersAreNotRepeated() {
     require(guest.replies().size() == 1);
 }
 
+/* A querier may claim more time on a record than is left of it: only a pointer
+ * that was sent less than half a life ago is held back. */
+void aClaimedTimeDoesNotLetARecordExpire() {
+    Harness guest;
+    guest.ask_type();
+    guest.show_printer();
+    const Query repeat{.questions = {{ipp, type_ptr}}, .known = {{ipp, instance_name, 143}}};
+    guest.frames.clear();
+    guest.advance(mdns::record_life / 2 - 1ms);
+    guest.ask(repeat);
+    require(guest.frames.empty());
+    guest.advance(1ms);
+    guest.ask(repeat);
+    require(guest.replies().size() == 1);
+    /* Sent again: held back again. */
+    guest.frames.clear();
+    guest.advance(1s);
+    guest.ask(repeat);
+    require(guest.frames.empty());
+}
+
 void onlyListedTypesReachTheHost() {
     Harness guest;
     guest.ask_type("_airplay._tcp.local.");
@@ -1486,6 +1507,7 @@ int main() {
     typeListsAreValidated();
     aListedTypeIsBrowsedAndAnswered();
     knownAnswersAreNotRepeated();
+    aClaimedTimeDoesNotLetARecordExpire();
     onlyListedTypesReachTheHost();
     theGuestsOwnMulticastIsNotPassedOn();
     unicastAndLegacyAsking();

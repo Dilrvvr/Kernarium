@@ -547,6 +547,7 @@ struct CapabilitiesSection: View {
                 }
             } footer: {
                 ForEach(CameraWords.notes(access: model.cameraAccess), id: \.self) { SectionNote($0) }
+                if model.clipboardRowShown { SectionNote(ClipboardWords.rowNote) }
             }
             .id("capabilities")
         }
@@ -609,7 +610,13 @@ struct ClipboardRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard") {
+        let refused = model.clipboardStopped
+        let asks = model.clipboardAsksEachTime
+        OptionRow(
+            title: ClipboardWords.title, symbol: "doc.on.clipboard",
+            detail: refused ? ClipboardWords.refused : asks ? ClipboardWords.asksEachTime : nil,
+            detailAction: asks ? { model.showClipboardSettingsStep() } : nil, dimmed: refused
+        ) {
             Toggle(ClipboardWords.title, isOn: Binding(
                 get: { model.clipboardShownOn },
                 set: { model.setClipboard($0) }
@@ -617,6 +624,7 @@ struct ClipboardRow: View {
             .labelsHidden()
             .accessibilityIdentifier("home-clipboard-switch")
         }
+        .accessibilityHint(model.clipboardDenialSeen ? ClipboardWords.refusedHint : "")
     }
 }
 

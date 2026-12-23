@@ -6,21 +6,25 @@ import Observation
 
 /// Keeps what the person sets across launches: the Display sheet's "120 Hz"
 /// row, the display options chosen on Home, the screen area of its Display
-/// sheet, and Settings' "Show on screen", "Use the pointer as touch", "Side
-/// keys opacity when idle" and "When hot".
+/// sheet, Settings' "Show on screen", "Use the pointer as touch", "Side keys
+/// opacity when idle" and "When hot", and what iOS showed of reading what other
+/// apps copied.
 /// Each is written when it changes. A value the launch decided for its own run
 /// is not written, so a harness launch never replaces what the person stored
 /// (`AppModel.displayOptionsToKeep`, `showStatsToKeep`).
 final class PreferenceKeeper {
     private weak var model: AppModel?
     private let defaults: UserDefaults
+    private let clipboardDirectory: URL?
     /// The write an observed change has queued, which re-arms the observation
     /// when it ends; a test awaits it.
     private(set) var pending: Task<Void, Never>?
 
-    init(model: AppModel, defaults: UserDefaults = .standard) {
+    /// `clipboardDirectory` holds the file that says iOS has asked about a paste (`ClipboardAccessPreference`).
+    init(model: AppModel, defaults: UserDefaults = .standard, clipboardDirectory: URL? = nil) {
         self.model = model
         self.defaults = defaults
+        self.clipboardDirectory = clipboardDirectory
     }
 
     func start() {
@@ -47,6 +51,12 @@ final class PreferenceKeeper {
         // chose keeps no value and follows the default (`ScreenAreaPreference.defaultArea`).
         let screenArea = ScreenAreaPreference(defaults: defaults)
         if let area = model.screenAreaToKeep, screenArea.area != area { screenArea.keep(area) }
+        let clipboard = ClipboardAccessPreference(defaults: defaults, directory: clipboardDirectory)
+        if model.clipboardIOSHasAsked { clipboard.keepIOSHasAsked() }
+        if clipboard.state != model.clipboardAccess { clipboard.keep(model.clipboardAccess) }
+        if clipboard.stopped != model.clipboardStopped { clipboard.keepStopped(model.clipboardStopped) }
+        if clipboard.guideOver != model.clipboardGuideOver { clipboard.keepGuideOver(model.clipboardGuideOver) }
+        if let count = model.clipboardOwnWrite, clipboard.ownWrite != count { clipboard.keepOwnWrite(count) }
     }
 
     private func observe() {
@@ -57,6 +67,8 @@ final class PreferenceKeeper {
             _ = model.highRefreshToKeep
             _ = model.wideColourToKeep
             _ = model.screenAreaToKeep
+            _ = (model.clipboardAccess, model.clipboardStopped, model.clipboardGuideOver, model.clipboardOwnWrite)
+            _ = model.clipboardIOSHasAsked
         } onChange: { [weak self] in
             // The model belongs to the main actor, so the change begins there;
             // the write waits until it has been made.

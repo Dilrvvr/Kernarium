@@ -4,7 +4,7 @@
 enum ClipboardFeature {
     /// Whether automatic clipboard sync is offered: the Clipboard switch on Home and what it governs. While false the
     /// switch is not shown and its stored value is not read.
-    static let automaticSyncOffered = false
+    static let automaticSyncOffered = true
     /// Whether Android's copies are written to this device while automatic sync is not offered.
     static let androidCopiesWithoutSync = false
 
