@@ -174,7 +174,7 @@ struct RunFigures final {
 	std::uint64_t jit_timed_ns{};
 	std::uint32_t jit_vcpus{};
 	std::uint32_t jit_spaces{};
-	std::uint32_t jit_buffer_kib{};
+	std::uint32_t jit_pool_kib{};
 	std::uint32_t jit_store_kib{};
 	std::uint32_t jit_region_mib{};
 	/* The last of what the host's sound output and audio session did

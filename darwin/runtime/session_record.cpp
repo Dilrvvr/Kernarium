@@ -325,9 +325,9 @@ constexpr std::uint64_t thousands(std::uint64_t count) noexcept
  * (platform/background_figures.hpp), as one word. The x86-64 JIT's figures
  * (platform/x86_jit_figures.hpp) are MADE and PLACED, the units in thousands
  * rounded up, EVICTED, WRAPPED and LOST, the address spaces dropped and the
- * code buffers' wraps, and JITMS, the milliseconds of vCPU time in making and
- * placing; "-" without that JIT, or without a store to time. The row of the
- * older history sums its window. */
+ * segments the code pools gave up, and JITMS, the milliseconds of vCPU time in
+ * making and placing; "-" without that JIT, or without a store to time. The
+ * row of the older history sums its window. */
 Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 {
 	text.text("h ").number(entry.seconds)
@@ -804,8 +804,8 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 				.number(figures.jit_vcpus)
 				.text(" spaces ")
 				.number(figures.jit_spaces)
-				.text(" buffer-kib ")
-				.number(figures.jit_buffer_kib)
+				.text(" pool-kib ")
+				.number(figures.jit_pool_kib)
 				.text(" store-kib ")
 				.number(figures.jit_store_kib)
 				.text(" region-mib ")

@@ -137,7 +137,7 @@ bool becomes_true(const std::atomic<bool> &done, std::chrono::milliseconds windo
  * region was wired for, and never a smaller one over the larger region. */
 void two_preparations_with_different_counts_keep_the_budget_the_region_was_wired_for()
 {
-	const Pair first{272 * mib, 6};
+	const Pair first{384 * mib, 6};
 	const Pair second{272 * mib, 1};
 	const auto first_bytes = jit::jit_memory_region_bytes(first.total, first.executors);
 	const auto second_bytes = jit::jit_memory_region_bytes(second.total, second.executors);
