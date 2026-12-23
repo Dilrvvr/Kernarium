@@ -547,6 +547,7 @@ FORBIDDEN_STATIC_ENTRIES = {
     "META/ab_partitions.txt",
     "PRODUCT/app/QuickSearchBox/QuickSearchBox.apk",
     "PRODUCT/etc/init/init.rc",
+    "PRODUCT/etc/permissions/org.lineageos.accessories.xml",
     "PRODUCT/etc/permissions/privapp-permissions-org.fdroid.fdroid.privileged.xml",
     "PRODUCT/overlay/cuttlefish_overlay_uwb.apk",
     "SYSTEM_EXT/etc/permissions/privapp-permissions-com.android.threadnetwork.demoapp.xml",
