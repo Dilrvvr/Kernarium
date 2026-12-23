@@ -160,6 +160,9 @@ inline void noteOtherAudio(bool holds, bool heard) noexcept
 
 inline void noteInterruptionBegan() noexcept
 {
+    // An end heard before this is an earlier interruption's: the order of the
+    // two says so where their times may be equal.
+    detail::soundEnded.store(0, std::memory_order_relaxed);
     detail::noteSound(detail::soundBegan, 0);
 }
 
@@ -203,8 +206,7 @@ inline void noteRefusedSoundCall(SoundCall call, std::int32_t code,
     const std::uint64_t began = load(detail::soundBegan);
     const std::uint64_t ended = load(detail::soundEnded);
     figures.beganSeconds = detail::soundAge(began, now);
-    /* An end before the last beginning is an earlier interruption's. */
-    if (ended >> 8 >= began >> 8) {
+    if (ended != 0) {
         figures.endedSeconds = detail::soundAge(ended, now);
         figures.resumeAdvised = (ended & 1) != 0;
     }

@@ -1893,6 +1893,15 @@ void test_sound_line()
 	require(product.sound_figures.endedSeconds == 0 &&
 			product.sound_figures.resumeAdvised,
 		"the product's reader did not report the end");
+
+	/* The order of the two decides, not the millisecond: a beginning that
+	 * follows an end at once is not over. */
+	for (int turn = 0; turn < 1000; ++turn) {
+		noteInterruptionEnded(false);
+		noteInterruptionBegan();
+		require(soundFigures().endedSeconds == -1,
+			"an end before the last beginning is taken for its end");
+	}
 	finish_session(path);
 }
 
