@@ -55,11 +55,11 @@ struct ClipboardHostInvariantTests {
         let guest = kit.guest
 
         // I1: the pasteboard is written only while phase Live.
-        env.onWrite = { [unowned host] _, _ in
-            if host.phase != .live { observation.violate("pasteboard written while \(host.phase)") }
+        env.onWriteAsked = { [weak host] in
+            if let host, host.phase != .live { observation.violate("pasteboard written while \(host.phase)") }
         }
-        // I2: content is read only inside paste(_:).
-        env.onContentRead = {
+        // I2: the content is asked for only inside paste(_:).
+        env.onChordRead = {
             if !observation.inPaste { observation.contentReadsOutsidePaste += 1 }
         }
         // I9: a SET goes only on an open link to an eligible Android, and nothing but the hello before the link is open.
@@ -95,7 +95,7 @@ struct ClipboardHostInvariantTests {
                 physical.insert(usage)
                 if kit.keyDown(usage), usage == ClipboardKit.v, rng.chance(85) {
                     observation.inPaste = true
-                    host.paste()
+                    kit.paste()
                     observation.inPaste = false
                 }
             }
@@ -103,6 +103,11 @@ struct ClipboardHostInvariantTests {
 
         for step in 0..<steps {
             observation.step = step
+            // The pasteboard's service stops answering, and answers again later.
+            if rng.chance(5) {
+                env.holds.toggle()
+                if !env.holds { env.answer() }
+            }
             let choice = rng.below(variant == .noPhoneCopies ? 26 : 30)
             switch choice {
             case 0, 1: kit.androidCopies(Self.texts[rng.below(Self.texts.count)], sensitive: rng.chance(25))
@@ -132,6 +137,7 @@ struct ClipboardHostInvariantTests {
                     kit.rig.connect()
                 }
             case 10:
+                env.dropWaiting()
                 host.willResignActive()
                 kit.rig.pump()
             case 11:
@@ -149,7 +155,7 @@ struct ClipboardHostInvariantTests {
                 if rng.chance(50) { kit.rig.pump() }
             case 20:
                 observation.inPaste = true
-                host.paste()
+                kit.paste()
                 observation.inPaste = false
             case 21, 22:
                 kit.rig.wait(Int64(rng.below(3000)))
@@ -171,7 +177,8 @@ struct ClipboardHostInvariantTests {
                         if let number = host.pasteControlActivated() { loads.append(number) }
                     } else if !loads.isEmpty {
                         let number = loads.remove(at: rng.below(loads.count))
-                        let body = rng.chance(85) ? ClipboardFrame.Body(plain: Self.texts[rng.below(Self.texts.count)]) : nil
+                        let body =
+                            rng.chance(85) ? ClipboardFrame.Body(plain: Self.texts[rng.below(Self.texts.count)]) : nil
                         host.pasteControlLoaded(tapNo: number, body: body)
                     }
                     kit.rig.pump()
@@ -181,7 +188,9 @@ struct ClipboardHostInvariantTests {
             }
 
             // I8: no deadline is left behind the clock.
-            if let wake = host.nextWake, wake <= env.now { observation.violate("a deadline at \(wake) is due at \(env.now)") }
+            if let wake = host.nextWake, wake <= env.now {
+                observation.violate("a deadline at \(wake) is due at \(env.now)")
+            }
             // I6: nothing queued is delivered under an old tag.
             if host.staleDeliveries != 0 { observation.violate("a stale key was delivered") }
             // K3: a key-up reaches Android only for a key Android has down.
@@ -200,6 +209,8 @@ struct ClipboardHostInvariantTests {
         for usage in physical.sorted() { _ = kit.keyUp(usage) }
         physical.removeAll()
         host.setGuestPaused(false)
+        env.holds = false
+        env.answer()
         guest.holdEchoes = false
         for number in loads { host.pasteControlLoaded(tapNo: number, body: nil) }
         kit.rig.releaseEchoes()
@@ -224,7 +235,9 @@ struct ClipboardHostInvariantTests {
         if !host.queue.isEmpty { problems.append("the queue holds \(host.queue.count)") }
         if host.injecting != nil { problems.append("a paste is still injecting") }
         if host.loading != nil || host.waitingTap != nil { problems.append("a tap is still open") }
-        if host.metaDown || !host.androidDown.isEmpty { problems.append("Android still holds \(host.androidDown) meta \(host.metaDown)") }
+        if host.metaDown || !host.androidDown.isEmpty {
+            problems.append("Android still holds \(host.androidDown) meta \(host.metaDown)")
+        }
         // I6: every key Android was given is up again.
         if !kit.held.isEmpty { problems.append("keys held at rest: \(kit.held.sorted())") }
         // I3: each Cmd-V press has one outcome, a Ctrl+V or a failure.
@@ -246,7 +259,9 @@ struct ClipboardHostInvariantTests {
             guest.clip.state == .text, !guest.clip.sensitive
         {
             if env.text != guest.clip.body?.plain {
-                problems.append("the pasteboard holds \(String(describing: env.text)), Android \(String(describing: guest.clip.body?.plain))")
+                problems.append(
+                    "the pasteboard holds \(String(describing: env.text)), Android \(String(describing: guest.clip.body?.plain))"
+                )
             }
         }
         return problems
@@ -268,7 +283,7 @@ struct ClipboardHostInvariantTests {
         let kit = ClipboardKit(capability: false, up: false)
         kit.rig.boot()
         kit.rig.activate()
-        kit.host.paste()
+        kit.paste()
         _ = kit.keyDown(ClipboardKit.command)
         _ = kit.keyDown(ClipboardKit.v)
         _ = kit.keyUp(ClipboardKit.v)

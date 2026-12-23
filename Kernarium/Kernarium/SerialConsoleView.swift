@@ -85,7 +85,7 @@ final class SerialConsoleController: ObservableObject {
     }
 
     func makeTerminalView() -> TerminalView {
-        let view = TerminalView(frame: .zero)
+        let view = SerialConsoleTerminalView(frame: .zero)
         attach(view)
         return view
     }
@@ -152,6 +152,24 @@ extension SerialConsoleController: TerminalSurfaceLifecycleDelegate {
 extension SerialConsoleController: TerminalSurfaceOpenURLDelegate {
     /// Links in guest output are not opened on the host.
     func terminalDidRequestOpenURL(_: String, kind _: TerminalOpenURLKind) {}
+}
+
+/// The console's terminal. Ghostty's touch menus offer to open a link under
+/// the finger; the console opens none, so the menus do not offer it.
+final class SerialConsoleTerminalView: TerminalView {
+    override func touchMenuItems(for context: TerminalTouchMenuContext) -> [UIMenuElement] {
+        Self.withoutOpenLink(super.touchMenuItems(for: context))
+    }
+
+    override func touchSelectionMenuItems(
+        for context: TerminalTouchSelectionMenuContext
+    ) -> [UIMenuElement] {
+        Self.withoutOpenLink(super.touchSelectionMenuItems(for: context))
+    }
+
+    private static func withoutOpenLink(_ items: [UIMenuElement]) -> [UIMenuElement] {
+        items.filter { ($0 as? UIAction)?.identifier.rawValue != "terminal.openLink" }
+    }
 }
 
 extension SerialConsoleController: TerminalSurfaceFocusDelegate {
