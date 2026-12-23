@@ -149,7 +149,9 @@ in the iOS Simulator product (rejected in macOS and iOS device packaging). On ma
 
 The [x86-64 JIT cache class](../darwin/cpu/x86_64/jit/README.md)
 funds its process store and per-carrier scratch. The iOS device and the macOS
-x86-64 product reserve that charge before deriving the native geometry.
+x86-64 product reserve that charge before deriving the native geometry. On
+macOS that product takes an iOS device's sizes, the iPad mini 8's unless
+`--jit-device=` names another.
 
 On physical iOS devices (`UML_IOS_DEBUGGER_JIT`), where `MAP_JIT` is
 unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`
