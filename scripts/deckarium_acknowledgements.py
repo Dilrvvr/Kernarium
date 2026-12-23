@@ -369,7 +369,9 @@ def pending_installer(row: list[str]) -> bool:
 def copyright_notices(manifest: dict, location: Path, rows: list[list[str]]) -> dict[str, bytes]:
     data, _ = authenticated_payload(manifest, location, COPYRIGHTS)
     pending = []
-    if manifest["schema_version"] == image_release.LICENCE_ARCHIVE_SCHEMA:
+    if manifest["schema_version"] >= image_release.ARCH_SCHEMA:
+        pending = image_release.licences.pending_names(rows)
+    elif manifest["schema_version"] == image_release.LICENCE_ARCHIVE_SCHEMA:
         pending = [row[0] for row in rows if pending_installer(row)]
     if manifest.get("pending_licences", []) != pending:
         raise ack.Problem(f"{INVENTORY}: the pending licences differ from the manifest's")
