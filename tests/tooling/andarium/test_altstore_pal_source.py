@@ -153,9 +153,7 @@ def altstore_app(read: Reader) -> App | None:
 @functools.cache
 def working_app(root: Path) -> App:
     return altstore_app(
-        lambda path: (
-            (root / path).read_text(encoding="utf-8") if (root / path).is_file() else None
-        )
+        lambda path: (root / path).read_text(encoding="utf-8") if (root / path).is_file() else None
     )
 
 
@@ -272,9 +270,7 @@ def permission_problems(root: Path, permissions: dict, version: str) -> list[str
     entitlements = permissions.get("entitlements")
     if not isinstance(privacy, dict) or not isinstance(entitlements, list):
         return ["appPermissions has no privacy texts or no entitlements"]
-    if any(
-        (privacy, sorted(entitlements)) == (app.privacy, app.entitlements) for app in apps
-    ):
+    if any((privacy, sorted(entitlements)) == (app.privacy, app.entitlements) for app in apps):
         return []
     app = apps[0]
     found = [
