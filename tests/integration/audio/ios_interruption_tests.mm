@@ -2407,6 +2407,52 @@ void aWaitThatRanOutBehindTheScreenIsAskedOnceInFront()
     hintYesOffTheDeviceThread = false;
 }
 
+/* The guest starts its sound while the app is behind the screen, and the engine
+ * will not start there. That start is asked once more when the app is in front
+ * again (FrontRetry), with no new start of the guest's; one that failed in
+ * front is not asked again. */
+void aStartThatFailsBehindTheScreenIsAskedAgainInFront() {
+    using uml::audio::AudioBackground;
+    using uml::audio::BackgroundMode;
+    const char* const failure = "Audio output unavailable (the output would not start)";
+    const char* const retry = "Audio output: the app is in front again, asking for the output once "
+                              "more";
+    for (const bool behind : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        Stream stream(background);
+        StderrCapture lines;
+        if (behind)
+            background->setMode(BackgroundMode::media);
+        startsToFail = 1000000;
+        check(stream.open(),
+            behind ? "the guest starts its sound behind the screen"
+                   : "the guest starts its sound in front");
+        auto seen = stream.window(300ms, 500ms);
+        startsToFail = 0;
+        check(seen.scheduled == 0 && StderrCapture::count(lines.peek(), failure) == 1,
+            "the start failed", seen.text());
+
+        background->setMode(BackgroundMode::front);
+        seen = stream.window(0ms, 2500ms);
+        if (behind) {
+            check(StderrCapture::count(lines.peek(), retry) == 1,
+                "back in front the output is asked for once more, with no start");
+            stream.forgetFailures();
+            seen = stream.window(300ms, 1000ms);
+            check(seen.playing(), "and the stream plays", seen.text());
+        } else {
+            check(StderrCapture::count(lines.peek(), retry) == 0 && seen.scheduled == 0,
+                "a start that failed in front is not asked again", seen.text());
+        }
+        stream.close();
+        const auto text = lines.finish();
+        check(StderrCapture::count(text, "Audio output unavailable (") == 1,
+            "and nothing failed again");
+    }
+}
+
 // The route goes while another app has the session, and is still gone when
 // that app lets go: the sink takes the session back, finds no route, and waits
 // for it with the same limit as a start into a missing route, then reports the
@@ -5968,6 +6014,7 @@ int main(int argc, char** argv)
         {"streamThroughTheBackground", streamThroughTheBackground},
         {"aRouteThatDoesNotReturnIsReported", aRouteThatDoesNotReturnIsReported},
         {"aWaitThatRanOutBehindTheScreenIsAskedOnceInFront", aWaitThatRanOutBehindTheScreenIsAskedOnceInFront},
+        {"aStartThatFailsBehindTheScreenIsAskedAgainInFront", aStartThatFailsBehindTheScreenIsAskedAgainInFront},
         {"interruptionThatEndsIntoNoRoute", interruptionThatEndsIntoNoRoute},
         {"interruptionDuringTheWaitForTheRoute", interruptionDuringTheWaitForTheRoute},
         {"routeLostDuringTheHandback", routeLostDuringTheHandback},
