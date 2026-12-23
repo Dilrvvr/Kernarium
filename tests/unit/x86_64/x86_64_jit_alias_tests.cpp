@@ -241,7 +241,8 @@ public:
 	}
 
 	[[nodiscard]] jit::JitRunResult run(x86_64::CpuState &cpu, bool single = false,
-		const PublicationBoundary::Action &before_publication = {})
+		const PublicationBoundary::Action &before_publication = {},
+		std::size_t budget = 1000)
 	{
 		require(darwin_uml_static_vm_execution_context_begin(context_,
 			cpu.rip) == 0, "the execution context was not entered");
@@ -254,7 +255,7 @@ public:
 		auto &memory = before_publication ? static_cast<uml::memory::GuestAddressSpace &>(boundary) : memory_;
 		const auto result = engine_.run(cpu, memory, {
 			.generation = generation_,
-			.instruction_budget = 1000,
+			.instruction_budget = budget,
 			.execution_context = context_,
 			.interrupt = &interrupt,
 			.orders_stores = false,
@@ -1275,6 +1276,71 @@ void test_translated_code_store()
 	std::puts("translated code shift, remap, execute refusal, writer and allocation failure passed");
 }
 
+/* A stored unit placed at another address, and elsewhere in the code buffer
+ * than it was compiled at, names the place it runs at when its budget ends,
+ * when it faults and when it stores into its own page. */
+void test_translated_store_places_exits()
+{
+	using uml::cpu::ExitReason;
+	const Clean clean;
+	constexpr std::uint64_t source = 0x4a00'0000;
+	constexpr std::uint64_t destination = 0x4b00'0000;
+	constexpr std::uint64_t stack = 0x4c00'0000;
+	constexpr std::uint64_t unit = 64;
+	constexpr std::uint64_t own = 128;
+	ScratchBacking original{"uml-exit-source-XXXXXX", page};
+	ScratchBacking target{"uml-exit-target-XXXXXX", page};
+	ScratchBacking stack_frame{"uml-exit-stack-XXXXXX", page};
+	for (auto *backing : {&original, &target}) {
+		/* mov $7,%ecx; mov (%rbx),%eax; syscall */
+		put(*backing, unit, {0xb9, 0x07, 0x00, 0x00, 0x00, 0x8b, 0x03,
+			0x0f, 0x05});
+		/* movb $0x22 into the next instruction's immediate;
+		 * mov $0x11,%eax; syscall */
+		put(*backing, own, {0xc6, 0x05, 0x01, 0x00, 0x00, 0x00, 0x22,
+			0xb8, 0x11, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	}
+	/* The reader's own way into the unit: mov $1,%edx; mov $2,%esi; jmp.
+	 * Its code takes room the producer's buffer did not. */
+	put(target, 0, {0xba, 0x01, 0x00, 0x00, 0x00, 0xbe, 0x02, 0x00, 0x00,
+		0x00, 0xeb, unit - 12});
+	constexpr int rwx = PROT_READ | PROT_WRITE | PROT_EXEC;
+	jit::TranslatedCodeStore store;
+	{
+		Space producer{9510, true, &store};
+		producer.map(source, original, 0, rwx, 1);
+		producer.map(stack, stack_frame, 0, rw, 0);
+		require(producer.to_system_call(source + unit, stack) == 0);
+		require(producer.to_system_call(source + own) == 0x22);
+	}
+	Space reader{9511, true, &store};
+	reader.map(destination, target, 0, rwx, 1);
+	reader.map(stack, stack_frame, 0, rw, 0);
+	const auto placements = [&] {
+		return reader.engine().diagnostics().translated_code_placements;
+	};
+
+	auto cpu = Space::cpu_at(destination, stack);
+	auto output = reader.run(cpu, false, {}, 3).execution;
+	require(placements() == 1, "the unit was not placed from the store");
+	require(output.reason == ExitReason::instruction_budget &&
+			output.retired_instructions == 3 &&
+			cpu.rip == destination + unit,
+		"a placed unit left its budget at another address");
+
+	cpu = Space::cpu_at(destination + unit);
+	output = reader.run(cpu).execution;
+	require(output.reason == ExitReason::memory_fault &&
+			output.retired_instructions == 1 &&
+			cpu.rip == destination + unit + 5,
+		"a placed unit faulted at another address");
+
+	require(reader.to_system_call(destination + own) == 0x22,
+		"a placed unit's store into its own page was lost");
+	require(placements() > 1, "the storing unit was not placed");
+	std::puts("translated code exits at the place it runs at");
+}
+
 /* 40 90 cd 80 is inc eax, nop and int 0x80 in compatibility mode, and a nop
  * with a REX prefix and int 0x80 in 64-bit mode. The same bytes at the same
  * address are run as both, and neither mode is served the other's translation,
@@ -1580,6 +1646,7 @@ int main(int argc, char **argv)
 
 	if (argc == 2 && std::strcmp(argv[1], "translated-code") == 0) {
 		test_translated_code_store();
+		test_translated_store_places_exits();
 		test_translated_store_keeps_the_modes_apart();
 		test_translated_store_guest_write_handover();
 		return 0;
