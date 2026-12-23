@@ -141,26 +141,6 @@ class ValidationTests(unittest.TestCase):
             )
         )
 
-    def test_resolve_wired_ipad_requires_exactly_one_match(self) -> None:
-        def make(devices):
-            return {"result": {"devices": devices}}
-
-        wired_ipad = {
-            "hardwareProperties": {"deviceType": "iPad", "udid": "UDID-1"},
-            "connectionProperties": {"transportType": "wired", "tunnelState": "connected"},
-        }
-        wifi_ipad = {
-            "hardwareProperties": {"deviceType": "iPad", "udid": "UDID-2"},
-            "connectionProperties": {"transportType": "localNetwork", "tunnelState": "connected"},
-        }
-        self.assertEqual(
-            ear_driver.resolve_wired_ipad(lambda: make([wired_ipad, wifi_ipad])), "UDID-1"
-        )
-        with self.assertRaises(ear_driver.PlanError):
-            ear_driver.resolve_wired_ipad(lambda: make([]))
-        with self.assertRaises(ear_driver.PlanError):
-            ear_driver.resolve_wired_ipad(lambda: make([wired_ipad, wired_ipad]))
-
 
 class RunnerTests(unittest.TestCase):
     def test_sound_only_start_payload_and_never_sends_front_command(self) -> None:

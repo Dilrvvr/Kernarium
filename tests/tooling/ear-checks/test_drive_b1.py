@@ -63,6 +63,7 @@ class PlanTests(unittest.TestCase):
             self.assertIn("ANDARIUM_ERASE=1", argv)
         self.assertIn("ANDARIUM_START=1", first)
         self.assertNotIn("ANDARIUM_START=1", again)
+        self.assertEqual(first[-2:], ("--arg=-AppleLanguages", "--arg=(en)"))
         self.assertNotIn("--ordinary-vm", first + again)
         for cleanup in (s for s in steps if s.cleanup):
             self.assertEqual(cleanup.requires, "launch")
@@ -153,6 +154,19 @@ class CommandLineTests(unittest.TestCase):
         for argv in (
             ["--language", "en", "--guest", "a b", "--out", "/nonexistent"],
             ["--language", "en", "--guest", "ok", "--out", "/nonexistent", "--execute"],
+            [
+                "--language",
+                "en",
+                "--guest",
+                "ok",
+                "--out",
+                "/nonexistent",
+                "--execute",
+                "--recorder-socket",
+                "/s",
+                "--recorder-dir",
+                "/d",
+            ],
         ):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
                 drive_b1.parse_arguments(argv)

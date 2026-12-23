@@ -165,39 +165,6 @@ def kit_argv(step: Step, device: str) -> list[str]:
     return [*head, *step.argv]
 
 
-def resolve_wired_ipad(list_fn=None) -> str:
-    """Resolve the single wired iPad through devicectl; refuse 0 or >= 2 matches."""
-    if list_fn is None:
-        done = subprocess.run(
-            ["xcrun", "devicectl", "list", "devices", "--json-output", "-"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-        if done.returncode != 0:
-            raise PlanError("cannot list connected devices through devicectl")
-        payload = json.loads(done.stdout)
-    else:
-        payload = list_fn()
-    devices = payload.get("result", {}).get("devices", []) if isinstance(payload, dict) else []
-    matches: list[str] = []
-    for entry in devices:
-        hw = entry.get("hardwareProperties") or {}
-        conn = entry.get("connectionProperties") or {}
-        device_type = str(hw.get("deviceType", "")).casefold()
-        transport = str(conn.get("transportType", "")).casefold()
-        tunnel = str(conn.get("tunnelState", "")).casefold()
-        if device_type == "ipad" and transport == "wired" and tunnel != "unavailable":
-            udid = hw.get("udid") or entry.get("identifier")
-            if isinstance(udid, str) and udid:
-                matches.append(udid)
-    if len(matches) != 1:
-        raise PlanError(f"expected exactly one wired iPad, found {len(matches)}")
-    return matches[0]
-
-
 def validate_step(kit: Any, step: Step) -> list[str]:
     """Problems with one step; enforces R3 boundaries and the kit's own parser."""
     if step.kind == PAD:
