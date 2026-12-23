@@ -920,22 +920,27 @@ TimingSteps timingStepsOf(AVCaptureDevice* device)
 }
 
 #if TARGET_OS_IOS
-// What a write of a lock's custom exposure reads of the device (ExposureLock).
-ExposureLock::Device lockedDeviceOf(AVCaptureDevice* device)
+ExposureDuration exposureDurationOf(CMTime time)
+{
+    return {time.value, time.timescale};
+}
+
+// What a write of a lock's custom exposure reads of the device (ExposureLock). `streams`: the device runs a video's rate.
+ExposureLock::Device lockedDeviceOf(AVCaptureDevice* device, bool streams)
 {
     AVCaptureDeviceFormat* format = device.activeFormat;
-    const auto durationOf = [](CMTime time) { return ExposureDuration {time.value, time.timescale}; };
     ExposureLock::Device held;
-    held.duration = durationOf(device.exposureDuration);
+    held.duration = exposureDurationOf(device.exposureDuration);
     held.iso = device.ISO;
     held.biasStops = device.exposureTargetBias;
     held.custom = device.exposureMode == AVCaptureExposureModeCustom;
-    held.shortest = durationOf(format.minExposureDuration);
-    held.longest = durationOf(format.maxExposureDuration);
+    held.shortest = exposureDurationOf(format.minExposureDuration);
+    held.longest = exposureDurationOf(format.maxExposureDuration);
     held.lowestIso = format.minISO;
     held.highestIso = format.maxISO;
-    // A custom exposure longer than the longest frame duration lengthens the frames.
-    held.longestFrame = durationOf(device.activeVideoMaxFrameDuration);
+    // A custom exposure longer than the longest frame duration lengthens the frames. A stream's own is its shortest (activate
+    // sets both), which a manual exposure's lengthening leaves.
+    held.longestFrame = exposureDurationOf(streams ? device.activeVideoMinFrameDuration : device.activeVideoMaxFrameDuration);
     return held;
 }
 
@@ -1417,7 +1422,14 @@ public:
             const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
             // Read before anything is written: the exposure of the lock is the one the device holds now.
             ExposureLock::Writes underLock;
-            if (hostLock) underLock = running.exposureLock.write(lockedDeviceOf(device), bias, modeChanges, biasChanges, force);
+            if (hostLock)
+                underLock = running.exposureLock.write(lockedDeviceOf(device, running.video), bias, modeChanges, biasChanges, force);
+            // After the lock has read the exposure: a stream's frame put back after a long manual one cuts it.
+            if (running.video) each([&] {
+                if (const auto frame = exposureFrameRestored(kind, exposureDurationOf(device.activeVideoMinFrameDuration),
+                                                             exposureDurationOf(device.activeVideoMaxFrameDuration)))
+                    device.activeVideoMaxFrameDuration = CMTimeMake(frame->value, frame->timescale);
+            });
             bool begun = false;
             const auto expect = [&](std::optional<ExposureReading> asked, double moves, auto&& call) {
                 // The target begins with its first call, and the stops a bias moves the exposure by are known before the
@@ -1591,7 +1603,7 @@ public:
         AVCaptureDevice* device = entries_[camera].device;
         NSError* error = nil;
         if (![device lockForConfiguration:&error]) return;
-        if (const auto custom = running.exposureLock.retime(lockedDeviceOf(device))) {
+        if (const auto custom = running.exposureLock.retime(lockedDeviceOf(device, running.video))) {
             const std::shared_ptr<ExposureTracker> tracker = entries_[camera].exposureTracker;
             const std::shared_ptr<const void> from = deviceClockOf(running);
             const std::shared_ptr<const void> to = heldClock(session_.synchronizationClock);

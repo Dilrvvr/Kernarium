@@ -168,6 +168,17 @@ struct ExposureReading {
     std::uint32_t iso {};
 };
 
+// A manual exposure longer than the longest frame lengthens it, and it stays so when the exposure shortens or is manual no
+// more: a stream of another exposure mode runs at its own frame again. The longest frame to write, none where it stays.
+[[nodiscard]] inline std::optional<ExposureDuration> exposureFrameRestored(CameraExposureMode mode, ExposureDuration stream,
+                                                                            ExposureDuration longest) noexcept
+{
+    if (mode == CameraExposureMode::manual || !exposureDurationUsable(stream) || !exposureDurationUsable(longest) ||
+        compareExposureDurations(longest, stream) <= 0)
+        return std::nullopt;
+    return stream;
+}
+
 // The exposure of a camera with manual exposure under a lock whose bias the guest moves. A locked device takes a bias
 // without moving the exposure it holds, so the backend writes the lock's exposure moved by the bias as a custom one: the
 // sensitivity takes the change first and the time what the sensitivity cannot, within what the running format takes and
@@ -184,7 +195,7 @@ public:
         bool custom {};      // it holds a custom exposure, which its bias does not move
         ExposureDuration shortest, longest;  // of the running format
         float lowestIso {}, highestIso {};
-        ExposureDuration longestFrame;  // the longest frame it runs at (unusable: none stated)
+        ExposureDuration longestFrame;  // the frame to fit: a stream's own, else the longest it runs at (unusable: none stated)
     };
     struct Custom {
         ExposureWrite write;
@@ -223,8 +234,11 @@ public:
             kept_ = Kept {device.duration, device.iso, device.custom ? biasStops : device.biasStops};
         waits_ = !kept_;
         if (waits_) return writes;
-        // A lock at its own bias is the locked device's to hold.
-        if (written_ || forced || std::abs(biasStops - kept_->biasStops) >= sameBiasStops) writes.custom = moved(device);
+        // A lock at its own bias is the locked device's to hold, unless its exposure is longer than the frame (a manual one):
+        // the frame cuts its time, and the sensitivity has to make up for it.
+        const bool outlasts =
+            exposureDurationUsable(device.longestFrame) && compareExposureDurations(kept_->duration, device.longestFrame) > 0;
+        if (written_ || forced || outlasts || std::abs(biasStops - kept_->biasStops) >= sameBiasStops) writes.custom = moved(device);
         if (writes.custom) written_ = writes.custom->write;
         else writes.lock = modeChanges;
         return writes;

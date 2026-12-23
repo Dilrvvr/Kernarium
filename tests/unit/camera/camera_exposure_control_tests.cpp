@@ -2517,7 +2517,7 @@ class PhoneCamera {
 public:
     PhoneCamera(PhoneFormat takes, ExposureDuration sceneTime, float sceneIso, bool manualCamera = true)
         : format(takes), manualExposure(manualCamera), sceneDuration(sceneTime), sceneSensitivity(sceneIso), duration(sceneTime),
-          iso(sceneIso)
+          iso(sceneIso), longestRun(takes.frame)
     {
     }
 
@@ -2530,6 +2530,7 @@ public:
     CameraExposureMode mode {automatic};  // what the device holds; a custom exposure is `manual`
     ExposureDuration duration;
     float iso;
+    ExposureDuration longestRun;  // the longest frame the device runs at; the format's is the stream's
     float bias {};
     std::uint64_t at {start};
     unsigned writes {};  // custom exposures written
@@ -2556,6 +2557,7 @@ public:
             const float stops = wanted.exposureBiasStops;
             ExposureLock::Writes underLock;
             if (hostLock) underLock = lock.write(device(), stops, modeChanges, biasChanges, force);
+            if (const auto restored = exposureFrameRestored(wanted.exposureMode, format.frame, longestRun)) longest(*restored);
             bool begun = false;
             const auto expect = [&](std::optional<ExposureReading> asked, double moves) {
                 const auto ticket = begun ? tracker.call(moves) : tracker.beginCall(wanted.exposureMode, at, asked, moves);
@@ -2584,7 +2586,7 @@ public:
     void runsFrames(ExposureDuration frame)
     {
         format.frame = frame;
-        if (compareExposureDurations(duration, frame) > 0) duration = frame;
+        longest(frame);
         if (const auto moved = lock.retime(device())) custom(*moved, tracker.beginCall(locked, at, moved->asked, moved->stops));
     }
 
@@ -2639,6 +2641,19 @@ public:
         apply(wanted);
     }
 
+    // A manual exposure, which lengthens the longest frame where it is longer.
+    void manualOf(ExposureDuration time, float sensitivity)
+    {
+        CameraSettings wanted = held;
+        wanted.exposureMode = manual;
+        wanted.exposureNanoseconds = exposureNanosecondsFloor(time);
+        wanted.iso = std::uint32_t(sensitivity);
+        apply(wanted);
+        duration = time;
+        iso = sensitivity;
+        if (compareExposureDurations(time, longestRun) > 0) longestRun = time;
+    }
+
     // The camera is left and opened again: the open ends, and the admission writes the settings it holds again.
     void reopen()
     {
@@ -2649,6 +2664,13 @@ public:
     }
 
 private:
+    // The longest frame is written: the device cuts an exposure that is longer.
+    void longest(ExposureDuration frame)
+    {
+        longestRun = frame;
+        if (compareExposureDurations(duration, frame) > 0) duration = frame;
+    }
+
     void custom(const ExposureLock::Custom& written, ExposureTracker::Ticket ticket)
     {
         pending = written.write;
@@ -2947,6 +2969,31 @@ void aLockBeforeTheSessionDeliversIsWrittenWhenItDoes()
             "an unlock leaves nothing waiting");
 }
 
+// A manual exposure longer than a frame lengthens the frames, and they stay so: whatever is not manual runs at the stream's
+// again, and a lock of that manual exposure keeps its brightness within it, also as the bias moves it up.
+void aLockAfterALongManualExposureKeepsTheStreamsFrame()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    (void)camera.until(CameraControlState::converged, 40);
+    camera.manualOf({1, 5}, 100.0f);
+    camera.lockWith(0.0f);
+    const auto shown = camera.until(CameraControlState::locked);
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 33'333'333 && shown.reading.iso == 600 &&
+                compareExposureDurations(camera.longestRun, {1, 30}) == 0,
+            "the manual exposure's brightness in the stream's frame");
+    camera.biasTo(1.0f);
+    const auto up = camera.until(CameraControlState::locked);
+    require(up.reading.nanoseconds == 33'333'333 && up.reading.iso == 1200, "a stop up in the sensitivity alone");
+
+    PhoneCamera automatics({}, {1, 100}, 200.0f);
+    automatics.apply(CameraSettings {});
+    automatics.manualOf({1, 5}, 100.0f);
+    require(compareExposureDurations(automatics.longestRun, {1, 5}) == 0, "a long manual exposure lengthens the frames");
+    automatics.unlock();
+    require(compareExposureDurations(automatics.longestRun, {1, 30}) == 0, "which the automatic exposure does not keep");
+}
+
 }  // namespace
 
 int main()
@@ -3050,5 +3097,6 @@ int main()
     aRegionUnderALockAndACameraWithoutManualExposureWriteNoCustomExposure();
     aCameraOpenedAgainTakesItsLockAnew();
     aLockBeforeTheSessionDeliversIsWrittenWhenItDoes();
+    aLockAfterALongManualExposureKeepsTheStreamsFrame();
     return 0;
 }
