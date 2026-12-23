@@ -9,7 +9,8 @@
 //
 //  - the storage of a texture is replaced by the first image bind and by the
 //    first view of another format, so a bind, a view and an export name the
-//    storage the writer leaves behind;
+//    storage the writer leaves behind, and a view that another context keeps
+//    bound has to follow;
 //  - a render pass that ends in a resolve begins batches before the resolve is
 //    known;
 //  - an unbind changes the object's bind counts and barrier state;
@@ -327,6 +328,34 @@ void sampled(World& world) {
         "a sampler view named storage that another context replaced");
     drop(written);
     drop(shown);
+}
+
+/* The first context keeps a texture bound, and so a view of it, while the
+ * second gives the texture a new image by its first image bind and writes it. */
+void imageReplacedUnderAView(World& world) {
+    world.second();
+    const GLuint written = texture(red);
+    glFinish();
+    world.first();
+    const GLuint mine = texture(0);
+    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+    glUseProgram(world.sample);
+    glBindTexture(GL_TEXTURE_2D, written);
+    draw();
+    expect(pixel(world.firstTarget, mine), red, "the first context's first draw");
+    world.second();
+    writeImage(world, written, greenColour);
+    glFinish();
+    world.first();
+    /* Binding it again is what shows one context another's change. */
+    glBindTexture(GL_TEXTURE_2D, written);
+    draw();
+    expect(pixel(world.firstTarget, mine), green,
+        "a view kept naming the image that another context replaced");
+    glBindTexture(GL_TEXTURE_2D, 0);
+    drop(mine);
+    world.second();
+    drop(written);
 }
 
 /* The second context asks for the Metal texture of a texture the first has
@@ -784,6 +813,7 @@ constexpr Row rows[]{
     {"a resolve that ends a long pass, after a view draw",
         [](World& world) { resolve(world, true, true); }},
     {"a sampler view of what another context wrote as an image", sampled},
+    {"a view kept bound while another context replaces the image", imageReplacedUnderAView},
     {"an export of what another context wrote as an image", exported},
     {"attachments taken off while another context writes them", attachmentsTakenOff},
     {"vertex buffers replaced under another context",
