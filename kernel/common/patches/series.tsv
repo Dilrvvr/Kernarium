@@ -134,3 +134,4 @@ patch	arm64-expose-UML-pointer-authentication-regsets.patch
 patch	um-serve-the-console-on-a-socket-the-host-passes-in.patch
 patch	drm-virtio-give-a-Virgl-file-s-submissions-a-fence-timeline-of-its-o.patch
 patch	um-Read-the-Darwin-continuous-clock-for-timer-polling.patch
+patch	um-use-the-arm64-CRC32-instructions-in-the-CRC32-library.patch

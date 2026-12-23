@@ -182,6 +182,9 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
 
 ## Block devices and filesystems
 
+- CRC32 and CRC32C, which check ext4 and btrfs, use the arm64 CRC32
+  instructions on every slice without probing: every supported host is Armv8.1
+  or later (`guest-kernel-crc32c`).
 - Releasing ext4 inode preallocation allocates no memory, and index/extent-status
   inserts use non-failing atomic allocations (`guest-ext4-prealloc-reclaim`).
 - Direct UBD images advertise discard ranges up to 128 MiB as host hole punches
