@@ -261,15 +261,15 @@ final class AutomationAnswers: @unchecked Sendable {
     }
 
     /// What to answer a command that waits while another runs, if anything:
-    /// `stop` at once, any other once its own bound has passed. A command
-    /// answered here is not run.
+    /// `ping` and `stop` at once, any other once its own bound has passed. A
+    /// command answered here is not run.
     func waiting(id: String, op: String, within: Double?, now: Date) -> [String: Any]? {
         lock.withLock {
             guard let command = running, command.id != id else { return nil }
             let arrival = arrivals[id] ?? now
             arrivals[id] = arrival
-            if op == "stop" {
-                stopAsked = true
+            if op == "ping" || op == "stop" {
+                stopAsked = stopAsked || op == "stop"
                 arrivals[id] = nil
                 return ["ok": true, "busy": command.op]
             }

@@ -372,8 +372,8 @@ private struct Executor {
     let answers: AutomationAnswers
     private let interruptionsRefused: Bool
     private var applications: [String: XCUIApplication] = [:]
-    /// Keys for another application than ours are typed into the system, which
-    /// sends them to what is in front.
+    /// Events are made through the system (`throughSystem`), which also shows
+    /// the system's alerts and sheets.
     private let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     /// When the running command is to be answered.
     private var answerBy = Date.distantFuture
@@ -525,13 +525,31 @@ private struct Executor {
         return nil
     }
 
-    /// Where a key is typed. One of our applications gets it itself, so that
-    /// an alert or a card of its own is no interruption of what is typed; the
-    /// caller has just seen it in front. For anything else the system takes it.
-    private mutating func keyboard(_ command: [String: Any]) -> XCUIApplication {
-        let automation = Bundle(for: AutomationHost.self).bundleIdentifier ?? ""
-        return AutomationPolicy.isOurs(bundle(command), automation: automation)
-            ? application(command) : system
+    /// `place`, a place in `app`, as the same place of the system's screen when
+    /// `app` is in front. Before an event and after it XCTest waits, up to a
+    /// minute each time, for the application it was asked of to be idle, and one
+    /// that draws or animates all the time never is; the system is. With
+    /// another application in front `place` is left as it is, as the system's
+    /// screen shows something else there.
+    private func throughSystem(
+        _ place: XCUICoordinate, of app: XCUIApplication
+    ) -> XCUICoordinate {
+        guard app.state == .runningForeground else { return place }
+        let point = place.screenPoint
+        return system.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x, dy: point.y))
+    }
+
+    /// The middle of `target`, through the system, when it can be pressed where
+    /// it stands. Else nil: XCTest brings an element into view only when the
+    /// event is asked of the element, and then waits for the application.
+    private func middle(of target: XCUIElement, in app: XCUIApplication) -> XCUICoordinate? {
+        let frame = target.frame
+        guard app.state == .runningForeground,
+            app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)), target.isHittable
+        else { return nil }
+        return throughSystem(
+            target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), of: app)
     }
 
     /// The permitted button of the VoiceOver dialog in front of Settings, which
@@ -707,15 +725,23 @@ private struct Executor {
         case "tap":
             let app = application(command)
             if let x = command["x"] as? Double, let y = command["y"] as? Double {
-                point(app, x: x, y: y).tap()
+                throughSystem(point(app, x: x, y: y), of: app).tap()
+                Self.wait(Self.settle)
                 return [:]
             }
             let target = try element(command, in: app)
             guard target.waitForExistence(timeout: timeout(command, default: 5)) else {
                 throw Failure(message: "no such element")
             }
-            target.tap()
-            return ["label": target.label]
+            // Read before the tap, which can take the element away.
+            let label = target.label
+            if let place = middle(of: target, in: app) {
+                place.tap()
+                Self.wait(Self.settle)
+            } else {
+                target.tap()
+            }
+            return ["label": label]
 
         case "double-tap":
             if bundle(command) == AutomationPolicy.settings {
@@ -738,7 +764,8 @@ private struct Executor {
                     throw Failure(message: "the point is outside the application")
                 }
                 try requireInFront(app, bundle: bundle(command))
-                point(app, x: x, y: y).doubleTap()
+                throughSystem(point(app, x: x, y: y), of: app).doubleTap()
+                Self.wait(Self.settle)
                 return [:]
             }
             let target = try element(command, in: app)
@@ -759,16 +786,25 @@ private struct Executor {
                 }
                 Self.wait(0.25)
             }
+            let label = target.label
+            let place = middle(of: target, in: app)
             try requireInFront(app, bundle: bundle(command))
-            target.doubleTap()
-            return ["label": target.label]
+            if let place {
+                place.doubleTap()
+            } else {
+                target.doubleTap()
+            }
+            Self.wait(Self.settle)
+            return ["label": label]
 
         case "drag":
             // Presses, drags at the given speed, then holds before lifting;
             // a held start is what picks up a window's resize handle.
             let app = application(command)
-            let start = point(app, x: try number(command, "x1"), y: try number(command, "y1"))
-            let end = point(app, x: try number(command, "x2"), y: try number(command, "y2"))
+            let start = throughSystem(
+                point(app, x: try number(command, "x1"), y: try number(command, "y1")), of: app)
+            let end = throughSystem(
+                point(app, x: try number(command, "x2"), y: try number(command, "y2")), of: app)
             let velocity =
                 (command["velocity"] as? Double)
                 .map { XCUIGestureVelocity(rawValue: CGFloat($0)) } ?? .default
@@ -778,6 +814,7 @@ private struct Executor {
                 withVelocity: velocity,
                 thenHoldForDuration: command["hold"] as? Double ?? 0
             )
+            Self.wait(Self.settle)
             return [:]
 
         case "orientation":
@@ -833,7 +870,8 @@ private struct Executor {
             if let reason = Self.notInFront(application(command), bundle: bundle(command)) {
                 throw Failure(message: "nothing was pressed: \(reason)")
             }
-            keyboard(command).typeKey(press.key, modifierFlags: press.flags)
+            system.typeKey(press.key, modifierFlags: press.flags)
+            Self.wait(Self.settle)
             return [:]
 
         case "keys":
@@ -882,16 +920,16 @@ private struct Executor {
                 if let reason = stop() {
                     throw Failure(message: "no key was pressed: \(reason)")
                 }
-                app.typeKey(XCUIKeyboardKey.F19, modifierFlags: .shift)
+                system.typeKey(XCUIKeyboardKey.F19, modifierFlags: .shift)
                 Self.wait(lead)
             }
+            let system = self.system
             let done = AutomationPolicy.press(
                 presses,
                 gap: gap,
                 pause: { Self.wait($0) },
                 stop: stop,
-                // one of ours, seen in front right before this key
-                send: { app.typeKey($0.key, modifierFlags: $0.flags) },
+                send: { system.typeKey($0.key, modifierFlags: $0.flags) },
                 left: {
                     Self.wait(Self.settle)
                     return Self.notInFront(app, bundle: name)
