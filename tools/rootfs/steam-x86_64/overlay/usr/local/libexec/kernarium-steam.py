@@ -86,6 +86,9 @@ FONT_RULE_MARK = "Managed by kernarium-steam"
 # the digest of its old text here, so that the copies of the earlier image are replaced; every other copy under
 # the name is the person's, edited or not. Both rules use the one set.
 EARLIER_FONT_RULES: frozenset[str] = frozenset()
+# The names of rules that an image has shipped and no longer does (none yet). A rule that is removed or renamed
+# puts its name here and the digest of its last text above, so that the copies an image placed are removed.
+RETIRED_FONT_RULES: tuple[str, ...] = ()
 # The Vulkan Loader settings that turn Gamescope's WSI layer off for Steam's own UI processes alone,
 # leaving ENABLE_GAMESCOPE_WSI=1 intact for launched games. Steam's runtime shares the user's ~/.config
 # directory, not the host's /etc/vulkan.
@@ -723,6 +726,22 @@ def install_font_rule(home: Path, rule: Path | None = None) -> bool:
         return False
 
 
+def remove_retired_font_rules(home: Path) -> None:
+    """Remove the copies of rules that the image no longer ships.
+
+    Only a copy whose text is one of EARLIER_FONT_RULES goes: any other file under such a name, and a link,
+    stays. One that cannot be read or removed stays for a later start.
+    """
+    directory = home / USER_FONT_RULES
+    for name in RETIRED_FONT_RULES:
+        try:
+            present = system.read_file(directory, name)
+            if present is not None and hashlib.sha256(present.encode()).hexdigest() in EARLIER_FONT_RULES:
+                (directory / name).unlink()
+        except OSError:
+            pass
+
+
 def install_vulkan_loader_settings(home: Path, settings: Path | None = None) -> bool:
     """Place the image's Vulkan Loader settings where Steam's runtime reads them.
 
@@ -953,6 +972,7 @@ def run_session() -> int:
             options = launch_options(home, vaapi, pages_complete)
             install_font_rule(home)
             install_font_rule(home, FONT_CACHE_RULE)
+            remove_retired_font_rules(home)
             install_vulkan_loader_settings(home)
             first_start = TEST_OOBE in options
             pages = LogReader(steam / OOBE_LOG) if first_start else None

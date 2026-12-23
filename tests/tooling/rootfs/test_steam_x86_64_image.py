@@ -4648,6 +4648,27 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(installed.read_text(), text)
 
+    def test_each_start_of_the_client_finds_both_font_rules_in_place(self) -> None:
+        installed = [self.font_rule()]
+        cache = self.directory / "image" / FontCacheRule.RULE.name
+        write(cache, FontCacheRule.RULE.read_text())
+        self.enterContext(mock.patch.object(session_launcher, "FONT_CACHE_RULE", cache))
+        installed.append(self.directory / session_launcher.USER_FONT_RULES / cache.name)
+        self.signed_in()
+        found: list[list[bool]] = []
+        start = session_launcher.start
+
+        def starting(argv, **options):
+            found.append([rule.is_file() for rule in installed])
+            for rule in installed:
+                rule.unlink(missing_ok=True)  # the next start must place it again
+            return start(argv, **options)
+
+        self.runs = [{"visible_after": 1, "polls": 4, "code": 42}, {"visible_after": 1}]
+        with mock.patch.object(session_launcher, "start", starting):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(found, [[True, True], [True, True]])
+
     def test_a_font_rule_that_cannot_be_placed_does_not_hold_the_client_back(self) -> None:
         self.font_rule()
         self.signed_in()
@@ -4702,18 +4723,78 @@ class SessionLauncher(unittest.TestCase):
                 self.assertFalse(session_launcher.install_font_rule(self.directory))
                 self.assertEqual(installed.read_bytes(), text.encode())
 
-    def test_the_digests_of_earlier_rules_are_digests(self) -> None:
-        current = {
-            hashlib.sha256(rule.read_bytes()).hexdigest()
+    # The SHA-256 of each text a font rule has had, oldest first, by the rule's name. A new text adds a line
+    # and keeps the earlier ones, which a person's folder may still hold. A rule that stops shipping keeps
+    # its entry.
+    FONT_RULE_DIGESTS = {
+        "55-kernarium-noto-sans-first.conf": (
+            "39042eb849f688c4a76539ff6afaad55cbb8f4acd3ddb9e618ed2d3c8719b9cd",
+        ),
+        "56-kernarium-font-cache.conf": (
+            "03971f08a797792636af991a26031ef2440f5f1fa142deca3b2d9e614be52130",
+        ),
+    }
+
+    def test_a_changed_or_retired_font_rule_lists_the_texts_it_replaces(self) -> None:
+        shipped = {
+            rule.name: hashlib.sha256(rule.read_bytes()).hexdigest()
             for rule in (FontRule.RULE, FontCacheRule.RULE)
         }
-        for digest in session_launcher.EARLIER_FONT_RULES:
-            self.assertRegex(digest, r"[0-9a-f]{64}")
-            self.assertNotIn(
+        for name, digest in shipped.items():
+            self.assertEqual(
+                self.FONT_RULE_DIGESTS[name][-1],
                 digest,
-                current,
-                "this is the current text",
+                f"{name} changed: add its digest to FONT_RULE_DIGESTS, keep the earlier ones, and"
+                " list the one it replaces in EARLIER_FONT_RULES (kernarium-steam.py)",
             )
+        retired = set(self.FONT_RULE_DIGESTS) - set(shipped)
+        self.assertEqual(
+            sorted(session_launcher.RETIRED_FONT_RULES),
+            sorted(retired),
+            "a copy of a rule that no longer ships would stay in a person's folder",
+        )
+        # A text that came back is the current one again, and no earlier one.
+        replaced = {
+            digest
+            for name, digests in self.FONT_RULE_DIGESTS.items()
+            for digest in digests
+            if digest != shipped.get(name)
+        }
+        self.assertEqual(session_launcher.EARLIER_FONT_RULES, replaced)
+        for digests in self.FONT_RULE_DIGESTS.values():
+            for digest in digests:
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_a_retired_rule_is_removed_where_its_text_is_one_an_image_shipped(self) -> None:
+        directory = self.directory / session_launcher.USER_FONT_RULES
+        name = "50-kernarium-retired.conf"
+        copy = directory / name
+        text = "<fontconfig/>\n"
+        self.enterContext(mock.patch.object(session_launcher, "RETIRED_FONT_RULES", (name,)))
+        self.enterContext(
+            mock.patch.object(
+                session_launcher,
+                "EARLIER_FONT_RULES",
+                frozenset({hashlib.sha256(text.encode()).hexdigest()}),
+            )
+        )
+        session_launcher.remove_retired_font_rules(self.directory)
+        self.assertFalse(directory.exists(), "nothing is made for a rule that is not there")
+        write(copy, text + "<!-- mine -->\n")
+        session_launcher.remove_retired_font_rules(self.directory)
+        self.assertTrue(copy.is_file(), "an edited copy is the person's")
+        theirs = self.directory / "theirs.conf"
+        write(theirs, text)
+        copy.unlink()
+        copy.symlink_to(theirs)
+        session_launcher.remove_retired_font_rules(self.directory)
+        self.assertTrue(copy.is_symlink() and theirs.is_file(), "a link is the person's")
+        copy.unlink()
+        write(copy, text)
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertFalse(copy.exists(), "each start of the client removes it")
 
     def test_a_rule_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
         installed = self.font_rule()

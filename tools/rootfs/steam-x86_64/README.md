@@ -550,7 +550,8 @@ sans-serif, so that Latin, Greek and Cyrillic never come from the Japanese,
 Korean or Chinese font's full-width forms while Hangul, kana and Han still do.
 The Steam launcher copies it to `~/.config/fontconfig/conf.d`, the one place
 Steam's own runtime reads, at each start of the client, and replaces a copy
-there only when its text is one an image shipped: an edited one stays.
+there only when its text is one an image shipped: an edited one stays. A rule
+that stops shipping has its copy removed on the same terms.
 A second rule (`overlay/usr/share/uml-steam/fontconfig/56-kernarium-font-cache.conf`),
 copied the same way, keeps that runtime's font list in `~/.cache/fontconfig`:
 its containers are new at each start of a Windows game, which would otherwise
