@@ -59,8 +59,7 @@ struct EndView: View {
             .frame(maxWidth: 380)
             .padding(.top, 24)
             Button {
-                UIPasteboard.general.string = report
-                withAnimation { copied = true }
+                PasteboardCopy.write(report) { withAnimation { copied = true } }
             } label: {
                 Label(copied ? "Copied" : "Copy report", systemImage: copied ? "checkmark" : "doc.on.doc")
                     .font(.body.weight(.semibold))
