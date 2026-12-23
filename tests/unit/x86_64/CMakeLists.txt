@@ -437,10 +437,10 @@ if(TARGET uml_x86_64_jit)
             set(_region REGION)
             set(_prepared_by_test REGION UNPREPARED)
             set(_route_define UML_X86_JIT_REGION=1)
-            # The scan reads each buffer once, so no buffer may start over under
-            # it: the region route's engines have a small buffer by default, and
-            # eight address spaces of this size still fit its region.
-            set(_scan_buffer --code-buffer-bytes 7340032)
+            # The scan reads each unit once, so no segment may start over under
+            # it: the region route's engines have a small pool by default, and
+            # one of this size holds the whole corpus and fits its region.
+            set(_scan_buffer --code-pool-bytes 58720256)
         else()
             set(_t "")
             set(_n "")
@@ -467,7 +467,7 @@ if(TARGET uml_x86_64_jit)
                 NAME x86-64-jit-store-reference-corpus${_n}
                 COMMAND "${CMAKE_COMMAND}" -E env DARWIN_UML_X86_TRANSLATED_CODE_REFERENCE=1
                 $<TARGET_FILE:uml_x86_64_fex_asm_jit_runner${_t}> --translated-store
-                --code-buffer-bytes 524288 --require-wraps 1 --exclusions "${_exclusions}" "${_corpus}"
+                --code-pool-bytes 524288 --require-wraps 1 --exclusions "${_exclusions}" "${_corpus}"
                 LABELS cpu;x86-64
                 TIMEOUT 300
             )
@@ -489,24 +489,24 @@ if(TARGET uml_x86_64_jit)
             LABELS cpu;x86-64
             TIMEOUT 300
         )
-        # The same run from a fixed code buffer small enough that it fills over and
-        # over: each time it fills, the whole cache starts over inside the same
-        # buffer, as the one executable region of a device requires, with the same
-        # results. The run fails unless the buffer wrapped at least fifty times.
+        # The same run from a code pool small enough that it fills over and
+        # over: each time it is full, a segment starts over inside the same
+        # memory, as the one executable region of a device requires, with the
+        # same results. The run fails unless fifty segments were given up.
         uml_add_unit_test(
             NAME x86-64-jit-code-buffer-wrap${_n}
             COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
-                --code-buffer-bytes 262144 --require-wraps 50 "${_corpus}"
+                --code-pool-bytes 262144 --require-wraps 50 "${_corpus}"
             LABELS cpu;x86-64
             TIMEOUT 300
         )
-        # And from a buffer so small that some units do not fit it empty: the
-        # engine compiles each from fewer of its instructions, with the same
+        # And from segments so small that some units do not fit one: the engine
+        # compiles each from fewer of its instructions, with the same
         # results.
         uml_add_unit_test(
             NAME x86-64-jit-code-buffer-split${_n}
             COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
-                --code-buffer-bytes 49152 --require-splits 20 "${_corpus}"
+                --code-pool-bytes 65536 --require-splits 20 "${_corpus}"
             LABELS cpu;x86-64
             TIMEOUT 300
         )
@@ -715,9 +715,22 @@ if(TARGET uml_x86_64_jit)
             LABELS cpu;x86-64
             TIMEOUT 300
         )
+        # One pool of translated code for every address space, in pools small
+        # enough to give segments up often.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_pool_tests${_t}
+            x86_64_jit_pool_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-pool${_n}
+            COMMAND uml_x86_64_jit_pool_tests${_t}
+            LABELS cpu;x86-64
+            TIMEOUT 300
+        )
         # The guest state a dispatch leaves from inside a unit, and from units
-        # all over the largest fixed code buffer and one just over a direct
-        # branch's reach.
+        # all over the largest code pool.
         uml_add_x86_64_test_binary(
             uml_x86_64_jit_exit_state_tests${_t}
             x86_64_jit_exit_state_tests.cpp
@@ -732,7 +745,7 @@ if(TARGET uml_x86_64_jit)
         )
         # The prepared region is smaller than these buffers.
         if(NOT _region)
-            foreach(_far_bytes IN ITEMS 134217728 134234112)
+            foreach(_far_bytes IN ITEMS 134217728)
                 uml_add_unit_test(
                     NAME x86-64-jit-exit-state-far-${_far_bytes}
                     COMMAND uml_x86_64_jit_exit_state_tests far ${_far_bytes}

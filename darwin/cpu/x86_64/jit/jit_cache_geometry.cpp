@@ -6,6 +6,8 @@
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
 
+#include <FEXCore/Core/EmbedderCodePool.h>
+
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -20,25 +22,28 @@ namespace uml::cpu::x86_64::jit {
 
 static_assert(executable_granule_bytes == ::uml::cpu::jit_memory::host_page_bytes);
 static_assert(dispatcher_bytes % executable_granule_bytes == 0);
-static_assert(maximum_executors * maximum_spaces_per_executor *
-		(minimum_code_buffer_bytes + dispatcher_bytes) <=
-	::uml::cpu::jit_memory::maximum_executable_region_bytes);
-static_assert(minimum_code_buffer_bytes % executable_granule_bytes == 0 &&
-	preferred_code_buffer_bytes % executable_granule_bytes == 0 &&
-	maximum_code_buffer_bytes % executable_granule_bytes == 0);
-static_assert(minimum_code_buffer_bytes <= preferred_code_buffer_bytes &&
-	preferred_code_buffer_bytes <= maximum_code_buffer_bytes);
-static_assert(minimum_spaces_per_executor >= 1 &&
-	minimum_spaces_per_executor <= maximum_spaces_per_executor);
+static_assert(minimum_code_share_bytes % executable_granule_bytes == 0 &&
+	preferred_code_share_bytes % executable_granule_bytes == 0 &&
+	maximum_code_share_bytes % executable_granule_bytes == 0 &&
+	code_pool_segment_bytes % executable_granule_bytes == 0);
+static_assert(minimum_code_share_bytes <= preferred_code_share_bytes &&
+	preferred_code_share_bytes <= maximum_code_share_bytes);
+static_assert(minimum_awake_spaces_per_executor >= 1 &&
+	minimum_awake_spaces_per_executor <= maximum_awake_spaces_per_executor);
+static_assert(maximum_awake_spaces_per_executor * maximum_code_share_bytes <=
+	FEXCore::Context::EmbedderCodePool::MaximumBytes,
+	"a pool never exceeds what a branch reaches across");
+static_assert(minimum_awake_spaces_per_executor * minimum_code_share_bytes >=
+	4 * code_pool_segment_bytes, "the least pool holds four segments");
 static_assert(code_page_registry_bytes >= CodePageRegistry::fixed_bytes,
 	"the registry's fixed storage is charged to every context");
 static_assert(std::has_single_bit(minimum_lookup_l1_entries) &&
 	std::has_single_bit(maximum_lookup_l1_entries) &&
 	minimum_lookup_l1_entries <= maximum_lookup_l1_entries);
 static_assert(std::bit_floor(
-		maximum_code_buffer_bytes / code_bytes_per_lookup_entry) ==
+		maximum_code_share_bytes / code_bytes_per_lookup_entry) ==
 		maximum_lookup_l1_entries,
-	"the cap on the lookup cache is what the largest buffer asks for");
+	"the cap on the lookup cache is what the largest share asks for");
 
 namespace {
 
@@ -48,21 +53,68 @@ namespace {
 		executable_granule_bytes * executable_granule_bytes;
 }
 
-/* What one context holds for a code buffer of `buffer` bytes and a first
- * level of `l1_entries`. */
-[[nodiscard]] std::size_t retained_with(std::size_t buffer,
-	std::size_t l1_entries) noexcept
+/* What a context would hold with code of its own of `share` bytes: the unit
+ * in which a budget is divided. */
+[[nodiscard]] std::size_t retained_for(std::size_t share) noexcept
 {
-	return buffer + dispatcher_bytes + software_tlb_bytes +
-		call_return_resident_bytes + l1_entries * lookup_entry_bytes +
-		buffer / code_metadata_divisor + code_page_registry_bytes +
-		maximum_tracked_pages_for(buffer) * tracked_page_entry_bytes;
+	return share + dispatcher_bytes + software_tlb_bytes +
+		call_return_resident_bytes +
+		lookup_l1_entries_for(share) * lookup_entry_bytes +
+		share / code_metadata_divisor + code_page_registry_bytes +
+		maximum_tracked_pages_for(share) * tracked_page_entry_bytes;
 }
 
-/* ... with the first level the buffer is given. */
-[[nodiscard]] std::size_t retained_for(std::size_t buffer) noexcept
+[[nodiscard]] std::size_t table_bytes(std::size_t pool) noexcept
 {
-	return retained_with(buffer, lookup_l1_entries_for(buffer));
+	return FEXCore::Context::EmbedderCodePool::TableBytes(pool);
+}
+
+/* What one engine holds with a pool of `pool` bytes and `awake` contexts with
+ * a first level of `l1_entries`. */
+[[nodiscard]] std::size_t engine_retained(std::size_t pool, std::size_t awake,
+	std::size_t l1_entries) noexcept
+{
+	return pool + table_bytes(pool) +
+		maximum_tracked_pages_for(pool) * tracked_page_entry_bytes +
+		call_return_resident_bytes +
+		awake * (software_tlb_bytes + l1_entries * lookup_entry_bytes) +
+		awake * kept_spaces_per_awake_space *
+			(dispatcher_bytes + code_page_registry_bytes);
+}
+
+[[nodiscard]] std::size_t engine_executable(std::size_t pool,
+	std::size_t spaces) noexcept
+{
+	return pool + spaces * round_up(dispatcher_bytes);
+}
+
+/* The longest pool of whole segments that, with its tables, takes no more than
+ * `awake` shares of `share` bytes, leaves the engine within what `awake`
+ * contexts of that share would take and fits `executors` engines in the
+ * region; zero where even four segments do not. */
+[[nodiscard]] std::size_t pool_for(std::size_t share, std::size_t awake,
+	unsigned executors) noexcept
+{
+	const auto code = awake * share;
+	const auto limit = awake * retained_for(share);
+	const auto fits = [&](std::size_t pool) {
+		return pool + table_bytes(pool) <= code &&
+			engine_retained(pool, awake, lookup_l1_entries_for(share)) <= limit &&
+			executors * engine_executable(pool,
+				awake * kept_spaces_per_awake_space) <=
+				::uml::cpu::jit_memory::maximum_executable_region_bytes;
+	};
+	/* Every condition only grows with the pool. */
+	std::size_t low = 3;
+	std::size_t high = code / code_pool_segment_bytes;
+	while (low < high) {
+		const auto middle = (low + high + 1) / 2;
+		if (fits(middle * code_pool_segment_bytes))
+			low = middle;
+		else
+			high = middle - 1;
+	}
+	return low >= 4 ? low * code_pool_segment_bytes : 0;
 }
 
 [[nodiscard]] bool pair_valid(std::size_t total_bytes, unsigned executors,
@@ -74,9 +126,9 @@ namespace {
 
 } // namespace
 
-std::size_t lookup_l1_entries_for(std::size_t buffer_bytes) noexcept
+std::size_t lookup_l1_entries_for(std::size_t share_bytes) noexcept
 {
-	const auto wanted = buffer_bytes / code_bytes_per_lookup_entry;
+	const auto wanted = share_bytes / code_bytes_per_lookup_entry;
 	if (wanted < minimum_lookup_l1_entries)
 		return minimum_lookup_l1_entries;
 	return std::bit_floor(wanted);
@@ -85,36 +137,40 @@ std::size_t lookup_l1_entries_for(std::size_t buffer_bytes) noexcept
 bool JitCacheGeometry::valid() const noexcept
 {
 	return executors != 0 && executors <= maximum_executors &&
-		spaces_per_executor >= minimum_spaces_per_executor &&
-		spaces_per_executor <= maximum_spaces_per_executor &&
-		code_buffer_bytes >= minimum_code_buffer_bytes &&
-		code_buffer_bytes <= maximum_code_buffer_bytes &&
-		code_buffer_bytes % executable_granule_bytes == 0 &&
+		awake_spaces_per_executor >= minimum_awake_spaces_per_executor &&
+		awake_spaces_per_executor <= maximum_awake_spaces_per_executor &&
+		spaces_per_executor ==
+			awake_spaces_per_executor * kept_spaces_per_awake_space &&
+		code_share_bytes >= minimum_code_share_bytes &&
+		code_share_bytes <= maximum_code_share_bytes &&
+		code_share_bytes % executable_granule_bytes == 0 &&
+		code_pool_bytes >= 4 * code_pool_segment_bytes &&
+		code_pool_bytes <= FEXCore::Context::EmbedderCodePool::MaximumBytes &&
+		code_pool_bytes % code_pool_segment_bytes == 0 &&
 		std::has_single_bit(lookup_l1_entries) &&
 		lookup_l1_entries >= minimum_lookup_l1_entries &&
 		lookup_l1_entries <= maximum_lookup_l1_entries;
 }
 
-std::size_t JitCacheGeometry::executable_bytes_per_space() const noexcept
+std::size_t JitCacheGeometry::executable_bytes_per_executor() const noexcept
 {
-	return round_up(code_buffer_bytes) + round_up(dispatcher_bytes);
+	return valid() ? engine_executable(code_pool_bytes, spaces_per_executor) : 0;
 }
 
-std::size_t JitCacheGeometry::retained_bytes_per_space() const noexcept
+std::size_t JitCacheGeometry::retained_bytes_per_executor() const noexcept
 {
-	return retained_with(code_buffer_bytes, lookup_l1_entries);
+	return valid() ? engine_retained(code_pool_bytes, awake_spaces_per_executor,
+		lookup_l1_entries) : 0;
 }
 
 std::size_t JitCacheGeometry::executable_bytes() const noexcept
 {
-	return valid() ?
-		executors * spaces_per_executor * executable_bytes_per_space() : 0;
+	return executors * executable_bytes_per_executor();
 }
 
 std::size_t JitCacheGeometry::total_bytes() const noexcept
 {
-	return valid() ?
-		executors * spaces_per_executor * retained_bytes_per_space() : 0;
+	return executors * retained_bytes_per_executor();
 }
 
 JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
@@ -123,38 +179,43 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	if (!pair_valid(total_bytes, executors, per_executor_bytes))
 		return {};
 	const auto each = std::min(per_executor_bytes, total_bytes / executors);
-	for (auto spaces = maximum_spaces_per_executor;
-	     spaces >= minimum_spaces_per_executor; spaces /= 2) {
-		const auto share = each / spaces;
-		/* The largest buffer the share holds: retained_for only grows with
-		 * the buffer, so the buffers that fit are a prefix of the granules. */
-		if (retained_for(minimum_code_buffer_bytes) > share)
+	for (auto awake = maximum_awake_spaces_per_executor;
+	     awake >= minimum_awake_spaces_per_executor; awake /= 2) {
+		const auto context = each / awake;
+		/* The largest share a context's part holds: retained_for only grows
+		 * with the share, so the shares that fit are a prefix of the
+		 * granules. */
+		if (retained_for(minimum_code_share_bytes) > context)
 			continue;
-		std::size_t low = minimum_code_buffer_bytes / executable_granule_bytes;
-		std::size_t high = maximum_code_buffer_bytes / executable_granule_bytes;
+		std::size_t low = minimum_code_share_bytes / executable_granule_bytes;
+		std::size_t high = maximum_code_share_bytes / executable_granule_bytes;
 		while (low < high) {
 			const auto middle = (low + high + 1) / 2;
-			if (retained_for(middle * executable_granule_bytes) <= share)
+			if (retained_for(middle * executable_granule_bytes) <= context)
 				low = middle;
 			else
 				high = middle - 1;
 		}
-		const auto buffer = low * executable_granule_bytes;
-		if (buffer < preferred_code_buffer_bytes &&
-		    spaces / 2 >= minimum_spaces_per_executor)
+		auto share = low * executable_granule_bytes;
+		if (share < preferred_code_share_bytes &&
+		    awake / 2 >= minimum_awake_spaces_per_executor)
 			continue;
 		/* Keep the context count selected by the budget and leave room
 		 * for each dispatcher inside the executable-region ceiling. */
-		const auto executable_share =
+		share = std::min(share,
 			::uml::cpu::jit_memory::maximum_executable_region_bytes /
-			(executors * spaces) / executable_granule_bytes *
-			executable_granule_bytes;
-		const auto capped_buffer = std::min(buffer,
-			executable_share - dispatcher_bytes);
+					(executors * awake) / executable_granule_bytes *
+					executable_granule_bytes -
+				dispatcher_bytes);
+		const auto pool = pool_for(share, awake, executors);
+		if (pool == 0)
+			return {};
 		return {.executors = executors,
-			.spaces_per_executor = spaces,
-			.code_buffer_bytes = capped_buffer,
-			.lookup_l1_entries = lookup_l1_entries_for(capped_buffer)};
+			.spaces_per_executor = awake * kept_spaces_per_awake_space,
+			.awake_spaces_per_executor = awake,
+			.code_share_bytes = share,
+			.code_pool_bytes = pool,
+			.lookup_l1_entries = lookup_l1_entries_for(share)};
 	}
 	return {};
 }
@@ -199,15 +260,14 @@ std::array<char, 256> describe_jit_cache(const JitCommittedBudget &budget) noexc
 	const auto &geometry = budget.geometry;
 	std::array<char, 256> line{};
 	(void)std::snprintf(line.data(), line.size(),
-		"cache budget %zu MiB over %u vCPUs: %zu address spaces each, "
-		"%zu buffers of %zu KiB (%zu KiB executable), lookup %zu entries, "
+		"cache budget %zu MiB over %u vCPUs: %zu address spaces each (%zu awake), "
+		"code pools of %zu KiB (%zu KiB executable in all), lookup %zu entries, "
 		"%zu tracked pages, translated store %zu KiB",
 		budget.total_bytes >> 20U, budget.executors,
-		geometry.spaces_per_executor,
-		budget.executors * geometry.spaces_per_executor,
-		geometry.code_buffer_bytes >> 10U, geometry.executable_bytes() >> 10U,
+		geometry.spaces_per_executor, geometry.awake_spaces_per_executor,
+		geometry.code_pool_bytes >> 10U, geometry.executable_bytes() >> 10U,
 		geometry.lookup_l1_entries,
-		maximum_tracked_pages_for(geometry.code_buffer_bytes),
+		maximum_tracked_pages_for(geometry.code_pool_bytes),
 		budget.store_bytes >> 10U);
 	return line;
 }

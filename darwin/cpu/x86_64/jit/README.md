@@ -106,15 +106,17 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   `x86-64-tier-switch-*` test prepares one region before `main` on the macOS
   product's own owner; the tests that prepare it themselves take the owner's
   region test hooks.
-- `FexEngineOptions::code_buffer_bytes` fixes the size of every code buffer:
-  it never grows, a compile that finds it full drops the space's translations
-  and starts the buffer over in place, a unit too large for the empty buffer is
-  compiled again from fewer instructions, and only an instruction that does not
-  fit stops the process (`x86-64-jit-code-buffer-wrap`,
-  `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`). A fixed buffer is
-  one thread's: a second thread on a context is refused. A buffer no longer
-  than a branch reaches starts with the stubs its units' cold paths share,
-  which take part of its size and stay when it starts over.
+- All spaces of an engine put their translations into one pool
+  (`FexEngineOptions::code_pool_bytes`) of 128 KiB segments. A full pool gives
+  one segment up and only its units are lost, with every branch and predicted
+  return into them undone. It starts at 4 MiB and doubles while it fills within
+  a second of the vCPU thread's CPU time, up to its size. A unit too long for a
+  segment is compiled again from fewer instructions, and only an instruction
+  that does not fit stops the process. Spaces beyond the awake ones give back
+  their software TLB and lookup cache and keep their code. Without a pool size
+  and off a debugger-prepared region, FEXCore gives each space its own buffer
+  (`x86-64-jit-pool`, `x86-64-jit-code-buffer-wrap`,
+  `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`).
 
 ## Translated code store
 
@@ -125,7 +127,7 @@ the ordinary mapping and code invalidation paths.
 
 Funding starts at 272 MiB and requires at least 70% of the class's
 executable capacity to remain. The iOS device and the macOS product charge the
-store and per-carrier scratch before sizing the engines' code buffers. Code-map
+store and per-carrier scratch before sizing the engines' code pools. Code-map
 recording compiles each destination directly so every page digest is
 represented.
 

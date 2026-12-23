@@ -7,7 +7,7 @@
  * the guest program implies, and prints them, so the output of two builds of
  * the translator compares line by line.
  *
- * The `far` cases run more blocks than a fixed code buffer holds, so units sit
+ * The `far` cases run more blocks than a code pool holds, so units sit
  * all over it, up to its end, and its translations are dropped once. A budget,
  * a fault at a unit's last access and a locked operand are taken every thousand
  * blocks. This is for a translator whose units reach shared code with a branch
@@ -1074,7 +1074,8 @@ void far(std::uint32_t buffer_bytes)
 	const auto program = far_program();
 	expect(program.bytes.size() == std::size_t{far_blocks} * far_block_bytes + 2,
 		name, "block size");
-	Machine machine{program, {.code_buffer_bytes = buffer_bytes}};
+	Machine machine{program, {.code_pool_bytes = buffer_bytes,
+		.code_pool_start_bytes = buffer_bytes}};
 	auto *alias = machine.memory.add_region(far_alias, 0x1000, false);
 	std::memset(alias, 0, 0x1000);
 	x86_64::CpuState cpu{};

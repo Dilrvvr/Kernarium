@@ -401,8 +401,11 @@ void a_published_budget_prepares_the_region_and_admits_its_engines()
 	const auto &host = uml::platform::apple::probed_host_capabilities();
 	const auto geometry =
 		jit::derive_jit_cache_geometry(budget_bytes, budget_executors);
-	expect(geometry.valid() && geometry.spaces_per_executor == 4 &&
-			geometry.executable_bytes() == 4 * (2256 + 32) * kib,
+	expect(geometry.valid() && geometry.awake_spaces_per_executor == 4 &&
+			geometry.spaces_per_executor == 12 &&
+			geometry.code_share_bytes == 2256 * kib &&
+			geometry.code_pool_bytes == 6784 * kib &&
+			geometry.executable_bytes() == (6784 + 12 * 32) * kib,
 		"the geometry of the test's budget");
 	expect(!owner::available() && !jit::jit_memory_ready() &&
 			!jit::jit_memory_prepared_for(budget_bytes, budget_executors),
@@ -448,9 +451,9 @@ void a_published_budget_prepares_the_region_and_admits_its_engines()
 	jit::release_jit_executor();
 }
 
-/* More address spaces than contexts: an engine keeps the geometry's four
- * and releases the least recently used for the fifth and every one after,
- * and the blocks of a released context are the next one's. */
+/* More address spaces than contexts: an engine keeps as many as the geometry
+ * says and releases the least recently used for every one after, and the
+ * blocks of a released context are the next one's. */
 void an_engine_keeps_no_more_contexts_than_the_geometry_allows()
 {
 	const auto geometry = *jit::published_jit_cache_geometry();
@@ -460,7 +463,7 @@ void an_engine_keeps_no_more_contexts_than_the_geometry_allows()
 	auto options = jit::engine_options_for(geometry);
 	options.generation_live = &generation_live;
 	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
-	constexpr unsigned long generations = 12;
+	const unsigned long generations = 2 * geometry.spaces_per_executor;
 	for (unsigned long generation = 1; generation <= generations; ++generation) {
 		bool finished = false;
 		expect(run_chain(engine, program, generation, finished) == 3 && finished,
@@ -473,13 +476,13 @@ void an_engine_keeps_no_more_contexts_than_the_geometry_allows()
 	expect(engine.evicted_spaces() == generations - geometry.spaces_per_executor,
 		"the engine released a context for every address space past the limit");
 	const auto counters = engine.code_memory_counters();
-	/* A dispatcher and a code buffer for each of the four, and none after:
-	 * every later context was served the blocks of one released. */
-	expect(counters.owner_allocations == 2 * geometry.spaces_per_executor,
+	/* The pool, a dispatcher for each context, and none after: every later
+	 * context was served the dispatcher of one released. */
+	expect(counters.owner_allocations == geometry.spaces_per_executor + 1,
 		"the engine asked the owner for more blocks than its contexts need: " +
 			std::to_string(counters.owner_allocations));
 	expect(counters.reused_blocks ==
-			2 * (generations - geometry.spaces_per_executor),
+			generations - geometry.spaces_per_executor,
 		"every released context's blocks serve the next one's");
 	/* A gone address space's context is made over, not released. */
 	every_generation_live = false;
@@ -493,11 +496,11 @@ void an_engine_keeps_no_more_contexts_than_the_geometry_allows()
 	every_generation_live = true;
 }
 
-/* More code than a buffer holds, and more blocks than the first level of the
- * lookup cache has entries, under the geometry's own buffer: the buffer
- * starts over in place as often as it fills, the results are the program's,
- * and the pages written are given back as it goes. */
-void an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold()
+/* More code than the pool holds, and more blocks than the first level of the
+ * lookup cache has entries, under the geometry's own pool: segments are given
+ * up as often as it fills, the results are the program's, and the pages
+ * written are given back as it goes. */
+void an_engine_runs_more_code_than_its_pool_and_lookup_cache_hold()
 {
 	const auto geometry = *jit::published_jit_cache_geometry();
 	constexpr std::size_t blocks = 40000;
@@ -522,23 +525,22 @@ void an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold()
 			"pass " + std::to_string(pass) + " of the long chain");
 	}
 	expect(engine.code_buffer_wraps() > 0,
-		"the chain did not fill the geometry's buffer");
+		"the chain did not fill the geometry's pool");
 	expect(engine.code_buffer_restarts() == 0,
-		"a buffer of a fixed size grew");
+		"a pool of a fixed size has no restarts");
 	expect(uml::testing::retirement_follows_the_wire(retired_before,
 			owner::testing::retirement_attempts()),
 		"no written page of the compiled code was given back");
 	const auto counters = engine.code_memory_counters();
-	std::printf("long chain: %llu buffer wraps, %llu ranges of written pages given back "
+	std::printf("long chain: %llu segments given up, %llu ranges of written pages given back "
 		"in %u calls\n",
 		static_cast<unsigned long long>(engine.code_buffer_wraps()),
 		static_cast<unsigned long long>(counters.retired_ranges),
 		owner::testing::retirement_attempts() - retired_before);
 	expect(counters.retired_ranges > 0, "no range of written pages was retired");
-	/* Every wrap dropped every translation, so the pages the space counted
-	 * for them were given back at the next dispatch. */
-	expect(engine.code_page_storage().reclaims > 0,
-		"the buffer started over and no pages were given back");
+	/* The pages whose every unit went with a segment are counted no more. */
+	expect(engine.code_page_storage().released_pages > 0,
+		"segments were given up and no pages were given back");
 	/* What it wrote is mostly given back: at most the threshold, and a page
 	 * of each range, waits. */
 	expect(engine.space_count() == 1, "one address space, one context");
@@ -593,7 +595,7 @@ ChainStorage run_page_chain(bool invalidate)
 	/* A dispatch of this many instructions counts at most one page for each
 	 * block it runs: two instructions. */
 	chain.dispatch_pages = dispatch_instructions / 2 + 2;
-	chain.limit = jit::maximum_tracked_pages_for(geometry.code_buffer_bytes);
+	chain.limit = jit::maximum_tracked_pages_for(geometry.code_pool_bytes);
 	expect(chain.limit != 0 && chain.limit + chain.dispatch_pages < pages,
 		"the chain has no more pages than a context may count");
 	Program program;
@@ -733,7 +735,7 @@ int main()
 #if UML_X86_JIT_REGION
 	a_published_budget_prepares_the_region_and_admits_its_engines();
 	an_engine_keeps_no_more_contexts_than_the_geometry_allows();
-	an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold();
+	an_engine_runs_more_code_than_its_pool_and_lookup_cache_hold();
 	an_engine_gives_back_the_pages_it_counted_past_its_limit();
 	an_engine_trims_its_registry_across_full_code_invalidations();
 	a_second_engine_takes_the_blocks_the_first_gave_back();

@@ -1,0 +1,2321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:07:30 +0900
+Subject: [PATCH] Embedding: one pool of translated code per thread, given up
+ in segments
+
+A host may give the contexts of one thread one pool of code instead of
+code buffers of their own. Units are written one after another into a
+segment; when no segment is free one is given up and only its units are
+lost. Calls push the guest's return address with a linked branch, and a
+return takes the pushed entry. The first lookup level and the software
+TLB of a resting thread go back to the host.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/CMakeLists.txt                 |   7 +
+ FEXCore/Source/Interface/Context/Context.h    |   3 +
+ FEXCore/Source/Interface/Core/CPUBackend.h    |   5 +-
+ FEXCore/Source/Interface/Core/Core.cpp        |  45 +-
+ .../Interface/Core/EmbedderCodePool.cpp       | 789 ++++++++++++++++++
+ .../Source/Interface/Core/EmbedderCodePool.h  | 315 +++++++
+ .../Interface/Core/EmbedderCodePoolCheck.cpp  | 310 +++++++
+ .../Source/Interface/Core/JIT/BranchOps.cpp   |  45 +-
+ .../Interface/Core/JIT/EmbedderMemory.cpp     |  25 +-
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     |  59 +-
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  |  10 +-
+ FEXCore/Source/Interface/Core/LookupCache.cpp |  21 +
+ FEXCore/Source/Interface/Core/LookupCache.h   |  54 +-
+ .../Interface/Core/OpcodeDispatcher.cpp       |   7 +-
+ .../Source/Interface/Core/OpcodeDispatcher.h  |   9 +-
+ .../Core/SharedCodeBufferManager.cpp          |  28 +-
+ .../Interface/Core/SharedCodeBufferManager.h  |  15 +-
+ FEXCore/Source/Interface/IR/IR.json           |   5 +-
+ FEXCore/include/FEXCore/Core/Context.h        |  22 +
+ .../include/FEXCore/Core/EmbedderCodePool.h   |  55 ++
+ 20 files changed, 1808 insertions(+), 21 deletions(-)
+ create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
+ create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.h
+ create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
+ create mode 100644 FEXCore/include/FEXCore/Core/EmbedderCodePool.h
+
+diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
+index ccdc1ae055fd8fb5d205b016ba607ea1f706dc67..74aad10c90ec37f697cfa457c9defae0c4dbbdba 100644
+--- a/FEXCore/Source/CMakeLists.txt
++++ b/FEXCore/Source/CMakeLists.txt
+@@ -27,6 +27,8 @@ set(SRCS
+   Interface/Core/CPUID.cpp
+   Interface/Core/Frontend.cpp
+   Interface/Core/SharedCodeBufferManager.cpp
++  Interface/Core/EmbedderCodePool.cpp
++  Interface/Core/EmbedderCodePoolCheck.cpp
+   Interface/Core/OpcodeDispatcher/AVX_128.cpp
+   Interface/Core/OpcodeDispatcher/Crypto.cpp
+   Interface/Core/OpcodeDispatcher/Flags.cpp
+@@ -102,6 +104,11 @@ if (ENABLE_VIXL_DISASSEMBLER)
+   list(APPEND DEFINES -DVIXL_DISASSEMBLER=1)
+ endif()
+ 
++# Test builds: walk the whole code pool after every segment turn.
++if (FEXCORE_CODE_POOL_CHECK)
++  list(APPEND DEFINES -DFEXCORE_CODE_POOL_CHECK=1)
++endif()
++
+ if (ENABLE_ZYDIS)
+   list(APPEND DEFINES -DZYDIS_DISASSEMBLER=1)
+ endif()
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 47724f1a7ff29dbcb8e65125a4bb0f1c4cf187c3..dad481a0bbeec391233c0bd6480774cae7c04454 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -200,6 +200,9 @@ public:
+   void SetEmbedderCodeBufferBytes(size_t Bytes) override {
+     SetFixedSize(Bytes);
+   }
++  void SetEmbedderCodePool(fextl::shared_ptr<FEXCore::Context::EmbedderCodePool> Pool) override;
++  void TakeEmbedderEmptiedCodePages(FEXCore::Core::InternalThreadState* Thread, fextl::vector<uint64_t>& Pages) override;
++  void SetEmbedderThreadResting(FEXCore::Core::InternalThreadState* Thread, bool Resting) override;
+   void SetEmbedderLookupCacheL1Entries(size_t MaxEntries) override {
+     LOGMAN_THROW_A_FMT(MaxEntries == 0 || std::has_single_bit(MaxEntries), "The first-level lookup cache is a power of two entries");
+     Config.MaxL1Entries = MaxEntries;
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index e469880a1eac510e82b8e3207ae05ba9e107a9e2..262b790f7cce8dc1e4acf0ccccec3a781b62700d 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -118,7 +118,10 @@ namespace CPU {
+       // If this block represents a single guest instruction.
+       bool SingleInst;
+ 
+-      uint8_t _Pad[3];
++      // The exit records of a unit of an embedder's code pool, which lie right before this tail.
++      uint8_t ExitRecords;
++
++      uint8_t _Pad[2];
+     };
+ 
+     /**
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 3bb67cd7c6def8252bc76e5e13cdaded3c990ce5..97d5741d987d4be870ef87622df4ba8cb5acc76b 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -13,6 +13,7 @@ $end_info$
+ #include <Zydis/Zydis.h>
+ #endif
+ #include "Interface/Core/ArchHelpers/Arm64Emitter.h"
++#include "Interface/Core/EmbedderCodePool.h"
+ #include "Interface/Core/LookupCache.h"
+ #include "Interface/Core/CPUBackend.h"
+ #include "Interface/Core/CPUID.h"
+@@ -535,9 +536,45 @@ void ContextImpl::OnCodeBufferAllocated(const fextl::shared_ptr<CPU::CodeBuffer>
+   }
+ }
+ 
++void ContextImpl::SetEmbedderCodePool(fextl::shared_ptr<FEXCore::Context::EmbedderCodePool> Pool) {
++  SetPool(std::static_pointer_cast<CPU::CodePool>(std::move(Pool)));
++}
++
++void ContextImpl::TakeEmbedderEmptiedCodePages(FEXCore::Core::InternalThreadState* Thread, fextl::vector<uint64_t>& Pages) {
++  if (auto* Pool = GetPool()) {
++    const auto Before = Pages.size();
++    Pool->TakeEmptiedPages(Thread->LookupCache->Shared->Owner, Pages);
++    // The host takes its record of these pages back, so the decoder asks for them again.
++    if (Pages.size() != Before) {
++      Thread->FrontendDecoder->ResetExecutableRangeCache();
++    }
++  }
++}
++
++void ContextImpl::SetEmbedderThreadResting(FEXCore::Core::InternalThreadState* Thread, bool Resting) {
++  Thread->LookupCache->SetResting(Resting);
++  if (Resting && Embedded) {
++    FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(Thread->CurrentFrame->Embedder.TLB - FEXCore::Core::EMBEDDER_TLB_BYTES),
++                                        FEXCore::Core::EMBEDDER_TLB_BYTES);
++  }
++}
++
+ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, bool NewCodeBuffer) {
+   FEXCORE_PROFILE_INSTANT("ClearCodeCache");
+ 
++  if (auto* Pool = GetPool()) {
++    // The thread takes a new owner: the units of the old one are reached by no lookup, no branch links them
++    // any more, and their memory waits for its segment's turn. A thread still in one of them leaves it.
++    auto lk = Thread->LookupCache->AcquireWriteLock();
++    Thread->LookupCache->ClearCache(lk);
++    auto& Owner = Thread->LookupCache->Shared->Owner;
++    Pool->Detach(Owner);
++    Pool->Attach(Thread, &Owner);
++    Thread->FrontendDecoder->ResetExecutableRangeCache();
++    Thread->CurrentFrame->State.InlineJITBlockHeader = 0;
++    return;
++  }
++
+   // A host that fixed the size of its code buffers has no larger one to start.
+   NewCodeBuffer = NewCodeBuffer && !HasFixedSize();
+ 
+@@ -912,6 +949,8 @@ extern "C" void FEXTranslatedCodePublication(uint64_t Entry, uint64_t Begin, uin
+ 
+ StoreConfiguration ContextImpl::GetStoreConfiguration() const {
+   const auto Features = HostFeatures.HashForCaching();
++  // The call-return convention a unit assumes: a pool's predicted returns, plain branches, or pushed zeros.
++  const uint64_t Calls = GetPool() ? 2 : CallsPushNothing() ? 1 : 0;
+   return {{
+     Features.HostFeaturesHash,
+     std::bit_cast<uint8_t>(Features.ProcessFeaturesHash),
+@@ -922,7 +961,7 @@ StoreConfiguration ContextImpl::GetStoreConfiguration() const {
+       (uint64_t {IsVectorAtomicTSOEnabled()} << 2) | (uint64_t {IsStackAtomicTSOEnabled()} << 3) |
+       (uint64_t {IsMemcpyAtomicTSOEnabled()} << 4) | (uint64_t {Config.x87ReducedPrecision()} << 5) |
+       (uint64_t {SoftwareRNGEnabled()} << 6) | (uint64_t {Config.NeedsPendingInterruptFaultCheck} << 7) |
+-      (uint64_t {Config.StrictInProcessSplitLocks()} << 8) |
++      (uint64_t {Config.StrictInProcessSplitLocks()} << 8) | (Calls << 9) |
+       (static_cast<uint64_t>(Config.JITFeatures()) << 16),
+   }};
+ }
+@@ -1352,6 +1391,10 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
+   if (CodePtr == nullptr) {
+     return 0;
+   }
++  if (auto* Pool = GetPool()) {
++    // It runs once and no lookup finds it.
++    Pool->Abandon(CompiledCode.BlockBegin);
++  }
+ 
+   // Clear any relocations that might have been generated
+   Thread->CPUBackend->ClearRelocations();
+diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d0228334da0f6fa4818a289573632caaf4e91e7
+--- /dev/null
++++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
+@@ -0,0 +1,789 @@
++// SPDX-License-Identifier: MIT
++#include "Interface/Core/EmbedderCodePool.h"
++
++#include "Interface/Context/Context.h"
++#include "Interface/Core/CPUBackend.h"
++#include "Interface/Core/LookupCache.h"
++
++#include <FEXCore/Core/CoreState.h>
++#include <FEXCore/Debug/InternalThreadState.h>
++#include <FEXCore/Utils/AllocatorHooks.h>
++#include <FEXCore/Utils/LogManager.h>
++#include <FEXCore/Utils/MathUtils.h>
++
++#include <algorithm>
++#include <atomic>
++#include <bit>
++#include <cstdlib>
++#include <cstring>
++#include <time.h>
++
++namespace FEXCore::Context {
++
++size_t EmbedderCodePool::TableBytes(size_t CodeBytes) {
++  const size_t Units = CodeBytes / 256 + 1;
++  const size_t Buckets = std::bit_ceil(Units);
++  return FEXCore::AlignUp(Units * 40, 16384) + FEXCore::AlignUp(Units, 16384) + FEXCore::AlignUp(Buckets * 4, 16384) +
++         FEXCore::AlignUp(Buckets * 2, 16384);
++}
++
++fextl::shared_ptr<EmbedderCodePool> EmbedderCodePool::Create(const Options& Requested) {
++  Options Shape = Requested;
++#ifdef FEXCORE_CODE_POOL_CHECK
++  // A checked run makes turns often with a small pool: both sizes in KiB, the segment's first.
++  if (const char* Small = std::getenv("FEXCORE_CODE_POOL_SHAPE")) {
++    char* Rest {};
++    const size_t Segment = std::strtoull(Small, &Rest, 10) * 1024;
++    const size_t Code = *Rest == ',' ? std::strtoull(Rest + 1, nullptr, 10) * 1024 : 0;
++    if (Segment && Code >= 4 * Segment && Code <= Shape.Bytes) {
++      Shape.SegmentBytes = Segment;
++      Shape.Bytes = Code / Segment * Segment;
++      Shape.StartBytes = std::min(Shape.StartBytes, Shape.Bytes);
++    }
++  }
++#endif
++  auto Pool = fextl::make_shared<CPU::CodePool>(Shape);
++  if (!Pool->Valid()) {
++    return {};
++  }
++  return Pool;
++}
++
++} // namespace FEXCore::Context
++
++namespace FEXCore::CPU {
++namespace {
++uint64_t ThreadCPUNanoseconds() {
++  timespec Time {};
++  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &Time);
++  return uint64_t(Time.tv_sec) * 1'000'000'000 + Time.tv_nsec;
++}
++
++uint64_t Hash(uint64_t Value) {
++  return Value * 0x9E3779B97F4A7C15ULL;
++}
++
++uint32_t* Table(void* Memory) {
++  return static_cast<uint32_t*>(Memory);
++}
++
++const CPUBackend::JITCodeTail* TailOf(const uint8_t* Block) {
++  return reinterpret_cast<const CPUBackend::JITCodeTail*>(Block + reinterpret_cast<const CPUBackend::JITCodeHeader*>(Block)->OffsetToBlockTail);
++}
++
++uint64_t CallRetMiddle(const Core::InternalThreadState* Thread) {
++  return reinterpret_cast<uint64_t>(Thread->CallRetStackBase) + Core::InternalThreadState::CALLRET_STACK_SIZE / 2;
++}
++
++constexpr size_t HostPage = 16384;
++} // namespace
++
++CodePool::CodePool(const Options& Shape)
++  : Bytes {Shape.Bytes}
++  , SegmentBytes {Shape.SegmentBytes}
++  , Clock {Shape.Clock ? Shape.Clock : ThreadCPUNanoseconds}
++  , GrowNanoseconds {Shape.GrowNanoseconds}
++  , LargestOwner {Shape.LargestOwner} {
++  const size_t Count = SegmentBytes ? Bytes / SegmentBytes : 0;
++  // Fail closed: every offset in the pool is 32 bits, a record's is 24 bits of eight bytes, and a branch
++  // reaches across the pool.
++  if (SegmentBytes < HostPage || SegmentBytes % HostPage != 0 || Count < 4 || Bytes % SegmentBytes != 0 || Bytes > MaximumBytes ||
++      LargestOwner == 0) {
++    ERROR_AND_DIE_FMT("A code pool of {} bytes in segments of {}", Bytes, SegmentBytes);
++  }
++  LimitSegments = std::clamp<size_t>((Shape.StartBytes + SegmentBytes - 1) / SegmentBytes, 4, Count);
++
++  const size_t UnitCount = Bytes / 256 + 1;
++  const size_t BucketCount = std::bit_ceil(UnitCount);
++  auto Map = [](size_t Size) { return FEXCore::Allocator::VirtualAlloc(FEXCore::AlignUp(Size, HostPage)); };
++  Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(Bytes, true));
++  Units = {static_cast<Unit*>(Map(UnitCount * sizeof(Unit))), UnitCount};
++  LinkCounts = {static_cast<uint8_t*>(Map(UnitCount)), UnitCount};
++  Buckets = {Table(Map(BucketCount * 4)), BucketCount};
++  Pages = {Table(Map(BucketCount * 2)), BucketCount / 2};
++  if (!Ptr || !Units.data() || !LinkCounts.data() || !Buckets.data() || !Pages.data()) {
++    Units = {};
++    return;
++  }
++
++  Segments.resize(Count);
++  for (size_t Index = 0; Index < Count; ++Index) {
++    Segments[Index].Begin = Index * SegmentBytes;
++    Segments[Index].End = (Index + 1) * SegmentBytes;
++  }
++  Segments[0].Serial = ++LastSerial;
++  Used = 1;
++#ifdef FEXCORE_CODE_POOL_CHECK
++  Seen.resize(UnitCount);
++#endif
++}
++
++CodePool::~CodePool() {
++#ifdef FEXCORE_CODE_POOL_CHECK
++  Say("done, turns");
++#endif
++  if (Ptr) {
++    FEXCore::Allocator::VirtualFreeExecutable(Ptr, Bytes);
++  }
++  const auto Free = [](auto Span, size_t Size) {
++    if (Span.data()) {
++      FEXCore::Allocator::VirtualFree(Span.data(), FEXCore::AlignUp(Size, HostPage));
++    }
++  };
++  const size_t UnitCount = Bytes / 256 + 1;
++  const size_t BucketCount = std::bit_ceil(UnitCount);
++  Free(Units, UnitCount * sizeof(Unit));
++  Free(LinkCounts, UnitCount);
++  Free(Buckets, BucketCount * 4);
++  Free(Pages, BucketCount * 2);
++}
++
++void CodePool::ReserveStubs(size_t Stubs, const uint8_t* IndirectLinkStub) {
++  LOGMAN_THROW_A_FMT(Open == 0 && Cursor == 0 && Stubs % 16 == 0 && Stubs < SegmentBytes / 2,
++                     "The stubs go at the start of an empty pool");
++  StubBytes = Stubs;
++  IndirectStub = IndirectLinkStub;
++  Segments[0].Begin = Stubs;
++  Cursor = Stubs;
++}
++
++CodePool::OwnerEntry* CodePool::OwnerOf(uint32_t Owner) {
++  for (auto& Entry : Owners) {
++    if (Entry.Number == Owner) {
++      return &Entry;
++    }
++  }
++  return nullptr;
++}
++
++const CodePool::OwnerEntry* CodePool::OwnerOf(uint32_t Owner) const {
++  return const_cast<CodePool*>(this)->OwnerOf(Owner);
++}
++
++void CodePool::Attach(Core::InternalThreadState* Thread, uint32_t* Slot) {
++  const auto* CTX = static_cast<Context::ContextImpl*>(Thread->CTX);
++  if (!CTX->Embedded || CTX->Config.Multiblock()) {
++    ERROR_AND_DIE_FMT("A code pool holds units with one entry");
++  }
++  if (LastOwner == LargestOwner) {
++    Wipe();
++    LastOwner = 0;
++    for (auto& Entry : Owners) {
++      Entry.Number = *Entry.Slot = ++LastOwner;
++    }
++  }
++  const uint64_t PageMask = (CTX->Config.Is64BitMode() ? ~0ULL : 0xFFFF'FFFFULL) >> 12;
++  Owners.push_back({++LastOwner, Thread, Slot, PageMask, {}});
++  *Slot = LastOwner;
++}
++
++void CodePool::Detach(uint32_t Owner) {
++  if (!OwnerOf(Owner)) {
++    return;
++  }
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  // The thread may still run in one of its units, so none of them is linked again or reaches another one.
++  for (auto& Segment : Segments) {
++    if (std::none_of(Segment.Tenants.begin(), Segment.Tenants.end(), [Owner](const Tenant& T) { return T.Owner == Owner; })) {
++      continue;
++    }
++    for (auto Index = Segment.FirstUnit; Index; Index = Units[Index].Next) {
++      if (Units[Index].Owner == Owner) {
++        Retire(Index);
++      }
++    }
++  }
++  std::erase_if(Owners, [Owner](const OwnerEntry& Entry) { return Entry.Number == Owner; });
++  Sync();
++}
++
++void CodePool::Retire(uint32_t Index) {
++  const auto& Unit = Units[Index];
++  for (uint32_t Number = 0; Number < Unit.Records; ++Number) {
++    auto* Record = RecordAt(Unit.FirstRecord + Number * (RecordStride / 8));
++    if (Word(Record) & LinkedBit) {
++      Branch(Record, ThunkOf(Record));
++    }
++    if (!Mistake(10)) {
++      SetWord(Record, GoneBit);
++    }
++  }
++}
++
++uint64_t CodePool::Word(const Context::ExitFunctionLinkData* Record) {
++  uint64_t Value;
++  memcpy(&Value, Record, sizeof(Value));
++  return Value;
++}
++
++void CodePool::SetWord(Context::ExitFunctionLinkData* Record, uint64_t Value) {
++  memcpy(FEXCore::Allocator::WritableAlias(reinterpret_cast<uint8_t*>(Record)), &Value, sizeof(Value));
++}
++
++void CodePool::Stale(const void* Begin, size_t Length) {
++  if (UnsyncedCount == std::size(Unsynced)) {
++    Sync();
++  }
++  const auto Address = reinterpret_cast<uintptr_t>(Begin);
++  Unsynced[UnsyncedCount++] = {Address & ~uintptr_t {63}, Address + Length};
++}
++
++void CodePool::Sync() {
++  if (UnsyncedCount == 0) {
++    return;
++  }
++#ifdef ARCHITECTURE_arm64
++  asm volatile("dsb ish" ::: "memory");
++  for (uint32_t Index = 0; Index < UnsyncedCount; ++Index) {
++    for (auto Line = Unsynced[Index].Begin; Line < Unsynced[Index].End; Line += 64) {
++      asm volatile("ic ivau, %0" ::"r"(Line) : "memory");
++    }
++  }
++  asm volatile("dsb ish\n\tisb" ::: "memory");
++#else
++  for (uint32_t Index = 0; Index < UnsyncedCount; ++Index) {
++    __builtin___clear_cache(reinterpret_cast<char*>(Unsynced[Index].Begin), reinterpret_cast<char*>(Unsynced[Index].End));
++  }
++#endif
++  UnsyncedCount = 0;
++}
++
++void CodePool::Branch(Context::ExitFunctionLinkData* Record, uintptr_t Target) {
++  auto* Caller = reinterpret_cast<uint32_t*>(ThunkOf(Record) + Record->CallerOffset);
++  // The call or the jump that is there, to another place.
++  const auto Distance = (static_cast<int64_t>(Target) - reinterpret_cast<int64_t>(Caller)) / 4;
++  const uint32_t Instruction = (*Caller & 0xFC00'0000U) | (static_cast<uint32_t>(Distance) & 0x03FF'FFFFU);
++  std::atomic_ref<uint32_t> {*FEXCore::Allocator::WritableAlias(Caller)}.store(Instruction, std::memory_order_relaxed);
++  Stale(Caller, 4);
++}
++
++void CodePool::MakeIndirect(Context::ExitFunctionLinkData* Record) {
++  // ADR x0 of the record, and B to the stub that looks it up. The branch is visible before the first
++  // instruction sends control to it.
++  auto* Thunk = reinterpret_cast<uint32_t*>(ThunkOf(Record));
++  const auto Distance = (reinterpret_cast<int64_t>(IndirectStub) - reinterpret_cast<int64_t>(Thunk + 1)) / 4;
++  constexpr uint32_t AdrRecord = 0x1000'0000U | (RecordInThunk / 4) << 5;
++  std::atomic_ref<uint32_t> {*FEXCore::Allocator::WritableAlias(Thunk + 1)}.store(
++    0x1400'0000U | (static_cast<uint32_t>(Distance) & 0x03FF'FFFFU), std::memory_order_relaxed);
++  Stale(Thunk + 1, 4);
++  Sync();
++  std::atomic_ref<uint32_t> {*FEXCore::Allocator::WritableAlias(Thunk)}.store(AdrRecord, std::memory_order_relaxed);
++  Stale(Thunk, 4);
++  SetWord(Record, IndirectBit);
++}
++
++uint32_t* CodePool::BucketOf(uint32_t Owner, uint64_t RIP) const {
++  return &Buckets[Hash(RIP ^ (uint64_t {Owner} << 32)) >> (64 - std::countr_zero(Buckets.size()))];
++}
++
++uint32_t* CodePool::PageOf(uint32_t Owner, uint64_t Page) const {
++  return &Pages[Hash(Page ^ (uint64_t {Owner} << 32)) >> (64 - std::countr_zero(Pages.size()))];
++}
++
++uint32_t CodePool::FindUnit(uint32_t Owner, uint64_t RIP) const {
++  auto Index = *BucketOf(Owner, RIP);
++  while (Index && (Units[Index].RIP != RIP || Units[Index].Owner != Owner)) {
++    Index = Units[Index].Bucket;
++  }
++  return Index;
++}
++
++bool CodePool::Covers(uint32_t Owner, uint64_t Page) const {
++  const auto* Entry = OwnerOf(Owner);
++  const uint64_t Mask = Entry ? Entry->PageMask : ~0ULL >> 12;
++  for (uint64_t Before = 0; Before <= LongestSpan; ++Before) {
++    const auto First = (Page - Before) & Mask;
++    for (auto Index = *PageOf(Owner, First); Index; Index = Units[Index].PageNext) {
++      const auto& Unit = Units[Index];
++      if (Unit.Owner == Owner && Unit.RIP >> 12 == First && Unit.MorePages >= Before) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
++void CodePool::Grow() {
++  Placed += SegmentBytes;
++  const size_t Limit = LimitBytes();
++  if (LimitSegments == Segments.size() || Used < LimitSegments || Placed < Limit) {
++    return;
++  }
++  const uint64_t Now = Clock();
++  if (Now - Mark < GrowNanoseconds) {
++    LimitSegments = std::min(LimitSegments * 2, Segments.size());
++  }
++  Placed = 0;
++  Mark = Now;
++}
++
++size_t CodePool::Choose() const {
++  if (Used < LimitSegments) {
++    for (size_t Index = 0; Index < Segments.size(); ++Index) {
++      if (Segments[Index].Serial == 0) {
++        return Index;
++      }
++    }
++  }
++  // Never the open one. A segment nobody can use any more has lost its programs or their code.
++  size_t Oldest = Segments.size();
++  size_t Dead = Segments.size();
++  for (size_t Index = 0; Index < Segments.size(); ++Index) {
++    const auto& Segment = Segments[Index];
++    if (Index == Open || Segment.Serial == 0) {
++      continue;
++    }
++    if (Oldest == Segments.size() || Segment.Serial < Segments[Oldest].Serial) {
++      Oldest = Index;
++    }
++    size_t Live = 0;
++    for (const auto& Tenant : Segment.Tenants) {
++      if (OwnerOf(Tenant.Owner)) {
++        Live += Tenant.Live;
++      }
++    }
++    if (Segment.UnitCount && Live * 8 <= Segment.UnitCount && (Dead == Segments.size() || Segment.Serial < Segments[Dead].Serial)) {
++      Dead = Index;
++    }
++  }
++  return Dead != Segments.size() ? Dead : Oldest;
++}
++
++void CodePool::Use(size_t Index) {
++  auto& Segment = Segments[Index];
++  if (Segment.Serial != 0) {
++    GiveUp(Index);
++  } else {
++    ++Used;
++  }
++  Segment.Tenants.clear();
++  Segment.FirstUnit = Segment.UnitCount = 0;
++  Segment.Serial = ++LastSerial;
++  Open = Index;
++  Cursor = Segment.Begin;
++}
++
++void CodePool::Turn(uint32_t Running, size_t Index) {
++#ifdef FEXCORE_CODE_POOL_CHECK
++  fextl::string Fault;
++  if (!CheckReturns(Running, &Fault)) {
++    Fail(Fault);
++  }
++#else
++  (void)Running;
++#endif
++  Use(Index);
++  Sync();
++#ifdef FEXCORE_CODE_POOL_CHECK
++  if (!CheckTurn(&Fault)) {
++    Fail(Fault);
++  }
++  if (++Turns % 4096 == 0) {
++    Say("turns");
++  }
++#endif
++}
++
++// What a full pool gives up is decided here and in Choose, and nowhere else.
++void CodePool::MakeRoom(uint32_t Running) {
++  if (HasUnit()) {
++    Grow();
++    Turn(Running, Choose());
++    return;
++  }
++  // The table of the units is full: the oldest segment that has some goes.
++  size_t Victim = Segments.size();
++  for (size_t Index = 0; Index < Segments.size(); ++Index) {
++    if (Index != Open && Segments[Index].UnitCount &&
++        (Victim == Segments.size() || Segments[Index].Serial < Segments[Victim].Serial)) {
++      Victim = Index;
++    }
++  }
++  if (Victim == Segments.size()) {
++    // Every unit is in the open segment. It goes, so that no table entry outlives the loop that fills it.
++    Victim = Open;
++  }
++  Turn(Running, Victim);
++}
++
++uint8_t* CodePool::Allocate(uint32_t Owner, size_t Size) {
++  Size = FEXCore::AlignUp(Size, 16);
++  if (Size > CapacityForUnits()) {
++    return nullptr;
++  }
++  LOGMAN_THROW_A_FMT(OwnerOf(Owner), "An owner that left allocates");
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  if (Mark == 0) {
++    // The clock of the thread that runs the pool, which may not be the one that made it.
++    Mark = Clock();
++  }
++  if (!HasUnit() || Cursor + Size > Segments[Open].End) {
++    MakeRoom(Owner);
++  }
++  auto* const Address = Ptr + Cursor;
++  Cursor += Size;
++  Pending = Address;
++  PendingBytes = Size;
++  // The host counts the pages written through the alias: name each one.
++  for (auto Page = reinterpret_cast<uintptr_t>(Address) & ~uintptr_t {HostPage - 1}; Page < reinterpret_cast<uintptr_t>(Address) + Size;
++       Page += HostPage) {
++    FEXCore::Allocator::WritableAlias(std::max(Address, reinterpret_cast<uint8_t*>(Page)));
++  }
++  return Address;
++}
++
++void CodePool::Add(uint32_t Owner, uint64_t RIP, std::span<const uint64_t> GuestPages, const void* HostEntry) {
++  const uint8_t* const Block = Pending;
++  const auto* const Entry = static_cast<const uint8_t*>(HostEntry);
++  auto* const Holder = OwnerOf(Owner);
++  if (!Block || Entry < Block || Entry >= Block + PendingBytes || !Holder) {
++    ERROR_AND_DIE_FMT("A unit that the pool did not place");
++  }
++  Pending = nullptr;
++
++  uint64_t More = 0;
++  for (const auto Address : GuestPages) {
++    const auto Offset = ((Address >> 12) - (RIP >> 12)) & Holder->PageMask;
++    if (Offset > MaximumMorePages) {
++      ERROR_AND_DIE_FMT("A unit at {:#x} read from the page at {:#x}", RIP, Address);
++    }
++    More = std::max(More, Offset);
++  }
++  const auto* Tail = TailOf(Block);
++  const uint32_t Records = Tail->ExitRecords;
++  const auto* const First = reinterpret_cast<const uint8_t*>(Tail) - Records * RecordStride + RecordInThunk;
++
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  Erase(Owner, RIP);
++  LongestSpan = std::max<uint32_t>(LongestSpan, More);
++  uint32_t Index = FreeUnits;
++  if (Index) {
++    FreeUnits = Units[Index].Next;
++  } else {
++    Index = Fresh++;
++  }
++  auto& Segment = Segments[(Block - Ptr) / SegmentBytes];
++  auto* const Bucket = BucketOf(Owner, RIP);
++  auto* const Page = PageOf(Owner, RIP >> 12);
++  Units[Index] = {
++    .RIP = RIP,
++    .Owner = Owner,
++    .Host = static_cast<uint32_t>(Entry - Ptr),
++    .Bucket = std::exchange(*Bucket, Index),
++    .PageNext = std::exchange(*Page, Index),
++    .PagePrevious = 0,
++    .Next = std::exchange(Segment.FirstUnit, Index),
++    .FirstLink = 0,
++    .MorePages = static_cast<uint32_t>(More),
++    .FirstRecord = static_cast<uint32_t>((First - Ptr) / 8),
++    .Records = Records,
++  };
++  LinkCounts[Index] = 0;
++  if (Units[Index].PageNext) {
++    Units[Units[Index].PageNext].PagePrevious = Index;
++  }
++  ++Segment.UnitCount;
++  auto Tenant = std::find_if(Segment.Tenants.begin(), Segment.Tenants.end(), [Owner](const auto& T) { return T.Owner == Owner; });
++  if (Tenant == Segment.Tenants.end()) {
++    Segment.Tenants.push_back({Owner, 1});
++  } else {
++    ++Tenant->Live;
++  }
++#ifdef FEXCORE_CODE_POOL_CHECK
++  Seen[Index] = {RIP, static_cast<uint32_t>(Block - Ptr), static_cast<uint32_t>(Block - Ptr + Tail->Size), Owner, static_cast<uint32_t>(More)};
++#endif
++  Sync();
++}
++
++void CodePool::Abandon(const uint8_t* Block) {
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  const auto* Tail = TailOf(Block);
++  const auto* const First = reinterpret_cast<const uint8_t*>(Tail) - Tail->ExitRecords * RecordStride + RecordInThunk;
++#ifdef FEXCORE_CODE_POOL_CHECK
++  std::erase_if(Once, [this](const Loose& One) { return Segments[One.Start / SegmentBytes].Serial != One.Serial; });
++  Once.push_back({static_cast<uint32_t>(Block - Ptr), static_cast<uint32_t>(Block - Ptr + Tail->Size), Serial(Block)});
++#endif
++  for (uint32_t Number = 0; Number < Tail->ExitRecords; ++Number) {
++    SetWord(reinterpret_cast<Context::ExitFunctionLinkData*>(const_cast<uint8_t*>(First) + Number * RecordStride), GoneBit);
++  }
++  Pending = nullptr;
++}
++
++CodePool::LinkResult CodePool::Link(uint32_t Owner, Context::ExitFunctionLinkData* Record) {
++  const auto Old = Word(Record);
++  if (Old & GoneBit) {
++    return LinkResult::Refused;
++  }
++  if (Old & (LinkedBit | IndirectBit)) {
++    return LinkResult::Late;
++  }
++  const auto Index = FindUnit(Owner, Record->GuestRIP);
++  if (!Index) {
++    return LinkResult::Absent;
++  }
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  if (LinkCounts[Index] >= MaximumLinks && !Mistake(9)) {
++    MakeIndirect(Record);
++    Sync();
++    return LinkResult::Indirect;
++  }
++  auto& Unit = Units[Index];
++  const auto Own = PlaceOf(Record);
++  SetWord(Record, LinkedBit | Unit.FirstLink);
++  if (Unit.FirstLink) {
++    auto* Next = RecordAt(Unit.FirstLink);
++    SetWord(Next, (Word(Next) & ~(LinkMask << 24)) | (Own << 24));
++  }
++  Unit.FirstLink = Own;
++  ++LinkCounts[Index];
++  Branch(Record, reinterpret_cast<uintptr_t>(Ptr) + Unit.Host);
++  Sync();
++  return LinkResult::Linked;
++}
++
++void CodePool::Unlink(uint32_t Index, uint64_t Low, uint64_t High) {
++  auto& Unit = Units[Index];
++  while (Unit.FirstLink) {
++    const uint64_t Place = Unit.FirstLink;
++    auto* Record = RecordAt(Place);
++    Unit.FirstLink = Word(Record) & LinkMask;
++    SetWord(Record, 0);
++    if ((Place < Low || Place >= High) && !Mistake(2)) {
++      Branch(Record, ThunkOf(Record));
++    }
++  }
++  LinkCounts[Index] = 0;
++}
++
++void CodePool::Forget(uint32_t Owner, Context::ExitFunctionLinkData* Record, uint64_t Value) {
++  const auto Next = Value & LinkMask;
++  const auto Previous = (Value >> 24) & LinkMask;
++  const auto Destination = FindUnit(Owner, Record->GuestRIP);
++  if (!Destination || (!Previous && RecordAt(Units[Destination].FirstLink) != Record)) {
++    ERROR_AND_DIE_FMT("A link to {:#x} is in no list", uint64_t {Record->GuestRIP});
++  }
++  if (Previous) {
++    auto* Other = RecordAt(Previous);
++    SetWord(Other, (Word(Other) & ~LinkMask) | Next);
++  } else {
++    Units[Destination].FirstLink = Next;
++  }
++  if (Next && !Mistake(3)) {
++    auto* Other = RecordAt(Next);
++    SetWord(Other, (Word(Other) & ~(LinkMask << 24)) | (Previous << 24));
++  }
++  --LinkCounts[Destination];
++}
++
++void CodePool::Leave(uint32_t Index) {
++  auto& Unit = Units[Index];
++  auto* Bucket = BucketOf(Unit.Owner, Unit.RIP);
++  while (*Bucket != Index) {
++    Bucket = &Units[*Bucket].Bucket;
++  }
++  *Bucket = Unit.Bucket;
++  if (Unit.PagePrevious) {
++    Units[Unit.PagePrevious].PageNext = Unit.PageNext;
++  } else {
++    *PageOf(Unit.Owner, Unit.RIP >> 12) = Unit.PageNext;
++  }
++  if (Unit.PageNext && !Mistake(4)) {
++    Units[Unit.PageNext].PagePrevious = Unit.PagePrevious;
++  }
++}
++
++void CodePool::NoteEmptied(OwnerEntry& Holder, const Unit& Unit) {
++  for (uint64_t More = 0; More <= Unit.MorePages; ++More) {
++    const auto Page = ((Unit.RIP >> 12) + More) & Holder.PageMask;
++    if (!Covers(Holder.Number, Page)) {
++      Holder.Emptied.push_back(Page << 12);
++    }
++  }
++}
++
++void CodePool::Remove(uint32_t Index) {
++  auto& Unit = Units[Index];
++  Unlink(Index);
++  for (uint32_t Number = 0; Number < Unit.Records; ++Number) {
++    auto* Record = RecordAt(Unit.FirstRecord + Number * (RecordStride / 8));
++    if (const auto Value = Word(Record); Value & LinkedBit) {
++      Forget(Unit.Owner, Record, Value);
++      Branch(Record, ThunkOf(Record));
++    }
++    SetWord(Record, GoneBit);
++  }
++  Leave(Index);
++  for (auto& Tenant : Segments[Unit.Host / SegmentBytes].Tenants) {
++    if (Tenant.Owner == Unit.Owner) {
++      --Tenant.Live;
++    }
++  }
++  auto* const Holder = OwnerOf(Unit.Owner);
++  // Its place in the table goes with its segment.
++  Unit.Owner = 0;
++  if (Holder) {
++    if (!Mistake(1)) {
++      Holder->Thread->LookupCache->DropL1(Unit.RIP);
++    }
++    NoteEmptied(*Holder, Unit);
++  }
++}
++
++bool CodePool::Erase(uint32_t Owner, uint64_t RIP) {
++  const auto Index = FindUnit(Owner, RIP);
++  if (!Index) {
++    return false;
++  }
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  Remove(Index);
++  Sync();
++  return true;
++}
++
++bool CodePool::EraseRange(uint32_t Owner, uint64_t FirstPage, uint64_t LastPage) {
++  const auto* Holder = OwnerOf(Owner);
++  if (!Holder) {
++    return false;
++  }
++  const uint64_t Mask = Holder->PageMask;
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  bool Erased {};
++  // A range longer than the table is quicker to find unit by unit.
++  if (LastPage - FirstPage >= Units.size()) {
++    for (uint32_t Index = 1; Index < Fresh; ++Index) {
++      const auto& Unit = Units[Index];
++      if (Unit.Owner != Owner) {
++        continue;
++      }
++      const auto Page = Unit.RIP >> 12;
++      if ((Page >= FirstPage && Page <= LastPage) || ((FirstPage - Page) & Mask) <= Unit.MorePages) {
++        Remove(Index);
++        Erased = true;
++      }
++    }
++  } else {
++    // The units that begin before the pages and reach them, and those that begin on them.
++    for (uint64_t Number = 0; Number <= LastPage - FirstPage + LongestSpan; ++Number) {
++      const auto Page = (FirstPage - LongestSpan + Number) & Mask;
++      for (auto Index = *PageOf(Owner, Page); Index;) {
++        const auto& Unit = Units[Index];
++        const auto Next = Unit.PageNext;
++        if (Unit.Owner == Owner && Unit.RIP >> 12 == Page && Number + Unit.MorePages >= LongestSpan) {
++          Remove(Index);
++          Erased = true;
++        }
++        Index = Next;
++      }
++    }
++  }
++  Sync();
++  return Erased;
++}
++
++void CodePool::GiveUp(size_t Index) {
++  auto& Segment = Segments[Index];
++  const uint64_t Low = Segment.Begin / 8;
++  const uint64_t High = Segment.End / 8;
++  // The branches from other segments to these units go back to their thunks.
++  for (auto Number = Segment.FirstUnit; Number; Number = Units[Number].Next) {
++    if (Units[Number].Owner && OwnerOf(Units[Number].Owner)) {
++      Unlink(Number, Low, High);
++    }
++  }
++  // Then their links to other units, and the units.
++  for (auto Number = Segment.FirstUnit; Number;) {
++    auto& Unit = Units[Number];
++    const auto Next = Unit.Next;
++    if (Unit.Owner) {
++      Leave(Number);
++      const auto Owner = std::exchange(Unit.Owner, 0);
++      if (auto* Holder = OwnerOf(Owner)) {
++        for (uint32_t Record = 0; Record < Unit.Records; ++Record) {
++          auto* Data = RecordAt(Unit.FirstRecord + Record * (RecordStride / 8));
++          if (const auto Value = Word(Data); (Value & LinkedBit) && !Mistake(8)) {
++            Forget(Owner, Data, Value);
++          }
++        }
++        if (!Mistake(7)) {
++          Holder->Thread->LookupCache->DropL1(Unit.RIP);
++        }
++        NoteEmptied(*Holder, Unit);
++      }
++    }
++    Unit.Next = std::exchange(FreeUnits, Number);
++    Number = Next;
++  }
++  // Nothing may look for the unit that runs in here, and no return may come back here: every call-return
++  // stack starts again from its middle.
++  const auto First = reinterpret_cast<uintptr_t>(Ptr) + Segment.Begin;
++  const auto End = reinterpret_cast<uintptr_t>(Ptr) + Segment.End;
++  for (auto& Entry : Owners) {
++    auto& State = Entry.Thread->CurrentFrame->State;
++    if (State.InlineJITBlockHeader >= First && State.InlineJITBlockHeader < End && !Mistake(5)) {
++      State.InlineJITBlockHeader = 0;
++    }
++    if (!Mistake(6)) {
++      State.callret_sp = CallRetMiddle(Entry.Thread);
++    }
++  }
++  ++TotalGivenUp;
++}
++
++void CodePool::Wipe() {
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  // A thread may still run in one of the units, and none of them may be linked into the tables that start over.
++  for (const auto& Segment : Segments) {
++    for (auto Index = Segment.FirstUnit; Index; Index = Units[Index].Next) {
++      Retire(Index);
++    }
++  }
++  Sync();
++  for (auto& Segment : Segments) {
++    Segment.Tenants.clear();
++    Segment.Serial = 0;
++    Segment.FirstUnit = Segment.UnitCount = 0;
++  }
++  if (!Mistake(11)) {
++    std::fill(Buckets.begin(), Buckets.end(), 0);
++  }
++  if (!Mistake(12)) {
++    std::fill(Pages.begin(), Pages.end(), 0);
++  }
++  FreeUnits = 0;
++  Fresh = 1;
++  LongestSpan = 0;
++  for (auto& Entry : Owners) {
++    auto& State = Entry.Thread->CurrentFrame->State;
++    State.InlineJITBlockHeader = 0;
++    State.callret_sp = CallRetMiddle(Entry.Thread);
++    if (!Mistake(13)) {
++      Entry.Thread->LookupCache->DropL1();
++    }
++    Entry.Emptied.clear();
++  }
++  ++TotalGivenUp;
++  Open = 0;
++  Used = 1;
++  Segments[0].Serial = ++LastSerial;
++  Cursor = Segments[0].Begin;
++  Pending = nullptr;
++}
++
++void CodePool::TakeEmptiedPages(uint32_t Owner, fextl::vector<uint64_t>& Into) {
++  auto* Holder = OwnerOf(Owner);
++  if (!Holder || Holder->Emptied.empty()) {
++    return;
++  }
++  auto& Emptied = Holder->Emptied;
++  std::sort(Emptied.begin(), Emptied.end());
++  Emptied.erase(std::unique(Emptied.begin(), Emptied.end()), Emptied.end());
++  // A page a new unit has taken again stays.
++  for (const auto Address : Emptied) {
++    if (!Covers(Owner, Address >> 12)) {
++      Into.push_back(Address);
++    }
++  }
++  Emptied.clear();
++}
++
++} // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.h b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..76b84d879abc9842d42eeabd1e9850c3a6178526
+--- /dev/null
++++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
+@@ -0,0 +1,315 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <FEXCore/Core/EmbedderCodePool.h>
++#include <FEXCore/fextl/vector.h>
++
++#include <cstddef>
++#include <cstdint>
++#include <mutex>
++#include <span>
++
++namespace FEXCore::Core {
++struct InternalThreadState;
++}
++
++namespace FEXCore::Context {
++struct ExitFunctionLinkData;
++}
++
++namespace FEXCore::CPU {
++
++// Context::EmbedderCodePool. One host thread runs it, so nothing here locks.
++//
++// Code. Segment 0 begins with the shared stubs. A unit is written whole into the open segment and never moves.
++// When a segment is given up its units leave the lookup and the page lists, the branches that reach them from
++// other segments go back to their thunks, and every call-return stack starts again from its middle, before the
++// first byte of the segment is written again.
++//
++// Units. A table of a fixed size has the units of all owners, found by guest address and by guest page, and
++// listed by the segment they lie in. An owner is one context's thread. A thread that drops all its
++// translations takes a new owner, and the old one's units are dead where they are.
++//
++// Links. A branch that was linked to a unit is found again from the unit: the HostCode word of its record,
++// which a unit that a direct branch reaches does not use, holds the record's place in the destination's list.
++// A unit that already has MaximumLinks branches takes no more; the others look it up in the thread's first
++// lookup level each time.
++class CodePool final : public Context::EmbedderCodePool {
++public:
++  // From one branch's record to the next in a unit: the 16-byte thunk and the 24-byte record behind it.
++  static constexpr size_t RecordStride = 40;
++  static constexpr size_t RecordInThunk = 16;
++  static constexpr uint32_t MaximumLinks = 128;
++  // Records of a unit, and guest pages of a unit after its first.
++  static constexpr uint32_t MaximumRecords = 255;
++  static constexpr uint32_t MaximumMorePages = 255;
++
++  enum class LinkResult {
++    // The branch now reaches the unit.
++    Linked,
++    // The unit has all the branches it takes: the thunk now looks it up.
++    Indirect,
++    // The branch is linked already: an old copy of it was run.
++    Late,
++    // The branch's unit is gone, or runs once.
++    Refused,
++    // No unit for the address.
++    Absent,
++  };
++
++  explicit CodePool(const Options& Shape);
++  ~CodePool() override;
++  CodePool(const CodePool&) = delete;
++  CodePool& operator=(const CodePool&) = delete;
++
++  // False when the memory could not be had.
++  bool Valid() const {
++    return Ptr && Units.data();
++  }
++
++  uint8_t* Base() const {
++    return Ptr;
++  }
++  size_t Size() const {
++    return Bytes;
++  }
++  // The longest unit: a segment less the stubs, which the first holds.
++  size_t CapacityForUnits() const {
++    return SegmentBytes - StubBytes;
++  }
++
++  std::once_flag StubsOnce;
++  // Before the first unit: the first Stubs bytes of the pool are the stubs', among them the one that a thunk
++  // of a unit with too many branches jumps to.
++  void ReserveStubs(size_t Stubs, const uint8_t* IndirectLinkStub);
++
++  // Makes Thread's translations a new owner's and writes its number to Slot, which the pool writes again
++  // should the numbers start over.
++  void Attach(Core::InternalThreadState* Thread, uint32_t* Slot);
++  // The owner's units are dead where they are and cost nothing until their segment's turn comes.
++  void Detach(uint32_t Owner);
++
++  // Room for one unit, or null when it is longer than a segment holds. It may give a segment up, so only a
++  // compile that leaves the pool's code through the dispatcher may ask.
++  uint8_t* Allocate(uint32_t Owner, size_t Size);
++  // The unit of the last allocation is the one for RIP. It was read from GuestPages, the page of RIP and the
++  // ones after it. It replaces any other unit of that address.
++  void Add(uint32_t Owner, uint64_t RIP, std::span<const uint64_t> GuestPages, const void* HostEntry);
++  // The unit at Block runs once and no lookup finds it: its branches are never linked.
++  void Abandon(const uint8_t* Block);
++
++  uintptr_t Find(uint32_t Owner, uint64_t RIP) const {
++    const auto Index = FindUnit(Owner, RIP);
++    return Index ? reinterpret_cast<uintptr_t>(Ptr) + Units[Index].Host : 0;
++  }
++  // Whether a unit of the owner was read from the guest page.
++  bool Covers(uint32_t Owner, uint64_t Page) const;
++  // The guest code of the unit, or of the units read from the pages, has changed. No branch of another unit
++  // reaches them once the call returns.
++  bool Erase(uint32_t Owner, uint64_t RIP);
++  bool EraseRange(uint32_t Owner, uint64_t FirstPage, uint64_t LastPage);
++
++  LinkResult Link(uint32_t Owner, Context::ExitFunctionLinkData* Record);
++
++  // Changes whenever the segment at Address starts over.
++  uint64_t Serial(const void* Address) const {
++    return Segments[(static_cast<const uint8_t*>(Address) - Ptr) / SegmentBytes].Serial;
++  }
++
++  // The pages of the owner on which its last unit has gone since the last call, as guest addresses.
++  void TakeEmptiedPages(uint32_t Owner, fextl::vector<uint64_t>& Pages);
++
++  uint64_t GivenUp() const override {
++    return TotalGivenUp;
++  }
++  size_t LimitBytes() const override {
++    return LimitSegments * SegmentBytes;
++  }
++  bool Check(fextl::string* Fault) const override;
++
++private:
++  struct Unit {
++    uint64_t RIP;
++    // Zero once no lookup finds the unit.
++    uint32_t Owner;
++    // The offset of the entry in the pool.
++    uint32_t Host;
++    // The next unit of the same bucket, the neighbours on the same guest page, the next one in the segment or
++    // the next free entry.
++    uint32_t Bucket;
++    uint32_t PageNext;
++    uint32_t PagePrevious;
++    uint32_t Next;
++    // The first record linked to the unit, and the guest pages it was read from after the first.
++    uint32_t FirstLink : 24;
++    uint32_t MorePages : 8;
++    // The first of its own records.
++    uint32_t FirstRecord : 24;
++    uint32_t Records : 8;
++  };
++  static_assert(sizeof(Unit) == 40);
++  struct Tenant {
++    uint32_t Owner;
++    // The units of the owner that a lookup still finds here.
++    uint32_t Live;
++  };
++  struct Segment {
++    fextl::vector<Tenant> Tenants;
++    // Zero while the segment has not been used.
++    uint64_t Serial {};
++    uint32_t Begin {};
++    uint32_t End {};
++    uint32_t FirstUnit {};
++    uint32_t UnitCount {};
++  };
++  struct OwnerEntry {
++    uint32_t Number;
++    Core::InternalThreadState* Thread;
++    uint32_t* Slot;
++    // Guest page numbers wrap at 4 GiB in a 32-bit process.
++    uint64_t PageMask;
++    fextl::vector<uint64_t> Emptied;
++  };
++
++  // A record's word: the next and the previous record of its destination's list, in units of eight bytes, and
++  // three flags.
++  static constexpr uint64_t LinkMask = (1ULL << 24) - 1;
++  static constexpr uint64_t LinkedBit = 1ULL << 63;
++  // The record's branch is never to be linked: its unit is gone, or runs once.
++  static constexpr uint64_t GoneBit = 1ULL << 62;
++  // The thunk looks its destination up each time.
++  static constexpr uint64_t IndirectBit = 1ULL << 61;
++
++  OwnerEntry* OwnerOf(uint32_t Owner);
++  const OwnerEntry* OwnerOf(uint32_t Owner) const;
++  Context::ExitFunctionLinkData* RecordAt(uint64_t Place) const {
++    return reinterpret_cast<Context::ExitFunctionLinkData*>(Ptr + Place * 8);
++  }
++  uint64_t PlaceOf(const Context::ExitFunctionLinkData* Record) const {
++    return (reinterpret_cast<const uint8_t*>(Record) - Ptr) / 8;
++  }
++  static uint64_t Word(const Context::ExitFunctionLinkData* Record);
++  static void SetWord(Context::ExitFunctionLinkData* Record, uint64_t Value);
++  // Rewrites the call or the jump of the record's branch to reach Target.
++  void Branch(Context::ExitFunctionLinkData* Record, uintptr_t Target);
++  // The thunk of a record, where its branch goes while it is not linked.
++  static uintptr_t ThunkOf(const Context::ExitFunctionLinkData* Record) {
++    return reinterpret_cast<uintptr_t>(Record) - RecordInThunk;
++  }
++  void MakeIndirect(Context::ExitFunctionLinkData* Record);
++
++  // Instructions written since the last Sync. One Sync makes all of them visible to the instruction side.
++  void Stale(const void* Begin, size_t Length);
++  void Sync();
++
++  uint32_t* BucketOf(uint32_t Owner, uint64_t RIP) const;
++  uint32_t* PageOf(uint32_t Owner, uint64_t Page) const;
++  uint32_t FindUnit(uint32_t Owner, uint64_t RIP) const;
++  bool HasUnit() const {
++    return FreeUnits || Fresh < Units.size();
++  }
++
++  // Sends the unit's own linked branches back to their thunks, for good.
++  void Retire(uint32_t Index);
++  // Takes one unit out of the lookup and sends every branch to it and of it back to its thunk.
++  void Remove(uint32_t Index);
++  // Sends the branches to the unit back to their thunks. Those inside [Low, High), which are about to be
++  // written over, keep their instruction.
++  void Unlink(uint32_t Index, uint64_t Low = 0, uint64_t High = 0);
++  // Takes a linked record out of the list of its destination.
++  void Forget(uint32_t Owner, Context::ExitFunctionLinkData* Record, uint64_t Value);
++  // Takes the unit out of its bucket and its page's list.
++  void Leave(uint32_t Index);
++  // Names the pages of the unit that no other unit of its owner covers.
++  void NoteEmptied(OwnerEntry& Owner, const Unit& Unit);
++  void GiveUp(size_t Index);
++  // The segment to use next: an unused one while the pool takes more, else the oldest that nearly nobody can
++  // use any more, else the oldest.
++  size_t Choose() const;
++  // Gives the segment up if it holds code, and opens it. Running is the owner that compiles.
++  void Turn(uint32_t Running, size_t Index);
++  void Use(size_t Index);
++  // The pool takes more when it has placed as much as it holds faster than GrowNanoseconds.
++  void Grow();
++  // The open segment or the table of the units is full: gives up what has to go for the next unit.
++  void MakeRoom(uint32_t Running);
++  // Every unit goes: the owner numbers start over.
++  void Wipe();
++
++  uint8_t* Ptr {};
++  const size_t Bytes;
++  const size_t SegmentBytes;
++  uint64_t (*const Clock)();
++  const uint64_t GrowNanoseconds;
++  const uint32_t LargestOwner;
++  size_t StubBytes {};
++  const uint8_t* IndirectStub {};
++
++  fextl::vector<Segment> Segments;
++  size_t Open {};
++  uint32_t Cursor {};
++  // The segments that have been used, and the most that may be.
++  size_t Used {};
++  size_t LimitSegments {};
++  size_t Placed {};
++  uint64_t Mark {};
++  uint64_t LastSerial {};
++  uint64_t TotalGivenUp {};
++
++  // The last allocation that no Add has taken.
++  const uint8_t* Pending {};
++  size_t PendingBytes {};
++
++  uint32_t LastOwner {};
++  fextl::vector<OwnerEntry> Owners;
++
++  std::span<Unit> Units;
++  // The branches linked to each unit.
++  std::span<uint8_t> LinkCounts;
++  std::span<uint32_t> Buckets;
++  std::span<uint32_t> Pages;
++  uint32_t FreeUnits {};
++  // The first unit never used since the pool started.
++  uint32_t Fresh {1};
++  uint32_t LongestSpan {};
++
++  struct Range {
++    uintptr_t Begin;
++    uintptr_t End;
++  };
++  Range Unsynced[32];
++  uint32_t UnsyncedCount {};
++
++#ifdef FEXCORE_CODE_POOL_CHECK
++  // What the checker knows of each listed unit apart from the tables it checks, and of the units that run once.
++  struct Listed {
++    uint64_t RIP;
++    uint32_t Start;
++    uint32_t End;
++    uint32_t Owner;
++    uint32_t More;
++  };
++  struct Loose {
++    uint32_t Start;
++    uint32_t End;
++    uint64_t Serial;
++  };
++  fextl::vector<Listed> Seen;
++  fextl::vector<Loose> Once;
++  uint64_t Turns {};
++  // The state that a segment's turn leaves: Check, and nothing of any thread still points into the open segment.
++  bool CheckTurn(fextl::string* Fault) const;
++  // Before a turn: every entry of the call-return stack of Owner's thread returns to a branch of a unit.
++  bool CheckReturns(uint32_t Owner, fextl::string* Fault) const;
++  static void Fail(const fextl::string& Fault);
++  void Say(const char* What) const;
++  // One of the deliberate mistakes that show that the checker finds them, named by FEXCORE_CODE_POOL_MISTAKE.
++  static bool Mistake(int Number);
++#else
++  static constexpr bool Mistake(int) {
++    return false;
++  }
++#endif
++};
++
++} // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp b/FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5445dd32222c7e66abbf0d4abf8bc8c26119076
+--- /dev/null
++++ b/FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
+@@ -0,0 +1,310 @@
++// SPDX-License-Identifier: MIT
++// The checker of the code pool, in a build with FEXCORE_CODE_POOL_CHECK only, which is for tests. It looks at
++// every table and every branch of the pool after each segment's turn, against what it was told when each unit
++// was added, and ends the process on the first thing that does not hold. It cannot see the instruction cache.
++#include "Interface/Core/EmbedderCodePool.h"
++
++#ifdef FEXCORE_CODE_POOL_CHECK
++#include "Interface/Context/Context.h"
++#include "Interface/Core/CPUBackend.h"
++#include "Interface/Core/LookupCache.h"
++
++#include <FEXCore/Core/CoreState.h>
++#include <FEXCore/Debug/InternalThreadState.h>
++#include <FEXCore/fextl/unordered_map.h>
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <unistd.h>
++#endif
++
++namespace FEXCore::CPU {
++
++#ifndef FEXCORE_CODE_POOL_CHECK
++bool CodePool::Check(fextl::string*) const {
++  return true;
++}
++#else
++namespace {
++bool Report(fextl::string* Fault, int Line, const char* What) {
++  if (Fault) {
++    char Text[512];
++    std::snprintf(Text, sizeof(Text), "line %d: %s", Line, What);
++    *Fault = Text;
++  }
++  return false;
++}
++
++uint64_t MiddleOf(const Core::InternalThreadState* Thread) {
++  return reinterpret_cast<uint64_t>(Thread->CallRetStackBase) + Core::InternalThreadState::CALLRET_STACK_SIZE / 2;
++}
++
++const CPUBackend::JITCodeTail* BlockTail(const uint8_t* Block) {
++  return reinterpret_cast<const CPUBackend::JITCodeTail*>(Block + reinterpret_cast<const CPUBackend::JITCodeHeader*>(Block)->OffsetToBlockTail);
++}
++
++// The address that a B or a BL at Address goes to.
++uintptr_t BranchTarget(uintptr_t Address) {
++  uint32_t Instruction;
++  std::memcpy(&Instruction, reinterpret_cast<const void*>(Address), sizeof(Instruction));
++  return Address + (static_cast<int64_t>(static_cast<int32_t>(Instruction << 6)) >> 4);
++}
++
++bool IsBranch(uintptr_t Address) {
++  uint32_t Instruction;
++  std::memcpy(&Instruction, reinterpret_cast<const void*>(Address), sizeof(Instruction));
++  return (Instruction & 0x7C00'0000U) == 0x1400'0000U;
++}
++} // namespace
++
++#define POOL_EXPECT(Condition)                      \
++  do {                                              \
++    if (!(Condition)) {                             \
++      return Report(Fault, __LINE__, #Condition);   \
++    }                                               \
++  } while (false)
++
++bool CodePool::Mistake(int Number) {
++  static const int Chosen = [] {
++    const char* Text = std::getenv("FEXCORE_CODE_POOL_MISTAKE");
++    return Text ? std::atoi(Text) : 0;
++  }();
++  return Chosen == Number;
++}
++
++void CodePool::Fail(const fextl::string& Fault) {
++  char Text[600];
++  const int Length = std::snprintf(Text, sizeof(Text), "code pool check failed: %s\n", Fault.c_str());
++  (void)::write(STDERR_FILENO, Text, std::min<size_t>(Length, sizeof(Text) - 1));
++  ::_exit(93);
++}
++
++void CodePool::Say(const char* What) const {
++  char Text[200];
++  const int Length = std::snprintf(Text, sizeof(Text), "code pool %p: %s %llu, given up %llu, limit %zu KiB\n",
++                                   static_cast<const void*>(this), What, static_cast<unsigned long long>(Turns),
++                                   static_cast<unsigned long long>(TotalGivenUp), LimitBytes() / 1024);
++  (void)::write(STDERR_FILENO, Text, std::min<size_t>(Length, sizeof(Text) - 1));
++}
++
++bool CodePool::Check(fextl::string* Fault) const {
++  POOL_EXPECT(Open < Segments.size() && Segments[Open].Serial != 0);
++  POOL_EXPECT(Cursor >= Segments[Open].Begin && Cursor <= Segments[Open].End);
++
++  // What is known of each table entry: 0 nothing, 1 free, 2 listed by a segment, 3 in its bucket, 4 on its page.
++  fextl::vector<uint8_t> State(Units.size());
++  for (auto Index = FreeUnits; Index; Index = Units[Index].Next) {
++    POOL_EXPECT(Index < Fresh && State[Index] == 0 && !Units[Index].Owner);
++    State[Index] = 1;
++  }
++
++  // The records of the listed units of the owners there are, and whether a destination's list has each.
++  struct Source {
++    uint32_t Unit;
++    bool Listed;
++  };
++  fextl::unordered_map<uint64_t, Source> Records;
++
++  size_t InUse = 0;
++  for (size_t Number = 0; Number < Segments.size(); ++Number) {
++    const auto& Segment = Segments[Number];
++    POOL_EXPECT(Segment.End == (Number + 1) * SegmentBytes && Segment.Begin == (Number ? Number * SegmentBytes : StubBytes));
++    if (!Segment.Serial) {
++      POOL_EXPECT(!Segment.FirstUnit && !Segment.UnitCount && Segment.Tenants.empty());
++      continue;
++    }
++    ++InUse;
++    uint32_t Count = 0;
++    // The newest unit is listed first, so the blocks come from the top down.
++    uint32_t Above = Number == Open ? Cursor : Segment.End;
++    fextl::unordered_map<uint32_t, uint32_t> Live;
++    for (auto Index = Segment.FirstUnit; Index; Index = Units[Index].Next) {
++      POOL_EXPECT(Index < Fresh && State[Index] == 0);
++      State[Index] = 2;
++      ++Count;
++      const auto& Unit = Units[Index];
++      const auto& Told = Seen[Index];
++      POOL_EXPECT(Told.Start >= Segment.Begin && Told.End <= Above && Told.Start < Unit.Host && Unit.Host < Told.End);
++      Above = Told.Start;
++      POOL_EXPECT(Unit.RIP == Told.RIP && Unit.MorePages == Told.More && Told.More <= LongestSpan);
++      if (!Unit.Owner) {
++        continue;
++      }
++      POOL_EXPECT(Unit.Owner == Told.Owner);
++      ++Live[Unit.Owner];
++      const auto* Tail = BlockTail(Ptr + Told.Start);
++      const auto TailAt = static_cast<uint64_t>(reinterpret_cast<const uint8_t*>(Tail) - Ptr);
++      POOL_EXPECT(Tail->Size == Told.End - Told.Start && Tail->RIP == Unit.RIP && Tail->ExitRecords == Unit.Records);
++      POOL_EXPECT(!Unit.Records || Unit.FirstRecord * 8ULL + Unit.Records * RecordStride == TailAt + RecordInThunk);
++      for (uint32_t Record = 0; Record < Unit.Records; ++Record) {
++        const uint64_t Place = Unit.FirstRecord + Record * (RecordStride / 8);
++        if (!OwnerOf(Unit.Owner)) {
++          POOL_EXPECT(Word(RecordAt(Place)) == GoneBit);
++          continue;
++        }
++        POOL_EXPECT(Records.emplace(Place, Source {Index, false}).second);
++      }
++    }
++    POOL_EXPECT(Count == Segment.UnitCount);
++    for (const auto& Tenant : Segment.Tenants) {
++      if (OwnerOf(Tenant.Owner)) {
++        POOL_EXPECT(Live[Tenant.Owner] == Tenant.Live);
++        Live.erase(Tenant.Owner);
++      }
++    }
++    for (const auto& [Owner, Units_] : Live) {
++      POOL_EXPECT(!OwnerOf(Owner));
++    }
++  }
++  POOL_EXPECT(InUse == Used && Used <= Segments.size());
++
++  for (const auto& Head : Buckets) {
++    for (auto Index = Head; Index; Index = Units[Index].Bucket) {
++      POOL_EXPECT(Index < Fresh && State[Index] == 2 && Units[Index].Owner);
++      POOL_EXPECT(&Head == BucketOf(Units[Index].Owner, Units[Index].RIP));
++      State[Index] = 3;
++    }
++  }
++  for (const auto& Head : Pages) {
++    uint32_t Previous = 0;
++    for (auto Index = Head; Index; Index = Units[Index].PageNext) {
++      POOL_EXPECT(Index < Fresh && State[Index] == 3 && Units[Index].PagePrevious == Previous);
++      POOL_EXPECT(&Head == PageOf(Units[Index].Owner, Units[Index].RIP >> 12));
++      State[Index] = 4;
++      Previous = Index;
++    }
++  }
++  for (uint32_t Index = 1; Index < Fresh; ++Index) {
++    POOL_EXPECT(Units[Index].Owner ? State[Index] == 4 : State[Index] == 1 || State[Index] == 2);
++  }
++
++  for (uint32_t Index = 1; Index < Fresh; ++Index) {
++    const auto& Unit = Units[Index];
++    const auto* Holder = Unit.Owner ? OwnerOf(Unit.Owner) : nullptr;
++    if (!Holder) {
++      continue;
++    }
++    POOL_EXPECT(FindUnit(Unit.Owner, Unit.RIP) == Index);
++    for (uint64_t More = 0; More <= Unit.MorePages; ++More) {
++      POOL_EXPECT(Covers(Unit.Owner, ((Unit.RIP >> 12) + More) & Holder->PageMask));
++    }
++    uint32_t Count = 0;
++    uint64_t Previous = 0;
++    for (uint64_t Place = Unit.FirstLink; Place;) {
++      auto Found = Records.find(Place);
++      POOL_EXPECT(Found != Records.end() && !Found->second.Listed && Units[Found->second.Unit].Owner == Unit.Owner);
++      Found->second.Listed = true;
++      const auto* Record = RecordAt(Place);
++      const auto Value = Word(Record);
++      POOL_EXPECT(Record->GuestRIP == Unit.RIP);
++      POOL_EXPECT((Value & ~(LinkMask | (LinkMask << 24))) == LinkedBit && ((Value >> 24) & LinkMask) == Previous);
++      Previous = Place;
++      Place = Value & LinkMask;
++      ++Count;
++    }
++    POOL_EXPECT(Count == LinkCounts[Index] && Count <= MaximumLinks);
++  }
++
++  for (const auto& [Place, From] : Records) {
++    const auto* Record = RecordAt(Place);
++    const auto Value = Word(Record);
++    const bool Linked = Value & LinkedBit;
++    POOL_EXPECT(Linked == From.Listed);
++    POOL_EXPECT(Linked || Value == 0 || Value == IndirectBit);
++    const auto Thunk = ThunkOf(Record);
++    const uintptr_t Caller = Thunk + Record->CallerOffset;
++    POOL_EXPECT(Caller % 4 == 0 && Caller >= reinterpret_cast<uintptr_t>(Ptr) + Seen[From.Unit].Start && Caller < Thunk);
++    POOL_EXPECT(IsBranch(Caller));
++    POOL_EXPECT(BranchTarget(Caller) == (Linked ? Find(Units[From.Unit].Owner, Record->GuestRIP) : Thunk));
++    if (Value == IndirectBit) {
++      uint32_t Adr;
++      std::memcpy(&Adr, reinterpret_cast<const void*>(Thunk), sizeof(Adr));
++      POOL_EXPECT(Adr == (0x1000'0000U | (RecordInThunk / 4) << 5));
++      POOL_EXPECT(IsBranch(Thunk + 4) && BranchTarget(Thunk + 4) == reinterpret_cast<uintptr_t>(IndirectStub));
++    }
++  }
++
++  for (const auto& Entry : Owners) {
++    const auto& Cache = *Entry.Thread->LookupCache;
++    POOL_EXPECT(Cache.Shared->Pool == this && Cache.Shared->Owner == Entry.Number && *Entry.Slot == Entry.Number);
++    const auto& Frame = Entry.Thread->CurrentFrame->State;
++    POOL_EXPECT(Frame.L1Pointer == Cache.GetL1Pointer() && Frame.L1Mask == Cache.GetScaledL1PointerMask());
++    const auto* Lines = reinterpret_cast<const LookupCache::LookupCacheEntry*>(Cache.GetL1Pointer());
++    const size_t Mask = Cache.GetScaledL1PointerMask() / sizeof(LookupCache::LookupCacheEntry);
++    for (size_t Slot = 0; Slot <= Mask; ++Slot) {
++      const auto& Line = Lines[Slot];
++      if (Cache.IsResting()) {
++        POOL_EXPECT(Line.GuestCode == 0);
++        continue;
++      }
++      // An empty entry holds no address that indexes it: zero, and in the first slot one.
++      if (Line.GuestCode == (Slot ? 0 : 1)) {
++        continue;
++      }
++      POOL_EXPECT((Line.GuestCode & Mask) == Slot);
++      POOL_EXPECT(Line.HostCode && Line.HostCode == Find(Entry.Number, Line.GuestCode));
++    }
++  }
++  return true;
++}
++
++bool CodePool::CheckTurn(fextl::string* Fault) const {
++  if (!Check(Fault)) {
++    return false;
++  }
++  const auto First = reinterpret_cast<uintptr_t>(Ptr) + Segments[Open].Begin;
++  const auto End = reinterpret_cast<uintptr_t>(Ptr) + Segments[Open].End;
++  for (const auto& Entry : Owners) {
++    const auto& Frame = Entry.Thread->CurrentFrame->State;
++    POOL_EXPECT(Frame.InlineJITBlockHeader < First || Frame.InlineJITBlockHeader >= End);
++    const auto Middle = MiddleOf(Entry.Thread);
++    POOL_EXPECT(Frame.callret_sp == Middle);
++    const auto* Sentinel = reinterpret_cast<const uint64_t*>(Middle);
++    POOL_EXPECT(!Sentinel[0] && !Sentinel[1]);
++  }
++  return true;
++}
++
++bool CodePool::CheckReturns(uint32_t Owner, fextl::string* Fault) const {
++  const auto* Holder = OwnerOf(Owner);
++  if (!Holder) {
++    return true;
++  }
++  const auto* Thread = Holder->Thread;
++  const auto Middle = MiddleOf(Thread);
++  const auto Now = Thread->CurrentFrame->State.callret_sp;
++  POOL_EXPECT(Now % 16 == 0 && Now <= Middle && Middle - Now < Core::InternalThreadState::CALLRET_STACK_SIZE / 2);
++  for (auto Place = Now; Place < Middle; Place += 16) {
++    const auto* Pair = reinterpret_cast<const uint64_t*>(Place);
++    const auto Offset = Pair[1] - reinterpret_cast<uintptr_t>(Ptr);
++    POOL_EXPECT(Pair[1] && Offset % 4 == 0 && Offset < Bytes);
++    // The branch behind a call, of a unit that is listed, erased ones too, or of one that runs once.
++    const auto Has = [&](uint32_t Start) {
++      const auto* Tail = BlockTail(Ptr + Start);
++      const auto* First = reinterpret_cast<const uint8_t*>(Tail) - Tail->ExitRecords * RecordStride + RecordInThunk;
++      for (uint32_t Record = 0; Record < Tail->ExitRecords; ++Record) {
++        const auto* Data = reinterpret_cast<const Context::ExitFunctionLinkData*>(First + Record * RecordStride);
++        if (ThunkOf(Data) + Data->CallerOffset == Pair[1] && Data->GuestRIP == Pair[0]) {
++          return true;
++        }
++      }
++      return false;
++    };
++    bool Known = false;
++    for (auto Index = Segments[Offset / SegmentBytes].FirstUnit; Index && !Known; Index = Units[Index].Next) {
++      Known = Offset >= Seen[Index].Start && Offset < Seen[Index].End && Has(Seen[Index].Start);
++    }
++    for (const auto& One : Once) {
++      Known = Known || (Offset >= One.Start && Offset < One.End && Segments[Offset / SegmentBytes].Serial == One.Serial && Has(One.Start));
++    }
++    POOL_EXPECT(Known);
++  }
++  return true;
++}
++
++#undef POOL_EXPECT
++#endif
++
++} // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index e1ea6eb80d6aa7c16957b59c294476bcdeda061e..1fa0138cce505ea902713a671652068dbd91c22d 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -171,8 +171,12 @@ DEF_OP(ExitFunction) {
+ 
+       ARMEmitter::ForwardLabel l_BranchHost;
+       ARMEmitter::ForwardLabel l_CallReturn;
+-      const bool Pushes = Op->Hint == IR::BranchHint::Call && !CTX->CallsPushNothing();
+-      if (Pushes) {
++      // In a code pool the call is predicted, and the unit ends with the branch that its return comes back to.
++      const bool Predicted = Op->Hint == IR::BranchHint::Call && SharedCodeBuffers.GetPool();
++      const bool Pushes = Predicted || (Op->Hint == IR::BranchHint::Call && !CTX->CallsPushNothing());
++      if (Predicted) {
++        EmitReturnPrediction(Op, &l_CallReturn);
++      } else if (Pushes) {
+         if (!Op->CallReturnBlock.IsInvalid()) {
+           auto CallReturnAddressReg = GetReg(Op->CallReturnAddress).X();
+           PendingCallReturnTargetLabel = &CallReturnTargets.try_emplace(Op->CallReturnBlock.ID()).first->second;
+@@ -195,15 +199,30 @@ DEF_OP(ExitFunction) {
+ 
+       EmitLinkedBranch(NewRIP, Pushes, Op->PatchSiteAddress, Op->PatchSiteSize);
+       (void)Bind(&l_CallReturn);
++      if (Predicted) {
++        EmitPredictedReturn(Op);
++      }
+ #ifdef ARCHITECTURE_arm64ec
+     }
+ #endif
+   } else {
+     ARMEmitter::ForwardLabel SkipFullLookup;
+     auto RipReg = GetReg(Op->NewRIP);
+-    const bool Plain = CTX->CallsPushNothing();
+-
+-    if (Op->Hint == IR::BranchHint::Return && !Plain) {
++    // A code pool predicts returns. Else an embedder's unit with one entry pushes nothing and returns with a
++    // plain branch.
++    const bool Predicted = SharedCodeBuffers.GetPool() != nullptr;
++    const bool Plain = !Predicted && CTX->CallsPushNothing();
++
++    if (Op->Hint == IR::BranchHint::Return && Predicted) {
++      // A dispatch starts the stack at its middle, where the host address is zero and stays.
++      ARMEmitter::ForwardLabel FullLookup;
++      ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, REG_CALLRET_SP, 0);
++      (void)cbz(ARMEmitter::Size::i64Bit, TMP2, &FullLookup);
++      add(ARMEmitter::Size::i64Bit, REG_CALLRET_SP, REG_CALLRET_SP, 0x10);
++      sub(TMP1, TMP1, RipReg.X());
++      (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
++      (void)Bind(&FullLookup);
++    } else if (Op->Hint == IR::BranchHint::Return && !Plain) {
+       // First try to pop from the call-ret stack, otherwise follow the normal path (but ending in a ret)
+       ldp<ARMEmitter::IndexType::POST>(TMP1, TMP2, REG_CALLRET_SP, 0x10);
+       sub(TMP1, TMP1, RipReg.X());
+@@ -240,6 +259,12 @@ DEF_OP(ExitFunction) {
+     (void)Bind(&SkipFullLookup);
+     if (Plain) {
+       br(TMP2);
++    } else if (Op->Hint == IR::BranchHint::Call && Predicted) {
++      ARMEmitter::ForwardLabel l_CallReturn;
++      EmitReturnPrediction(Op, &l_CallReturn);
++      blr(TMP2);
++      (void)Bind(&l_CallReturn);
++      EmitPredictedReturn(Op);
+     } else if (Op->Hint == IR::BranchHint::Call) {
+       ARMEmitter::ForwardLabel l_CallReturn;
+       if (!Op->CallReturnBlock.IsInvalid()) {
+@@ -260,6 +285,16 @@ DEF_OP(ExitFunction) {
+   }
+ }
+ 
++void Arm64JITCore::EmitReturnPrediction(const IR::IROp_ExitFunction* Op, ARMEmitter::ForwardLabel* Return) {
++  (void)adr(TMP1, Return);
++  stp<ARMEmitter::IndexType::PRE>(GetReg(Op->CallReturnAddress).X(), TMP1, REG_CALLRET_SP, -0x10);
++}
++
++void Arm64JITCore::EmitPredictedReturn(const IR::IROp_ExitFunction* Op) {
++  const uint64_t Mask = CTX->Config.Is64BitMode() ? ~0ULL : 0xFFFF'FFFFULL;
++  EmitLinkedBranch((Entry + Op->CallReturnOffset) & Mask, false);
++}
++
+ DEF_OP(Jump) {
+   const auto Op = IROp->C<IR::IROp_Jump>();
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index 0af5ea4d073b40fd50fcc01f7de343bf5dfe333f..5a5b296684482a1062a3501ad38549e81b542655 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -7,8 +7,10 @@ $end_info$
+ */
+ 
+ #include "Interface/Context/Context.h"
++#include "Interface/Core/EmbedderCodePool.h"
+ #include "Interface/Core/JIT/DebugData.h"
+ #include "Interface/Core/JIT/JITClass.h"
++#include "Interface/Core/LookupCache.h"
+ 
+ #include <FEXCore/Core/CoreState.h>
+ #include <FEXCore/Core/X86Enums.h>
+@@ -273,6 +275,23 @@ void Arm64JITCore::InstallEmbedderStubs() {
+   br(TMP1);
+   LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubBudgetOffset + EmbedderStubBudgetBytes, "The budget exit changed size");
+ 
++  // TMP1 = an exit record of a unit of a code pool. Its guest address is looked up in the thread's first lookup
++  // level; a miss goes to the linker as the record's thunk would have.
++  ARMEmitter::ForwardLabel l_Miss;
++  ldr(TMP2, TMP1, offsetof(FEXCore::Context::ExitFunctionLinkData, GuestRIP));
++  ldp<ARMEmitter::IndexType::OFFSET>(TMP3, TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
++  and_(ARMEmitter::Size::i64Bit, TMP4, TMP4, TMP2, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++  add(ARMEmitter::Size::i64Bit, TMP3, TMP3, TMP4);
++  ldp<ARMEmitter::IndexType::OFFSET>(TMP4, TMP3, TMP3, 0);
++  sub(ARMEmitter::Size::i64Bit, TMP3, TMP3, TMP2);
++  (void)cbnz(ARMEmitter::Size::i64Bit, TMP3, &l_Miss);
++  br(TMP4);
++  (void)Bind(&l_Miss);
++  mov(ARMEmitter::XReg::lr, TMP1);
++  ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker));
++  br(TMP2);
++  LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubIndirectOffset + EmbedderStubIndirectBytes, "The indirect exit changed size");
++
+   SetCursorOffset(EmbedderStubTailOffset);
+   const JITCodeTail Tail {
+     .Size = EmbedderStubBytes,
+@@ -286,7 +305,11 @@ void Arm64JITCore::InstallEmbedderStubs() {
+   memcpy(GetCursorAddress<uint8_t*>(), &Tail, sizeof(Tail));
+   SetBuffer(nullptr, 0);
+ 
+-  CurrentCodeBuffer->ReserveSharedStubs(EmbedderStubBytes);
++  if (auto* Pool = SharedCodeBuffers.GetPool()) {
++    Pool->ReserveStubs(EmbedderStubBytes, Base + EmbedderStubIndirectOffset);
++  } else {
++    CurrentCodeBuffer->ReserveSharedStubs(EmbedderStubBytes);
++  }
+   ClearICache(Base, EmbedderStubTailOffset);
+ }
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index f104df9c4755d5ac377e41fa9a8c115a3dce1bd3..24eececd76e9a7d4f42fdb8dae26a1c33d93c3b8 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -594,6 +594,30 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
+   // No need to reset HostCode here as the exit linker pointer is stored separately, and if the block is relinked it will be updated.
+ }
+ 
++// A thunk of a unit in a pool. The unit may be gone when the compile returns, so nothing is written into it
++// before its segment and its owner have been compared.
++static uint64_t ExitFunctionLinkPooled(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record, CodePool& Pool) {
++  auto Thread = Frame->Thread;
++  auto* CTX = static_cast<Context::ContextImpl*>(Thread->CTX);
++  const uint64_t GuestRip = Record->GuestRIP;
++  const auto Owner = Thread->LookupCache->Shared->Owner;
++  const auto Serial = Pool.Serial(Record);
++  uintptr_t HostCode {};
++  {
++    auto lk_inval = GuardSignalDeferringSection<std::shared_lock>(CTX->CodeInvalidationMutex, Thread);
++    HostCode = Thread->LookupCache->FindBlock(Thread, GuestRip);
++  }
++  if (!HostCode) {
++    HostCode = CTX->CompileBlock(Frame, GuestRip, 0);
++    if (Pool.Serial(Record) != Serial || Thread->LookupCache->Shared->Owner != Owner) {
++      return HostCode;
++    }
++  }
++  auto lk_inval = GuardSignalDeferringSection<std::shared_lock>(CTX->CodeInvalidationMutex, Thread);
++  Pool.Link(Owner, Record);
++  return HostCode;
++}
++
+ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record) {
+   FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
+   auto Thread = Frame->Thread;
+@@ -606,6 +630,8 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+     // If TF is set, the cache must be skipped as different code needs to be generated.
+     Frame->State.rip = GuestRip;
+     return Frame->Pointers.DispatcherLoopTop;
++  } else if (auto* Pool = static_cast<Context::ContextImpl*>(Thread->CTX)->GetPool()) {
++    return ExitFunctionLinkPooled(Frame, Record, *Pool);
+   } else {
+     {
+       // Guard the LookupCache lock with the code invalidation mutex, to avoid issues with forking
+@@ -746,6 +772,9 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
+ 
+   CurrentCodeBuffer = SharedCodeBuffers.GetLatest();
+   ThreadState->LookupCache->Shared = CurrentCodeBuffer->LookupCache.get();
++  if (auto* Pool = SharedCodeBuffers.GetPool()) {
++    Pool->Attach(ThreadState, &ThreadState->LookupCache->Shared->Owner);
++  }
+ }
+ 
+ void Arm64JITCore::ClearCache() {
+@@ -757,7 +786,11 @@ void Arm64JITCore::ClearCache() {
+   ThreadState->LookupCache->ChangeGuestToHostMapping(*PrevCodeBuffer, *CodeBuffer->LookupCache, lk);
+ }
+ 
+-Arm64JITCore::~Arm64JITCore() {}
++Arm64JITCore::~Arm64JITCore() {
++  if (auto* Pool = SharedCodeBuffers.GetPool()) {
++    Pool->Detach(CurrentCodeBuffer->LookupCache->Owner);
++  }
++}
+ 
+ bool Arm64JITCore::IsInlineConstant(const IR::OrderedNodeWrapper& WNode, uint64_t* Value) const {
+   if (WNode.IsImmediate()) {
+@@ -916,6 +949,18 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
+     ThreadState->LookupCache->ChangeGuestToHostMapping(*Prev, *CurrentCodeBuffer->LookupCache, lk);
+   }
+ 
++  if (auto* Pool = SharedCodeBuffers.GetPool()) {
++    std::call_once(Pool->StubsOnce, [this] { InstallEmbedderStubs(); });
++    // Giving a segment up is safe here: every path out of the compile goes through the dispatcher or the linker.
++    const auto GivenUp = Pool->GivenUp();
++    auto* const Address = Pool->Allocate(ThreadState->LookupCache->Shared->Owner, Size);
++    ThreadState->CurrentFrame->Embedder.CodeBufferWraps += Pool->GivenUp() - GivenUp;
++    if (Address) {
++      AllocatedInfo = {Pool->Base(), Address};
++    }
++    return AllocatedInfo;
++  }
++
+   // Attempt to allocate a buffer from the SharedCodeBuffers.
+   while (AllocatedInfo.BufferAllocationOffset == nullptr) {
+     // A buffer's shared stubs go in before the first unit it holds.
+@@ -1175,6 +1220,14 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     EmitEmbedderColdSites();
+   }
+ 
++  // A pool finds a unit's exit records from their number: they are 40 bytes apart and end at the tail.
++  const bool Pooled = SharedCodeBuffers.GetPool() != nullptr;
++  if (Pooled && PendingJumpThunks.size() > CodePool::MaximumRecords) {
++    ERROR_AND_DIE_FMT("A unit at {:#x} has {} exits", Entry, PendingJumpThunks.size());
++  }
++  Align(8);
++  const auto* const ThunksBegin = GetCursorAddress<uint8_t*>();
++
+   ARMEmitter::ForwardLabel l_ExitLink;
+   for (auto& PendingJumpThunk : PendingJumpThunks) {
+     // Align as 64-bit atomics are used on the HostCode field.
+@@ -1221,12 +1274,16 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   Align(alignof(JITCodeTail));
+   const auto JITBlockTailLocation = GetCursorAddress<uint8_t*>();
+   CodeHeader->OffsetToBlockTail = JITBlockTailLocation - CodeData.BlockBegin;
++  if (Pooled && static_cast<size_t>(JITBlockTailLocation - ThunksBegin) != PendingJumpThunks.size() * CodePool::RecordStride) {
++    ERROR_AND_DIE_FMT("A unit at {:#x} does not end with its exit records", Entry);
++  }
+ 
+   JITCodeTail JITBlockTail {
+     .RIP = Entry,
+     .GuestSize = Size,
+     .SpinLockFutex = 0,
+     .SingleInst = SingleInst,
++    .ExitRecords = static_cast<uint8_t>(Pooled ? PendingJumpThunks.size() : 0),
+   };
+ 
+   // Entries that live after the JITCodeTail.
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 8627bb346efda0240627097f42eb8f863bf08d34..4af570ecfa07f9310b4321ad419cf18d33bffdaf 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -351,7 +351,10 @@ private:
+   static constexpr uint32_t EmbedderStubMissBytes = 4 * 4;
+   static constexpr uint32_t EmbedderStubBudgetOffset = EmbedderStubMissOffset + EmbedderStubMissBytes;
+   static constexpr uint32_t EmbedderStubBudgetBytes = 8 * 4;
+-  static constexpr uint32_t EmbedderStubTailOffset = (EmbedderStubBudgetOffset + EmbedderStubBudgetBytes + 7) & ~7U;
++  // The lookup that a thunk of a code pool's unit jumps to when its destination takes no more branches.
++  static constexpr uint32_t EmbedderStubIndirectOffset = EmbedderStubBudgetOffset + EmbedderStubBudgetBytes;
++  static constexpr uint32_t EmbedderStubIndirectBytes = 11 * 4;
++  static constexpr uint32_t EmbedderStubTailOffset = (EmbedderStubIndirectOffset + EmbedderStubIndirectBytes + 7) & ~7U;
+   static constexpr uint32_t EmbedderStubBytes = (EmbedderStubTailOffset + sizeof(JITCodeTail) + 15) & ~15U;
+ 
+   // A branch of the unit being compiled to a stub, written once the unit has
+@@ -629,6 +632,11 @@ private:
+     uint32_t End;
+   };
+ 
++  // A call of a code pool's unit: the push of the guest's and the host's return address, whose branch is the
++  // linked one, and at the host's the branch to the unit at the guest's.
++  void EmitReturnPrediction(const IR::IROp_ExitFunction* Op, ARMEmitter::ForwardLabel* Return);
++  void EmitPredictedReturn(const IR::IROp_ExitFunction* Op);
++
+   void EmitLinkedBranch(uint64_t GuestRIP, bool Call, uint64_t PatchSiteAddress = 0, uint8_t PatchSiteSize = 0) {
+     PendingJumpThunks.push_back({GetCursorAddress<uint64_t>(), GuestRIP, {}, PatchSiteAddress, PatchSiteSize});
+     auto& Thunk = PendingJumpThunks.back();
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
+index 2ec16aad7ce936a36d701b06a8886f74968c0690..fee68a64d3489a16d833542ae934a0ad09b4ba7b 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.cpp
++++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
+@@ -116,6 +116,27 @@ void LookupCache::ClearThreadLocalCaches(const LookupCacheWriteLockToken&) {
+   CachedCodePages.clear();
+ }
+ 
++void LookupCache::DropL1() {
++  if (Resting) {
++    return;
++  }
++  FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(L1Pointer), MaxL1Entries * sizeof(LookupCacheEntry), false);
++  ResetFirstL1Entry();
++}
++
++void LookupCache::SetResting(bool Rest) {
++  if (Rest == Resting) {
++    return;
++  }
++  Resting = Rest;
++  if (Rest) {
++    FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(Base), TotalCacheSize, false);
++    CachedCodePages.clear();
++  } else {
++    ResetFirstL1Entry();
++  }
++}
++
+ void LookupCache::ClearCache(const LookupCacheWriteLockToken& lk) {
+   // Clear L1 and L2 by clearing the full cache.
+   ClearThreadLocalCaches(lk);
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index 3759b389e39e49a7daf4b02d67772416854e3f19..118f9a7c8e2a3076b3d22d53d3b059ac539374ec 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ #include "Interface/Context/Context.h"
++#include "Interface/Core/EmbedderCodePool.h"
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/SHMStats.h>
+ #include <FEXCore/Utils/WritePriorityMutex.h>
+@@ -46,6 +47,11 @@ private:
+ struct GuestToHostMap {
+   FEXCore::Utils::WritePriorityMutex::Mutex Lock {};
+ 
++  // With a code pool the blocks, their pages and the links to them are the pool's, under this owner number,
++  // and the maps below stay empty. Such a map has one thread.
++  CPU::CodePool* Pool {};
++  uint32_t Owner {};
++
+   [[nodiscard]]
+   LookupCacheWriteLockToken AcquireWriteLock() {
+     return LookupCacheWriteLockToken {Lock};
+@@ -114,6 +120,9 @@ struct GuestToHostMap {
+   }
+ 
+   bool Erase(uint64_t Address, const LookupCacheWriteLockToken&) {
++    if (Pool) {
++      return Pool->Erase(Owner, Address);
++    }
+     // Sever any links to this block
+     auto lower = BlockLinks->lower_bound({Address, nullptr});
+     auto upper = BlockLinks->upper_bound({Address, reinterpret_cast<FEXCore::Context::ExitFunctionLinkData*>(UINTPTR_MAX)});
+@@ -128,6 +137,11 @@ struct GuestToHostMap {
+   void InvalidateRange(uint64_t Start, uint64_t Length) {
+     auto lk = AcquireWriteLock();
+ 
++    if (Pool) {
++      Pool->EraseRange(Owner, Start >> 12, (Start + Length - 1) >> 12);
++      return;
++    }
++
+     auto lower = CodePages.lower_bound(Start >> 12);
+     auto upper = CodePages.upper_bound((Start + Length - 1) >> 12);
+ 
+@@ -147,6 +161,14 @@ struct GuestToHostMap {
+   bool AddBlockExecutableRange(const std::ranges::input_range auto& Addresses, uint64_t Start, uint64_t Length, const LookupCacheWriteLockToken&) {
+     bool rv = false;
+ 
++    if (Pool) {
++      // Whether a page of the range has no block yet.
++      for (auto CurrentPage = Start >> 12, EndPage = (Start + Length - 1) >> 12; CurrentPage <= EndPage; CurrentPage++) {
++        rv |= !Pool->Covers(Owner, CurrentPage);
++      }
++      return rv;
++    }
++
+     for (auto CurrentPage = Start >> 12, EndPage = (Start + Length - 1) >> 12; CurrentPage <= EndPage; CurrentPage++) {
+       auto& CodePage = CodePages[CurrentPage];
+       rv |= CodePage.empty();
+@@ -212,7 +234,12 @@ public:
+         }
+       }
+ 
+-      if (!HostPtr) {
++      if (Shared->Pool) {
++        HostPtr = Shared->Pool->Find(Shared->Owner, Address);
++        if (HostPtr) {
++          AddL1Entry(Address, HostPtr);
++        }
++      } else if (!HostPtr) {
+         // Try L3
+         auto Entry = Shared->FindBlock(Address, lk);
+         if (Entry) {
+@@ -302,6 +329,12 @@ public:
+     auto lk = Shared->AcquireWriteLock();
+     LockTime.reset();
+ 
++    if (Shared->Pool) {
++      Shared->Pool->Add(Shared->Owner, Address, CodePages, HostCode);
++      AddL1Entry(Address, reinterpret_cast<uintptr_t>(HostCode));
++      return;
++    }
++
+     const auto& Entry = Shared->AddBlockMapping(Address, CodePages, HostCode, lk);
+ 
+     // There is no need to update L1 or L2, they will get updated on first lookup
+@@ -362,6 +395,24 @@ public:
+     Shared->AddBlockLink(GuestDestination, HostLink, delinker, lk);
+   }
+ 
++  // Forgets the first level's entry of one address, if it has one.
++  void DropL1(uint64_t Address) {
++    if (Resting) {
++      return;
++    }
++    auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[Address & L1PointerMask];
++    if (L1Entry.GuestCode == Address) {
++      L1Entry.GuestCode = (Address & L1PointerMask) == 0 ? EmptyFirstL1Key : 0;
++    }
++  }
++  // Forgets every first level entry.
++  void DropL1();
++  // A resting thread keeps no first level: its memory goes back to the host until it wakes. It must not run.
++  void SetResting(bool Rest);
++  bool IsResting() const {
++    return Resting;
++  }
++
+   void ClearCache(const LookupCacheWriteLockToken&);
+   void ClearL2Cache(const LookupCacheBaseLockToken&);
+   void ClearThreadLocalCaches(const LookupCacheWriteLockToken&);
+@@ -462,6 +513,7 @@ private:
+   uintptr_t PageMemory;
+   uintptr_t L1Pointer;
+   bool L2Enabled;
++  bool Resting {};
+   uintptr_t L1PointerMask;
+ 
+   // An empty L1 entry's key. Zero, which a cleared entry holds, is no
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index c345f2883b2ef7cfbd80f1c8289fdb4c4f8fbec6..7f103d64605e5fff5a34527dc67762a176487bdb 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -642,13 +642,16 @@ void OpDispatchBuilder::CALLAbsoluteOp(OpcodeArgs) {
+ 
+   // Store the RIP
+   const uint64_t NextRIP = Op->PC + Op->InstSize;
+-  ExitFunction(JMPPCOffset, BranchHint::Call, ConstantPC, [&]() {
++  ExitFunction(
++    JMPPCOffset, BranchHint::Call, ConstantPC,
++    [&]() {
+     auto CallReturnJumpTarget = JumpTargets.find(NextRIP);
+     if (CallReturnJumpTarget != JumpTargets.end() && CallReturnJumpTarget->second.IsEntryPoint) {
+       return CallReturnJumpTarget->second.BlockEntry;
+     }
+     return InvalidNode;
+-  }());
++  }(),
++    0, 0, NextRIP - Entry);
+ }
+ 
+ std::optional<CondClass> OpDispatchBuilder::DecodeNZCVCondition(uint8_t OP) {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index 7e6bf5d11d49540e5b765e525cdb5c31a2bb033b..e2b424e07a2db747abeddd8be7e323dcb36a4014 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -205,9 +205,10 @@ public:
+     return _ExitFunction(GetOpSize(NewRIP), NewRIP, Hint, InvalidNode, InvalidNode);
+   }
+   IRPair<IROp_ExitFunction> ExitFunction(Ref NewRIP, BranchHint Hint, Ref CallReturnAddress, Ref CallReturnBlock,
+-                                         uint64_t PatchSiteAddress = 0, uint64_t PatchSiteSize = 0) {
++                                         uint64_t PatchSiteAddress = 0, uint64_t PatchSiteSize = 0, uint64_t CallReturnOffset = 0) {
+     FlushRegisterCache();
+-    return _ExitFunction(GetOpSize(NewRIP), NewRIP, Hint, CallReturnAddress, CallReturnBlock, PatchSiteAddress, PatchSiteSize);
++    return _ExitFunction(GetOpSize(NewRIP), NewRIP, Hint, CallReturnAddress, CallReturnBlock, PatchSiteAddress, PatchSiteSize,
++                         CallReturnOffset);
+   }
+   IRPair<IROp_Break> Break(BreakDefinition Reason, Ref RelocatedPC = nullptr) {
+     FlushRegisterCache();
+@@ -1749,7 +1750,9 @@ private:
+       PatchOffset = Op->PC + Op->Src[0].Data.LiteralPatchable.FieldOffset;
+       PatchSize = Op->Src[0].Data.LiteralPatchable.Width;
+     }
+-    ExitFunction(_GetRelocatedPC(Op, Offset, true /* Inline */), Hint, CallReturnAddress, CallReturnBlock, PatchOffset, PatchSize);
++    const uint64_t CallReturnOffset = Hint == BranchHint::Call ? Op->PC + Op->InstSize - Entry : 0;
++    ExitFunction(_GetRelocatedPC(Op, Offset, true /* Inline */), Hint, CallReturnAddress, CallReturnBlock, PatchOffset, PatchSize,
++                 CallReturnOffset);
+   }
+ 
+   void ExitRelocatedPC(const FEXCore::X86Tables::DecodedOp& Op, int64_t Offset = 0) {
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+index d324a62f963b54233f697a3e86fa56f1ba9ffbd5..23eec9e81fbf896467d40742ff6a8c376186af6f 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include "Interface/Core/EmbedderCodePool.h"
+ #include "Interface/Core/LookupCache.h"
+ #include "Interface/Core/SharedCodeBufferManager.h"
+ 
+@@ -50,8 +51,20 @@ CodeBuffer::CodeBuffer(size_t Size, bool ShouldBeNamed)
+   CodeBufferOffset = Ptr;
+ }
+ 
++CodeBuffer::CodeBuffer(fextl::shared_ptr<CodePool> PoolIn)
++  : Pool {std::move(PoolIn)}
++  , AllocatedSize(Pool->Size() + FEXCore::Utils::FEX_PAGE_SIZE) {
++  Ptr = Pool->Base();
++  LookupCache = fextl::make_unique<GuestToHostMap>();
++  LookupCache->Pool = Pool.get();
++  CodeBufferEnd = Ptr + UsableSize();
++  CodeBufferOffset = Ptr;
++}
++
+ CodeBuffer::~CodeBuffer() {
+-  FEXCore::Allocator::VirtualFreeExecutable(Ptr, AllocatedSize);
++  if (!Pool) {
++    FEXCore::Allocator::VirtualFreeExecutable(Ptr, AllocatedSize);
++  }
+ }
+ 
+ SharedCodeBufferManager::SharedCodeBufferManager() {
+@@ -97,7 +110,18 @@ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::AllocateNew(size_t Size)
+   return Buffer;
+ }
+ 
++void SharedCodeBufferManager::SetPool(fextl::shared_ptr<CodePool> PoolIn) {
++  if (Latest) {
++    ERROR_AND_DIE_FMT("The code pool is set before the first block compiles");
++  }
++  Pool = std::move(PoolIn);
++}
++
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::GetLatest() {
++  if (!Latest && Pool) {
++    Latest = fextl::make_shared<CodeBuffer>(Pool);
++    OnCodeBufferAllocated(Latest);
++  }
+   if (!Latest) {
+     AllocateNew(FixedSize ? FixedSize : INITIAL_CODE_SIZE);
+   }
+@@ -117,7 +141,7 @@ void SharedCodeBufferManager::SetFixedSize(size_t Bytes) {
+ }
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartLargerCodeBuffer() {
+-  if (!Latest || FixedSize) {
++  if (!Latest || HasFixedSize()) {
+     // Allocate initial CodeBuffer and return it, or keep the one buffer there is
+     return GetLatest();
+   }
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+index 01bd6046ce1aecc4f93260259441d97fd3122a9f..27e9aaec58bf3c097697aacab78b4204336bec33 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+@@ -21,10 +21,15 @@ struct GuestToHostMap;
+ }
+ 
+ namespace FEXCore::CPU {
++class CodePool;
++
+ struct CodeBuffer {
+   fextl::unique_ptr<GuestToHostMap> LookupCache;
++  // The code pool whose memory this one names, and places no unit in: the pool does that itself.
++  fextl::shared_ptr<CodePool> Pool;
+ 
+   CodeBuffer(size_t Size, bool ShouldBeNamed);
++  explicit CodeBuffer(fextl::shared_ptr<CodePool> Pool);
+   CodeBuffer(const CodeBuffer&) = delete;
+   CodeBuffer& operator=(const CodeBuffer&) = delete;
+   CodeBuffer(CodeBuffer&& oth) = delete;
+@@ -163,7 +168,14 @@ public:
+   void SetFixedSize(size_t Bytes);
+ 
+   bool HasFixedSize() const {
+-    return FixedSize != 0;
++    return FixedSize != 0 || Pool;
++  }
++
++  // The thread's code goes into Pool, which other contexts of the thread may share. Call before the first block
++  // compiles.
++  void SetPool(fextl::shared_ptr<CodePool> Pool);
++  CodePool* GetPool() const {
++    return Pool.get();
+   }
+ 
+   // Allocate a new CodeBuffer with maximum internal size.
+@@ -175,6 +187,7 @@ public:
+ private:
+   fextl::shared_ptr<CodeBuffer> Latest;
+   size_t FixedSize {};
++  fextl::shared_ptr<CodePool> Pool;
+ 
+   fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);
+ 
+diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
+index d084232ef026eca6cb63b1d10fb50e9aded5a247..f98852fa9e6146a7d93a456b67fe4ac58ec042ff 100644
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -313,8 +313,9 @@
+         "HasSideEffects": true,
+         "RAOverride": "2"
+       },
+-      "ExitFunction OpSize:#Size, GPR:$NewRIP, BranchHint:$Hint, GPR:$CallReturnAddress, SSA:$CallReturnBlock, i64:$PatchSiteAddress{0}, i64:$PatchSiteSize{0}": {
+-        "Desc": ["Exits the current JIT function with a target RIP - optionally patchable from guest bytes for caching"
++      "ExitFunction OpSize:#Size, GPR:$NewRIP, BranchHint:$Hint, GPR:$CallReturnAddress, SSA:$CallReturnBlock, i64:$PatchSiteAddress{0}, i64:$PatchSiteSize{0}, i64:$CallReturnOffset{0}": {
++        "Desc": ["Exits the current JIT function with a target RIP - optionally patchable from guest bytes for caching",
++                 "CallReturnOffset is the return address of a call less the unit's entry"
+                 ],
+         "Inline": ["Any"],
+         "HasSideEffects": true,
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index 1f7309a5a8ae1f22005326c29dcf99ed44e70142..d03fec6d07db60ed8ceb32a8850495b90febe49b 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -47,6 +47,7 @@ using CustomIREntrypointHandler = std::function<void(uintptr_t Entrypoint, IR::I
+ using ExitHandler = std::function<void(Core::InternalThreadState* Thread)>;
+ 
+ class EmbedderCodeStore;
++class EmbedderCodePool;
+ 
+ class Context {
+ public:
+@@ -128,6 +129,27 @@ public:
+    */
+   FEX_DEFAULT_VISIBILITY virtual void SetEmbedderCodeBufferBytes(size_t Bytes) = 0;
+ 
++  /**
++   * @brief Puts an embedded context's code into a pool that other contexts of
++   * the same thread may share, instead of code buffers of its own. The context
++   * has one thread and compiles units with one entry. Call before CreateThread.
++   */
++  FEX_DEFAULT_VISIBILITY virtual void SetEmbedderCodePool(fextl::shared_ptr<EmbedderCodePool> Pool) = 0;
++
++  /**
++   * @brief Appends the guest pages whose last unit the pool has dropped since
++   * the previous call, for a host that tracks which pages hold code.
++   */
++  FEX_DEFAULT_VISIBILITY virtual void
++  TakeEmbedderEmptiedCodePages(FEXCore::Core::InternalThreadState* Thread, fextl::vector<uint64_t>& Pages) = 0;
++
++  /**
++   * @brief A resting thread keeps its translations, and neither its first
++   * lookup level nor its software TLB, whose memory goes back to the host; the
++   * table reads as empty. It must not run until it wakes.
++   */
++  FEX_DEFAULT_VISIBILITY virtual void SetEmbedderThreadResting(FEXCore::Core::InternalThreadState* Thread, bool Resting) = 0;
++
+   /**
+    * @brief Bounds how large the first level of an embedded context's lookup
+    * cache grows: a power of two of 16-byte entries, from 8k up to 1M by
+diff --git a/FEXCore/include/FEXCore/Core/EmbedderCodePool.h b/FEXCore/include/FEXCore/Core/EmbedderCodePool.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..07dfa3105bef7b7b696a740d8531adb69b23bb91
+--- /dev/null
++++ b/FEXCore/include/FEXCore/Core/EmbedderCodePool.h
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <FEXCore/Utils/CompilerDefs.h>
++#include <FEXCore/fextl/memory.h>
++#include <FEXCore/fextl/string.h>
++
++#include <cstddef>
++#include <cstdint>
++
++namespace FEXCore::Context {
++
++// The code memory of one host thread, which all the contexts that it runs share and no other thread ever uses.
++// The pool is cut into segments and units are written one after another into the open one. When no segment is
++// free one is given up and starts over, and only its units are lost. The pool starts with StartBytes of its
++// code in use and takes twice as much, at most all of it, each time that much has been placed within
++// GrowNanoseconds of the thread's own CPU time.
++//
++// A context takes part through Context::SetEmbedderCodePool, before it makes its thread. It compiles units with
++// one entry only, and its calls are predicted: each pushes the guest's return address with a linked branch.
++class EmbedderCodePool {
++public:
++  struct Options {
++    // The code, a multiple of SegmentBytes, of which there are at least four.
++    size_t Bytes {};
++    size_t SegmentBytes {128 * 1024};
++    size_t StartBytes {4 * 1024 * 1024};
++    uint64_t GrowNanoseconds {1'000'000'000};
++    // Test only: the clock that the growth reads, instead of the thread's CPU time.
++    uint64_t (*Clock)() {};
++    // Test only: the owner numbers start over after this one.
++    uint32_t LargestOwner {UINT32_MAX};
++  };
++
++  // The longest pool: a branch reaches from any place in it to any other.
++  static constexpr size_t MaximumBytes = 128 * 1024 * 1024;
++
++  // Code memory comes from the executable-memory hooks, the tables are ordinary memory. Null when either
++  // cannot be had.
++  FEX_DEFAULT_VISIBILITY static fextl::shared_ptr<EmbedderCodePool> Create(const Options& Shape);
++  // The most that the tables of a pool of CodeBytes of code take.
++  FEX_DEFAULT_VISIBILITY static size_t TableBytes(size_t CodeBytes);
++
++  virtual ~EmbedderCodePool() = default;
++
++  // How many segments have been given up.
++  virtual uint64_t GivenUp() const = 0;
++  // The bytes of code in use: what the pool fills before it gives a segment up.
++  virtual size_t LimitBytes() const = 0;
++  // Walks the whole pool and everything that names it. False, with a description of the first fault found,
++  // when a structure does not hold. Only a build with the pool checker walks it; others answer true.
++  virtual bool Check(fextl::string* Fault) const = 0;
++};
++
++} // namespace FEXCore::Context
