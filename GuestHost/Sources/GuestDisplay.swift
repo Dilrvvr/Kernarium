@@ -1143,11 +1143,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 /// Kernarium's guest view, which also takes the characters of the system
 /// keyboard: the on-screen keyboard types into the guest through the Linux
 /// keyboard map, by character. Andarium's view takes no text, and its keys
-/// are positions (`GuestHardwareInput`).
+/// are positions (`GuestHardwareInput`). The keyboard repeats a held Delete
+/// for a `UITextInput` with text before its caret (`GuestKeyboardText`).
 final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     private lazy var emptyInputView = UIView(frame: .zero)
     private let sendKey: @MainActor (UInt16, Bool) -> Void
     private var savedAssistantGroups: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
+    var keyboardText = GuestKeyboardText()
+    weak var inputDelegate: (any UITextInputDelegate)?
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+    private(set) lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
 
     init(
         frame: CGRect, device: MTLDevice?,
@@ -1157,6 +1162,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     ) {
         self.sendKey = sendKey
         super.init(frame: frame, device: device)
+        addInteraction(UIScribbleInteraction(delegate: self))
         updateAssistantBar()
     }
 
@@ -1196,9 +1202,16 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     var smartDashesType: UITextSmartDashesType = .no
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var inlinePredictionType: UITextInlinePredictionType = .no
 
     func insertText(_ text: String) {
         guard wantsCharacters else { return }
+        inputDelegate?.textWillChange(self)
+        defer { inputDelegate?.textDidChange(self) }
+        // What commits a composition takes its place.
+        keyboardText.marked = ""
+        keyboardText.selection = nil
         for character in text {
             guard let stroke = LinuxKeyboard.stroke(for: character) else {
                 print("Kernarium: unsupported keyboard character \(character)")
@@ -1217,8 +1230,16 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
 
     func deleteBackward() {
         guard wantsCharacters else { return }
-        sendKey(LinuxKeyboard.backspace, true)
-        sendKey(LinuxKeyboard.backspace, false)
+        inputDelegate?.textWillChange(self)
+        defer { inputDelegate?.textDidChange(self) }
+        keyboardText.selection = nil
+        // What is being composed has not reached the guest.
+        if keyboardText.marked.isEmpty {
+            sendKey(LinuxKeyboard.backspace, true)
+            sendKey(LinuxKeyboard.backspace, false)
+        } else {
+            keyboardText.marked.removeLast()
+        }
     }
 }
 

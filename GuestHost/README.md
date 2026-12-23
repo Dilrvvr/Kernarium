@@ -157,7 +157,8 @@ team IDs.
   system pointer routing (`GuestHardwareInput.swift`) are active only when an
   application supplies `hardwareInput`. The on-screen text path can be used
   alongside hardware input without giving up hardware focus when the keyboard
-  hides. Where the runtime has no hardware input (Kernarium's arm64 Linux
+  hides. A Delete held on the software keyboard repeats.
+  Where the runtime has no hardware input (Kernarium's arm64 Linux
   guest), `hardwareFocus` still makes the text display the first responder with
   its software keyboard closed, and the keys reach the guest as typed
   characters. Pointer touches remain mouse or finger for their lifetime, the system

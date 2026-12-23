@@ -554,6 +554,72 @@ struct GuestHardwareInputTests {
         #expect(view.inputAssistantItem.trailingBarButtonGroups.first === trailing)
     }
 
+    /// A text display with the keyboard up, and the keys it presses.
+    private func keyboardDisplay(
+        _ pressed: @escaping @MainActor (UInt16) -> Void
+    ) throws -> (TextGuestMetalView, any UITextInput) {
+        let view = TextGuestMetalView(frame: .zero, device: nil) { code, down in
+            if down { pressed(code) }
+        }
+        view.setKeyboardFocus(softwareVisible: true, hardwareFocus: false)
+        return (view, try #require(view as UIView as? any UITextInput))
+    }
+
+    /// The system keyboard repeats a held Delete only for a view with text
+    /// before its caret.
+    @Test func theKeyboardSeesTextToDeleteHoweverOftenDeleteIsPressed() throws {
+        var keys: [UInt16] = []
+        let (view, input) = try keyboardDisplay { keys.append($0) }
+        func textBeforeCaret() throws -> String {
+            let caret = try #require(input.selectedTextRange)
+            #expect(caret.isEmpty)
+            let before = try #require(input.textRange(from: input.beginningOfDocument, to: caret.start))
+            return try #require(input.text(in: before))
+        }
+        let shown = try textBeforeCaret()
+        #expect(!shown.isEmpty)
+        for _ in 0..<100 { input.deleteBackward() }
+        #expect(try textBeforeCaret() == shown)
+        #expect(keys == Array(repeating: LinuxKeyboard.backspace, count: 100))
+
+        // What the keyboard selects in a long hold is one Backspace too.
+        keys.removeAll()
+        let end = input.endOfDocument
+        let start = try #require(input.position(from: end, offset: -5))
+        input.selectedTextRange = input.textRange(from: start, to: end)
+        input.deleteBackward()
+        input.selectedTextRange = input.textRange(from: start, to: end)
+        input.replace(try #require(input.selectedTextRange), withText: "")
+        #expect(keys == [LinuxKeyboard.backspace, LinuxKeyboard.backspace])
+        #expect(try textBeforeCaret() == shown)
+        #expect(view.hasText)
+    }
+
+    @Test func composedTextReachesTheGuestOnlyWhenItIsCommitted() throws {
+        var keys: [UInt16] = []
+        let (view, input) = try keyboardDisplay { keys.append($0) }
+        let a = try #require(LinuxKeyboard.stroke(for: "a")).code
+        let b = try #require(LinuxKeyboard.stroke(for: "b")).code
+        input.setMarkedText("ab", selectedRange: NSRange(location: 2, length: 0))
+        #expect(input.markedTextRange.flatMap { input.text(in: $0) } == "ab")
+        // Delete while composing takes from the composition alone.
+        input.deleteBackward()
+        #expect(keys.isEmpty)
+        input.unmarkText()
+        input.unmarkText()
+        #expect(input.markedTextRange == nil && keys == [a])
+        input.setMarkedText("b", selectedRange: NSRange(location: 1, length: 0))
+        input.insertText("b")
+        #expect(input.markedTextRange == nil && keys == [a, b])
+        #expect(view.hasText)
+    }
+
+    @Test func aPencilsStrokesOverATextDisplayAreNotHandwriting() throws {
+        let view = TextGuestMetalView(frame: .zero, device: nil)
+        let scribble = try #require(view.interactions.compactMap { $0 as? UIScribbleInteraction }.first)
+        #expect(scribble.delegate?.scribbleInteraction?(scribble, shouldBeginAt: .zero) == false)
+    }
+
     @Test func aTextDisplayHoldsTheHardwareKeyboardWithNoKeyboardUp() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
