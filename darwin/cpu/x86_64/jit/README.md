@@ -79,7 +79,9 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   checks write access in operand order before it is copied, so it reports
   every fault as a write, at the first page it cannot write; a locked bit
   operation probes the whole operand that holds its bit before it changes a
-  byte.
+  byte. An ordered access across a granule within one page copies between
+  that buffer and the page through the software TLB, so it asks about code
+  only when the entry is filled or its store owes a publication.
 - The engine registers each frame and acquires a settled
   [page-registry hold](../code_page_registry.hpp) before decoding. It
   declines a fetch when a hold is unavailable. An unsettled page-registry
