@@ -145,7 +145,9 @@ struct ExposureWrite {
 
 [[nodiscard]] inline bool exposureBiasChanged(const CameraSettings& held, const CameraSettings& wanted, bool applied, bool force) noexcept
 {
-    return force || !applied || wanted.exposureBiasStops != held.exposureBiasStops;
+    // A manual exposure takes no bias, so one the guest set under it was not written and is, once it is not manual.
+    return force || !applied || wanted.exposureBiasStops != held.exposureBiasStops ||
+           (held.exposureMode == CameraExposureMode::manual && wanted.exposureMode != CameraExposureMode::manual);
 }
 
 [[nodiscard]] inline bool exposureChanged(const CameraSettings& held, const CameraSettings& wanted, bool applied, bool force) noexcept

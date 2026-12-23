@@ -2795,6 +2795,25 @@ void aLockAfterAManualExposureDoesNotJump()
             "the manual exposure, and no bias on top of it");
 }
 
+// A bias set while the exposure is manual is written when the exposure is automatic again: the device never had it.
+void aBiasSetUnderAManualExposureIsWrittenWhenTheExposureIsAutomaticAgain()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    const auto preview = camera.until(CameraControlState::converged, 40);
+    CameraSettings wanted = camera.held;
+    wanted.exposureMode = manual;
+    camera.apply(wanted);
+    wanted.exposureBiasStops = 2.0f;
+    camera.apply(wanted);
+    require(camera.bias == 0.0f, "a manual exposure takes no bias");
+    wanted.exposureMode = automatic;
+    camera.apply(wanted);
+    const auto shown = camera.until(CameraControlState::converged, 40);
+    require(camera.bias == 2.0f && within1Percent(productOf(shown.reading), 4 * productOf(preview.reading)),
+            "the automatic exposure meters with it");
+}
+
 // A rate that changes under a lock moves the frame the time must fit: the exposure stays as bright within it.
 void aRateChangeKeepsTheBrightnessOfTheLock()
 {
@@ -2955,6 +2974,7 @@ int main()
     anUnlockKeepsTheBiasAndTheExposure();
     aLockAndABiasInOneWriteMoveTheExposureTheDeviceHeld();
     aLockAfterAManualExposureDoesNotJump();
+    aBiasSetUnderAManualExposureIsWrittenWhenTheExposureIsAutomaticAgain();
     aRateChangeKeepsTheBrightnessOfTheLock();
     aRewriteOfLostSettingsPutsTheLocksExposureBack();
     aRegionUnderALockAndACameraWithoutManualExposureWriteNoCustomExposure();
