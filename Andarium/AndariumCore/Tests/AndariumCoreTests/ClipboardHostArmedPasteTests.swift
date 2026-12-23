@@ -32,8 +32,8 @@ struct ClipboardHostArmedPasteTests {
         kit.rig.connect()
         kit.env.copyElsewhere("typed after the reconnection")
         let reads = kit.env.contentReads
-        kit.host.paste()
-        kit.host.paste()
+        kit.paste()
+        kit.paste()
         kit.rig.pump()
         #expect(kit.env.contentReads == reads, "the late callback read nothing")
         #expect(sets(kit) == 0, "and the new session got nothing")
@@ -57,7 +57,7 @@ struct ClipboardHostArmedPasteTests {
         kit.rig.connect()
         kit.env.copyElsewhere("changed meanwhile")
         let reads = kit.env.contentReads
-        kit.host.paste()
+        kit.paste()
         #expect(kit.env.contentReads == reads)
         #expect(sets(kit) == 0)
         #expect(kit.env.failures == 1)
@@ -74,7 +74,7 @@ struct ClipboardHostArmedPasteTests {
         kit.guest.setEligibility(.eligible)
         kit.rig.pump()
         let reads = kit.env.contentReads
-        kit.host.paste()
+        kit.paste()
         kit.rig.pump()
         #expect(kit.env.contentReads == reads)
         #expect(sets(kit) == 0)
@@ -89,7 +89,7 @@ struct ClipboardHostArmedPasteTests {
         #expect(kit.env.failures == 1)
         #expect(!kit.host.vArmed)
         let reads = kit.env.contentReads
-        kit.host.paste()
+        kit.paste()
         #expect(kit.env.contentReads == reads)
     }
 
@@ -114,7 +114,7 @@ struct ClipboardHostArmedPasteTests {
         let kit = ClipboardKit()
         kit.env.copyElsewhere("typed on the phone")
         arm(kit)
-        kit.host.paste()
+        kit.paste()
         kit.rig.pump()
         kit.releaseCmdV()
         #expect(kit.guest.appliedSets.map(\.plain) == ["typed on the phone"])

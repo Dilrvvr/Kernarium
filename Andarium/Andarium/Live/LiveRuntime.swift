@@ -255,8 +255,9 @@ final class LiveRuntime: RuntimeDriver {
     /// How a run makes its bridge, given whether Android's copies reach this device and the way to hand a key to
     /// Android; a test supplies its own.
     var makeClipboard:
-        @MainActor (_ receivesAndroidCopies: Bool, _ deliver: @escaping (UInt32, Bool) -> Void) -> ClipboardSync = {
-            ClipboardSync(capability: true, receivesAndroidCopies: $0, deliver: $1)
+        @MainActor (_ receivesAndroidCopies: Bool, _ automatic: Bool, _ deliver: @escaping (UInt32, Bool) -> Void) ->
+            ClipboardSync = {
+                ClipboardSync(capability: true, receivesAndroidCopies: $0, automatic: $1, deliver: $2)
         }
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
@@ -1153,11 +1154,14 @@ final class LiveRuntime: RuntimeDriver {
         stylus?.runBegan()
         updateKeyboardMouse()
         // The run's clipboard capability is fixed here, from the release, and every boot of the run carries it. What the
-        // switch decides, whether Android's copies reach this device, is fixed here too.
+        // switch decides, whether copies go both ways by themselves, is fixed here too: not while iOS refuses the reads.
         let clipboardRequested = clipboardOffered
+        let clipboardSyncs =
+            run.guest.clipboard && model?.clipboardStopped == false && model?.clipboardRowShown == true
         beginClipboard(
             requested: clipboardRequested,
-            receivesAndroidCopies: model?.clipboardReceivesAndroidCopies(switchOn: run.guest.clipboard) == true)
+            receivesAndroidCopies: model?.clipboardReceivesAndroidCopies(switchOn: clipboardSyncs) == true,
+            automatic: clipboardSyncs)
         beginSpeech()
         // The sensor exists for this run only when the release has it and the person turned Face ID on for this guest.
         let biometricRequested = beginFaceID(for: run.guest)
@@ -2440,10 +2444,10 @@ final class LiveRuntime: RuntimeDriver {
     /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise.
     /// The session offers the Paste control for a copy made on this device. The keyboard's keys go to Android as they
     /// are: the bridge's key gate (`GuestKeyGate`) is not installed.
-    private func beginClipboard(requested: Bool, receivesAndroidCopies: Bool) {
+    private func beginClipboard(requested: Bool, receivesAndroidCopies: Bool, automatic: Bool) {
         endClipboard()
         guard requested else { return }
-        let sync = makeClipboard(receivesAndroidCopies) { [keyboardMouse] usage, pressed in
+        let sync = makeClipboard(receivesAndroidCopies, automatic) { [keyboardMouse] usage, pressed in
             // What Android is to see: not through the gate again.
             keyboardMouse.hardwareKey(usage: usage, pressed: pressed)
         }
@@ -2990,6 +2994,7 @@ final class LiveRuntime: RuntimeDriver {
             (UIApplication.didEnterBackgroundNotification, {
                 // Whatever keeps the guest running meanwhile (a call, audio, a window), a request a person was
                 // asked is over, and so is an iOS question that was for it.
+                $0.clipboard?.didEnterBackground()
                 $0.faceIDLink?.presentationLost()
                 #if !NO_BACKGROUND_MODES
                 // The output's state as it is now, which the edge decides by.
