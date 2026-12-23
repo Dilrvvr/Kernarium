@@ -201,6 +201,7 @@ private:
         std::vector<Record> txt_records;
         bool announced{};
         bool changed{};
+        std::optional<Clock::time_point> pointer_sent; /* last sent to the guest */
     };
     struct Host {
         Bytes wire;

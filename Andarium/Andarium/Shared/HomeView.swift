@@ -100,6 +100,7 @@ struct HomeView: View {
         .rootWarningAlert()
         .rootSafeStartAlert()
         .faceIDQuestions()
+        .clipboardSetupSheet()
         .virtualMachineAlerts()
         .alert("Erase virtual machine?", isPresented: $model.confirmingErase) {
             Button("Erase virtual machine", role: .destructive) { model.erase() }

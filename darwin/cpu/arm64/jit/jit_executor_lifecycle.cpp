@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "jit_a32_frame.hpp"
 #include "jit_executor_internal.hpp"
 #include "jit_reservation_life.hpp"
 #include "v2/v2_links.hpp"
@@ -91,8 +92,11 @@ JitExecutor::Implementation::Implementation(
   if (diagnostics.a32_unlinked_hit_limit)
     unlinked_hit_limit_ = *diagnostics.a32_unlinked_hit_limit;
 #endif
-  /* The arena's slabs each begin with the thunks v2's units exit through. */
-  ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
+  /* The arena's slabs each begin with the thunks v2's units exit through,
+   * and hold the AArch32 translations' cold routine where one calls it. */
+  arena_.enable_slabs(::uml::cpu::arm64::jit::v2::thunk_words(),
+                      ::uml::cpu::arm64::jit::v2::slab_bytes,
+                      ::uml::cpu::arm64::jit::a32_cold_routine());
   auto v2_sites = ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size());
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   v2_sites = diagnostic_table_capacity(diagnostics.v2_site_capacity, v2_sites);

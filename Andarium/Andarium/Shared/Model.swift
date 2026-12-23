@@ -1280,6 +1280,35 @@ final class AppModel {
     /// `ClipboardFeature`'s two values, which tests state otherwise.
     var clipboardSyncOffered = ClipboardFeature.automaticSyncOffered
     var clipboardCopiesWithoutSync = ClipboardFeature.androidCopiesWithoutSync
+    /// What the last read showed of iOS's setting for reading what other apps copied, whether iOS has ever asked,
+    /// whether a Deny turned the switch off, whether the person was guided or told since the switch was turned on,
+    /// and the pasteboard's change count after the application last wrote to it (`ClipboardAccessPreference` keeps
+    /// all five for the install). While stopped the Clipboard switch shows off, and a run that starts sends and
+    /// takes nothing.
+    var clipboardAccess = ClipboardAccessPreference.State.unknown
+    var clipboardIOSHasAsked = false
+    var clipboardStopped = false
+    var clipboardGuideOver = false
+    var clipboardOwnWrite: Int?
+    /// The guided setup of the reads since the switch was turned on (`Model+Clipboard.swift`), for a sheet to show.
+    var clipboardSetup = ClipboardSetup()
+    /// The device's side of it. The device application has one (`ClipboardTurnOn`); a preview or a test without one
+    /// guides nobody.
+    @ObservationIgnored var clipboardDevice: (any ClipboardSetupDevice)?
+    /// The setup's last step under way, so that a test can wait for it.
+    @ObservationIgnored var clipboardSetupTask: Task<Void, Never>?
+    /// The address of the setup's Copy page while its sheet is to show it, and the wait for that page's first load.
+    var clipboardCopyPageURL: URL?
+    @ObservationIgnored var clipboardCopyPageWait: Task<Void, Never>?
+    @ObservationIgnored var clipboardCopyPageFailed = false
+    @ObservationIgnored var clipboardCopyPageSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+    /// The notice over the session that leads to the Settings for reading copied text (`ClipboardNotice.swift`), or
+    /// nil.
+    var clipboardSettingsNotice: ClipboardSettingsNotice?
+    /// The run's clipboard reads on when the application is next in front: the notice's Open Settings.
+    @ObservationIgnored var clipboardResumesReads: (@MainActor () -> Void)?
     /// The run's clipboard, for the Paste control on the offer's card: set while
     /// a run has the capability (a release that offers the clipboard), and nil
     /// otherwise.
@@ -1534,11 +1563,19 @@ final class AppModel {
     private var operationCancelled = false
     /// Looks after ADB over network while it is on.
     private var adbWatcher: Task<Void, Never>?
+    /// Turns ADB over network on after a boot, for Start with Android.
+    @ObservationIgnored private var adbKeeper: Task<Void, Never>?
     private var readingUsbDebugging = false
     private var readingStorage = false
     /// How often the watcher looks while ADB over network is on: the address
     /// every time, the USB debugging setting every fifth. A test shortens it.
     var adbWatchInterval = Duration.seconds(2)
+    /// How long Start with Android waits between readings of USB debugging, and
+    /// how many it makes. A test shortens both.
+    @ObservationIgnored var adbKeepStep = Duration.seconds(2)
+    @ObservationIgnored var adbKeepAttempts = 30
+    /// Settings, opened by an alert, scrolls to this section when it appears.
+    var settingsScrollRequest: String?
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// How long the bar's request for VoiceOver's focus on its Settings key may stay open, and what waits it out;
@@ -2413,10 +2450,15 @@ final class AppModel {
     /// device's network addresses (when USB debugging is on in a normal run,
     /// or directly in Recovery using host-key authentication); turning it off,
     /// USB debugging going off in a normal run, or the run ending or restarting
-    /// closes it. It lasts for this run only.
+    /// closes it. It lasts for this run only; `keepAdbOverNetwork` turns it on
+    /// again at the next boot, and turning it off by hand in a normal run
+    /// clears that too.
     func setAdbOverNetwork(_ on: Bool) {
         guard capabilities.adbOverNetwork else { return }
         guard on else {
+            // Recovery offers no Start with Android: its switch leaves the choice.
+            if phase != .running(.recovery) { guest?.keepAdbOverNetwork = false }
+            adbKeeper?.cancel()
             stopAdbOverNetwork()
             return
         }
@@ -2476,11 +2518,61 @@ final class AppModel {
         }
     }
 
+    /// Whether ADB over network turns itself on at every boot of Android.
+    var keepsAdbOverNetwork: Bool { guest?.keepAdbOverNetwork ?? false }
+
+    /// Opens Settings at the ADB over network section, over the running
+    /// Android that the alert spoke of. Settings can be refused
+    /// (`refusesSheets`), and then no scroll is left for one opened later.
+    func openAdbSettings() {
+        guard case .running(.normal) = phase else { return }
+        sessionSettingsOpen = true
+        if sessionSettingsOpen { settingsScrollRequest = "developer" }
+    }
+
+    /// Start with Android. It takes effect at the next boot: switching it on
+    /// opens nothing in this run.
+    func setKeepAdbOverNetwork(_ on: Bool) {
+        guard capabilities.adbOverNetwork else { return }
+        guest?.keepAdbOverNetwork = on
+        if !on { adbKeeper?.cancel() }
+    }
+
+    /// Android is up. With Start with Android set, asks the guest for its USB
+    /// debugging setting until it answers, `adbKeepAttempts` times at most,
+    /// and turns ADB over network on when the setting is on. A guest that does
+    /// not answer holds each reading to its own limit, so the wait can last
+    /// minutes. An answer of off clears the choice (`refreshUsbDebugging`).
+    func adbOverNetworkBootFinished() {
+        adbKeeper?.cancel()
+        guard keepsAdbOverNetwork, driver != nil, capabilities.adbOverNetwork else { return }
+        adbKeeper = Task { [weak self] in
+            for _ in 0..<(self?.adbKeepAttempts ?? 0) {
+                guard let self, !Task.isCancelled else { return }
+                if session.adb { return }
+                await refreshUsbDebugging()
+                // Switched off, or the run ended, while the setting was read.
+                guard !Task.isCancelled, keepsAdbOverNetwork, case .running(.normal) = phase, spacePause == nil
+                else { return }
+                if adbOverNetworkAvailable {
+                    setAdbOverNetwork(true)
+                    if session.adb {
+                        alert = AppAlert(
+                            title: AdbStartupWords.title, message: AdbStartupWords.message, opensAdbSettings: true)
+                    }
+                    return
+                }
+                try? await Task.sleep(for: adbKeepStep)
+            }
+        }
+    }
+
     /// Closes the listener and switches the toggle off.
     func stopAdbOverNetwork() {
         adbWatcher?.cancel()
         adbWatcher = nil
         driver?.stopAdbOverNetwork()
+        withdrawAdbAlert()
         guard session.adb || session.adbAddress != nil else { return }
         withAnimation(.snappy) {
             session.adb = false
@@ -2488,9 +2580,18 @@ final class AppModel {
         }
     }
 
+    /// The alert that ADB over network is on, shown or waiting its turn, goes:
+    /// it no longer holds, and its button belongs to the run it was said in.
+    private func withdrawAdbAlert() {
+        guard alerts.contains(where: \.opensAdbSettings) else { return }
+        alerts.removeAll(where: \.opensAdbSettings)
+        if alerts.isEmpty { alertsAnswered() }
+    }
+
     /// The run is over or starts again: nothing about the guest's settings
     /// holds for the next one.
     private func endAdbOverNetwork() {
+        adbKeeper?.cancel()
         stopAdbOverNetwork()
         session.recoveryAdbScope = .loopbackOnly
         session.usbDebugging = nil
@@ -2512,7 +2613,7 @@ final class AppModel {
     }
 
     /// Reads the guest's USB debugging setting. ADB over network ends when
-    /// it is off.
+    /// it is off, and Start with Android is cleared.
     func refreshUsbDebugging() async {
         // A guest paused for space is not asked: a connection waits for it.
         guard capabilities.adbOverNetwork, let driver, case .running(.normal) = phase,
@@ -2523,7 +2624,10 @@ final class AppModel {
         let value = await driver.usbDebugging()
         guard session === current, case .running(.normal) = phase, let value else { return }
         if current.usbDebugging != value { current.usbDebugging = value }
-        if !value, current.adb { stopAdbOverNetwork() }
+        if !value {
+            if keepsAdbOverNetwork { guest?.keepAdbOverNetwork = false }
+            if current.adb { stopAdbOverNetwork() }
+        }
     }
 
     /// Reads whether Android has its internal storage up, until it has: once
@@ -3388,6 +3492,7 @@ final class AppModel {
         androidAppsBootFinished(recovery: kind == .recovery)
         // The forwards bound with the network: what each does is read now.
         portForwardingBootFinished()
+        if kind != .recovery { adbOverNetworkBootFinished() }
     }
 
     func powerOff() {
@@ -3662,32 +3767,6 @@ final class AppModel {
     var interfaceFeedbackPlays: Bool {
         if hapticsSilencedByLaunch { return false }
         return true
-    }
-
-    /// Whether Home has the Clipboard row: a release that offers the clipboard,
-    /// in a version that offers automatic sync.
-    var clipboardRowShown: Bool { clipboardOffered && clipboardSyncOffered }
-
-    /// The Clipboard switch as the screens show it: the guest's choice, which
-    /// is off until the person turns it on, and only where the row is shown.
-    var clipboardShownOn: Bool { clipboardRowShown && guest?.clipboard == true }
-
-    /// Whether a run with the switch `switchOn` writes Android's copies to this
-    /// device (`ClipboardFeature`).
-    func clipboardReceivesAndroidCopies(switchOn: Bool) -> Bool {
-        ClipboardFeature.receivesAndroidCopies(
-            switchOn: switchOn, syncOffered: clipboardSyncOffered, withoutSync: clipboardCopiesWithoutSync)
-    }
-
-    /// The Clipboard switch. It exists on Home, so it can only change between
-    /// runs, and the start reads it (`LiveRuntime`). It asks iOS for nothing:
-    /// the pasteboard is read only where the person pastes.
-    func setClipboard(_ on: Bool) {
-        // Where nothing draws the row, what the guest stored stays as it is for
-        // the version and release that draw it.
-        guard clipboardRowShown, guest != nil else { return }
-        guest?.clipboard = on
-        persistNow()
     }
 
     /// The Haptics switch. It asks for nothing and applies at once, in a run

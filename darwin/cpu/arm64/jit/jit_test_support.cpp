@@ -48,6 +48,9 @@ namespace {
       .native_fp = compiled.native_fp,
       .guest_illegal = compiled.guest_illegal,
   };
+  for (const auto &relocation : compiled.relocations)
+    if (relocation.kind == JitRelocationKind::cold_routine)
+      result.cold_calls.push_back(relocation.word);
   return result;
 }
 

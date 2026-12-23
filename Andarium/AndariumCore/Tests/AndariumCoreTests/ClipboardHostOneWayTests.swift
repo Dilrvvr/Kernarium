@@ -45,7 +45,6 @@ struct ClipboardHostOneWayTests {
     func androidsCopiesReachTheDeviceOnlyWhenTheRunTakesThem(receives: Bool) {
         let kit = ClipboardKit(receivesAndroidCopies: receives)
         kit.env.copyElsewhere("on the device")
-        let reads = kit.env.metadataReads
         androidCopies(kit) {
             guard !receives else { return }
             #expect(kit.host.held == nil && kit.host.pending == nil && kit.host.pendingWrite == nil)
@@ -54,7 +53,6 @@ struct ClipboardHostOneWayTests {
         }
         #expect(kit.env.writes.isEmpty == !receives)
         #expect(kit.env.contentReads == 0)
-        #expect((kit.env.metadataReads == reads) == !receives)
         if !receives { #expect(kit.env.clears == 0) }
     }
 
@@ -78,7 +76,7 @@ struct ClipboardHostOneWayTests {
         kit.rig.connect()
         kit.host.guestDidStop()
         kit.host.guestWillStart()
-        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0)
+        #expect(kit.env.writes.isEmpty && kit.env.clears == 0 && kit.env.contentReads == 0)
     }
 
     @Test func theFirstLookIsTheBaselineAndWhatIsSettledIsNotOffered() {
@@ -119,15 +117,15 @@ struct ClipboardHostOneWayTests {
         kit.env.copyElsewhere("on the device")
         kit.host.lookedAtPasteboard(count: 101)
         #expect(kit.host.pasteOfferDue(count: 101, hasStrings: true))
-        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0, "before the tap")
+        #expect(kit.env.writes.isEmpty && kit.env.clears == 0 && kit.env.contentReads == 0, "before the tap")
         let tap = kit.host.pasteControlActivated()
-        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0, "at the tap")
+        #expect(kit.env.writes.isEmpty && kit.env.clears == 0 && kit.env.contentReads == 0, "at the tap")
         kit.host.pasteControlLoaded(tapNo: tap ?? 0, body: ClipboardFrame.Body(plain: "on the device"))
         kit.rig.pump()
         kit.rig.wait(600)
         #expect(kit.env.confirmations == 1 && kit.guest.appliedSets.map(\.plain) == ["on the device"])
         #expect(!kit.host.pasteOfferDue(count: 101, hasStrings: true))
-        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0, "after it")
+        #expect(kit.env.writes.isEmpty && kit.env.clears == 0 && kit.env.contentReads == 0, "after it")
     }
 
     @Test(arguments: [false, true])
