@@ -3650,6 +3650,28 @@ class FontRule(unittest.TestCase):
             self.assertEqual(copy.read_bytes(), self.RULE.read_bytes())
 
 
+class FontCacheRule(unittest.TestCase):
+    """The fontconfig rule that keeps the font list of Steam's runtime in the person's home."""
+
+    RULE = OVERLAY / "usr/share/uml-steam/fontconfig/56-kernarium-font-cache.conf"
+
+    def test_the_rule_names_the_persons_cache_and_nothing_else(self) -> None:
+        root = ElementTree.parse(self.RULE).getroot()
+        self.assertEqual(root.tag, "fontconfig")
+        (cachedir,) = root
+        self.assertEqual(
+            (cachedir.tag, cachedir.get("prefix"), cachedir.text), ("cachedir", "xdg", "fontconfig")
+        )
+
+    def test_the_launcher_knows_it_for_the_images_own_and_looks_where_the_image_has_it(self) -> None:
+        self.assertIn(session_launcher.FONT_RULE_MARK, self.RULE.read_text())
+        self.assertEqual(session_launcher.FONT_CACHE_RULE, Path("/") / self.RULE.relative_to(OVERLAY))
+
+    def test_it_is_no_rule_of_the_images_own_configuration(self) -> None:
+        # fc-cache of the image would otherwise write the system's list into the home of whoever runs it.
+        self.assertFalse(list((OVERLAY / "etc/fonts").rglob(self.RULE.name)))
+
+
 class SessionLauncher(unittest.TestCase):
     """`main()` of the session launcher against a scripted Steam, a fake clock and a fake log."""
 
@@ -4497,6 +4519,17 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(len(self.commands), 2)
         self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
 
+    def test_each_start_of_the_client_gives_its_runtime_the_font_cache_rule(self) -> None:
+        text = FontCacheRule.RULE.read_text()
+        rule = self.directory / "image" / FontCacheRule.RULE.name
+        write(rule, text)
+        self.enterContext(mock.patch.object(session_launcher, "FONT_CACHE_RULE", rule))
+        installed = self.directory / session_launcher.USER_FONT_RULES / rule.name
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(installed.read_text(), text)
+
     def test_a_font_rule_that_cannot_be_placed_does_not_hold_the_client_back(self) -> None:
         self.font_rule()
         self.signed_in()
@@ -4552,11 +4585,15 @@ class SessionLauncher(unittest.TestCase):
                 self.assertEqual(installed.read_bytes(), text.encode())
 
     def test_the_digests_of_earlier_rules_are_digests(self) -> None:
+        current = {
+            hashlib.sha256(rule.read_bytes()).hexdigest()
+            for rule in (FontRule.RULE, FontCacheRule.RULE)
+        }
         for digest in session_launcher.EARLIER_FONT_RULES:
             self.assertRegex(digest, r"[0-9a-f]{64}")
-            self.assertNotEqual(
+            self.assertNotIn(
                 digest,
-                hashlib.sha256(FontRule.RULE.read_bytes()).hexdigest(),
+                current,
                 "this is the current text",
             )
 

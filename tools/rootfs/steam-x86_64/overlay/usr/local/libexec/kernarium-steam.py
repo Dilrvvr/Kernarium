@@ -77,11 +77,14 @@ CLIENT_REGISTRY = ".steam/registry.vdf"
 # fonts but not the host's /etc/fonts.
 FONT_RULE = Path("/etc/fonts/conf.d/55-kernarium-noto-sans-first.conf")
 USER_FONT_RULES = ".config/fontconfig/conf.d"
-# What the image's own rule says of itself: a file of /etc/fonts/conf.d without it is not placed.
+# The rule that keeps the font list Steam's runtime writes in the person's home. It is not in the image's own
+# /etc/fonts: there fontconfig would write the system's list into the home of whoever runs fc-cache.
+FONT_CACHE_RULE = Path("/usr/share/uml-steam/fontconfig/56-kernarium-font-cache.conf")
+# What the image's own rules say of themselves: a file without it is not placed.
 FONT_RULE_MARK = "Managed by kernarium-steam"
 # The SHA-256 of the text of each earlier rule that an image has shipped (none yet). A rule that changes puts
 # the digest of its old text here, so that the copies of the earlier image are replaced; every other copy under
-# the name is the person's, edited or not.
+# the name is the person's, edited or not. Both rules use the one set.
 EARLIER_FONT_RULES: frozenset[str] = frozenset()
 # The Vulkan Loader settings that turn Gamescope's WSI layer off for Steam's own UI processes alone,
 # leaving ENABLE_GAMESCOPE_WSI=1 intact for launched games. Steam's runtime shares the user's ~/.config
@@ -948,6 +951,7 @@ def run_session() -> int:
             keep_marker |= not marker_absent(marker)
             options = launch_options(home, vaapi, pages_complete)
             install_font_rule(home)
+            install_font_rule(home, FONT_CACHE_RULE)
             install_vulkan_loader_settings(home)
             first_start = TEST_OOBE in options
             pages = LogReader(steam / OOBE_LOG) if first_start else None
