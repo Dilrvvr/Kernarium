@@ -219,13 +219,14 @@ class Binding(Case):
         guest.add(41, "reaper", 13, words=("reaper", "--", "x"))
         guest.add(42, "gamescopereaper", 10, words=("gamescopereaper", "SteamLaunch", "AppId=1"))
         guest.add(43, "reaper", 13, words=("reaper", "--", "SteamLaunch", "AppId=1"))
+        guest.add(44, "reaper", 13, words=("reaper", "AppId=2", "--", "x"))
         self.tick()
         self.assertEqual(guest.calls, [])
         tree = self.game()
         self.tick()
         self.assert_masks(tree, {0, 1, 2, 3})
         # A web helper is never the game, and neither is anything else of the desktop.
-        self.assert_masks((*DESKTOP, *SOUND, 40, 41, 42, 43), EVERY)
+        self.assert_masks((*DESKTOP, *SOUND, 40, 41, 42, 43, 44), EVERY)
         self.assertEqual(self.screen.asked, [{440}])
 
     def test_a_reaper_of_another_user_is_not_a_game(self) -> None:
@@ -564,7 +565,7 @@ class Recorded:
     def __init__(self) -> None:
         self.events: list[str] = []
         self.handlers: set[str] = set()
-        self.signal_then = None
+        self.signal_then = self.signal_at_release = None
 
     def tick(self) -> None:
         self.events.append("tick")
@@ -574,6 +575,8 @@ class Recorded:
     def release(self) -> None:
         self.events.append("release")
         self.handlers.add(getattr(signal.getsignal(signal.SIGTERM), "__name__", "default"))
+        if self.events.count("release") == self.signal_at_release:
+            os.kill(os.getpid(), signal.SIGTERM)
 
 
 class Supervisor(unittest.TestCase):
@@ -624,6 +627,11 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(self.recorded.events, [*["tick"] * 3, "release", "stop", "release"])
         # Both while a second signal is still held off.
         self.assertEqual(self.recorded.handlers, {"terminate"})
+
+    def test_a_signal_during_the_cleanup_does_not_cut_it_short(self) -> None:
+        self.recorded.signal_at_release = 2  # the one that ends the session
+        self.assertEqual(launcher.run_session(), 0)
+        self.assertEqual(self.recorded.events[-2:], ["release", "stop"])
 
     def test_a_failure_frees_too(self) -> None:
         with (
