@@ -3121,6 +3121,16 @@ class Overlay(unittest.TestCase):
         ]
         self.assertEqual(lines, ["kernel.core_pattern=core"])
 
+    def test_the_sessions_give_their_programs_no_core_to_write(self) -> None:
+        """A core limit above zero in a session leaves a dump behind: the pattern alone does not prevent it."""
+        for unit in (SESSION_UNIT, "etc/systemd/system/kernarium-desktop.service"):
+            with self.subTest(unit):
+                service = (OVERLAY / unit).read_text().split("\n[Service]\n", 1)[1].split("\n[", 1)[0]
+                self.assertEqual(
+                    [line for line in service.splitlines() if line.startswith("LimitCORE")],
+                    ["LimitCORE=0"],
+                )
+
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
         self.assertIn('KERNEL=="uinput"', rules)

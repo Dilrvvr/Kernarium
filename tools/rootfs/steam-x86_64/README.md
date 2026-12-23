@@ -372,7 +372,8 @@ off is the one its manifest in the image names.
 - **Crashes.** A program that crashes leaves no dump, as on the Debian image:
   `/etc/sysctl.d/50-coredump.conf` has the name of the file systemd-coredump
   ships, so it replaces it, and sets the kernel's own `core` pattern instead of
-  the pipe to `systemd-coredump`.
+  the pipe to `systemd-coredump`. The two session units set `LimitCORE=0`, so
+  that no program of a session can write a core file.
 - **User database.** `systemd-userdbd` is masked: every user and group is in
   `/etc/passwd` and `/etc/group`, and its socket would start it at the first
   lookup of nsswitch's `systemd` entry.
