@@ -1157,3 +1157,14 @@ Cache single-slot direct verdicts by mapping epoch and reuse the native space
 on each thread to avoid shared lock contention. Accepted, with larger copy and
 signal gains on the phone than on the Mac. Cache only locally owned direct
 slots so that one writer guard can invalidate verdicts before slot changes.
+
+## x86-64 gadget shifts, multiplications and shuffles
+
+Scalar pixel blending in a guest library spent much of its time in the general
+shift and `IMUL` gadgets, and the shuffles rebuilt their table indices on every
+execution. Register-baked immediate shifts and register multiplies, with twins
+that skip flags the next instruction replaces, were accepted: they are common
+enough in ordinary programs, not only in pixel loops, to repay their code.
+Computing the shuffle indices at translation was accepted as well and shows
+only in code that shuffles. Both `IMUL` widths stay, as each is the busy one in
+some programs.
