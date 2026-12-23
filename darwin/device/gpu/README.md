@@ -424,6 +424,16 @@ call. The runtime offers it to an application as
   shared with VNC. The VNC display captures nothing (`noFrame`); the offscreen
   display captures `scanout` and has no view for `presented`.
 
+## Prepared graphics programs
+
+`pipeline_prewarm.hpp` replays a recording of the pipelines that the system
+programs of one Android release draw (`pipeline_recording.hpp`), so that the
+shader compilers' caches hold them before the guest first asks. It runs on one
+background thread, on a GL context of its own on the display the renderer uses,
+and only with a hardware provider. On iOS it submits nothing while the
+application is not in front. Without a recording for the installed release, and
+for any line or pipeline that fails, the guest compiles as it does today.
+
 ## Build and test
 
 `ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above,
@@ -433,3 +443,4 @@ and `ctest -R '^gpu-device-park-busy-context$'` the one for busy Virgl contexts.
 holds the capture contract, and `ctest -R '^gpu-(ten-bit|native-ten-bit-presentation)$'`
 its ten-bit part (the rules against an exact-arithmetic fixture, and captures
 decoded from the PNG's own bytes).
+`ctest -R '^gpu-pipeline-prewarm$'` holds the replay and the shared display.

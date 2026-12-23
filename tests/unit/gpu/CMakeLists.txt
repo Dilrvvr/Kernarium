@@ -173,6 +173,18 @@ if(TARGET uml_gpu_mesa_shader_cache)
     )
 endif()
 
+# The replay of a release's pipeline recording before the guest draws.
+if(TARGET uml_gpu_pipeline_prewarm)
+    uml_add_gpu_unit_test(
+        gpu-pipeline-prewarm
+        uml_gpu_pipeline_prewarm_tests
+        pipeline_prewarm_tests.cpp
+        LIBRARIES UML::GpuPipelinePrewarm ${_uml_host_gl_libraries} Threads::Threads
+        INCLUDES ${_uml_gpu_device_directory}
+        TIMEOUT 120
+    )
+endif()
+
 # A reclaim of cached GPU memory and the hold of a backgrounded application.
 uml_add_gpu_unit_test(
     gpu-reclaim-gate

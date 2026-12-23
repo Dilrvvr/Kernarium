@@ -121,6 +121,32 @@ target_link_libraries(
 )
 add_dependencies(uml_gpu_renderer uml_dependency_prefix_verify)
 
+# Replays a release's recorded pipelines on the renderer's GL display before the
+# guest draws them; see pipeline_prewarm.hpp.
+add_library(uml_gpu_pipeline_prewarm STATIC pipeline_recording.mm pipeline_prewarm.mm)
+add_library(UML::GpuPipelinePrewarm ALIAS uml_gpu_pipeline_prewarm)
+uml_configure_gpu_component(uml_gpu_pipeline_prewarm)
+target_link_libraries(
+    uml_gpu_pipeline_prewarm
+    PRIVATE
+        uml_gpu_renderer
+        UML::ThirdPartyVirglrenderer
+        UML::ThirdPartyEpoxy
+        "-framework Foundation"
+)
+if(NOT UML_TARGET_MACOS)
+    target_link_libraries(uml_gpu_pipeline_prewarm PRIVATE "-framework UIKit")
+endif()
+add_dependencies(uml_gpu_pipeline_prewarm uml_dependency_prefix_verify)
+
+# Checks a release's recording on this host: tools/android/pipeline_recording.py
+# builds and runs it.
+if(UML_TARGET_MACOS)
+    add_executable(uml-pipeline-replay EXCLUDE_FROM_ALL pipeline_replay_main.cpp)
+    uml_configure_gpu_component(uml-pipeline-replay)
+    target_link_libraries(uml-pipeline-replay PRIVATE uml_gpu_pipeline_prewarm uml_gpu_renderer)
+endif()
+
 # Test support: the renderer of a host that cannot render to the 10-bit and
 # half-float formats, for the boot that checks a guest then offers neither.
 # virgl_renderer.cpp is compiled again with its capability query renamed to the

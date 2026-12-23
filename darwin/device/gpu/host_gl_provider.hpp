@@ -13,7 +13,8 @@ namespace uml::gpu {
 
 // Owns the single product-fixed host GL facade. The public renderer retains
 // only an opaque pointer to this object, so provider state cannot change the
-// layout seen by protocol, transport, or application consumers.
+// layout seen by protocol, transport, or application consumers. Every provider
+// of a process has the same EGL display, which lives as long as one uses it.
 class HostGlProvider final {
 public:
     struct ContextProbe {
@@ -52,6 +53,11 @@ public:
      * transport thread: a thread may be inside a call of this provider and
      * hold the provider's lock or EGL's, so this takes no lock of either. */
     [[nodiscard]] std::uint64_t releaseCachedMemory() noexcept;
+
+    /* Leaves this provider's use of the display to the next provider that
+     * comes, so that the display and what its driver holds outlive this object
+     * until then. Destroy this provider's contexts first. */
+    void leaveDisplayToNextUser() noexcept;
 
 private:
     // EGL display creation and context topology changes are serialized.
