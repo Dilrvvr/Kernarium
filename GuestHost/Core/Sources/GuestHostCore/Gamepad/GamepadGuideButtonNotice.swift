@@ -92,7 +92,8 @@ public struct GamepadControllerKind: Hashable, Sendable {
         if seen {
             // What is up covers a controller that joined meanwhile.
             remember(connected)
-        } else if !isShowing {
+        } else {
+            // Not on the screen yet: a controller that left takes its share with it.
             isShowing = connected.contains { !told.contains($0.key) }
         }
     }

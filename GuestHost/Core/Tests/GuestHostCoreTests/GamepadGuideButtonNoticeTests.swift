@@ -112,6 +112,21 @@ struct GamepadGuideButtonNoticeTests {
         #expect(notice.isShowing)
     }
 
+    @Test func aNoticeNotYetSeenGoesWithTheOneControllerStillToBeTold() {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        tell([pad])
+        let notice = notice()
+        notice.controllersChanged([pad, other])
+        #expect(notice.isShowing)
+        notice.controllersChanged([pad])
+        #expect(!notice.isShowing, "what is left was told already")
+        notice.controllersChanged([pad, other])
+        #expect(notice.isShowing)
+        notice.shown()
+        notice.controllersChanged([pad])
+        #expect(notice.isShowing, "one that was on the screen stays")
+    }
+
     @Test func aChangedSettingEndsItForGood() {
         defer { defaults.removePersistentDomain(forName: suite) }
         let notice = notice()
