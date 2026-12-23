@@ -338,6 +338,41 @@ struct GameControllersTests {
         #expect(await relay.closedByHost())
     }
 
+    /// iOS calls a controller's input handler as an empty queue of states
+    /// fills. A controller that already holds states when it is taken, as one
+    /// connected before the guest is ready does, is never called for them.
+    @Test func statesThatWaitWhenAControllerIsTakenReachTheGuest() async throws {
+        nonisolated final class Waiting: @unchecked Sendable {
+            private let lock = NSLock()
+            private var states: [GamepadState]
+            init(_ states: [GamepadState]) { self.states = states }
+            func next() -> GamepadState? { lock.withLock { states.isEmpty ? nil : states.removeFirst() } }
+        }
+        let heldState = GamepadState(buttons: .south, leftStick: GamepadStick(x: 0.5, y: -0.25), rightTrigger: 0.8)
+        let waiting = Waiting([heldState])
+        let relay = Relay()
+        let software = GCController.withExtendedGamepad()
+        let controllers = GameControllers(
+            player: Player(), engines: GameControllerEngines(), opener: relay, center: NotificationCenter(),
+            discover: { [software] in [software] }, readState: { _ in waiting.next() }, retryDelay: .milliseconds(10),
+            wake: {})
+        var encoder = GamepadProfiles.profile(
+            family: .generic, name: "ExtendedGamepad",
+            elements: GamepadInputMapper.elements(of: software.physicalInputProfile)
+        ).makeEncoder()
+        let heldReport = try #require(encoder.reports(for: heldState, after: nil).first)
+
+        controllers.update(running: true, booted: false, foreground: true)
+        #expect(await eventually { relay.connections == 1 })
+        relay.send(.hello(version: 1, slotCount: 8))
+        _ = await relay.next()
+        relay.send(.created(slot: 0, result: 0))
+        relay.send(.event(slot: 0, event: .start))
+        // The handler of a software controller is never called.
+        #expect(inputReports(await relay.frames(quiet: 0.6)).last == heldReport)
+        controllers.update(running: false, booted: false, foreground: false)
+    }
+
     /// What a controller holds that the guest is shown on the return to the
     /// front: a button, a trigger or a stick.
     enum Held: CaseIterable {

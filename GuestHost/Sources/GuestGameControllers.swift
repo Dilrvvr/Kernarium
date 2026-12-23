@@ -513,6 +513,9 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
             guard let self, let live = input as? GCControllerLiveInput else { return }
             drain(live, id: id)
         }
+        // iOS calls the handler as an empty queue fills: states that it queued
+        // before there was a handler would never be read, nor any after them.
+        queue.async { [weak self] in self?.drain(live, id: id) }
         log("controller \(id) connected: \(name), \(family)")
         scheduleBatteryReads()
         announceControllers()
