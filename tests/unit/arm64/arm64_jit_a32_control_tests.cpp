@@ -274,20 +274,17 @@ void linked_blocks_keep_the_registers_in_the_host() {
   // ...and no write-back before the branch into the successor.
   require(count(code, code.internal_entry_word, jump, false) == 0U);
   // The return that follows a refused link leaves the write-back to the shared
-  // cold routine: it calls the block's one way there, which is in its cold
-  // words, with the exit's record behind the call.
+  // cold routine: one BL, which the store aims at the routine's copy, with the
+  // exit's record behind the call.
   require(count(code, jump, code.words.size(), false) == 0U);
   std::size_t call = jump;
-  while (call < code.hot_words && (code.words[call] & 0xfc00'0000U) != 0x9400'0000U)
+  while (call < code.hot_words && std::find(code.cold_calls.begin(),
+                                            code.cold_calls.end(),
+                                            call) == code.cold_calls.end())
     ++call;
   require(call < code.hot_words);
-  const auto displacement =
-      static_cast<std::int32_t>(code.words[call] << 6) >> 6; // imm26, signed
-  const auto way = static_cast<std::size_t>(
-      static_cast<std::ptrdiff_t>(call) + displacement);
-  require(way >= code.hot_words && way + 2U <= code.words.size());
-  require((code.words[way] & 0xff00'001fU) == 0x5800'0010U); // ldr x16, =
-  require(code.words[way + 1U] == 0xd61f'0200U);             // br x16
+  // Stored without the arena's aim, the word traps: brk #0xa32.
+  require(code.words[call] == 0xd421'4640U);
   require(code.words[call + 1U] ==
           (1U << UML_A32_COLD_NO_SITE | 1U << UML_A32_COLD_LINK | 4U));
   require(code.words[call + 2U] == code_base + 12U + 72U);

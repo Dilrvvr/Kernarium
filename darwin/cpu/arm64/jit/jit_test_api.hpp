@@ -47,6 +47,8 @@ struct CompiledCode final {
   bool link_target_safe{};
   bool native_fp{};
   bool guest_illegal{};
+  /* The words that the store turns into a BL to the AArch32 cold routine. */
+  std::vector<std::size_t> cold_calls;
 };
 
 /* AArch32 translation of the guest bytes at the key. */

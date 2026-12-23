@@ -660,10 +660,8 @@ JitCompilerFamilies::cold_link_flags(std::uint64_t key,
 }
 
 void JitCompilerFamilies::call_shared_cold_path() {
-  auto &emitter = *static_cast<Arm64Emitter *>(family_emitter_);
-  if (!cold_call_label_)
-    cold_call_label_ = emitter.make_label();
-  emitter.branch_link(*cold_call_label_);
+  static_cast<Arm64Emitter *>(family_emitter_)
+      ->branch_link_on_store(JitRelocationKind::cold_routine);
 }
 
 void JitCompilerFamilies::flush_gprs(std::uint16_t mask) {

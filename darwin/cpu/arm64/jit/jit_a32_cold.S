@@ -6,10 +6,18 @@
 /*
  * The cold paths that every AArch32 translation with kept registers has: the
  * refill of the TLB, the call of the slow helper and the return to the
- * executor from an exit whose link is not there. A site calls the
- * translation's one veneer with BL and a record behind the call
- * (a32_cold_record.h), and the veneer jumps here, so a site costs five words
- * and none of them is a copy of what the others do.
+ * executor from an exit whose link is not there. A site calls the routine
+ * with BL and a record behind the call (a32_cold_record.h), so none of a
+ * site's words is a copy of what the others do.
+ *
+ * The routine here is a template that never runs where it lies. Each slab of
+ * a code arena holds a copy of it (ExecutableArena::enable_slabs), which is
+ * what the BLs of the slab's translations reach: a served access that went
+ * through a shared veneer to an image address would pay one indirect branch
+ * more, on the path a loop with conflicting loads takes every turn. So the
+ * template is position-independent, and what it calls outside itself it
+ * loads from the three literals at its end, which a32_cold_routine() fills
+ * in the copy.
  *
  * On entry x30 is the record, x15 the CpuState, x14 the TLB, x19 the chain
  * state, and the fifteen core registers are in the hosts of
@@ -39,6 +47,18 @@
 	lsl	\key, \pc, #1
 	orr	\key, \key, #0xc000000000000000
 7:
+	.endm
+
+	/* A call of code outside the template. */
+	.macro	UML_A32_CALL literal
+	ldr	x16, \literal
+	blr	x16
+	.endm
+
+	/* The leave routine takes no return. */
+	.macro	UML_A32_LEAVE
+	ldr	x16, Lcold_leave
+	br	x16
 	.endm
 
 	.text
@@ -81,7 +101,7 @@ Lwalk:
 	mov	x0, x14
 	mov	x1, x8
 	ubfx	w2, w11, #UML_A32_COLD_WRITE, #1
-	bl	_uml_arm64_jit_tlb_walk_preserving
+	UML_A32_CALL Lcold_walk
 	ldp	x30, x11, [sp], #16
 	cbz	x0, Lsite_slow
 	mov	x8, x0
@@ -102,12 +122,12 @@ Lvectors_done:
 	ldp	w10, w2, [x9, #4]
 	UML_A32_STORE_KEPT
 	UML_A32_KEY x3, x10, w11
-	str	x3, [x15, #UML_GADGET_CPU_PC]
+	/* The helper sets the PC from the key in x3. */
 	and	w4, w11, #((1 << UML_A32_COLD_PACKED_BITS) - 1)
 	mov	x0, x15
 	mov	x1, x14
-	bl	_uml_arm64_jit_a32_execute_in_block
-	b	_uml_arm64_jit_a32_leave
+	UML_A32_CALL Lcold_execute
+	UML_A32_LEAVE
 
 	/* The changed vector registers that the record lists (from x9 + 12,
 	 * past the crossing word where there is one) are written back to
@@ -168,4 +188,22 @@ Lno_site:
 8:	str	x8, [x15, #UML_GADGET_CPU_PC]
 	adr	x16, 9f
 	ret	x16
-9:	b	_uml_arm64_jit_a32_leave
+9:	UML_A32_LEAVE
+
+	.p2align	3
+Lcold_literals:
+Lcold_walk:
+	.quad	0
+Lcold_execute:
+	.quad	0
+Lcold_leave:
+	.quad	0
+Lcold_end:
+
+	/* The template's bytes and the offset of its literals, for the copy. */
+	.p2align	2
+	.private_extern _uml_arm64_jit_a32_cold_layout
+	.globl	_uml_arm64_jit_a32_cold_layout
+_uml_arm64_jit_a32_cold_layout:
+	.long	Lcold_end - _uml_arm64_jit_a32_cold
+	.long	Lcold_literals - _uml_arm64_jit_a32_cold

@@ -140,6 +140,9 @@ public:
   void call_preserving_flags(const void *function);
   /* The same for a shared stub that is entered with BL and leaves to the
    * function, which returns to the stub's caller. */
+  /* A BL whose target only the store knows: a trap word and a relocation
+   * of `kind`, which ExecutableArena::store_block turns into the BL. */
+  void branch_link_on_store(JitRelocationKind kind);
   void jump_preserving_flags(const void *function);
   void branch_register(unsigned reg);
   /* The CpuState::sme_host_mode the translation runs in

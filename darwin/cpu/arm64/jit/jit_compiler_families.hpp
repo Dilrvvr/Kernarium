@@ -88,9 +88,9 @@ protected:
    * owner emits its body where bulk_flush_label_ asks for it. */
   void share_gpr_write_back() noexcept { bulk_gpr_flush_ = true; }
   /* The cold paths of an AArch32 translation with kept registers are one
-   * routine outside it (jit_a32_cold.S), which a site reaches through the
-   * translation's veneer, called with BL and a record behind the call. The
-   * owner emits the veneer where cold_call_label_ asks for it. */
+   * routine outside it (jit_a32_cold.S), a copy of which each slab of the
+   * code arena holds; a site calls it with BL and a record behind the call,
+   * so such a translation is stored by ExecutableArena::store_block. */
   void share_cold_paths() noexcept { shared_cold_paths_ = true; }
   /* Every link the translation takes adds one to the chain's count
    * (JitChainState::link_transitions): three words at the link, for the
@@ -392,7 +392,6 @@ private:
   bool bulk_gpr_flush_{};
   bool shared_cold_paths_{};
   std::optional<std::size_t> bulk_flush_label_;
-  std::optional<std::size_t> cold_call_label_;
   bool count_link_transitions_{};
   LinkExitCounts *link_exit_counts_{};
   unsigned link_pointer_{12U};

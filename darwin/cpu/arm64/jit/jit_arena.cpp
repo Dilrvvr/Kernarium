@@ -54,11 +54,14 @@ bool ExecutableArena::valid() const noexcept
 }
 
 void ExecutableArena::enable_slabs(std::span<const std::uint32_t> thunk,
-	std::size_t slab_bytes) noexcept
+	std::size_t slab_bytes,
+	std::span<const std::uint32_t> routine) noexcept
 {
 	thunk_ = thunk;
+	routine_ = routine;
 	slab_bytes_ = slab_bytes;
 	slabs_written_ = 0;
+	routine_at_ = no_routine;
 }
 
 std::size_t ExecutableArena::place(std::size_t bytes) const noexcept
@@ -144,7 +147,8 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (!values.empty() && relocations.size() != values.size())
 		return {};
 	const auto bytes = words.size_bytes();
-	const auto aligned = place(bytes);
+	auto aligned = place(bytes);
+	bool calls_routine = false;
 	std::array<std::uint64_t, maximum_missing_keys> missing_keys{};
 	std::size_t missing_count = 0;
 	const auto add_missing = [&](std::uint64_t wanted) noexcept {
@@ -161,6 +165,14 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (!add_missing(key))
 		return {};
 	for (const auto &relocation : relocations) {
+		/* A BL is one word, a literal two. */
+		if (relocation.kind == JitRelocationKind::cold_routine) {
+			if (routine_.empty() || slab_bytes_ == 0 ||
+			    relocation.word >= words.size())
+				return {};
+			calls_routine = true;
+			continue;
+		}
 		if (relocation.word + 1U >= words.size())
 			return {};
 		switch (relocation.kind) {
@@ -173,6 +185,18 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 		default:
 			return {};
 		}
+	}
+	/* The first block of a slab that calls the routine brings it: the two
+	 * are placed as one, so a BL of the block reaches back to it. */
+	std::size_t routine_at = routine_at_;
+	bool write_routine = false;
+	if (calls_routine && (routine_at == no_routine ||
+		    routine_at / slab_bytes_ != aligned / slab_bytes_)) {
+		const auto lead =
+			(routine_.size_bytes() + 15U) & ~std::size_t{15};
+		routine_at = place(lead + bytes);
+		aligned = routine_at > size_ ? routine_at : routine_at + lead;
+		write_routine = true;
 	}
 	if (mapping_ == nullptr || bytes == 0 || aligned > size_ ||
 	    bytes > size_ - aligned)
@@ -187,6 +211,11 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	auto *destination = static_cast<std::byte *>(mapping_) + aligned;
 	jit_memory::set_writable(true);
 	const auto thunk = write_thunk(aligned);
+	if (write_routine) {
+		std::memcpy(writable_ + routine_at, routine_.data(),
+			routine_.size_bytes());
+		routine_at_ = routine_at;
+	}
 #if UML_JIT_MEASUREMENT
 	const auto copy_start = measure_phases ? jit_measurement_ticks() : 0;
 #endif
@@ -199,6 +228,14 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	std::size_t direct_refusals = 0;
 	for (std::size_t index = 0; index < relocations.size(); ++index) {
 		const auto &relocation = relocations[index];
+		if (relocation.kind == JitRelocationKind::cold_routine) {
+			const auto from = aligned + relocation.word * 4U;
+			const auto distance = (static_cast<std::int64_t>(routine_at) -
+				static_cast<std::int64_t>(from)) / 4;
+			stored[relocation.word] = 0x9400'0000U |
+				(static_cast<std::uint32_t>(distance) & 0x03ff'ffffU);
+			continue;
+		}
 		std::uint64_t value = 0;
 		if (relocation.kind == JitRelocationKind::direct_link) {
 			auto *record = links.find(relocation.key, generation);
@@ -224,6 +261,10 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (thunk.bytes != 0)
 		jit_memory::invalidate_instruction_cache(
 			static_cast<std::byte *>(mapping_) + thunk.offset, thunk.bytes);
+	if (write_routine)
+		jit_memory::invalidate_instruction_cache(
+			static_cast<std::byte *>(mapping_) + routine_at,
+			routine_.size_bytes());
 	jit_memory::invalidate_instruction_cache(destination, bytes);
 #if UML_JIT_MEASUREMENT
 	const auto invalidate_ticks =
@@ -346,6 +387,7 @@ void ExecutableArena::reset() noexcept
 	used_ = 0;
 	retired_ = 0;
 	slabs_written_ = 0;
+	routine_at_ = no_routine;
 }
 
 bool ExecutableArena::available() noexcept

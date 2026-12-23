@@ -35,8 +35,9 @@ a unit with memory refill sites.
 
 An AArch32 translation that keeps guest registers across links leaves the
 refills, slow helper calls and refused links of its ordinary sites to one
-routine of the image (`jit_a32_cold.S`), which it reaches through one veneer.
-The words behind each call describe the site
+routine (`jit_a32_cold.S`), which a site calls with one `BL`: the code arena
+holds a copy of the routine in each slab that has such a call, and storing a
+translation aims its calls there. The words behind each call describe the site
 ([`a32_cold_record.h`](a32/a32_cold_record.h)). A site whose D or S registers
 are not yet in their Q registers keeps cold code of its own.
 

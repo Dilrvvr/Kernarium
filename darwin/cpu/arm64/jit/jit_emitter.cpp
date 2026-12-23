@@ -306,6 +306,11 @@ void Arm64Emitter::call_preserving_flags(const void *function) {
     emit(0xd63f'0200U);
   }
 
+void Arm64Emitter::branch_link_on_store(JitRelocationKind kind) {
+    relocations_.push_back({words_.size(), 0, kind});
+    emit(0xd421'4640U); // brk #0xa32
+  }
+
 void Arm64Emitter::jump_preserving_flags(const void *function) {
     load_stable_pointer(16, callable_address(function));
     emit(0xd61f'0200U); // br x16

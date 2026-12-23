@@ -11,6 +11,45 @@
 #include "cpu/arm64/jit/jit_a32_frame.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 
+#include <array>
+#include <cstdlib>
+#include <cstring>
+
+/* The bridge to the TLB walk (jit_tlb_translate.S). */
+extern "C" void uml_arm64_jit_tlb_walk_preserving() noexcept;
+
+namespace uml::cpu::arm64::jit {
+
+std::span<const std::uint32_t> a32_cold_routine() noexcept {
+  struct Copy final {
+    std::array<std::uint32_t, 512> words{};
+    std::size_t size{};
+  };
+  static const Copy copy = [] {
+    Copy built;
+    const auto bytes = uml_arm64_jit_a32_cold_layout[0];
+    const auto literals = uml_arm64_jit_a32_cold_layout[1];
+    /* In the order of the template's literals. */
+    const std::array<std::uintptr_t, 3> calls{
+        callable_address(reinterpret_cast<const void *>(
+            &uml_arm64_jit_tlb_walk_preserving)),
+        callable_address(reinterpret_cast<const void *>(
+            &uml_arm64_jit_a32_execute_in_block)),
+        callable_address(
+            reinterpret_cast<const void *>(&uml_arm64_jit_a32_leave))};
+    if (bytes > sizeof(built.words) || literals + sizeof(calls) > bytes)
+      std::abort();
+    std::memcpy(built.words.data(), uml_arm64_jit_a32_cold, bytes);
+    std::memcpy(built.words.data() + literals / sizeof(std::uint32_t),
+                calls.data(), sizeof(calls));
+    built.size = bytes / sizeof(std::uint32_t);
+    return built;
+  }();
+  return {copy.words.data(), copy.size};
+}
+
+} // namespace uml::cpu::arm64::jit
+
 namespace uml::cpu::arm64::jit::a32 {
 
 void A32Compiler::emit_cold_paths() {
@@ -40,7 +79,9 @@ void A32Compiler::emit_cold_paths() {
     counted(2);
   }
   for (const auto &cold : cold_) {
-    if (cold.emitted)
+    /* An edge that a shared site took over is bound there only if something
+     * referred to it by then. A later reference gets the edge's own path. */
+    if (cold.emitted && !emitter_.referenced(cold.label))
       continue;
     struct Counter final {
       decltype(counted) &count;
@@ -161,13 +202,6 @@ void A32Compiler::emit_shared_tails() {
         reinterpret_cast<const void *>(&uml_arm64_jit_a32_execute_in_block));
     emitter_.return_dynamic(0U);
     counted(3U + static_cast<std::size_t>(ColdPath::Kind::slow), first);
-  }
-  if (cold_call_label_) {
-    const auto first = emitter_.size();
-    bind(*cold_call_label_);
-    emitter_.jump_preserving_flags(
-        reinterpret_cast<const void *>(&uml_arm64_jit_a32_cold));
-    counted(0U, first);
   }
   if (bulk_flush_label_) {
     const auto first = emitter_.size();

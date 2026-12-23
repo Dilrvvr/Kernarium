@@ -4,10 +4,12 @@
 
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/jit/a32/a32_compiler.hpp"
+#include "cpu/arm64/jit/jit_a32_frame.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_compile_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
+#include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
 #include <algorithm>
 #include <array>
@@ -43,6 +45,35 @@ struct A32CompilerProbeAccess final {
   static void make_probe(A32Compiler &compiler) noexcept { compiler.probing_ = true; }
   [[nodiscard]] static bool looping(const A32Compiler &compiler) noexcept {
     return compiler.looping_;
+  }
+  /* One instruction's slow edge, which also is the fault's, with two
+   * translation paths, the first of which leaves the edge's label unbound:
+   * the finished words, none where a label stayed unbound. */
+  [[nodiscard]] static std::size_t two_paths_on_one_edge(A32Compiler &compiler) {
+    compiler.block_.emplace_back(0xe591'0000U, 0x1000U, aarch32::ItState{},
+                                 compiler.profile_, false);
+    compiler.load_kept_gprs();
+    const auto slow = compiler.cold_exit(A32Compiler::ColdPath::Kind::slow);
+    uml::testing::require(compiler.shares_cold_path(compiler.cold_.back()),
+                          "the edge is one a shared site takes over");
+    auto &emitter = compiler.emitter_;
+    const auto done = emitter.make_label();
+    const std::array<Arm64Emitter::Label, 2> misses{emitter.make_label(),
+                                                    emitter.make_label()};
+    for (const auto miss : misses)
+      emitter.branch(miss);
+    emitter.bind(done);
+    for (const auto miss : misses)
+      compiler.translation_cold_.push_back(
+          {.label = miss,
+           .continuation = done,
+           .fault = slow,
+           .address = A32Compiler::address_register,
+           .access = uml::memory::Access::read,
+           .crossing = slow,
+           .edge = 0});
+    compiler.emit_cold_paths();
+    return emitter.finish().size();
   }
 };
 } // namespace uml::cpu::arm64::jit::a32
@@ -397,6 +428,86 @@ void placement_padding() {
           "the second block skips from one word to a 16-byte boundary");
 }
 
+/* A translation with kept registers calls the cold routine by one BL, which
+ * the store aims at the copy that the block's slab of the arena holds: the
+ * first such block of a slab brings the copy, the next one finds it, and an
+ * arena that was emptied writes it again. */
+void cold_calls_reach_the_slabs_copy() {
+  namespace detail = arm64::jit::detail;
+  constexpr std::array<std::uint32_t, 2> code{0xe591'0000U,  // ldr r0, [r1]
+                                              0xef00'0000U}; // svc #0
+  A32Compiler compiler{nullptr, direct_record, false, indirect_record};
+  const auto translation = compiler
+                               .compile({.key = aarch32::a32_key(0x1000),
+                                         .bytes = std::as_bytes(std::span{code})})
+                               .translation;
+  std::vector<std::size_t> calls;
+  for (const auto &relocation : translation.relocations)
+    if (relocation.kind == arm64::JitRelocationKind::cold_routine)
+      calls.push_back(relocation.word);
+  require(!calls.empty(), "a load has a site that calls the routine");
+  const auto routine = arm64::jit::a32_cold_routine();
+  arm64::JitBlockLinkTable links{64};
+  arm64::JitBlockLink empty{.guest_pc = 1};
+  const auto store = [&](detail::ExecutableArena &arena) {
+    return arena.store_block(0x1000, translation.words,
+                             translation.relocations, {}, links, empty);
+  };
+  /* The copy that every call of a stored block reaches. */
+  const auto copy_of = [&](const detail::ExecutableArena::StoredBlock &stored) {
+    require(static_cast<bool>(stored), "the block is stored");
+    const auto *words = static_cast<const std::uint32_t *>(stored.code);
+    const std::uint32_t *copy = nullptr;
+    for (const auto call : calls) {
+      require((words[call] & 0xfc00'0000U) == 0x9400'0000U, "a BL");
+      const auto *target = words + call +
+                           (static_cast<std::int32_t>(words[call] << 6) >> 6);
+      require(copy == nullptr || copy == target, "every call reaches one copy");
+      copy = target;
+    }
+    require(std::equal(routine.begin(), routine.end(), copy),
+            "the copy holds the routine with its literals");
+    return copy;
+  };
+
+  detail::ExecutableArena bare{64U * 1024U};
+  bare.enable_slabs(arm64::jit::v2::thunk_words(), 64U * 1024U);
+  require(!store(bare), "an arena without the routine refuses the block");
+
+  detail::ExecutableArena small{routine.size_bytes() + 64U};
+  small.enable_slabs({}, 64U * 1024U, routine);
+  require(!store(small), "no room for the routine and the block");
+
+  constexpr std::size_t slab = 32U * 1024U;
+  detail::ExecutableArena arena{2U * slab};
+  arena.enable_slabs(arm64::jit::v2::thunk_words(), slab, routine);
+  const auto first = store(arena);
+  const auto *copy = copy_of(first);
+  const auto second = store(arena);
+  require(copy_of(second) == copy, "the slab holds one copy");
+  const auto *base = static_cast<const std::uint32_t *>(arena.base());
+  require(copy < static_cast<const std::uint32_t *>(first.code),
+          "the copy is in front of the first block that calls it");
+  /* A block that the second slab takes calls a copy there. */
+  const std::vector<std::uint32_t> filler(slab / 8U, 0xd503'201fU);
+  while (arena.placement(translation.words.size_bytes()).code <
+         reinterpret_cast<const std::byte *>(base) + slab)
+    require(arena.store(filler) != nullptr, "the filler fits");
+  const auto *other = copy_of(store(arena));
+  require(other >= base + slab / 4U, "the second slab has its own copy");
+  arena.reset();
+  const auto again = store(arena);
+  require(copy_of(again) == copy, "an emptied arena writes the copy again");
+}
+
+/* A second translation path on an edge that a shared site took over without
+ * binding the edge's label: the edge gets a path of its own. */
+void a_second_path_on_a_shared_edge() {
+  A32Compiler compiler{nullptr, direct_record, false, indirect_record};
+  require(A32CompilerProbeAccess::two_paths_on_one_edge(compiler) != 0,
+          "every label of the two paths is bound");
+}
+
 /* The heap allocations that building a compiler and compiling one block make
  * with the given compile arena. */
 std::size_t compile_allocations(arm64::jit::CompileArena &arena,
@@ -434,7 +545,7 @@ void ordinary_block_in_the_product_arena() {
   std::printf("A32 ordinary block: %zu words, %zu heap allocations in the "
               "product arena of %zu bytes\n",
               product_words, in_product, product.capacity());
-  require(product_words == roomy_words && product_words == 432,
+  require(product_words == roomy_words && product_words == 428,
           "the arena changes no word of the block");
   require(in_roomy == 0, "a roomy arena holds the whole compilation");
   require(in_product == 0, "the product arena holds an ordinary block");
@@ -463,6 +574,8 @@ void dirty_vector_site_shares_the_cold_path() {
 int main(int argc, char **argv) {
   require(argc == 2, "expected AArch32 corpus path");
   ordinary_block_in_the_product_arena();
+  cold_calls_reach_the_slabs_copy();
+  a_second_path_on_a_shared_edge();
   dirty_vector_site_shares_the_cold_path();
   eligibility_and_exits();
   the_loop_probe_counts_no_exits();
