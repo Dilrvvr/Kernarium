@@ -27,14 +27,18 @@ names or the index size changes, and a buffer bound for indices alone is
 in no bind mask, so no rebind is counted for it. The draw also compares
 the resource's replacement count with the one it saw when it bound it.
 
+A vertex buffer that comes with the draw call, which the driver does
+not own, is in no bind mask either, so a draw also compares the
+replacement counts of the ones it has bound.
+
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_context.c  | 4 ++--
- src/gallium/drivers/zink/zink_draw.cpp   | 7 ++++++-
- src/gallium/drivers/zink/zink_resource.c | 3 ++-
- src/gallium/drivers/zink/zink_types.h    | 1 +
- 4 files changed, 11 insertions(+), 4 deletions(-)
+ src/gallium/drivers/zink/zink_context.c  |  4 ++--
+ src/gallium/drivers/zink/zink_draw.cpp   | 19 ++++++++++++++++++-
+ src/gallium/drivers/zink/zink_resource.c |  3 ++-
+ src/gallium/drivers/zink/zink_types.h    |  2 ++
+ 4 files changed, 24 insertions(+), 4 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
 index 46e171381109a31740fe829809c9c41866b9ce31..91cb197cbb6f15db4cd5a6656f1eb07d634558ea 100644
@@ -59,7 +63,7 @@ index 46e171381109a31740fe829809c9c41866b9ce31..91cb197cbb6f15db4cd5a6656f1eb07d
        ctx->index_buffer = NULL;
  }
 diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
-index 83c303bfdd9ad04660d0488ce36644a64e390392..76b5fef19e83c11b338f037aa14230660f2dbf24 100644
+index 83c303bfdd9ad04660d0488ce36644a64e390392..99bd3a4da228bbfc634b6bcb6ad28ea3b8750583 100644
 --- a/src/gallium/drivers/zink/zink_draw.cpp
 +++ b/src/gallium/drivers/zink/zink_draw.cpp
 @@ -619,9 +619,14 @@ zink_draw(struct pipe_context *pctx,
@@ -78,6 +82,25 @@ index 83c303bfdd9ad04660d0488ce36644a64e390392..76b5fef19e83c11b338f037aa1423066
           zink_batch_resource_usage_set(ctx->bs, zink_resource(index_buffer), false, true);
        }
        assert(index_size <= 4 && index_size != 3);
+@@ -653,6 +658,18 @@ zink_draw(struct pipe_context *pctx,
+       }
+    }
+ 
++   /* no bind mask counts an unowned vertex buffer, so a context that gave one
++    * new storage has told nobody here
++    */
++   if (!DRAW_STATE && unlikely(ctx->vertex_buffers_unowned)) {
++      uint32_t rebinds = 0;
++      for (unsigned i = 0; i < ctx->vertex_buffers_count; i++) {
++         if (ctx->vertex_buffers[i].buffer.resource)
++            rebinds += zink_resource(ctx->vertex_buffers[i].buffer.resource)->rebind_count;
++      }
++      ctx->vertex_buffers_dirty |= ctx->vertex_buffers_rebinds != rebinds;
++      ctx->vertex_buffers_rebinds = rebinds;
++   }
+    barrier_draw_buffers(ctx, dinfo, dindirect, index_buffer);
+    if (unlikely(ctx->vertex_buffers_unowned) && !DRAW_STATE && (BATCH_CHANGED || ctx->vertex_buffers_dirty))
+       barrier_unowned_vertex_buffers(ctx, ctx->vertex_buffers, ctx->vertex_buffers_count, false);
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
 index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..eb78d789524ea46b61bc33a0bab39d4a4f09d299 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
@@ -97,10 +120,18 @@ index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..eb78d789524ea46b61bc33a0bab39d4a
  }
  
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index f2da77e78607b394044a548433de5de0053636b1..ad04ac135742066cdb6e75090e7246f8559f8d59 100644
+index f2da77e78607b394044a548433de5de0053636b1..711d05228715f9cb96227adea958f364d753f7db 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
-@@ -2085,6 +2085,7 @@ struct zink_context {
+@@ -1956,6 +1956,7 @@ struct zink_context {
+    unsigned vertex_buffers_count;
+    bool vertex_buffers_dirty;
+    bool vertex_buffers_unowned;
++   uint32_t vertex_buffers_rebinds; /* of the unowned ones, at the last draw */
+ 
+    struct zink_sampler_state *sampler_states[MESA_SHADER_MESH_STAGES][PIPE_MAX_SAMPLERS];
+    struct pipe_sampler_view *sampler_views[MESA_SHADER_MESH_STAGES][PIPE_MAX_SAMPLERS];
+@@ -2085,6 +2086,7 @@ struct zink_context {
  
     struct pipe_resource *index_buffer; //last index buffer
     unsigned index_size;
