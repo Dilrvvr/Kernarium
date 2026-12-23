@@ -35,14 +35,15 @@ struct GuestLayer: View {
                         display
                             .frame(width: area?.width, height: area?.height)
                             #if !NO_BACKGROUND_MODES
-                            .background { pictureInPictureAnchor }
+                        .background { pictureInPictureAnchor }
                             #endif
                             .offset(x: area.map { $0.midX - centre.x } ?? 0, y: area.map { $0.midY - centre.y } ?? 0)
                             // In a window, iPadOS draws its window controls over the
                             // top-left corner of the content, which would cover the
                             // guest's status bar; the system knows where they are. A
                             // scene that covers the screen has none.
-                            .containerCornerOffset(SceneCoverage.cornerOffsetEdges(coversScreen: coversScreen), sizeToFit: true)
+                            .containerCornerOffset(
+                                SceneCoverage.cornerOffsetEdges(coversScreen: coversScreen), sizeToFit: true)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
@@ -116,9 +117,11 @@ struct GuestLayer: View {
         let action = reader.isOn ? nil : model.screenReaderAction
         return GuestDisplayAccessibility(
             label: ScreenReaderWords.displayLabel,
-            value: model.offersScreenReader && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
+            value: model.offersScreenReader && !reader.displayWaitsForRead
+                ? ScreenReaderWords.displayValue(reader) : nil,
             hint: model.offersScreenReader
-                ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) : nil,
+                ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil)
+                : nil,
             directTouch: reader.isOn,
             takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
             focusRequests: model.session.displayFocusRequests,

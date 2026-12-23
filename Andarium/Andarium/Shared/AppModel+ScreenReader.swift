@@ -120,7 +120,9 @@ extension AppModel {
             // that was turned on in its place; it is told again once it runs by
             // itself.
             if noticed.lastReaders.isEmpty { noticed.lastReaders = choices.lastReaders }
-            if state.otherReaderIsOn, !state.talkBackIsOn, choices.lastReaders.contains(where: state.enabledServices.contains) {
+            if state.otherReaderIsOn, !state.talkBackIsOn,
+                choices.lastReaders.contains(where: state.enabledServices.contains)
+            {
                 reader.recordedMissed = false
             }
         }
@@ -200,7 +202,7 @@ extension AppModel {
         // A screen reader that is on and cannot be told from the other
         // services is turned off in Android's own page.
         guard state.isOn != on,
-              !(state.isOn && state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders))
+            !(state.isOn && state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders))
         else { return }
         let talkBack = [state.installedService ?? ScreenReader.services[0]]
         // The services the change is about: the ones to turn on, or the other
@@ -267,7 +269,8 @@ extension AppModel {
                 // A reader that is on and cannot be told from the other
                 // services is left to Android's own page; what this change
                 // took out is gone.
-                let leftOn = !on && after.isOn && !after.talkBackIsOn
+                let leftOn =
+                    !on && after.isOn && !after.talkBackIsOn
                     && removed.allSatisfy { !after.enabledServices.contains($0) }
                 // Android shows what was asked, its list and its switch in
                 // agreement; the command ended well otherwise too, and a
@@ -285,7 +288,8 @@ extension AppModel {
                     // still has TalkBack.
                     let didntStart = missed && after.bootCompleted && after.isInstalled
                     failScreenReader(
-                        reader, turningOn: on, reason: didntStart ? ScreenReaderWords.didntStart : ScreenReaderWords.notReady)
+                        reader, turningOn: on,
+                        reason: didntStart ? ScreenReaderWords.didntStart : ScreenReaderWords.notReady)
                     return
                 }
                 reader.finishChange(after)
@@ -372,7 +376,8 @@ extension AppModel {
         // Before Android has booted its settings say nothing of a reader.
         guard let state = reader.state, state.bootCompleted else { return }
         // The card waits for the run's start sentence: its focus would cut it.
-        let canShow = spacePause == nil && busy == nil && sheet == nil && reader.settingsOpen == 0
+        let canShow =
+            spacePause == nil && busy == nil && sheet == nil && reader.settingsOpen == 0
             && reader.card == nil && !reader.runStartAnnouncing
         if state.isOn {
             if reader.card == .ask { reader.card = nil }
@@ -414,7 +419,7 @@ extension AppModel {
     func offerScreenReaderForPowerMenu() -> Bool {
         let reader = session.reader
         guard voiceOverRunning(), offersScreenReader, let state = reader.state, state.bootCompleted,
-              state.isInstalled, !state.isOn
+            state.isInstalled, !state.isOn
         else { return false }
         if reader.changing == true {
             announce(ScreenReaderWords.turningOn)
@@ -490,7 +495,8 @@ extension AppModel {
         // off meanwhile) does not keep an ended session alive.
         let release: @MainActor () -> Void = { [weak self, weak current, weak reader] in
             guard let self, let current, let reader, current === self.session, !reader.ended,
-                  reader.runStartAnnouncing, reader.runStartGeneration == generation else { return }
+                reader.runStartAnnouncing, reader.runStartGeneration == generation
+            else { return }
             reader.runStartAnnouncing = false
             evaluateScreenReaderCard()
         }
