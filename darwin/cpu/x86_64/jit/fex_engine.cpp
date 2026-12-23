@@ -1842,16 +1842,24 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 				with_element_type(element, [&](auto type) {
 					copy_apart<decltype(type)>(dest, src, bytes, backward);
 				});
-		} else if (copy) {
+		} else if (copy && dest != (backward ? src - element : src + element)) {
 			with_element_type(element, [&](auto type) {
 				copy_repeating<decltype(type)>(dest, src, chunk, backward);
 			});
-		} else if (element == 1) {
-			std::memset(dest, std::to_integer<int>(value[0]), bytes);
 		} else {
-			with_element_type(element, [&](auto type) {
-				fill_elements<decltype(type)>(dest, op.Value, chunk);
-			});
+			/* STOS, or a copy whose pattern is one element long: each is a
+			 * fill, the copy's with the first element it reads. */
+			auto filler = op.Value;
+			if (copy)
+				with_element_type(element, [&](auto type) {
+					filler = load_element<decltype(type)>(backward ? src + bytes - element : src);
+				});
+			if (element == 1)
+				std::memset(dest, static_cast<std::uint8_t>(filler), bytes);
+			else
+				with_element_type(element, [&](auto type) {
+					fill_elements<decltype(type)>(dest, filler, chunk);
+				});
 		}
 		/* Published once the elements have landed. */
 		if (space.stores_publish(memory, low_dest))
