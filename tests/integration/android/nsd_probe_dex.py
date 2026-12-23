@@ -2,11 +2,10 @@
 """The code of the service-discovery probe application, assembled by hand into a DEX file.
 
 The host has no Android SDK; property_probe_dex.py's assembler and tables and
-webview_renderer_dex.py's writer do the work and this module lays out one activity. The Java it
-stands for:
+webview_renderer_dex.py's writer do the work and this module lays out an activity and the listener
+it resolves with. The Java they stand for:
 
-    public class Finder extends Activity
-            implements NsdManager.DiscoveryListener, NsdManager.ResolveListener {
+    public class Finder extends Activity implements NsdManager.DiscoveryListener {
         public void onCreate(Bundle state) {
             super.onCreate(state);
             NsdManager nsd = (NsdManager) getSystemService("servicediscovery");
@@ -16,7 +15,8 @@ stands for:
         public void onServiceFound(NsdServiceInfo info) {
             if (info.getServiceName().equals(getIntent().getStringExtra("name"))) {
                 Log.i(TAG, "found");
-                ((NsdManager) getSystemService("servicediscovery")).resolveService(info, this);
+                ((NsdManager) getSystemService("servicediscovery"))
+                        .resolveService(info, new Resolver());
             } else {
                 Log.i(TAG, "found another");
             }
@@ -24,6 +24,17 @@ stands for:
         public void onServiceLost(NsdServiceInfo info) {
             if (info.getServiceName().equals(getIntent().getStringExtra("name"))) Log.i(TAG, "lost");
         }
+        public void onStartDiscoveryFailed(String type, int code) {
+            Log.i(TAG, "start failed");
+            Log.i(TAG, String.valueOf(code));
+        }
+        public void onDiscoveryStarted(String type) { Log.i(TAG, "started"); }
+        public void onDiscoveryStopped(String type) { Log.i(TAG, "stopped"); }
+        public void onStopDiscoveryFailed(String type, int code) {}
+    }
+
+    // NsdManager refuses one object registered twice, so the activity cannot also resolve.
+    public class Resolver implements NsdManager.ResolveListener {
         public void onServiceResolved(NsdServiceInfo info) {
             Log.i(TAG, "resolved");
             Log.i(TAG, String.valueOf(info.getPort()));
@@ -33,13 +44,6 @@ stands for:
             Log.i(TAG, "resolve failed");
             Log.i(TAG, String.valueOf(code));
         }
-        public void onStartDiscoveryFailed(String type, int code) {
-            Log.i(TAG, "start failed");
-            Log.i(TAG, String.valueOf(code));
-        }
-        public void onDiscoveryStarted(String type) { Log.i(TAG, "started"); }
-        public void onDiscoveryStopped(String type) { Log.i(TAG, "stopped"); }
-        public void onStopDiscoveryFailed(String type, int code) {}
     }
 
 The log holds only these words, a port and an error number: never the name of a service or an address.
@@ -53,6 +57,7 @@ import property_probe_dex as base
 import webview_renderer_dex as writer
 
 CLASS_NAME = "org.example.andarium.nsdprobe.Finder"
+RESOLVER_NAME = "org.example.andarium.nsdprobe.Resolver"
 TAG = "NsdProbe"
 #: What the activity reads from the intent that starts it.
 TYPE_EXTRA = "type"
@@ -70,17 +75,24 @@ INET_ADDRESS = "Ljava/net/InetAddress;"
 
 
 def build_dex() -> bytes:
-    """The DEX file with the one class."""
+    """The DEX file with the two classes."""
     pools = base.Pools()
     finder = writer.DexClass(
         pools.type(base.descriptor(CLASS_NAME)),
         pools.type(ACTIVITY),
-        (pools.type(DISCOVERY_LISTENER), pools.type(RESOLVE_LISTENER)),
+        (pools.type(DISCOVERY_LISTENER),),
+    )
+    resolver = writer.DexClass(
+        pools.type(base.descriptor(RESOLVER_NAME)),
+        pools.type(base.OBJECT),
+        (pools.type(RESOLVE_LISTENER),),
     )
     owner = finder.descriptor
 
     init = pools.method(owner, "<init>", "V")
     activity_init = pools.method(ACTIVITY, "<init>", "V")
+    resolver_init = pools.method(resolver.descriptor, "<init>", "V")
+    object_init = pools.method(base.OBJECT, "<init>", "V")
     on_create = pools.method(owner, "onCreate", "V", (BUNDLE,))
     activity_on_create = pools.method(ACTIVITY, "onCreate", "V", (BUNDLE,))
     get_service = pools.method(ACTIVITY, "getSystemService", base.OBJECT, (base.STRING,))
@@ -100,8 +112,6 @@ def build_dex() -> bytes:
     listener = {
         "onServiceFound": pools.method(owner, "onServiceFound", "V", (INFO,)),
         "onServiceLost": pools.method(owner, "onServiceLost", "V", (INFO,)),
-        "onServiceResolved": pools.method(owner, "onServiceResolved", "V", (INFO,)),
-        "onResolveFailed": pools.method(owner, "onResolveFailed", "V", (INFO, "I")),
         "onStartDiscoveryFailed": pools.method(
             owner, "onStartDiscoveryFailed", "V", (base.STRING, "I")
         ),
@@ -110,6 +120,13 @@ def build_dex() -> bytes:
         ),
         "onDiscoveryStarted": pools.method(owner, "onDiscoveryStarted", "V", (base.STRING,)),
         "onDiscoveryStopped": pools.method(owner, "onDiscoveryStopped", "V", (base.STRING,)),
+    }
+    answers = {
+        name: pools.method(resolver.descriptor, name, "V", parameters)
+        for name, parameters in (
+            ("onServiceResolved", (INFO,)),
+            ("onResolveFailed", (INFO, "I")),
+        )
     }
     for text in (
         TAG,
@@ -183,7 +200,9 @@ def build_dex() -> bytes:
     found.op("invoke-virtual", get_service, 3, 0)
     found.op("move-result-object", 0)
     found.op("check-cast", 0, MANAGER)
-    found.op("invoke-virtual", resolve, 0, 4, 3)
+    found.op("new-instance", 1, resolver.descriptor)
+    found.op("invoke-direct", resolver_init, 1)
+    found.op("invoke-virtual", resolve, 0, 4, 1)
     found.op("return-void")
     found.label("other")
     say(found, 0, 1, "found another")
@@ -223,6 +242,10 @@ def build_dex() -> bytes:
         body.op("return-void")
         return body
 
+    resolver_constructor = base.Code(registers=1, ins=1, outs=1)
+    resolver_constructor.op("invoke-direct", object_init, 0)
+    resolver_constructor.op("return-void")
+
     stop_failed = base.Code(registers=3, ins=3, outs=0)
     stop_failed.op("return-void")
 
@@ -231,12 +254,15 @@ def build_dex() -> bytes:
     for name, body in (
         ("onServiceFound", found),
         ("onServiceLost", lost),
-        ("onServiceResolved", resolved),
-        ("onResolveFailed", failed("resolve failed")),
         ("onStartDiscoveryFailed", failed("start failed")),
         ("onStopDiscoveryFailed", stop_failed),
         ("onDiscoveryStarted", told("started")),
         ("onDiscoveryStopped", told("stopped")),
     ):
         finder.add(listener[name], base.ACC_PUBLIC, body)
-    return writer.write_dex(pools, [finder])
+    resolver.add(
+        resolver_init, base.ACC_PUBLIC | base.ACC_CONSTRUCTOR, resolver_constructor, direct=True
+    )
+    resolver.add(answers["onServiceResolved"], base.ACC_PUBLIC, resolved)
+    resolver.add(answers["onResolveFailed"], base.ACC_PUBLIC, failed("resolve failed"))
+    return writer.write_dex(pools, [finder, resolver])

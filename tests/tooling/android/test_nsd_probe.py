@@ -3,9 +3,10 @@
 """The service-discovery probe (nsd_probe_apk.py) reads back as the package it is meant to be.
 
 The DEX is assembled by hand, so it is read with the independent reader of
-test_installation_identity_runner.py: the table order and the digests, the class with its
-superclass and listener interfaces, and every method the two interfaces declare. A method the
-interfaces declare and the class lacks would only fail when NsdManager calls it.
+test_installation_identity_runner.py: the table order and the digests, each class with its
+superclass and listener interface, and every method the two interfaces declare. A method an
+interface declares and its class lacks would only fail when NsdManager calls it. The two
+interfaces are on two classes, since NsdManager refuses one object registered twice.
 """
 
 from __future__ import annotations
@@ -48,38 +49,52 @@ class NsdProbeApplicationTests(unittest.TestCase):
             sorted((owner, name, proto) for owner, proto, name in reader.methods),
         )
 
-    def test_the_class_is_an_activity_that_listens_to_discovery_and_resolution(self) -> None:
+    def test_the_activity_discovers_and_another_class_resolves(self) -> None:
         reader = self.dex()
-        this, _, superclass, interfaces, *_ = reader.class_defs[0]
-        self.assertEqual(reader.descriptor(this), "Lorg/example/andarium/nsdprobe/Finder;")
-        self.assertEqual(reader.descriptor(superclass), "Landroid/app/Activity;")
+        classes, methods = {}, {}
+        for index, (this, _, superclass, interfaces, *_) in enumerate(reader.class_defs):
+            methods.update(reader.class_methods(index))
+            classes[reader.descriptor(this)] = (
+                reader.descriptor(superclass),
+                [reader.descriptor(item) for item in reader.type_list(interfaces)],
+            )
+        finder = "Lorg/example/andarium/nsdprobe/Finder;"
+        resolver = "Lorg/example/andarium/nsdprobe/Resolver;"
+        manager = "Landroid/net/nsd/NsdManager"
         self.assertEqual(
-            [reader.descriptor(item) for item in reader.type_list(interfaces)],
-            [
-                "Landroid/net/nsd/NsdManager$DiscoveryListener;",
-                "Landroid/net/nsd/NsdManager$ResolveListener;",
-            ],
+            classes,
+            {
+                finder: ("Landroid/app/Activity;", [f"{manager}$DiscoveryListener;"]),
+                resolver: ("Ljava/lang/Object;", [f"{manager}$ResolveListener;"]),
+            },
         )
-        prefix = reader.descriptor(this) + "."
         self.assertEqual(
-            sorted(reader.class_methods()),
+            sorted(methods),
             sorted(
-                prefix + method
-                for method in (
-                    "<init>()V",
-                    "onCreate(Landroid/os/Bundle;)V",
-                    f"onStartDiscoveryFailed({TEXT}I)V",
-                    f"onStopDiscoveryFailed({TEXT}I)V",
-                    f"onDiscoveryStarted({TEXT})V",
-                    f"onDiscoveryStopped({TEXT})V",
-                    f"onServiceFound({INFO})V",
-                    f"onServiceLost({INFO})V",
-                    f"onResolveFailed({INFO}I)V",
-                    f"onServiceResolved({INFO})V",
-                )
+                [
+                    f"{finder}.{method}"
+                    for method in (
+                        "<init>()V",
+                        "onCreate(Landroid/os/Bundle;)V",
+                        f"onStartDiscoveryFailed({TEXT}I)V",
+                        f"onStopDiscoveryFailed({TEXT}I)V",
+                        f"onDiscoveryStarted({TEXT})V",
+                        f"onDiscoveryStopped({TEXT})V",
+                        f"onServiceFound({INFO})V",
+                        f"onServiceLost({INFO})V",
+                    )
+                ]
+                + [
+                    f"{resolver}.{method}"
+                    for method in (
+                        "<init>()V",
+                        f"onResolveFailed({INFO}I)V",
+                        f"onServiceResolved({INFO})V",
+                    )
+                ]
             ),
         )
-        for name, (_, code) in reader.class_methods().items():
+        for name, (_, code) in methods.items():
             (registers, ins, outs), units = reader.code(code)
             self.assertLessEqual(ins, registers, name)
             self.assertLessEqual(outs, 5, name)
