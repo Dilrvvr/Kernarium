@@ -23368,25 +23368,44 @@ def main() -> None:
     )
     parser.add_argument(
         "--shard",
-        default="0/1",
+        action="append",
         help="INDEX/COUNT: with --part target-files, run only the rejection cases whose place is "
         "INDEX modulo COUNT (the first shard also runs the accepted archives); with --part verifiers, "
-        "run only the checks whose place is INDEX modulo COUNT",
+        "run only the checks whose place is INDEX modulo COUNT. With --list it may repeat",
     )
     parser.add_argument(
         "--list",
         action="store_true",
-        help="print the selected check and case ids without running them",
+        help="print the check and case ids each --shard selects, without running them",
     )
     args = parser.parse_args()
-    try:
-        shard_index, shard_count = (int(part) for part in args.shard.split("/"))
-    except ValueError:
-        parser.error("--shard takes INDEX/COUNT")
-    if not 0 <= shard_index < shard_count:
-        parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
-    if args.part == "all" and (shard_index, shard_count) != (0, 1):
-        parser.error("--shard applies to --part target-files and --part verifiers")
+    specs = args.shard or ["0/1"]
+    if len(specs) > 1 and not args.list:
+        parser.error("--shard repeats only with --list")
+    shards = []
+    for spec in specs:
+        try:
+            shard_index, shard_count = (int(part) for part in spec.split("/"))
+        except ValueError:
+            parser.error("--shard takes INDEX/COUNT")
+        if not 0 <= shard_index < shard_count:
+            parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
+        if args.part == "all" and (shard_index, shard_count) != (0, 1):
+            parser.error("--shard applies to --part target-files and --part verifiers")
+        shards.append((spec, shard_index, shard_count))
+
+    if not args.list:
+        run_part(args, *shards[0][1:])
+        return
+    for spec, shard_index, shard_count in shards:
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            run_part(args, shard_index, shard_count)
+        for line in listing.getvalue().splitlines():
+            print(spec, line)
+
+
+def run_part(args: argparse.Namespace, shard_index: int, shard_count: int) -> None:
+    """The checks or cases of --part that shard INDEX/COUNT holds, or with --list their ids."""
     root = args.source_root.resolve()
 
     android_root = root / "android/lineage-24"
