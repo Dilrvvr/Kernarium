@@ -38,11 +38,17 @@ struct Case {
 };
 
 const Case cases[] = {
-	{"a code buffer of a size the host sets well", {.code_buffer_bytes = 64 * 1024}, ""},
+	{"a code pool of the least size", {.code_pool_bytes = 64 * 1024}, ""},
+	{"a code pool that starts whole", {.code_pool_bytes = 1024 * 1024,
+		.code_pool_start_bytes = 1024 * 1024}, ""},
 	{"a lookup cache of a size the host sets well", {.lookup_l1_entries = 16 * 1024}, ""},
-	{"a code buffer smaller than a page", {.code_buffer_bytes = 2048}, "whole pages"},
-	{"a code buffer of one page", {.code_buffer_bytes = 4096}, "whole pages"},
-	{"a code buffer that is not whole pages", {.code_buffer_bytes = 16384 + 100}, "whole pages"},
+	{"a code pool of less than four pages", {.code_pool_bytes = 48 * 1024},
+		"at least 64 KiB"},
+	{"a code pool of one page", {.code_pool_bytes = 16 * 1024}, "at least 64 KiB"},
+	{"a code pool that is not whole pages", {.code_pool_bytes = 64 * 1024 + 100},
+		"whole 16 KiB pages"},
+	{"a code pool longer than a branch reaches across",
+		{.code_pool_bytes = 128 * 1024 * 1024 + 16 * 1024}, "at most 128 MiB"},
 	{"a lookup cache of one entry", {.lookup_l1_entries = 1}, "power of two entries"},
 	{"a lookup cache of entries that are not a power of two",
 		{.lookup_l1_entries = 10000}, "power of two entries"},

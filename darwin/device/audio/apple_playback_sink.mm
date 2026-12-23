@@ -967,6 +967,12 @@ public:
         }
         claim_.release();
         failToStart();
+#if TARGET_OS_IPHONE
+        // The system can refuse an engine its start while the app is behind
+        // the screen: that start is asked once more in front (FrontRetry).
+        if (brought != OutputStart::raised && effective_ != BackgroundMode::front)
+            frontRetry_.failed(true, WaitCause::restart);
+#endif
         return true;
     }
 
@@ -2559,10 +2565,11 @@ private:
             endMute();
     }
 
-    /* The output that a wait behind the screen gave up on is asked for again,
-     * once, in front (FrontRetry): the stream waits for it afresh, with a full
-     * limit and the first ask at once, and the poll that asks declines while
-     * another app plays, so the sound is never taken from one. */
+    /* The output that a wait behind the screen gave up on, or that would not
+     * start there, is asked for again, once, in front (FrontRetry): the stream
+     * waits for it afresh, with a full limit and the first ask at once, and
+     * the poll that asks declines while another app plays, so the sound is
+     * never taken from one. */
     void askAgainInFront()
     {
         if (!frontRetry_.due(effective_ == BackgroundMode::front, running_,

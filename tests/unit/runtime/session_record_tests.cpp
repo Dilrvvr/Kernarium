@@ -1925,7 +1925,7 @@ void test_x86_jit_figures()
 	first.jit_timed_ns = 4'000'000'000ULL;
 	first.jit_vcpus = 8;
 	first.jit_spaces = 4;
-	first.jit_buffer_kib = 13312;
+	first.jit_pool_kib = 13312;
 	first.jit_store_kib = 86016;
 	first.jit_region_mib = 314;
 	script_set(first);
@@ -1941,7 +1941,7 @@ void test_x86_jit_figures()
 	require(rows.size() == 1 && jit_words(rows[0]) == none,
 		"the first row has no interval to count in");
 	require(has(slot_of(read_file(path)),
-			"\njit-plan vcpus 8 spaces 4 buffer-kib 13312 store-kib 86016 "
+			"\njit-plan vcpus 8 spaces 4 pool-kib 13312 store-kib 86016 "
 			"region-mib 314\nhistory "),
 		"the slot does not say the run's sizes");
 
@@ -2009,7 +2009,7 @@ void test_x86_jit_figures()
 			after.jit_kept - before.jit_kept == 4 &&
 			after.jit_timed_ns - before.jit_timed_ns == 5 &&
 			after.jit_vcpus == 2 && after.jit_spaces == 4 &&
-			after.jit_buffer_kib == 1024 &&
+			after.jit_pool_kib == 1024 &&
 			after.jit_store_kib == 2048 && after.jit_region_mib == 16,
 		"the product's reader did not report the JIT's counts");
 	uml::platform::noteX86JitTimed();
@@ -2174,7 +2174,7 @@ uml::runtime::RunFigures huge_figures(bool) noexcept
 	figures.jit_timed_ns = figures.cpu_ns;
 	figures.jit_vcpus = 999999;
 	figures.jit_spaces = 999999;
-	figures.jit_buffer_kib = 999999;
+	figures.jit_pool_kib = 999999;
 	figures.jit_store_kib = 999999;
 	figures.jit_region_mib = 999999;
 	return figures;

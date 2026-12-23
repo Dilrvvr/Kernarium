@@ -70,6 +70,8 @@ device reset, so single-stream guests allocate only one audio-session client.
   lasted (it began there, or the app left the front during it) and ran out
   (the app was suspended past its deadline, or the session was refused to an
   app that was not active) leaves the output failed with the stream running.
+  So does a start behind the screen whose engine refuses it and that is not
+  waited for (a stream with no cushion); an exception is never asked again.
   The sink must observe the non-front mode for this: it reads the mode's
   latest level (`audio_background.hpp`) whenever it refreshes, so a mode that
   is replaced before the next read is not seen. When the app is in front

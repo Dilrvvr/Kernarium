@@ -223,7 +223,7 @@ RunFigures run_figures(bool session_begins) noexcept
 			figures.sources |= RunFigures::x86_jit_time;
 		figures.jit_vcpus = x86.plan.vcpus;
 		figures.jit_spaces = x86.plan.spaces;
-		figures.jit_buffer_kib = x86.plan.bufferKib;
+		figures.jit_pool_kib = x86.plan.poolKib;
 		figures.jit_store_kib = x86.plan.storeKib;
 		figures.jit_region_mib = x86.plan.regionMib;
 	}
