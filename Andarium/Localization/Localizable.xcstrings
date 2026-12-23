@@ -32793,90 +32793,90 @@
         }
       }
     },
-    "Install Andarium again to start a virtual machine. Your virtual machine is erased if you delete Andarium first." : {
+    "Install Andarium again to set up a virtual machine. Any existing virtual machine is erased if you delete Andarium first." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "لبدء جهاز افتراضي، يلزم تثبيت Andarium مرة أخرى. حذف Andarium أولًا يؤدي إلى مسح الجهاز الافتراضي."
+            "value" : "لإعداد جهاز افتراضي، يلزم تثبيت Andarium مرة أخرى. حذف Andarium أولًا يؤدي إلى مسح أي جهاز افتراضي موجود."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installiere Andarium erneut, um eine virtuelle Maschine zu starten. Wenn du Andarium vorher löschst, wird auch die virtuelle Maschine gelöscht."
+            "value" : "Installiere Andarium erneut, um eine virtuelle Maschine einzurichten. Wenn du Andarium vorher löschst, wird auch eine vorhandene virtuelle Maschine gelöscht."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Para iniciar una máquina virtual, vuelve a instalar Andarium. Si antes eliminas Andarium, se borrará la máquina virtual."
+            "value" : "Para configurar una máquina virtual, vuelve a instalar Andarium. Si antes eliminas Andarium, se borrará cualquier máquina virtual existente."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installez de nouveau Andarium pour démarrer une machine virtuelle. Si vous supprimez d’abord Andarium, la machine virtuelle sera effacée."
+            "value" : "Installez de nouveau Andarium pour configurer une machine virtuelle. Si vous supprimez d’abord Andarium, toute machine virtuelle existante sera effacée."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンを起動するには、Andariumをもう一度インストールしてください。先にAndariumを削除すると、仮想マシンも消去されます。"
+            "value" : "仮想マシンを設定するには、Andariumをもう一度インストールしてください。先にAndariumを削除すると、既存の仮想マシンも消去されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "가상 머신을 시작하려면 Andarium을 다시 설치하십시오. Andarium을 먼저 삭제하면 가상 머신도 지워집니다."
+            "value" : "가상 머신을 설정하려면 Andarium을 다시 설치하십시오. Andarium을 먼저 삭제하면 기존 가상 머신도 지워집니다."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aby uruchomić maszynę wirtualną, zainstaluj Andarium ponownie. Jeśli najpierw usuniesz Andarium, maszyna wirtualna zostanie wymazana."
+            "value" : "Aby skonfigurować maszynę wirtualną, zainstaluj Andarium ponownie. Jeśli najpierw usuniesz Andarium, istniejąca maszyna wirtualna zostanie wymazana."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instale o Andarium novamente para iniciar uma máquina virtual. Se você apagar o Andarium antes, a máquina virtual também será apagada."
+            "value" : "Instale o Andarium novamente para configurar uma máquina virtual. Se você apagar o Andarium antes, qualquer máquina virtual existente também será apagada."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Чтобы запустить виртуальную машину, установите Andarium еще раз. Если сначала удалить Andarium, виртуальная машина будет стерта."
+            "value" : "Чтобы настроить виртуальную машину, установите Andarium еще раз. Если сначала удалить Andarium, существующая виртуальная машина будет стерта."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sanal makine başlatmak için Andarium’u yeniden yükleyin. Önce Andarium’u silerseniz sanal makine de silinir."
+            "value" : "Sanal makine ayarlamak için Andarium’u yeniden yükleyin. Önce Andarium’u silerseniz var olan sanal makine de silinir."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Щоб запустити віртуальну машину, інсталюйте Andarium знову. Якщо спершу видалити Andarium, віртуальну машину буде стерто."
+            "value" : "Щоб налаштувати віртуальну машину, інсталюйте Andarium знову. Якщо спершу видалити Andarium, наявну віртуальну машину буде стерто."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hãy cài đặt lại Andarium để khởi động máy ảo. Nếu xóa Andarium trước, máy ảo cũng sẽ bị xóa."
+            "value" : "Hãy cài đặt lại Andarium để thiết lập máy ảo. Nếu xóa Andarium trước, mọi máy ảo hiện có cũng sẽ bị xóa."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要启动虚拟机，请再次安装Andarium。如果先删除Andarium，虚拟机也会被抹掉。"
+            "value" : "要设置虚拟机，请再次安装Andarium。如果先删除Andarium，已有的虚拟机也会被抹掉。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "若要啟動虛擬機器，請再次安裝Andarium。如果先刪除Andarium，虛擬機器也會被清除。"
+            "value" : "若要設定虛擬機器，請再次安裝Andarium。如果先刪除Andarium，現有的虛擬機器也會被清除。"
           }
         }
       }

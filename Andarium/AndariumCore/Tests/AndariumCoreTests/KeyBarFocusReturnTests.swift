@@ -11,6 +11,7 @@ struct KeyBarFocusReturnTests {
         var focus = KeyBarFocusReturn()
         focus.closing(canAsk: true)
         _ = focus.closed(canAsk: true)
+        focus.named()
         return focus
     }
 
@@ -64,6 +65,35 @@ struct KeyBarFocusReturnTests {
         focus.landed(.elsewhere)
         #expect(!focus.keeps)
         #expect(focus.closed(canAsk: true) == nil)
+    }
+
+    /// The system's landing can come before the bar's focus state names the key: it is waited out, whatever it
+    /// landed on, and the request still has its time.
+    @Test func aLandingBeforeTheBarHasNamedTheKeyIsWaitedOut() {
+        for landing in [KeyBarFocusReturn.Landing.elsewhere, .display] {
+            var focus = KeyBarFocusReturn()
+            focus.closing(canAsk: true)
+            _ = focus.closed(canAsk: true)
+            focus.landed(landing)
+            #expect(focus.state == .asking, "\(landing)")
+            #expect(focus.asking && focus.keeps, "\(landing)")
+            var expired = focus
+            expired.expired()
+            #expect(expired.state == .idle, "\(landing)")
+            focus.named()
+            #expect(focus.state == .named && focus.asking && focus.keeps, "\(landing)")
+            focus.landed(landing)
+            #expect(focus.state == .idle, "\(landing)")
+        }
+    }
+
+    @Test func aNameOfARequestThatIsOverOrNotYetAskedChangesNothing() {
+        var focus = KeyBarFocusReturn()
+        focus.named()
+        #expect(focus.state == .idle)
+        focus.closing(canAsk: true)
+        focus.named()
+        #expect(focus.state == .closing, "nothing is asked while the sheet goes")
     }
 
     @Test func anyLandingAfterTheAskEndsTheRequestAndTheHoldAndIsNotAnswered() {

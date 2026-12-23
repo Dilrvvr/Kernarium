@@ -32,10 +32,12 @@ final class FailedStartUITests: XCTestCase {
     func testAStartWithNoRoomNamesTheCapabilityAndOffersHowToFix() {
         let app = launch("failed-no-room")
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
+        // A query by a string takes 128 characters at most.
+        let words =
+            "The virtual machine couldn’t get enough memory to start. See How\u{00A0}to\u{00A0}fix to install Andarium again with its memory capability. Your virtual machine is erased if you delete Andarium first."
         XCTAssertTrue(
-            app.staticTexts[
-                "The virtual machine couldn’t get enough memory to start. See How\u{00A0}to\u{00A0}fix to install Andarium again with this capability."
-            ].exists, "the text, with the button's label kept on one line")
+            app.staticTexts.matching(NSPredicate(format: "label == %@", words)).firstMatch.exists,
+            "the text, with the button's label kept on one line")
         XCTAssertTrue(howToFix(app).exists, "no How to fix")
         XCTAssertTrue(app.buttons["How to fix"].exists)
         XCTAssertTrue(app.buttons["Copy report"].exists)
@@ -69,8 +71,12 @@ final class FailedStartUITests: XCTestCase {
         let app = launch("failed-memory", ["-entitlements", "iml"])
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
         XCTAssertTrue(
-            text(app, containing: "See How\u{00A0}to\u{00A0}fix to install Andarium again with this capability. Or close Andarium")
-                .exists)
+            text(
+                app,
+                containing:
+                    "lower memory with Edit under Virtual machine. Or see How\u{00A0}to\u{00A0}fix to install Andarium again with its memory capability."
+            )
+            .exists)
         XCTAssertTrue(text(app, containing: "lower memory with Edit under Virtual machine").exists)
         // The figure keeps its unit: a no-break space joins it and GiB, as on the Home card. It is the preview
         // guest's own size, what a new guest gets on the mock device: 2.5 GiB on a phone, 3.5 GiB on an iPad.

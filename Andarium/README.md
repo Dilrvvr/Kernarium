@@ -564,7 +564,8 @@ wait).
   came too late to tell. That look runs off the main thread: iOS's pasteboard
   service answers it without a time limit, so a silent service holds back only
   the card. The card goes after 8 seconds (not while VoiceOver or Switch
-  Control runs), on a tap or a close, when the next copy brings its own, or
+  Control runs), on a tap or a close, when the next copy brings its own (not
+  announced again within a second and a half of the last announcement), or
   when the app leaves the front. iOS pastes without a prompt only from an
   opaque, uncovered control, so nothing over or around the card fades, covers
   or scales it, and an offer closes open side keys. A card for whose control
@@ -659,8 +660,8 @@ wait).
   again by itself within `BiometricHost.quietMilliseconds` of a close is kept
   unshown until the person presses Power, and what it asks after a touch on
   its picture is shown. While Android is turned sideways the control stands
-  in the third of the screen its prompt leaves free, at the person's left turned
-  counter-clockwise and right turned clockwise
+  in the third of Android's picture its prompt leaves free, at the person's left turned
+  counter-clockwise and right turned clockwise, and no narrower than a card can be
   (`TurnedHudPlacement.besidePrompt`). The pairing secret is an item of
   this device's Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
@@ -748,13 +749,13 @@ wait).
   seconds for about a minute, or until Android answers, a swipe or the end
   of the run, so the key does not keep a level Android does not have beyond that
   (`KeyBarVolume`). When Settings closes over the bar, VoiceOver's focus is taken
-  to the Settings key once, as the sheet is gone. Any landing it reports ends
-  the request, and so do two seconds without one (a notice with no element is
-  no landing); Android's screen reader's direct-touch display does not take
-  the focus meanwhile (`KeyBarFocusReturn`). Settings' row that opens Android's
+  to the Settings key once, as the sheet is gone. Any landing it reports once
+  the bar has named the key ends the request, and so do two seconds without one
+  (a notice with no element is no landing); Android's screen reader's
+  direct-touch display does not take the focus meanwhile (`KeyBarFocusReturn`). Settings' row that opens Android's
   Accessibility page is no such close: the focus is for the page, and the key
   is not asked for. Without VoiceOver a
-  slide up or down on it presses the key
+  slide up or down on Volume presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). While nothing plays, Android drops the
   keys that come as its panel does, so the slide shows the panel first and
