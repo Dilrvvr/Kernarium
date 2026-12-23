@@ -493,6 +493,12 @@ wait).
   observer, audio activity bridge or sound cushion. The disabling of Android's
   background audio hardening runs at each boot in every background setting,
   so the AltStore build has it too.
+- **Graphics programs.** Where the system carries a recording of the graphics
+  programs Android draws (`prewarm.jsonl`, made per Android release), the
+  launch asks the runtime to prepare them on a thread of its own
+  (`prepare_graphics_programs`), so that a start compiles fewer of them while
+  Android draws its first screens. `ANDARIUM_GRAPHICS_PROGRAMS=0` starts
+  without them.
 - **No Google apps, on purpose.** First-boot screen and every Send feedback
   sheet state that Android ships without Google apps; these are the sole
   strings permitted to name Google (`scripts/localization.py`).
