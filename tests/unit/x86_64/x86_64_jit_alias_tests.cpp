@@ -23,6 +23,7 @@
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/translated_code_files.hpp"
 #include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "execution_gate.hpp"
@@ -45,6 +46,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -213,14 +215,15 @@ public:
 	}
 
 	/* What the runtime hands the engine before each run. */
-	void sync(const darwin_uml_static_sequences &sequences)
+	void sync(const darwin_uml_static_sequences &sequences,
+		x86_64::ExecutionMode mode = x86_64::ExecutionMode::long64)
 	{
 		struct Scope final {
 			void *execution;
 			[[nodiscard]] void *context() const noexcept { return execution; }
 		};
 		uml::runtime::sync_x86_jit_engine(engine_, Scope{context_},
-			generation_, x86_64::ExecutionMode::long64, sequences, false);
+			generation_, mode, sequences, false);
 	}
 
 	/* Publishes more changes at `address` than the history names ranges for,
@@ -244,7 +247,7 @@ public:
 		const auto sequences =
 			darwin_uml_static_vm_execution_context_sequences(context_);
 		memory_.prepare(generation_, sequences.mapping_changes);
-		sync(sequences);
+		sync(sequences, cpu.execution_mode);
 		uml::cpu::InterruptToken interrupt{};
 		PublicationBoundary boundary{memory_, before_publication};
 		auto &memory = before_publication ? static_cast<uml::memory::GuestAddressSpace &>(boundary) : memory_;
@@ -1249,6 +1252,80 @@ void test_translated_code_store()
 	std::puts("translated code shift, remap, execute refusal, writer and allocation failure passed");
 }
 
+/* 40 90 cd 80 is inc eax, nop and int 0x80 in compatibility mode, and a nop
+ * with a REX prefix and int 0x80 in 64-bit mode. The same bytes at the same
+ * address are run as both, and neither mode is served the other's translation,
+ * from memory or from a file of an earlier store. */
+void test_translated_store_keeps_the_modes_apart()
+{
+	const Clean clean;
+	constexpr std::uint64_t source = 0x1f00'0000;
+	ScratchBacking frame{"uml-store-modes-XXXXXX", page};
+	put(frame, 0, {0x40, 0x90, 0xcd, 0x80});
+	std::string root = (std::filesystem::temp_directory_path() / "uml-store-modes-XXXXXX").string();
+	require(::mkdtemp(root.data()) != nullptr, "no temporary folder");
+	const auto run = [&](Space &space, bool compat32) {
+		auto cpu = Space::cpu_at(source);
+		if (compat32) {
+			cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+			(void)x86_64::enter_segments(cpu);
+		}
+		require(cpu.execution_mode == (compat32 ? x86_64::ExecutionMode::compat32 :
+			x86_64::ExecutionMode::long64), "the wrong mode was entered");
+		cpu.gpr(x86_64::Register::rax) = 7;
+		const auto output = space.run(cpu).execution;
+		require(output.reason == uml::cpu::ExitReason::system_call, "int 0x80 did not leave");
+		require(cpu.gpr(x86_64::Register::rax) == (compat32 ? 8U : 7U),
+			"the bytes ran as the other mode's code");
+	};
+	unsigned long generation = 9700;
+	for (const bool compat_first : {false, true}) {
+		for (const bool reopen : {false, true}) {
+			jit::TranslatedFilesConfig files;
+			files.directory = root + (compat_first ? "/compat" : "/long") + (reopen ? "-file" : "-memory");
+			arc4random_buf(files.key.data(), files.key.size());
+			files.flush_interval = std::chrono::seconds{60};
+			const auto open_store = [&] {
+				auto store = std::make_unique<jit::TranslatedCodeStore>(reopen ? &files : nullptr);
+				require(store->available(), "no store");
+				if (reopen) {
+					require(store->files() != nullptr, "no files");
+					store->files()->wait_open();
+				}
+				return store;
+			};
+			auto store = open_store();
+			{
+				Space producer{generation++, true, store.get()};
+				producer.map(source, frame, 0, rx, 1);
+				run(producer, compat_first);
+				require(producer.engine().diagnostics().translated_code_placements == 0,
+					"an empty store served a translation");
+			}
+			if (reopen) {
+				store->files()->flush();
+				store.reset();
+				store = open_store();
+			}
+			Space reader{generation++, true, store.get()};
+			reader.map(source, frame, 0, rx, 1);
+			run(reader, !compat_first);
+			require(reader.engine().diagnostics().translated_code_placements == 0,
+				"a translation of the other mode was served");
+			run(reader, compat_first);
+			require(reader.engine().diagnostics().translated_code_placements == 1,
+				"a mode was not served its own translation");
+			if (reopen) {
+				const auto counts = store->files()->counts();
+				require(counts.hits == 1 && counts.damaged == 0,
+					"the file did not serve its own mode once");
+			}
+		}
+	}
+	std::filesystem::remove_all(root);
+	std::puts("translated code of 32-bit and 64-bit programs stays apart");
+}
+
 void test_translated_store_guest_write_handover(std::string_view only = {})
 {
 	const Clean clean;
@@ -1480,6 +1557,7 @@ int main(int argc, char **argv)
 
 	if (argc == 2 && std::strcmp(argv[1], "translated-code") == 0) {
 		test_translated_code_store();
+		test_translated_store_keeps_the_modes_apart();
 		test_translated_store_guest_write_handover();
 		return 0;
 	}

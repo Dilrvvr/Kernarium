@@ -380,6 +380,17 @@ if(TARGET uml_x86_64_jit)
         TIMEOUT 30
     )
     uml_add_x86_64_test_binary(
+        uml_x86_64_translated_code_files_tests
+        x86_64_translated_code_files_tests.cpp
+        JIT
+    )
+    uml_add_unit_test(
+        NAME x86-64-translated-code-files
+        COMMAND uml_x86_64_translated_code_files_tests
+        LABELS cpu;x86-64
+        TIMEOUT 120
+    )
+    uml_add_x86_64_test_binary(
         uml_x86_64_timestamp_tests
         x86_64_timestamp_tests.cpp
         GADGETS

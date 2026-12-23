@@ -102,6 +102,27 @@ per-carrier scratch before sizing its prepared executable region. macOS
 funds the store beside FEXCore's existing native cache. Code-map recording
 compiles each destination directly so every page digest is represented.
 
+With a folder and a 32-byte key (`--x86-code-cache=DIR` with
+`--x86-code-cache-key-fd=N`) the store also keeps units in files there for
+later starts of the same build (`translated_code_files.cpp`). The emulator reads
+the key from that inherited descriptor once, closes it, and keeps the key for
+its in-process restarts. The files are data, never mapped executable: a unit is
+copied out, matched against the guest's bytes and used only when its keyed tag
+verifies over that copy, at every use, and anything else is a miss. The build's
+image UUID enters the tag keys, so a new build removes the old files. Writing
+stops at 256 MiB; once half full only a unit translated a second time is
+written, and an open removes the files that served least recently. What the
+file tier keeps in memory (index, write buffers, filter and records, 14 MiB at
+the most) comes out of the store's memory, so the funding above does not
+change. A measurement may set 512 or 1024 MiB at launch
+(`translated_code_files_config.hpp`), which takes 22 or 38 MiB of the store's
+memory. The folder is a cache: each file stands alone, so what the system
+removes while the application is not running is a miss, and a write that keeps
+failing, as on a full disk, ends writing for the run. The writer makes
+`translated.opened` in the folder before it reads anything there, and ending
+the store waits for the writer at most 10 s. Without both options there is no
+file tier.
+
 ## State at every exit
 
 GPRs, `RFLAGS`, vectors, x87 stack and `TOP` are precise at every exit, and

@@ -7,13 +7,16 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "cpu/x86_64/jit/jit_cache_geometry.hpp"
 #include "cpu/x86_64/jit/jit_memory_preparation.hpp"
+#include "cpu/x86_64/jit/translated_code_files_config.hpp"
 #include "platform/apple/host_features.hpp"
 #include "runtime/x86_jit_sync.hpp"
 #include "runtime/x86_runtime_support.hpp"
 #include "uml_darwin_static_mmu.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#include <memory>
 #include <new>
 #include <span>
 
@@ -103,6 +106,20 @@ bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 {
 	return x86_64::jit::set_jit_cache_budget(
 		total_bytes, executors, per_executor_bytes);
+}
+
+void x86_jit_set_code_files(std::string_view directory,
+	std::span<const std::uint8_t, 32> key) noexcept
+{
+	std::unique_ptr<x86_64::jit::TranslatedFilesConfig> files;
+	try {
+		files = std::make_unique<x86_64::jit::TranslatedFilesConfig>();
+		files->directory = directory;
+	} catch (...) {
+		return;
+	}
+	std::ranges::copy(key, files->key.begin());
+	x86_64::jit::process_jit_cache_registry().set_code_files(std::move(files));
 }
 
 void x86_jit_end_cache_run() noexcept

@@ -35,6 +35,7 @@
 #include <new>
 #include <optional>
 #include <algorithm>
+#include <array>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,6 +59,66 @@ extern "C" {
 namespace uml::emulator {
 
 namespace {
+
+/* The key of --x86-code-cache=, which comes over a descriptor, so it is in no
+ * argument, variable or file. The first run of a handle that names one reads
+ * and closes it, whatever becomes of that run, and the handle keeps the key
+ * for the runs that follow a restart: by then the number may be anything's,
+ * and is never used again. The release of a powered-off guest ends that. */
+class CodeCacheKey final {
+public:
+	CodeCacheKey() = default;
+	CodeCacheKey(const CodeCacheKey &) = delete;
+	CodeCacheKey &operator=(const CodeCacheKey &) = delete;
+	~CodeCacheKey() { wipe(); }
+
+	void take(int argc, const char *const argv[]) noexcept
+	{
+		const int descriptor = x86_code_cache_key_descriptor(argc, argv);
+		std::lock_guard lock{mutex_};
+		if (taken_ || descriptor < 0)
+			return;
+		taken_ = true;
+		std::size_t filled{};
+		while (filled < key_.size()) {
+			const auto got = ::read(descriptor, key_.data() + filled,
+				key_.size() - filled);
+			if (got < 0 && errno == EINTR)
+				continue;
+			if (got <= 0)
+				break;
+			filled += static_cast<std::size_t>(got);
+		}
+		(void)::close(descriptor);
+		held_ = filled == key_.size();
+	}
+
+	/* A run without the key keeps no translations. */
+	void keep(std::string_view directory) noexcept
+	{
+		std::lock_guard lock{mutex_};
+		if (held_)
+			::uml::runtime::set_translated_code_files(directory, key_);
+		else
+			std::fputs("Darwin UML: x86 code cache: no key; this run keeps none\n",
+				stderr);
+	}
+
+	void wipe() noexcept
+	{
+		std::lock_guard lock{mutex_};
+		bzero(key_.data(), key_.size());
+		__asm__ volatile("" ::"r"(key_.data()) : "memory");
+		held_ = false;
+		/* The next session of the handle brings its own. */
+		taken_ = false;
+	}
+
+private:
+	std::mutex mutex_;
+	std::array<std::uint8_t, 32> key_{};
+	bool taken_{}, held_{};
+};
 
 /* A kernel without the console's "sync" command can only be asked for SysRq
  * 's', which reports that its writeback started, not that it finished. This
@@ -656,6 +717,7 @@ public:
 			/* The session is over and none of its executors exists: the
 			 * next one chooses its ahead-of-time component afresh. */
 			::uml::runtime::end_aot_session();
+			code_cache_key_.wipe();
 		}
 		return result;
 	}
@@ -670,6 +732,7 @@ public:
 		start_refused_for_memory_.store(false, std::memory_order_release);
 		if (argc < 0 || (argc != 0 && argv == nullptr))
 			return -UML_EMULATOR_INVALID_ARGUMENT;
+		code_cache_key_.take(argc, argv);
 		if (kernel_view_.empty())
 			return -UML_EMULATOR_UNSUPPORTED;
 		ProcessAddressSpaceAdmission process_admission;
@@ -797,6 +860,8 @@ public:
 				prepared.jit_cache_budget, prepared.guest_cpus,
 				prepared.jit_executor_cache_budget))
 			return -UML_EMULATOR_RUNTIME_ERROR;
+		if (jit_run && !prepared.x86_code_cache_path.empty())
+			code_cache_key_.keep(prepared.x86_code_cache_path);
 		/* Before any gadget executor exists, for the same reason; an
 		 * x86-64 address space starts on the gadget engine in a JIT run
 		 * too. The limit the launch states for a host that sets none comes
@@ -1922,6 +1987,7 @@ private:
 	 * the process when the handle runs again. Only the handle's one run at a
 	 * time reads or writes it. */
 	bool restartable_{};
+	CodeCacheKey code_cache_key_;
 	/* What the kernel of the run returned, which a run that failed records
 	 * as its status. Only the handle's one run at a time writes it, before
 	 * the recorder reads it. */

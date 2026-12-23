@@ -12,6 +12,7 @@ add_library(
     fex_engine.cpp
     jit_cache_geometry.cpp
     jit_memory_preparation.cpp
+    translated_code_files.cpp
     translated_code_store.cpp
 )
 uml_declare_architecture_target(uml_x86_64_jit cpu native)

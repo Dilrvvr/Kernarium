@@ -130,6 +130,7 @@ struct JitCacheGeometry final {
 	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
 
 class TranslatedCodeStore;
+struct TranslatedFilesConfig;
 
 struct JitCachePlan final {
 	JitCacheGeometry geometry;
@@ -185,6 +186,10 @@ public:
 	[[nodiscard]] bool acquire() noexcept;
 	void release() noexcept;
 	void end_run() noexcept;
+	/* Where the next run's store keeps translations across app starts
+	 * (translated_code_files.hpp); null keeps none. It applies to a store
+	 * not yet made and is dropped with the run. */
+	void set_code_files(std::unique_ptr<TranslatedFilesConfig> files) noexcept;
 	/* An admitted executor keeps this borrow until it returns its slot. */
 	[[nodiscard]] TranslatedCodeStore *store() noexcept;
 
@@ -198,6 +203,7 @@ private:
 	bool store_retiring_{};
 	bool store_attempted_{};
 	unsigned live_executors_{};
+	std::unique_ptr<TranslatedFilesConfig> code_files_;
 	std::unique_ptr<TranslatedCodeStore> store_;
 };
 

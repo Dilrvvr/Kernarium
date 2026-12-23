@@ -311,6 +311,19 @@ uml_add_unit_test(NAME kernarium-guest-language
     LABELS kernarium
 )
 
+# The folder and key an x86-64 JIT run keeps its translations with across app
+# starts (runtime API 72): what a request states, what is dropped, and the
+# descriptor the emulator reads the key from.
+add_executable(uml_kernarium_translations_tests translations_tests.cpp)
+target_include_directories(
+    uml_kernarium_translations_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/Kernarium/Runtime ${PROJECT_SOURCE_DIR}/darwin
+)
+uml_add_unit_test(NAME kernarium-translations
+    COMMAND uml_kernarium_translations_tests
+    LABELS kernarium
+)
+
 # The installation identity an Android guest is given: the boot request's
 # statements and the file beside the data disk.
 add_executable(uml_kernarium_identity_tests identity_tests.cpp)
