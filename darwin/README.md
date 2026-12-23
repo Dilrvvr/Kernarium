@@ -53,6 +53,11 @@ Privacy permissions use code-signing identifier `uml-darwin` (attributed to the
 launching app/terminal) unless re-signed with `codesign` to bind the bundle
 identifier.
 
+To time first shader compiles, give a test launcher (`uml-darwin-input-test`
+and its like) `--cold-metal-cache`: the launch compiles into an empty Metal
+shader cache of its own and removes it as it ends, leaving the launchers'
+shared cache as it is. Product launchers refuse the option.
+
 The emulator library chooses no guest init or network. Linux products embed the
 boot base archive and build a per-run initramfs unless `init=` or `initrd=` is
 passed ([boot ramdisk contract](../tools/rootfs/boot-ramdisk/README.md)). The

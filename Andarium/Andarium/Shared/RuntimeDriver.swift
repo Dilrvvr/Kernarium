@@ -85,6 +85,25 @@ struct AppAlert: Identifiable, Equatable {
     let id = UUID()
     var title: String
     var message: String
+    /// The alert also offers to open Settings at ADB over network.
+    var opensAdbSettings = false
+}
+
+/// What the alert says when ADB over network turns itself on at a boot.
+enum AdbStartupWords {
+    static let title = String(
+        localized: "ADB over network is on",
+        comment: "Title of the alert after ADB over network turned on at a start of Android.")
+    static let message = String(
+        localized: "Start with Android turned it on. Android asks before a new computer or app connects.",
+        comment: "Text of the alert titled ADB over network is on. Start with Android is the switch in Settings.")
+    /// Opens Andarium's own Settings; `Open Settings` elsewhere opens the iOS
+    /// app, which some translations name.
+    static let openSettings = String(
+        localized: "adbAlert.openSettings", defaultValue: "Open Settings",
+        comment:
+            "Button of the alert titled ADB over network is on. It opens Andarium's own Settings, not the iOS Settings app."
+    )
 }
 
 /// Settings' Install APK asks whether to install an app Android refused for
