@@ -54,7 +54,7 @@ constexpr std::uint32_t read_only = 0x5200'0000U;
 struct Insn final {
   enum Kind {
     mov, mov_reg, mov_eq, mov_ne, add, ldr, str, ldr_wb, str_wb, svc, branch,
-    beq, bx_lr, udf, it_eq_t_t_e, cmp
+    beq, bx_lr, udf, it_eq_t_t_e, cmp, ldm3
   } kind;
   unsigned rd{}, rn{};
   std::uint32_t imm{};
@@ -92,6 +92,9 @@ struct Insn final {
 [[nodiscard]] Insn str_wb(unsigned rt, unsigned rn, std::uint32_t imm) {
   return {Insn::str_wb, rt, rn, imm};
 }
+/* LDM rn, {rt, r8, r9}: twelve bytes, which the slow helper reads where
+ * they cross a page. */
+[[nodiscard]] Insn ldm3(unsigned rt, unsigned rn) { return {Insn::ldm3, rt, rn}; }
 [[nodiscard]] Insn svc() { return {Insn::svc}; }
 [[nodiscard]] Insn branch_to(std::size_t target) {
   return {Insn::branch, 0, 0, 0, target};
@@ -127,6 +130,7 @@ void place(Fixture &fixture, Isa isa, std::size_t offset,
       case Insn::bx_lr: w = 0xe12f'ff1eU; break;
       case Insn::cmp: w = 0xe150'0000U | i.rn << 16 | i.rd; break;
       case Insn::udf: w = 0xe7f0'00f0U; break;
+      case Insn::ldm3: w = 0xe890'0300U | i.rn << 16 | 1U << i.rd; break;
       case Insn::it_eq_t_t_e:
         std::fprintf(stderr, "no A32 IT\n");
         std::abort();
@@ -168,6 +172,11 @@ void place(Fixture &fixture, Isa isa, std::size_t offset,
       case Insn::bx_lr: h = 0x4770U; break;
       case Insn::cmp: h = static_cast<std::uint16_t>(0x4280U | i.rd << 3 | i.rn); break;
       case Insn::udf: h = 0xde00U; break;
+      case Insn::ldm3:
+        fixture.code16(at, {static_cast<std::uint16_t>(0xe890U | i.rn)});
+        at += 2;
+        h = static_cast<std::uint16_t>(0x0300U | 1U << i.rd);
+        break;
       case Insn::it_eq_t_t_e: h = 0xbf06U; break;
       case Insn::beq:
         h = static_cast<std::uint16_t>(
@@ -376,18 +385,18 @@ void fault_state(unsigned long generation) {
   }
 }
 
-/* A load that crosses a page runs in the slow helper, which retires it and
- * ends the block: each of the three loads in turn is the one that does, and
- * the block goes on in the next. */
+/* An LDM of three registers that crosses a page runs in the slow helper,
+ * which retires it and ends the block: each of the three in turn is the one
+ * that does, and the block goes on in the next. */
 void slow_helper_sites(unsigned long generation) {
   Fixture fixture{generation, 2, 2};
   fill_data(fixture, 2);
   aarch32::reset_a32_library_exits();
   aarch32::count_a32_library_exits(true);
-  const std::vector<Insn> program = {mov(0, 1), ldr(4, 1), ldr(5, 2), ldr(6, 3),
-                                     add(7, 6, 1), svc()};
-  const std::uint32_t crossing = data_base + static_cast<std::uint32_t>(guest_page) - 2U;
-  const std::size_t crossing_offset = guest_page - 2U;
+  const std::vector<Insn> program = {mov(0, 1),  ldm3(4, 1),   ldm3(5, 2),
+                                     ldm3(6, 3), add(7, 6, 1), svc()};
+  const std::uint32_t crossing = data_base + static_cast<std::uint32_t>(guest_page) - 4U;
+  const std::size_t crossing_offset = guest_page - 4U;
   for (const auto isa : both) {
     for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
       place(fixture, isa, offset, program);
@@ -409,6 +418,8 @@ void slow_helper_sites(unsigned long generation) {
         e.regs.r[5] = data_word(from[1]);
         e.regs.r[6] = data_word(from[2]);
         e.regs.r[7] = data_word(from[2]) + 1U;
+        e.regs.r[8] = data_word(from[2] + 4U);
+        e.regs.r[9] = data_word(from[2] + 8U);
         const auto before = aarch32::a32_library_exit_total();
         check(fixture, isa, offset, "slow_helper_sites", start, e);
         if (aarch32::a32_library_exit_total() - before != 1U)
@@ -753,11 +764,11 @@ void slow_helper_in_an_it_block(unsigned long generation) {
   fill_data(fixture, 2);
   aarch32::reset_a32_library_exits();
   aarch32::count_a32_library_exits(true);
-  const std::vector<Insn> program = {itte_eq(), ldr(4, 1), ldr(5, 2), ldr(6, 3),
-                                     add(7, 5, 1), svc()};
+  const std::vector<Insn> program = {itte_eq(),  ldm3(4, 1),   ldm3(5, 2),
+                                     ldm3(6, 3), add(7, 5, 1), svc()};
   const std::uint32_t crossing =
-      data_base + static_cast<std::uint32_t>(guest_page) - 2U;
-  const std::size_t crossing_offset = guest_page - 2U;
+      data_base + static_cast<std::uint32_t>(guest_page) - 4U;
+  const std::size_t crossing_offset = guest_page - 4U;
   for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
     place(fixture, Isa::t32, offset, program);
     for (const std::uint32_t flags : {flag_z, std::uint32_t{0}}) {
@@ -782,6 +793,9 @@ void slow_helper_in_an_it_block(unsigned long generation) {
         } else {
           e.regs.r[6] = data_word(from[2]);
         }
+        const std::size_t last = from[flags != 0 ? 1 : 2];
+        e.regs.r[8] = data_word(last + 4U);
+        e.regs.r[9] = data_word(last + 8U);
         e.regs.r[7] = e.regs.r[5] + 1U;
         e.nzcv = flags;
         const auto before = aarch32::a32_library_exit_total();
@@ -1119,11 +1133,16 @@ void high_pc_through_the_slow_tail(unsigned long generation) {
   fixture.map_code_alias(0xffff'0000U);
   const auto memory = data_image();
   const std::uint32_t crossing =
-      data_base + static_cast<std::uint32_t>(guest_page) - 2U;
+      data_base + static_cast<std::uint32_t>(guest_page) - 4U;
   std::size_t offset = 0x40;
   for (const auto isa : both) {
     for (const bool faults : {false, true}) {
-      const std::vector<Insn> program = {mov(0, 1), ldr(4, 1), ldr(5, 2), add(7, 5, 1), svc()};
+      const std::vector<Insn> program = {mov(0, 1), ldm3(4, 1), ldm3(5, 2),
+                                         add(7, 5, 1), svc()};
+      /* The bytes to the third instruction and past the SVC: T32's LDM is
+       * a word. */
+      const std::uint32_t third = isa == Isa::a32 ? 8U : 6U;
+      const std::uint32_t end = isa == Isa::a32 ? 20U : 14U;
       place(fixture, isa, offset, program);
       auto start = start_of(isa, key_at(isa, 0xffff'0000U + static_cast<std::uint32_t>(offset)));
       start.registers[1] = crossing;
@@ -1134,10 +1153,10 @@ void high_pc_through_the_slow_tail(unsigned long generation) {
       const auto at = 0xffff'0000U + static_cast<std::uint32_t>(offset);
       if (faults) {
         if (run.reason != ExitReason::memory_fault || run.retired != 2U ||
-            run.cpu.pc != key_at(isa, at + static_cast<std::uint32_t>(2 * unit(isa))))
+            run.cpu.pc != key_at(isa, at + third))
           fail(isa, offset, "high_pc", what + ": the fault is not at the third instruction");
       } else if (run.reason != ExitReason::system_call || run.retired != 5U ||
-                 run.cpu.pc != key_at(isa, at + static_cast<std::uint32_t>(5 * unit(isa)))) {
+                 run.cpu.pc != key_at(isa, at + end)) {
         fail(isa, offset, "high_pc", what + ": the program did not run to its SVC");
       }
       offset += 0x40;
@@ -1186,13 +1205,13 @@ void kept_frame_needs_what_loads_it() {
  * written back, as single-stepping does. The changed registers are one, three,
  * four (more than one word of the record holds), seven and all sixteen Q
  * registers. The accesses are a load and a store that are served, one that
- * faults, a load and a store that cross a page (the helper runs them and the
- * block goes on, reading the registers from CpuState), a vector load that
- * crosses into an unmapped page, whose record also names the crossing path,
- * and an instruction that goes to the helper with no memory access (QADD8).
+ * faults, loads that cross a page and are served, a store that crosses one
+ * (the helper runs it and the block goes on, reading the registers from
+ * CpuState), a vector load that crosses into an unmapped page, and an
+ * instruction that goes to the helper with no memory access (QADD8).
  * Mutants: the routine writes nothing back; it writes a register to the wrong
- * place; it reads the list from the crossing word; a list ends after one
- * word; the record of an instruction without an access lists no vectors. */
+ * place; a list ends after one word; the record of an instruction without an
+ * access lists no vectors. */
 void dirty_vectors_at_a_site(unsigned long generation) {
   struct Access final {
     const char *name;
@@ -1271,6 +1290,100 @@ void dirty_vectors_at_a_site(unsigned long generation) {
   }
 }
 
+/* A load across two pages that both have a read translation stays in the
+ * translation: it reads from the two mappings where they are neighbours in
+ * the host, and from the staging area where they are not. The data pages lie
+ * in host order and the page behind them is the first one again, so the last
+ * boundary's neighbours are apart. The single-stepped control, whose scalar
+ * loads leave for the library, says what each reads or where it faults, and a
+ * second run of a load that did not fault leaves the translation not at all.
+ * A store across the pages is not served, even with both read translations
+ * there: it would write where the loads read.
+ * Mutants: a neighbour's delta is used for both pages; the staging area is
+ * read at another offset; the second page is not probed; a load wider than
+ * eight bytes is staged from its first and last eight; a store is served as
+ * a load is. */
+void crossing_loads_are_served(unsigned long generation) {
+  struct Load final {
+    const char *name;
+    std::uint32_t arm;
+    std::array<std::uint16_t, 2> thumb;
+    unsigned thumb_units;
+    /* The bytes of the access that lie before the boundary. */
+    std::array<std::uint32_t, 3> before;
+  };
+  const Load loads[] = {
+      {"ldr r4, [r1]", 0xe591'4000U, {0x680c}, 1, {1, 2, 3}},
+      {"ldrh r4, [r1]", 0xe1d1'40b0U, {0x880c}, 1, {1, 1, 1}},
+      {"ldrsh r4, [r1]", 0xe1d1'40f0U, {0xf9b1, 0x4000}, 2, {1, 1, 1}},
+      {"ldrd r4, r5, [r1]", 0xe1c1'40d0U, {0xe9d1, 0x4500}, 2, {4, 4, 4}},
+      {"ldm r1, {r4, r5}", 0xe891'0030U, {0xe891, 0x0030}, 2, {4, 4, 4}},
+      {"vldr d16, [r1]", 0xedd1'0b00U, {0xedd1, 0x0b00}, 2, {4, 4, 4}},
+      {"vld1.8 {d20, d21}, [r1]", 0xf461'4a0fU, {0xf961, 0x4a0f}, 2, {1, 8, 15}},
+      {"vld1.32 {d16-d19}, [r1]", 0xf461'028fU, {0xf961, 0x028f}, 2, {3, 16, 31}},
+  };
+  constexpr std::uint32_t page = static_cast<std::uint32_t>(guest_page);
+  constexpr std::uint32_t apart = data_base + data_pages * page;
+  /* The last two have a page missing: behind the alias, and before the data. */
+  constexpr std::array<std::uint32_t, 4> boundaries{data_base + page, apart,
+                                                    apart + page, data_base};
+  Fixture fixture{generation, 2, data_pages};
+  fixture.map_data_alias(apart, 0);
+  const auto memory = data_image();
+  aarch32::reset_a32_library_exits();
+  aarch32::count_a32_library_exits(true);
+  std::size_t offset = 0;
+  for (const auto isa : both) {
+    for (const auto &load : loads) {
+      for (const std::uint32_t boundary : boundaries) {
+        /* The load, the move that shows the block went on, and svc #0. */
+        if (isa == Isa::a32)
+          fixture.code32(offset, {load.arm, 0xe3a0'7001U, 0xef00'0000U});
+        else if (load.thumb_units == 1)
+          fixture.code16(offset, {load.thumb[0], 0x2701, 0xdf00});
+        else
+          fixture.code16(offset, {load.thumb[0], load.thumb[1], 0x2701, 0xdf00});
+        const bool faults = boundary == apart + page || boundary == data_base;
+        auto start = start_of(isa, key_at(isa, code_base + static_cast<std::uint32_t>(offset)));
+        for (const std::uint32_t before : load.before) {
+          start.registers[1] = boundary - before;
+          const std::string what = std::string{load.name} + ", " +
+                                   std::to_string(before) + " bytes before " +
+                                   std::to_string(boundary);
+          const auto run = match_the_control(fixture, isa, offset, "crossing_loads",
+                                             what, start, memory);
+          if (run.reason != (faults ? ExitReason::memory_fault : ExitReason::system_call))
+            fail(isa, offset, "crossing_loads", what + ": the run does not end as the row says");
+          const auto exits = aarch32::a32_library_exit_total();
+          if (!faults && (observe(fixture, start, false).reason != ExitReason::system_call ||
+                          aarch32::a32_library_exit_total() != exits))
+            fail(isa, offset, "crossing_loads", what + ": the load left the translation");
+        }
+        offset += 0x20;
+      }
+    }
+    /* A load from either side gives both pages a read translation; the store
+     * then crosses the boundary between them. */
+    for (const std::uint32_t boundary : {boundaries[0], boundaries[1]}) {
+      if (isa == Isa::a32)
+        fixture.code32(offset, {0xe592'5000U, 0xe593'6000U, 0xe581'4000U, 0xef00'0000U});
+      else
+        fixture.code16(offset, {0x6815, 0x681e, 0x600c, 0xdf00});
+      auto start = start_of(isa, key_at(isa, code_base + static_cast<std::uint32_t>(offset)));
+      start.registers[1] = boundary - 2U;
+      start.registers[2] = boundary - 16U;
+      start.registers[3] = boundary + 8U;
+      const std::string what = "str r4, [r1] across " + std::to_string(boundary);
+      const auto run = match_the_control(fixture, isa, offset, "crossing_loads", what,
+                                         start, memory);
+      if (run.reason != ExitReason::system_call)
+        fail(isa, offset, "crossing_loads", what + ": the run does not end as the row says");
+      offset += 0x20;
+    }
+  }
+  aarch32::count_a32_library_exits(false);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1288,6 +1401,7 @@ int main(int argc, char **argv) {
   ROW(read_only_page(0x1a32'0b04));
   ROW(displaced_read_does_not_serve_a_store(0x1a32'0b0e));
   ROW(displaced_read_serves_a_load(0x1a32'0b10));
+  ROW(crossing_loads_are_served(0x1a32'0b11));
   ROW(write_back_after_a_link(0x1a32'0b05));
   ROW(every_exit_writes_back(0x1a32'0b06, false));
   ROW(every_exit_writes_back(0x1a32'0b08, true));

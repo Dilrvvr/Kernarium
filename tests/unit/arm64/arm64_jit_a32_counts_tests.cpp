@@ -266,7 +266,8 @@ void eligibility_and_exits() {
 #if UML_JIT_MEASUREMENT
   require(fixture({ldr, svc}).counts.traffic_words == 6 + 3,
           "hot site adds six words and refill adds three");
-  require(vector.traffic_words == 6 + 3 + 3, "crossing adds three words");
+  require(vector.traffic_words == 6 + 3,
+          "a shared site leaves the crossing, and its probes, to the routine");
 #else
   require(fixture({ldr, svc}).counts.traffic_words == 0 && vector.traffic_words == 0,
           "the product compiler emits no A32 memory traffic increments");

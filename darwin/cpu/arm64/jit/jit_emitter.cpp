@@ -55,10 +55,6 @@ Arm64Emitter::word(std::size_t index) const noexcept {
   return false;
 }
 
-void Arm64Emitter::emit_distance(Label label) {
-    patch(label, BranchKind::distance, 0U);
-  }
-
 void Arm64Emitter::branch(Label label) {
     patch(label, BranchKind::unconditional, 0x1400'0000U);
   }
@@ -498,9 +494,6 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
           return {};
         instruction |= (static_cast<std::uint32_t>(displacement) & 0x3fffU)
                        << 5;
-        break;
-      case BranchKind::distance:
-        instruction = static_cast<std::uint32_t>(displacement);
         break;
       }
     }

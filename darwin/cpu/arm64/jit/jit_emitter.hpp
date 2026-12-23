@@ -49,8 +49,6 @@ public:
     compare_nonzero,
     test_zero,
     test_nonzero,
-    /* A data word: the distance in words from itself to the label. */
-    distance,
   };
 
   struct Patch final {
@@ -84,7 +82,6 @@ public:
   [[nodiscard]] bool referenced(Label label) const noexcept {
     return labels_[label] == unbound_referenced;
   }
-  void emit_distance(Label label);
   void emit(std::uint32_t instruction);
   /* emit() in the caller's translation unit, for one that appends a word at
    * every turn. */

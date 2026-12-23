@@ -21,6 +21,8 @@ extern "C" void uml_arm64_jit_tlb_walk_preserving() noexcept;
 namespace uml::cpu::arm64::jit {
 
 std::span<const std::uint32_t> a32_cold_routine() noexcept {
+  static_assert(offsetof(CpuState, a32_cross) == UML_A32_COLD_STAGING &&
+                sizeof(CpuState::a32_cross) == 64U);
   struct Copy final {
     std::array<std::uint32_t, 512> words{};
     std::size_t size{};
@@ -65,6 +67,9 @@ void A32Compiler::emit_cold_paths() {
     counted(0);
   }
   for (const auto &path : crossing_cold_) {
+    /* A shared site leaves the crossing to the routine. */
+    if (!emitter_.referenced(path.label))
+      continue;
     emit_crossing_cold(path);
     counted(1);
   }

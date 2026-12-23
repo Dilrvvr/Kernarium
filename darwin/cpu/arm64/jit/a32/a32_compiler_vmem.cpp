@@ -13,8 +13,9 @@
 // semantic library and so faults, and orders its effects, as the reference
 // does; the hot path changes no architectural state before the access is
 // known to complete. A load of at most 32 bytes that crosses a page stays in
-// the translation (emit_crossing_cold) and takes the library only when
-// either page is missing from the TLB.
+// the translation (the shared cold routine, or emit_crossing_cold where the
+// translation does not share it) and takes the library only when either page
+// is missing from the TLB.
 //
 // A run of consecutive registers moves as whole Q registers where it is
 // aligned to one (memory order is the little-endian register order, so a Q

@@ -38,8 +38,9 @@ refills, slow helper calls and refused links of its ordinary sites to one
 routine (`jit_a32_cold.S`), which a site calls with one `BL`: the code arena
 holds a copy of the routine in each slab that has such a call, and storing a
 translation aims its calls there. The words behind each call describe the site
-([`a32_cold_record.h`](a32/a32_cold_record.h)). A site whose D or S registers
-are not yet in their Q registers keeps cold code of its own.
+([`a32_cold_record.h`](a32/a32_cold_record.h)). The routine also serves a load
+that crosses a page end when both pages are in the TLB. A site whose D or S
+registers are not yet in their Q registers keeps cold code of its own.
 
 ## Cache budget
 

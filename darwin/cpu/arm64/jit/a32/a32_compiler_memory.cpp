@@ -4,11 +4,14 @@
 // shared TLB fast path, and the cold edges to the slow helper.
 //
 // An address is a W value zero-extended into x8, which the translation
-// replaces in place by the host pointer. A page crossing, a misalignment the
-// architecture faults on, an access whose page cannot be translated (a fault)
-// and every exclusive take the cold path to uml_arm64_jit_a32_execute, which
-// runs the whole instruction and reports the fault; the hot path therefore
-// changes no architectural state before it knows the access completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
+// replaces in place by the host pointer. A load across two pages that both
+// translate is served by the shared cold routine (jit_a32_cold.S), and an
+// Advanced SIMD one by a path of its own in a translation that does not share.
+// Any other page crossing, a misalignment the architecture faults on, an
+// access whose page cannot be translated (a fault) and every exclusive take
+// the cold path to uml_arm64_jit_a32_execute, which runs the whole instruction
+// and reports the fault; the hot path therefore changes no architectural state
+// before it knows the access completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
 // other scratch register, so a register the access needs afterwards is read
 // again from its resident host or CpuState (a writeback recomputes its
 // value for that reason).
@@ -252,8 +255,11 @@ bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
       path.bytes >= (std::size_t{1} << UML_A32_COLD_SPAN_BITS) ||
       !shares_cold_path(cold))
     return false;
-  const bool crosses = path.bytes != 0U && path.crossing != path.fault;
-  if (crosses || emitter_.referenced(cold.label)) {
+  /* The routine serves a load across two pages itself; only a vector load,
+   * which has a crossing path of its own where it is not shared, may be
+   * staged through V0-V3. (The routine's probes are not counted.) */
+  const bool staged = path.bytes != 0U && path.crossing != path.fault;
+  if (emitter_.referenced(cold.label)) {
     /* An edge that goes to the helper without a try of the access. The hot
      * path's miss comes to the call with a tag difference in x2. */
     bind(cold.label);
@@ -269,13 +275,11 @@ bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
   emit(cold_record_flags(cold) |
        (path.access == Access::write ? 1U << UML_A32_COLD_WRITE : 0U) |
        (path.fold ? 1U << UML_A32_COLD_FOLD : 0U) |
-       (crosses ? 1U << UML_A32_COLD_CROSSING : 0U) |
+       (staged ? 1U << UML_A32_COLD_STAGED : 0U) |
        static_cast<std::uint32_t>(path.bytes == 0U ? 0U : path.bytes - 1U)
            << UML_A32_COLD_SPAN);
   emit(block_[cold.index].pc);
   emit(block_[cold.index].inst.word);
-  if (crosses)
-    emitter_.emit_distance(path.crossing);
   emit_cold_record_vectors(cold.dirty_vectors);
   return true;
 }
