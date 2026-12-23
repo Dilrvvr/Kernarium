@@ -2067,7 +2067,11 @@ class ImageAudit(unittest.TestCase):
             ("a device layer", {**version, "layer": {**layer, "type": "DEVICE"}}, "does not name"),
             ("no type", {**version, "layer": {"name": WSI_LAYER}}, "does not name"),
             ("32-bit", {**version, "layer": {**layer, "library_arch": "32"}}, "does not name"),
-            ("another width", {**version, "layer": {**layer, "library_arch": "arm64"}}, "does not name"),
+            (
+                "another width",
+                {**version, "layer": {**layer, "library_arch": "arm64"}},
+                "does not name",
+            ),
             ("a number", {"file_format_version": 1, "layer": layer}, "not a layer manifest"),
             ("empty", {"file_format_version": "", "layer": layer}, "not a layer manifest"),
             ("version 2", {"file_format_version": "2.0.0", "layer": layer}, "not a layer manifest"),
@@ -3225,10 +3229,7 @@ class Overlay(unittest.TestCase):
         ):
             with self.subTest(unit):
                 body = (
-                    (OVERLAY / unit)
-                    .read_text()
-                    .split(f"\n[{section}]\n", 1)[1]
-                    .split("\n[", 1)[0]
+                    (OVERLAY / unit).read_text().split(f"\n[{section}]\n", 1)[1].split("\n[", 1)[0]
                 )
                 self.assertEqual(
                     [line for line in body.splitlines() if "LimitCORE" in line.split("#")[0]],
