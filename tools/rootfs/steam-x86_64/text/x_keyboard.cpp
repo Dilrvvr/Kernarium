@@ -92,7 +92,7 @@ xcb_atom_t XKeyboard::atom(const char* name) {
     const auto reply = own(xcb_intern_atom_reply(connection_,
         xcb_intern_atom(connection_, 0, static_cast<std::uint16_t>(std::strlen(name)), name),
         nullptr));
-    return reply ? reply->atom : XCB_ATOM_NONE;
+    return reply ? reply->atom : xcb_atom_t{XCB_ATOM_NONE};
 }
 
 // A round trip: everything sent before has been done.
