@@ -51,10 +51,12 @@ The log holds only these words, a port and an error number: never the name of a 
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
+import sys
 
-import property_probe_dex as base
-import webview_renderer_dex as writer
+sys.dont_write_bytecode = True
+
+import property_probe_dex as base  # noqa: E402
+import webview_renderer_dex as writer  # noqa: E402
 
 CLASS_NAME = "org.example.andarium.nsdprobe.Finder"
 RESOLVER_NAME = "org.example.andarium.nsdprobe.Resolver"

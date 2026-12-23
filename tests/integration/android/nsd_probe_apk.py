@@ -17,13 +17,13 @@ it, so it belongs to no one.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import pathlib
 import sys
 
-import nsd_probe_dex
-import orientation_probe_apk as binary_xml
+sys.dont_write_bytecode = True
+
+import nsd_probe_dex  # noqa: E402
+import orientation_probe_apk as binary_xml  # noqa: E402
 
 PACKAGE = "org.example.andarium.nsdprobe"
 COMPONENT = f"{PACKAGE}/{nsd_probe_dex.CLASS_NAME}"

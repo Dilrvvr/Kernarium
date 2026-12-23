@@ -11,13 +11,13 @@ interfaces are on two classes, since NsdManager refuses one object registered tw
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import hashlib
 import pathlib
 import sys
 import unittest
 import zlib
+
+sys.dont_write_bytecode = True
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "android"))
