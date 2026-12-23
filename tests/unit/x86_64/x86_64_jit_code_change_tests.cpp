@@ -35,6 +35,7 @@
 #include "cpu/x86_64/segments.hpp"
 #include "memory/guest_address_space.hpp"
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
 
 #include "jit_flat_memory.hpp"
 
@@ -449,9 +450,12 @@ void test_history_too_short(unsigned long generation)
 	memory.function_bytes()[1] = std::byte{2};
 	memory.second_bytes()[1] = std::byte{2};
 	Marked one{{function_page}};
+	const auto kept_before = uml::platform::x86JitReading().figures.kept;
 	behind(one);
 	run(2, 1, "a marked page ran old code, or an unmarked one was translated again");
 	auto counted = engine.diagnostics();
+	expect(uml::platform::x86JitReading().figures.kept - kept_before == 2, name,
+		"the session record's count of kept pages did not follow");
 	expect(counted.selective_drops == 1 &&
 		counted.selective_pages_dropped == 1 &&
 		counted.selective_pages_kept == 2 &&

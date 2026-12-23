@@ -1396,9 +1396,10 @@ std::vector<std::vector<std::string>> history_rows(const std::string &slot)
 
 /* A row's figures from the span on: span frames gap thermal pressure
  * compressed internal reliefs shed renewals largest cpu vcpu perf mhz
- * energy underruns throttle/raise made placed evicted wrapped lost jitms. */
+ * energy underruns throttle/raise made placed evicted wrapped lost kept
+ * jitms. */
 constexpr std::size_t span_word = 11;
-constexpr std::size_t row_words = span_word + 24;
+constexpr std::size_t row_words = span_word + 25;
 
 std::vector<std::string> run_words(const std::vector<std::string> &row)
 {
@@ -1429,7 +1430,7 @@ void test_memory_terms()
 			"graphics cache heaps malloc other span frames gap thermal "
 			"pressure compressed internal reliefs shed renewals largest "
 			"cpu vcpu perf mhz energy underruns throttle/raise made "
-			"placed evicted wrapped lost jitms\n") &&
+			"placed evicted wrapped lost kept jitms\n") &&
 		count_of(first, "\nh ") == 1,
 		"the first checkpoint has no terms: " + first);
 	/* Enough checkpoints to fill both histories, which then stay at their
@@ -1564,6 +1565,7 @@ uml::runtime::RunFigures stepped_figures(bool) noexcept
 	figures.jit_evicted = step / 4;
 	figures.jit_wrapped = step / 3;
 	figures.jit_lost = step / 7;
+	figures.jit_kept = 1001 * step;
 	figures.jit_timed_ns = 5'000'000ULL * step;
 	figures.audio_underruns = 3 * step;
 	figures.throttle_ns = 40'000'000ULL * step;
@@ -1645,7 +1647,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 1, "the begin wrote no row");
 	require((run_words(rows[0]) == std::vector<std::string>{"-", "-", "1",
 			"0", "12", "5000", "-", "-", "-", "150", "-", "-", "-", "-",
-			"-", "-", "-", "-", "-", "-", "-", "-", "-"}),
+			"-", "-", "-", "-", "-", "-", "-", "-", "-", "-"}),
 		"the first row of a session has no interval to speak of");
 
 	/* The next checkpoint: 120 more frames, the longest gap 45 ms, a state a
@@ -1683,7 +1685,7 @@ void test_run_figures_in_a_row()
 	require((run_words(row) == std::vector<std::string>{"120", "45", "2",
 			"1", "12", "5000", "1", "2", "3", "158", "5900", "5000", "74",
 			"3000", "11800", "7", "3500/2400", "-", "-", "-", "-", "-",
-			"-"}),
+			"-", "-"}),
 		"a row did not say what the run did in its interval");
 
 	/* A source that has nothing to say is "-": here the host's state, the
@@ -1700,7 +1702,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 3 &&
 		(run_words(rows[2]) == std::vector<std::string>{"60", "16", "-",
 			"-", "12", "5000", "-", "-", "-", "-", "2000", "1000", "-",
-			"-", "-", "-", "-", "-", "-", "-", "-", "-", "-"}),
+			"-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"}),
 		"absent sources were not left out of a row");
 
 	/* A counter that fell, as the carriers' time does when one ends, counts
@@ -1816,10 +1818,10 @@ void test_x86_jit_figures()
 	require(uml::runtime::begin_session_record(path, {}));
 	uml::runtime::end_session_record(SessionEnd::stopped, 0);
 	auto rows = history_rows(slot_of(read_file(path)));
-	const std::vector<std::string> none(6, "-");
+	const std::vector<std::string> none(7, "-");
 	const auto jit_words = [&](const std::vector<std::string> &row) {
 		const auto run = run_words(row);
-		return std::vector<std::string>(run.end() - 6, run.end());
+		return std::vector<std::string>(run.end() - 7, run.end());
 	};
 	require(rows.size() == 1 && jit_words(rows[0]) == none,
 		"the first row has no interval to count in");
@@ -1835,12 +1837,13 @@ void test_x86_jit_figures()
 	second.jit_evicted += 3;
 	second.jit_wrapped += 4;
 	second.jit_lost += 5;
+	second.jit_kept += 6000;
 	second.jit_timed_ns += 7'900'000;
 	script_set(second);
 	uml::runtime::checkpoint_session_memory();
 	rows = history_rows(slot_of(read_file(path)));
 	require(rows.size() == 2 && jit_words(rows[1]) ==
-			std::vector<std::string>{"1", "2", "3", "4", "5", "7"},
+			std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7"},
 		"a row did not say what the JIT did in its interval");
 
 	/* Without a store there is no time, and a run that takes no plan has no
@@ -1853,7 +1856,7 @@ void test_x86_jit_figures()
 	uml::runtime::checkpoint_session_memory();
 	rows = history_rows(slot_of(read_file(path)));
 	require(rows.size() == 3 && jit_words(rows[2]) ==
-			std::vector<std::string>{"2", "0", "0", "0", "0", "-"},
+			std::vector<std::string>{"2", "0", "0", "0", "0", "0", "-"},
 		"a run without a store did not leave only the time out");
 	require(!has(slot_of(read_file(path)), "jit-plan"),
 		"a run without a plan said its sizes");
@@ -1879,6 +1882,7 @@ void test_x86_jit_figures()
 	engine.wrapped.fetch_add(7);
 	engine.lost.fetch_add(6);
 	engine.timedNs.fetch_add(5);
+	engine.kept.fetch_add(4);
 	auto after = uml::runtime::run_figures(false);
 	require((after.sources & F::x86_jit) != 0 &&
 			(after.sources & F::x86_jit_time) == 0 &&
@@ -1887,6 +1891,7 @@ void test_x86_jit_figures()
 			after.jit_evicted - before.jit_evicted == 8 &&
 			after.jit_wrapped - before.jit_wrapped == 7 &&
 			after.jit_lost - before.jit_lost == 6 &&
+			after.jit_kept - before.jit_kept == 4 &&
 			after.jit_timed_ns - before.jit_timed_ns == 5 &&
 			after.jit_vcpus == 2 && after.jit_spaces == 4 &&
 			after.jit_buffer_kib == 1024 &&
@@ -1935,7 +1940,8 @@ void test_older_rows_sum_their_window()
 		require(run[0] == "10" && run[1] == "20" && run[10] == "100" &&
 			run[11] == "80" && run[12] == "60" && run[13] == "3000" &&
 			run[14] == "200" && run[15] == "3" && run[16] == "40/25" &&
-			run[17] == "2" && run[18] == "1" && run[22] == "5",
+			run[17] == "2" && run[18] == "1" && run[22] == "2" &&
+			run[23] == "5",
 			"a recent row is not one interval");
 	}
 	/* The older rows are the checkpoints at multiples of the stride that
@@ -1970,11 +1976,11 @@ void test_older_rows_sum_their_window()
 			run[15] == std::to_string(3 * memory_history_older_stride) &&
 			run[16] == std::to_string(40 * memory_history_older_stride) +
 				"/" + std::to_string(25 * memory_history_older_stride) &&
-			/* 22500 units made and 14985 placed, in thousands rounded
-			 * up, and the sums of the rest. */
+			/* 22500 units made, 14985 placed and 15015 pages kept, in
+			 * thousands rounded up, and the sums of the rest. */
 			run[17] == "23" && run[18] == "15" && run[19] == per(4) &&
-			run[20] == per(3) && run[21] == per(7) &&
-			run[22] == std::to_string(5 * memory_history_older_stride),
+			run[20] == per(3) && run[21] == per(7) && run[22] == "16" &&
+			run[23] == std::to_string(5 * memory_history_older_stride),
 			"an older row did not sum its window: " + std::to_string(n) +
 			" " + slot);
 	}

@@ -33,6 +33,10 @@ struct X86JitFigures final {
     std::uint64_t lost{};
     /* vCPU time in store requests: that of one in 64, times 64. */
     std::uint64_t timedNs{};
+    /* Pages whose translations stayed where the code history was too short to
+     * name what changed, and only the pages that may have changed were
+     * dropped. */
+    std::uint64_t kept{};
 };
 
 /* The sizes the run's JIT was given; all zero where it takes no plan. */
@@ -61,6 +65,7 @@ struct alignas(128) X86JitCounters final {
     std::atomic<std::uint64_t> wrapped{0};
     std::atomic<std::uint64_t> lost{0};
     std::atomic<std::uint64_t> timedNs{0};
+    std::atomic<std::uint64_t> kept{0};
 };
 
 namespace detail {
@@ -114,6 +119,7 @@ inline void endX86JitRun() noexcept {
         reading.figures.wrapped += engine.wrapped.load(std::memory_order_relaxed);
         reading.figures.lost += engine.lost.load(std::memory_order_relaxed);
         reading.figures.timedNs += engine.timedNs.load(std::memory_order_relaxed);
+        reading.figures.kept += engine.kept.load(std::memory_order_relaxed);
     }
     return reading;
 }

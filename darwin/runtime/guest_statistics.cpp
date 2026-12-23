@@ -229,6 +229,7 @@ RunFigures run_figures(bool session_begins) noexcept
 	figures.jit_evicted = x86.figures.evicted;
 	figures.jit_wrapped = x86.figures.wrapped;
 	figures.jit_lost = x86.figures.lost;
+	figures.jit_kept = x86.figures.kept;
 	figures.jit_timed_ns = x86.figures.timedNs;
 	return figures;
 }

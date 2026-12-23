@@ -408,7 +408,8 @@ uml::platform::X86JitFigures counted_since(
 	const auto now = uml::platform::x86JitReading().figures;
 	return {now.made - start.made, now.placed - start.placed,
 		now.evicted - start.evicted, now.wrapped - start.wrapped,
-		now.lost - start.lost, now.timedNs - start.timedNs};
+		now.lost - start.lost, now.timedNs - start.timedNs,
+		now.kept - start.kept};
 }
 
 void a_published_budget_prepares_the_region_and_admits_its_engines()

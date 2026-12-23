@@ -2566,6 +2566,7 @@ bool FexEngine::Impl::drop_changed_pages(
 	diagnostics.selective_drops += !asked_pages.empty();
 	diagnostics.selective_pages_dropped += marked;
 	diagnostics.selective_pages_kept += asked_pages.size() - marked;
+	figures.kept.fetch_add(asked_pages.size() - marked, std::memory_order_relaxed);
 	return true;
 }
 

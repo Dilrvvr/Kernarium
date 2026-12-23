@@ -192,6 +192,7 @@ struct Interval final {
 	std::uint64_t jit_evicted{};
 	std::uint64_t jit_wrapped{};
 	std::uint64_t jit_lost{};
+	std::uint64_t jit_kept{};
 	std::uint64_t jit_timed_ns{};
 };
 
@@ -385,6 +386,7 @@ Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 	figure(text, jit, run.jit_evicted);
 	figure(text, jit, run.jit_wrapped);
 	figure(text, jit, run.jit_lost);
+	figure(text, jit, thousands(run.jit_kept));
 	figure(text, has(RunFigures::x86_jit_time),
 		run.jit_timed_ns / nanoseconds_per_millisecond);
 	return text.text("\n");
@@ -521,6 +523,7 @@ Interval interval_between(const RunFigures &now, const RunFigures &before,
 		interval.jit_evicted = delta(now.jit_evicted, before.jit_evicted);
 		interval.jit_wrapped = delta(now.jit_wrapped, before.jit_wrapped);
 		interval.jit_lost = delta(now.jit_lost, before.jit_lost);
+		interval.jit_kept = delta(now.jit_kept, before.jit_kept);
 		/* The time is a total from before the first engine too, so the
 		 * reading before needs no store of its own. */
 		if ((now.sources & RunFigures::x86_jit_time) != 0) {
@@ -557,6 +560,7 @@ void add(Interval &total, const Interval &part) noexcept
 	total.jit_evicted += part.jit_evicted;
 	total.jit_wrapped += part.jit_wrapped;
 	total.jit_lost += part.jit_lost;
+	total.jit_kept += part.jit_kept;
 	total.jit_timed_ns += part.jit_timed_ns;
 }
 
@@ -746,7 +750,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
 			"perf mhz energy underruns throttle/raise made placed evicted "
-			"wrapped lost jitms\n");
+			"wrapped lost kept jitms\n");
 		Row rows[history_rows];
 		const std::size_t count = collect_rows(rows);
 		for (std::size_t n = first_row_that_fits(rows, count,

@@ -157,8 +157,9 @@ struct RunFigures final {
 	 * began (platform/jit_link_figures.hpp). */
 	std::uint64_t jit_unlinked_hits{};
 	std::uint64_t jit_link_recycles{};
-	/* What the x86-64 JIT has made, placed and dropped since the process
-	 * began, and the CPU time of its store requests, in nanoseconds; then
+	/* What the x86-64 JIT has made, placed, dropped and kept since the
+	 * process began, and the CPU time of its store requests, in
+	 * nanoseconds; then
 	 * the sizes of the run, all zero where it has no plan
 	 * (platform/x86_jit_figures.hpp). */
 	std::uint64_t jit_made{};
@@ -166,6 +167,7 @@ struct RunFigures final {
 	std::uint64_t jit_evicted{};
 	std::uint64_t jit_wrapped{};
 	std::uint64_t jit_lost{};
+	std::uint64_t jit_kept{};
 	std::uint64_t jit_timed_ns{};
 	std::uint32_t jit_vcpus{};
 	std::uint32_t jit_spaces{};
