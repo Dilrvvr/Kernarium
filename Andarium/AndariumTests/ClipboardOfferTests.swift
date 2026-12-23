@@ -209,6 +209,27 @@ struct ClipboardOfferTests {
         #expect(await ClipboardNoticePace.until { model.clipboardOffer == nil })
     }
 
+    @Test func aCardThatReplacesOneJustSaidIsNotSaidAgain() async throws {
+        let (model, pace) = setup(voiceOver: true)
+        model.offerClipboardPaste()
+        let first = model.clipboardOffer
+        model.offerClipboardPaste()
+        #expect(model.clipboardOffer != first, "the control is fresh")
+        #expect(pace.told == [ClipboardWords.offerAnnouncement], "the second card is the same news")
+        // A card that was closed or pasted was touched: the next one is new.
+        model.endClipboardOffer()
+        model.offerClipboardPaste()
+        #expect(pace.told == [ClipboardWords.offerAnnouncement, ClipboardWords.offerAnnouncement])
+        // And so is one that comes after the time, though the card it replaces was never touched, and a
+        // replacement said or not counts from the last time VoiceOver was told.
+        try await Task.sleep(for: .milliseconds(800))
+        model.offerClipboardPaste()
+        #expect(pace.told.count == 2)
+        try await Task.sleep(for: ClipboardOffer.sayAgainAfter - .milliseconds(700))
+        model.offerClipboardPaste()
+        #expect(pace.told.count == 3, "the time runs from the words, not from the replacement said without them")
+    }
+
     @Test func underVoiceOverTheCardHasNoTimeAndStaysUntilItIsDismissed() async {
         let (model, pace) = setup(voiceOver: true)
         model.offerClipboardPaste()

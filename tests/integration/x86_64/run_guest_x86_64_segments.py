@@ -5,7 +5,8 @@
 Cross-builds the freestanding segment_base_probe.cpp and
 segment_thread_probe.cpp for x86-64 and i386_selector_probe.cpp for i386,
 boots an x86-64 image on an emulator built with the macos-x86_64 preset, and
-runs all three, so that one failure does not hide the next. As on Linux x86,
+runs all three, so that one failure does not hide the next; the i386 probe
+runs once more with core_uses_pid off. As on Linux x86,
 arch_prctl() and a thread's CLONE_SETTLS set an FS or GS base with a null
 selector, which keeps the base when the program later changes a TLS entry, a
 base above the user range is refused, and sigreturn, ptrace and
@@ -45,6 +46,12 @@ PROBES = (
     ("i386_selector_probe.cpp", "i386-selector-probe", ("i386", I386)),
 )
 PROBE_TIMEOUT_SECONDS = 60
+# The i386 probe reads the core file it dumps, which this setting names.
+CORE_PROBE = "i386-selector-probe"
+CORE_WITHOUT_PID = (
+    "[ -e /proc/sys/kernel/core_uses_pid ] || mount -t proc proc /proc; "
+    "echo 0 >/proc/sys/kernel/core_uses_pid"
+)
 
 
 def main() -> int:
@@ -63,18 +70,28 @@ def main() -> int:
         arguments.rootfs,
         "512M",
         "tmpfs",
-        kernel_arguments=("ncpus=10",),
+        # The core file is then core.PID, as on a system with systemd.
+        kernel_arguments=("ncpus=10", "sysctl.kernel.core_uses_pid=1"),
         init_shell=True,
         engine=arguments.engine,
         payloads=payloads,
     ) as guest:
         guest.boot_to_shell(arguments.timeout)
-        for _, name, _ in PROBES:
+
+        def run(name: str, label: str) -> None:
             result = guest.run_command(f"{GUEST_DIRECTORY}/{name}", PROBE_TIMEOUT_SECONDS)
-            print(f"{name}: status {result.return_code}")
+            print(f"{label}: status {result.return_code}")
             print(result.output.strip())
             if result.return_code != 0:
-                failed.append(f"{name} ({result.return_code})")
+                failed.append(f"{label} ({result.return_code})")
+
+        for _, name, _ in PROBES:
+            run(name, name)
+        # Once more with the core file named `core`, as where nothing sets core_uses_pid.
+        setting = guest.run_command(CORE_WITHOUT_PID, PROBE_TIMEOUT_SECONDS)
+        if setting.return_code != 0:
+            raise RuntimeError(f"core_uses_pid was not cleared: {setting.output.strip()}")
+        run(CORE_PROBE, f"{CORE_PROBE} without core_uses_pid")
     if failed:
         raise RuntimeError(f"failed: {', '.join(failed)}")
     return 0

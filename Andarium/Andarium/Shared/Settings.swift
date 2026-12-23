@@ -682,14 +682,15 @@ struct SessionSettingsSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityRepresentation { Text(verbatim: command.text) }
             Button {
-                UIPasteboard.general.string = command.text
-                withAnimation(.snappy) { copied = key }
-                // The feedback of an earlier press does not end this one's.
-                copyReset?.cancel()
-                copyReset = Task {
-                    try? await Task.sleep(for: .seconds(1.6))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.snappy) { copied = nil }
+                PasteboardCopy.write(command.text) {
+                    withAnimation(.snappy) { copied = key }
+                    // The feedback of an earlier press does not end this one's.
+                    copyReset?.cancel()
+                    copyReset = Task {
+                        try? await Task.sleep(for: .seconds(1.6))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.snappy) { copied = nil }
+                    }
                 }
             } label: {
                 Image(systemName: copied == key ? "checkmark" : "doc.on.doc")
