@@ -8948,6 +8948,83 @@ class LogSignalTests(unittest.TestCase):
             self.assertTrue(scan.approval_failure)
 
 
+class UnreadableHostRecordTests(WatchTestCase):
+    """A `host.json` that is there and cannot be read is not "no host": every
+    command that would act on it fails with status 66 and names the file."""
+
+    def record_path(self) -> Path:
+        directory = self.device.state_dir / self.device.udid
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / "host.json"
+
+    def main(self, *command: str) -> int:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return automation.main(
+                [
+                    "--device",
+                    self.device.udid,
+                    "--state-dir",
+                    str(self.device.state_dir),
+                    "--derived-data",
+                    str(self.device.derived),
+                    *command,
+                ]
+            )
+
+    def refused(self, *command: str) -> None:
+        del self.messages[:]
+        self.assertEqual(self.main(*command), 66, (command, self.messages))
+        self.assertIn(str(self.record_path()), "\n".join(self.messages))
+
+    def test_only_a_missing_record_is_no_record(self) -> None:
+        options = self.options("status")
+        self.assertEqual(automation.local_record(options), {})
+        path = self.record_path()
+        for what, make, remove in (
+            ("cut short", lambda: path.write_bytes(b'{"nonce": "a'), path.unlink),
+            ("not an object", lambda: path.write_text("[]"), path.unlink),
+            ("a directory", path.mkdir, path.rmdir),
+            ("a link", lambda: path.symlink_to("elsewhere.json"), path.unlink),
+        ):
+            with self.subTest(what):
+                make()
+                try:
+                    with self.assertRaisesRegex(Exception, "host.json"):
+                        automation.local_record(options)
+                finally:
+                    remove()
+
+    def test_each_command_refuses_an_unreadable_record(self) -> None:
+        path = self.record_path()
+        path.write_bytes(b"{")
+        for command in (("status",), ("start", "--hours", "1"), ("stop", "--force")):
+            with self.subTest(command):
+                self.refused(*command)
+        self.assertEqual(self.device.invocations(), [])
+        self.assertEqual(path.read_bytes(), b"{")
+
+    def test_an_acting_command_sends_nothing_past_an_unreadable_record(self) -> None:
+        host = self.start_host()
+        saved = self.record_path().read_bytes()
+        self.record_path().write_bytes(b"{")
+        self.addCleanup(self.record_path().write_bytes, saved)
+        served = automation.host_state(self.options("status"))["served"]
+        self.refused("tap", "--id", "button")
+        self.assertEqual(automation.host_state(self.options("status"))["served"], served)
+        self.assertIsNone(host.process.poll())
+
+    def test_a_watch_ends_and_says_why(self) -> None:
+        path = self.record_path()
+        path.write_bytes(b"{")
+        watch = self.run_watch()
+        self.assertEqual(watch.join(), 66, self.messages)
+        record = self.record()
+        self.assertEqual(record["state"], automation.WATCH_ERROR)
+        self.assertIn(str(path), record["detail"])
+        self.assertEqual(self.device.invocations(), [])
+        self.assertEqual(path.read_bytes(), b"{")
+
+
 if __name__ == "__main__":
     with guard_device_tools():
         automation_shards.main()
