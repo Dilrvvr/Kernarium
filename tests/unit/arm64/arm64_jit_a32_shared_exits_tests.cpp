@@ -533,6 +533,38 @@ void displaced_read_does_not_serve_a_store(unsigned long generation) {
   }
 }
 
+/* A load whose read translation the load of a page a table apart has moved
+ * beside the table is served from there, at the address it names. The pages
+ * are the fixture's two, the second mapped one table above the first.
+ * Mutant: the served load takes the delta for its address. */
+void displaced_read_serves_a_load(unsigned long generation) {
+  constexpr std::uint32_t alias =
+      data_base + static_cast<std::uint32_t>(::uml::memory::tlb_entry_count * guest_page);
+  Fixture fixture{generation, 2, 2};
+  fill_data(fixture, 2);
+  fixture.map_data_alias(alias, 1);
+  const std::vector<Insn> program = {ldr(3, 1),    ldr(4, 2),    ldr(5, 1, 4),
+                                     ldr(6, 2, 4), ldr(7, 1, 8), svc()};
+  for (const auto isa : both) {
+    for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+      place(fixture, isa, offset, program);
+      Regs start = initial();
+      start.r[1] = data_base + 32U;
+      start.r[2] = alias + 40U;
+      Expected e;
+      e.retired = program.size();
+      e.regs = start;
+      e.regs.r[3] = data_word(32);
+      e.regs.r[4] = data_word(guest_page + 40);
+      e.regs.r[5] = data_word(36);
+      e.regs.r[6] = data_word(guest_page + 44);
+      e.regs.r[7] = data_word(40);
+      for (unsigned pass = 0; pass < 2; ++pass)
+        check(fixture, isa, offset, "displaced_read_serves_a_load", start, e);
+    }
+  }
+}
+
 /* A program that gives every register a value of its own: r0-r7 directly, and
  * r8-r14 through r0, which it then sets back. */
 [[nodiscard]] std::vector<Insn> every_register_prelude() {
@@ -1154,12 +1186,13 @@ void kept_frame_needs_what_loads_it() {
  * written back, as single-stepping does. The changed registers are one, three,
  * four (more than one word of the record holds), seven and all sixteen Q
  * registers. The accesses are a load and a store that are served, one that
- * faults, one that crosses a page (the helper runs it and the block goes on,
- * reading the registers from CpuState) and a vector load that crosses into an
- * unmapped page, whose record also names the crossing path.
+ * faults, a load and a store that cross a page (the helper runs them and the
+ * block goes on, reading the registers from CpuState), a vector load that
+ * crosses into an unmapped page, whose record also names the crossing path,
+ * and an instruction that goes to the helper with no memory access (QADD8).
  * Mutants: the routine writes nothing back; it writes a register to the wrong
  * place; it reads the list from the crossing word; a list ends after one
- * word. */
+ * word; the record of an instruction without an access lists no vectors. */
 void dirty_vectors_at_a_site(unsigned long generation) {
   struct Access final {
     const char *name;
@@ -1187,8 +1220,10 @@ void dirty_vectors_at_a_site(unsigned long generation) {
        data_base + page - 8U, false, 0},
       {"vld1.8 {d20, d21}, [r1] into unmapped", 0xf461'4a0fU, {0xf961, 0x4a0f}, 2,
        end - 8U, true, end},
+      {"str r4, [r1] crossing", 0xe581'4000U, {0x600c}, 1, data_base + page - 2U, false, 0},
+      {"qadd8 r4, r5, r6", 0xe625'4f96U, {0xfa85, 0xf416}, 2, data_base + 64U, false, 0},
   };
-  Fixture fixture{generation, 2, data_pages};
+  Fixture fixture{generation, 3, data_pages};
   const auto memory = data_image();
   std::size_t offset = 0x40;
   for (const auto isa : both) {
@@ -1252,6 +1287,7 @@ int main(int argc, char **argv) {
   ROW(refill_sites(0x1a32'0b03));
   ROW(read_only_page(0x1a32'0b04));
   ROW(displaced_read_does_not_serve_a_store(0x1a32'0b0e));
+  ROW(displaced_read_serves_a_load(0x1a32'0b10));
   ROW(write_back_after_a_link(0x1a32'0b05));
   ROW(every_exit_writes_back(0x1a32'0b06, false));
   ROW(every_exit_writes_back(0x1a32'0b08, true));

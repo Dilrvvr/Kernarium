@@ -100,7 +100,7 @@ ExecutableArena::Placement ExecutableArena::placement(
 ExecutableArena::ThunkWrite ExecutableArena::write_thunk(
 	std::size_t offset) noexcept
 {
-	if (slab_bytes_ == 0)
+	if (slab_bytes_ == 0 || thunk_.empty())
 		return {};
 	const auto slab = offset / slab_bytes_;
 	if (slab < slabs_written_)

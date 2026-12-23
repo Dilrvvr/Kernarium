@@ -21,6 +21,8 @@ namespace uml::cpu::arm64::jit::v2 {
  * copy at a slab's start is within reach of every unit in it (the design's
  * 64 MiB: half of B's 128 MiB, with the whole slab between a unit and it). */
 inline constexpr std::size_t slab_bytes = std::size_t{64} * 1024 * 1024;
+static_assert(slab_bytes <= std::size_t{128} * 1024 * 1024,
+    "a BL anywhere in a slab reaches the slab's copy of a routine");
 
 /* The code every slab of a v2 arena begins with: the exits of units. */
 [[nodiscard]] std::span<const std::uint32_t> thunk_words() noexcept;
