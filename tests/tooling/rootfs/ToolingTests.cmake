@@ -238,6 +238,16 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# Deckarium's acknowledgements test runs only where its repository is checked out; what it builds on here is
+# walked in every checkout.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-acknowledgements-interfaces
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_deckarium_acknowledgements_interfaces.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
 # scripts/check-embedded-artifacts.py --deckarium-image.
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-embedded-image
