@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:27:57 +0900
+Subject: [PATCH] zink: end a render pass at a copy or blit of an attachment
+
+The renderpass record ends at a copy or blit of an attachment, on the
+application's thread. A copy recorded ahead of the pass leaves the pass
+open, and only a new pass reads the next record: a pass begun without
+depth, because depth was off, then drew without it after depth was
+turned on.
+
+End the pass at such a copy or blit, also where the attachment is only
+read.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_blit.c    |  5 ++++-
+ src/gallium/drivers/zink/zink_context.c | 12 +++++++++---
+ 2 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
+index 9554ccd27a86fb105ce0a34641e1e3e68b0f52de..f57408eff76fcb0e5ecbc588efe9e7b296127c2b 100644
+--- a/src/gallium/drivers/zink/zink_blit.c
++++ b/src/gallium/drivers/zink/zink_blit.c
+@@ -397,8 +397,11 @@ zink_blit(struct pipe_context *pctx,
+          return;
+       }
+    }
+-   if (dst->fb_bind_count)
++   /* the record of a pass ends at a blit of an attachment, so the pass does too */
++   if (src->fb_bind_count || dst->fb_bind_count) {
++      zink_batch_no_rp(ctx);
+       ctx->rp_tc_info_updated = true;
++   }
+ 
+    if (zink_is_swapchain(dst)) {
+       if (!zink_kopper_acquire(ctx, dst, UINT64_MAX))
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index 30b184ed3c717b35d0427842c8a4055b8e253c78..b882addeb60709a0654e0dd59d722d786f588fd9 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -5715,8 +5715,11 @@ zink_image_copy_buffer(struct pipe_context *pctx,
+       zink_fb_clears_apply_region(ctx, img, level, zink_rect_from_box(box), box->z, box->depth);
+    zink_copy_image_buffer(ctx, zink_resource(pdst), zink_resource(psrc),
+                           buffer_offset, stride, layer_stride, level, box, 0);
+-   if (zink_resource(img)->fb_bind_count)
+-      zink_context(pctx)->rp_tc_info_updated = true;
++   /* the record of a pass ends at a copy of an attachment, so the pass does too */
++   if (zink_resource(img)->fb_bind_count) {
++      zink_batch_no_rp(ctx);
++      ctx->rp_tc_info_updated = true;
++   }
+ }
+ 
+ static void
+@@ -5870,8 +5873,11 @@ zink_resource_copy_region(struct pipe_context *pctx,
+                      dst->obj->image, dst->layout,
+                      1, &region);
+       zink_cmd_debug_marker_end(ctx, cmdbuf, marker);
+-      if (dst->fb_bind_count)
++      /* the record of a pass ends at a copy of an attachment, so the pass does too */
++      if (src->fb_bind_count || dst->fb_bind_count) {
++         zink_batch_no_rp(ctx);
+          ctx->rp_tc_info_updated = true;
++      }
+       if (cmdbuf == ctx->bs->cmdbuf) {
+          zink_resource_disable_unordered(dst, true);
+          zink_resource_disable_unordered(src, false);

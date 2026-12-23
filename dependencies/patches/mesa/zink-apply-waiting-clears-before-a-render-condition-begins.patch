@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:27:11 +0900
+Subject: [PATCH] zink: apply waiting clears before a render condition begins
+
+A clear made before glBeginConditionalRender could still wait when the
+condition began. The next render pass starts conditional rendering
+before it applies the waiting clears, so a clear the application made
+without a condition was skipped with it, and a conditional full clear
+took over the waiting one's slot and lost its colour.
+
+Apply the waiting clears before the condition starts, as ending a
+condition already applies the conditional ones.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_query.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/gallium/drivers/zink/zink_query.c b/src/gallium/drivers/zink/zink_query.c
+index 39d42dcb22d265d1bd651b70aeae138aadeb2b38..e557883d625cc381f89fdfa048f6739894abfce1 100644
+--- a/src/gallium/drivers/zink/zink_query.c
++++ b/src/gallium/drivers/zink/zink_query.c
+@@ -1433,6 +1433,9 @@ zink_render_condition(struct pipe_context *pctx,
+       zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, VK_ACCESS_CONDITIONAL_RENDERING_READ_BIT_EXT, VK_PIPELINE_STAGE_CONDITIONAL_RENDERING_BIT_EXT);
+       query->predicate_dirty = false;
+    }
++   /* clears that wait from before the condition are not predicated by it */
++   if (ctx->clears_enabled)
++      zink_batch_rp(ctx);
+    ctx->render_condition.inverted = condition;
+    ctx->render_condition_active = true;
+    ctx->render_condition.query = query;

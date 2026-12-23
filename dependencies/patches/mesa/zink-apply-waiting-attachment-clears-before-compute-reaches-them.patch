@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:27:26 +0900
+Subject: [PATCH] zink: apply waiting attachment clears before compute reaches
+ them
+
+A clear of an attachment waits until a render pass begins, and binding
+the texture to compute applies it. A clear made while the texture was
+already bound waited through the dispatch, which read the old content,
+or wrote what the clear then overwrote.
+
+Apply the waiting clears of attachments compute has bound before the
+dispatch.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_draw.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
+index 99bd3a4da228bbfc634b6bcb6ad28ea3b8750583..8fd11a20f839c8612f997414d2ad9a34562e6884 100644
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -1,4 +1,7 @@
+ #include "zink_batch.h"
++extern "C" {
++#include "zink_clear.h"
++}
+ #include "zink_compiler.h"
+ #include "zink_context.h"
+ #include "zink_descriptors.h"
+@@ -1339,6 +1342,17 @@ zink_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+       zink_rebind_all_images(ctx);
+    }
+ 
++   /* a clear still waiting for an attachment that compute has bound goes first */
++   if (unlikely(ctx->clears_enabled)) {
++      for (unsigned i = 0; i <= ctx->fb_state.nr_cbufs; i++) {
++         struct pipe_resource *pres = i < ctx->fb_state.nr_cbufs ?
++                                      ctx->fb_state.cbufs[i].texture : ctx->fb_state.zsbuf.texture;
++         if (pres && zink_resource(pres)->bind_count[1])
++            zink_fb_clears_apply(ctx, pres, 0, INT32_MAX);
++      }
++      zink_batch_no_rp(ctx);
++   }
++
+    if (ctx->render_condition_active)
+       zink_start_conditional_render(ctx);
+ 
