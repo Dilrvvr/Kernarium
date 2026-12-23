@@ -620,6 +620,13 @@ final class AppModel {
         return KeyBar.guest(area ?? screen.safeArea, safeArea: screen.safeArea, pad: screen.device == .pad)
     }
 
+    /// Android's picture along the glass's height, which is the person's width while Android is sideways, where it is
+    /// not the safe area: the side its prompt leaves free is the glass's top in both turns.
+    var sidewaysPictureSpan: PictureSpan? {
+        guard sessionPlan == nil, let screen, let area = guestArea else { return nil }
+        return PictureSpan(length: area.height, past: screen.safeArea.minY - area.minY)
+    }
+
     private var guestAreaBeforeKeyBar: CGRect? {
         guard let screen, screen.fillsScreen else { return nil }
         switch guestAreaKind {

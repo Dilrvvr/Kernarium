@@ -84,6 +84,22 @@ struct TurnedHudPlacementTests {
                 == BesidePrompt(width: 200, side: side))
     }
 
+    /// Android's picture on an iPhone's whole screen runs past the safe area at the person's free side, and its
+    /// third ends there: the card ends with it, whatever the safe area's own third is.
+    @Test(arguments: [AndroidTurn.left, .right])
+    func besideAPictureThatIsNotTheSafeAreaTheThirdIsThePictures(turn: AndroidTurn) throws {
+        let area = CGSize(width: 778, height: 402)
+        let whole = try #require(
+            TurnedHudPlacement.besidePrompt(turn: turn, area: area, picture: PictureSpan(length: 874, past: 62)))
+        #expect(abs(62 + ClosedKeysPlacement.neighbourInset + whole.width - 874 / 3) < 0.001)
+        let extended = try #require(
+            TurnedHudPlacement.besidePrompt(turn: turn, area: area, picture: PictureSpan(length: 812, past: 0)))
+        #expect(abs(ClosedKeysPlacement.neighbourInset + extended.width - 812 / 3) < 0.001)
+        #expect(
+            TurnedHudPlacement.besidePrompt(turn: turn, area: area, picture: PictureSpan(length: 778, past: 0))
+                == TurnedHudPlacement.besidePrompt(turn: turn, area: area))
+    }
+
     /// Android's prompt is at the foot, or in the middle, of a display Android shows upright or upside down.
     @Test(arguments: [AndroidTurn.upright, .upsideDown])
     func uprightThereIsNoPlaceBesideIt(turn: AndroidTurn) {

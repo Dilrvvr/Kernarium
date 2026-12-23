@@ -21,16 +21,16 @@ public enum TurnedHudPlacement {
     /// over two thirds of the display: the person's right ones with the device turned counter-clockwise, the left
     /// ones turned clockwise. Upright and upside down the prompt is at no side and a card stays in the middle: nil.
     /// `area` is the person's safe area, the card starts `ClosedKeysPlacement.neighbourInset` from its side, and
-    /// nil also where that leaves no room. The sides are the person's own, in every text direction, as the
-    /// prompt's are.
-    public static func besidePrompt(turn: AndroidTurn, area: CGSize) -> BesidePrompt? {
+    /// nil also where that leaves no room. The thirds are Android's picture's, `picture` where that is not the safe
+    /// area. The sides are the person's own, in every text direction, as the prompt's are.
+    public static func besidePrompt(turn: AndroidTurn, area: CGSize, picture: PictureSpan? = nil) -> BesidePrompt? {
         let side: BesidePrompt.Side
         switch turn {
         case .left: side = .left
         case .right: side = .right
         case .upright, .upsideDown: return nil
         }
-        let width = area.width / 3 - ClosedKeysPlacement.neighbourInset
+        let width = (picture?.length ?? area.width) / 3 - (picture?.past ?? 0) - ClosedKeysPlacement.neighbourInset
         return width >= leastBesidePrompt ? BesidePrompt(width: width, side: side) : nil
     }
 
@@ -47,6 +47,18 @@ public enum TurnedHudPlacement {
         return statsShowing
             ? capsuleTop(turn: turn) + HudPlacement.capsuleHeight + HudPlacement.noticeGap
             : min(HudPlacement.noticeTopAlone, sidewaysFirstPiece)
+    }
+}
+
+/// Android's picture along the person's width while Android is sideways, where it is not the safe area: its length
+/// and how far it runs past the safe area at the side the prompt leaves free.
+public struct PictureSpan: Equatable, Sendable {
+    public var length: CGFloat
+    public var past: CGFloat
+
+    public init(length: CGFloat, past: CGFloat) {
+        self.length = length
+        self.past = past
     }
 }
 
