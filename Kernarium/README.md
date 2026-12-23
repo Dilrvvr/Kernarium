@@ -457,6 +457,11 @@ the host and sees its heartbeat advance. Status reports the time since the
 last inferred human approval for that device.
 Reload the watch with no manual start in flight.
 
+The automation host looks which application is in front and then presses, and
+a switch between the two sends that press to the other application: never put
+anything into its `keys`, `type` or `key` that must not appear in another
+application.
+
 Script options live in each script's `--help` or header. Three non-obvious
 rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
 re-run the full set after `--runtimes android` before building Kernarium;
