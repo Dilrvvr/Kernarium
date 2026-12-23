@@ -12,15 +12,15 @@ TEST_NAME=test-verify-ios-x86-prefix.sh
 
 # --shard INDEX/COUNT runs every COUNTth check from INDEX: the shards together
 # run each check once. Each shard builds the fixtures its own checks use.
-# --list prints the selected check indices without running compilers or cmake.
-SHARD_INDEX=0
-SHARD_COUNT=1
+# --list prints, without running compilers or cmake, the indices of the checks
+# each --shard selects, one "INDEX/COUNT check:N" line each; with it --shard
+# may repeat, so that one run lists every shard.
+SHARDS=
 LIST_ONLY=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--shard)
-		SHARD_INDEX=${2%/*}
-		SHARD_COUNT=${2#*/}
+		SHARDS="$SHARDS $2"
 		shift 2
 		;;
 	--list)
@@ -32,16 +32,27 @@ while [ $# -gt 0 ]; do
 		;;
 	esac
 done
+SHARDS=${SHARDS:- 0/1}
+# shellcheck disable=SC2086
+set -- $SHARDS
+[ $# -eq 1 ] || [ "$LIST_ONLY" -eq 1 ] || fail "--shard repeats only with --list"
+SHARD_INDEX=${1%/*}
+SHARD_COUNT=${1#*/}
 CHECKS=0
 CHECKS_RUN=0
 mine() {
 	CHECKS=$((CHECKS + 1))
+	if [ "$LIST_ONLY" -eq 1 ]; then
+		for spec in $SHARDS; do
+			if [ $(((CHECKS - 1) % ${spec#*/})) -eq "${spec%/*}" ]; then
+				CHECKS_RUN=$((CHECKS_RUN + 1))
+				printf '%s check:%s\n' "$spec" "$CHECKS"
+			fi
+		done
+		return 1
+	fi
 	if [ $(((CHECKS - 1) % SHARD_COUNT)) -eq "$SHARD_INDEX" ]; then
 		CHECKS_RUN=$((CHECKS_RUN + 1))
-		if [ "$LIST_ONLY" -eq 1 ]; then
-			printf 'check:%s\n' "$CHECKS"
-			return 1
-		fi
 		return 0
 	fi
 	return 1

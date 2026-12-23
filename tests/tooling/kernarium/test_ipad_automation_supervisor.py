@@ -607,6 +607,24 @@ class RecordedProcessTests(unittest.TestCase):
             self.device.census_cleanup()
         self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
 
+    def test_a_slow_listing_does_not_use_up_the_wait_for_the_killed(self) -> None:
+        # Every listing here takes a minute of the census's clock.
+        watch = self.watch()
+        listing = system_processes.live
+        now = [0.0]
+
+        def slow(only=None):
+            now[0] += 60
+            return listing(only)
+
+        clock = mock.Mock(monotonic=lambda: now[0], sleep=time.sleep)
+        with (
+            mock.patch.object(system_processes, "live", slow),
+            mock.patch("automation_fakes.time", clock),
+        ):
+            self.device.census_cleanup()
+        self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
+
     def test_a_reaper_with_no_path_ends_the_fixtures_processes(self) -> None:
         # The reaper's PATH is the tool guard of a test, which is gone when an
         # interrupt has unwound the test.

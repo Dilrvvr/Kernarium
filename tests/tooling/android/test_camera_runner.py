@@ -5737,7 +5737,8 @@ class PressScriptTests(unittest.TestCase):
         self, appears_at_look: int | None, wait_seconds: int = 20
     ) -> tuple[str, list[str], list[str]]:
         """What the script says, the arguments of every `logcat` and of every `input` it started. The stand-in `logcat` prints
-        the stop line from its `appears_at_look`th call on, and never when that is None."""
+        the stop line from its `appears_at_look`th call on, and never when that is None. The stand-in `date` moves on a
+        second with each of those calls, so the script's bound is a number of looks however long one takes here."""
         with tempfile.TemporaryDirectory(prefix="press-script-") as work:
             bin_dir = Path(work) / "bin"
             bin_dir.mkdir()
@@ -5757,7 +5758,10 @@ class PressScriptTests(unittest.TestCase):
                 + "exit 0\n"
             )
             (bin_dir / "input").write_text(f'#!/bin/sh\necho "$@" >> {presses}\n')
-            for name in ("logcat", "input"):
+            (bin_dir / "date").write_text(
+                f'#!/bin/sh\n[ "$*" = +%s ] || exit 2\necho $((1000000 + $(cat {counter})))\n'
+            )
+            for name in ("logcat", "input", "date"):
                 (bin_dir / name).chmod(0o755)
             with mock.patch.object(runner, "LOST_STOP_WAIT_SECONDS", wait_seconds):
                 script = runner.press_script((637, 1060), 1000000.123)
@@ -5790,7 +5794,7 @@ class PressScriptTests(unittest.TestCase):
     def test_it_presses_nothing_when_the_line_never_comes(self) -> None:
         said, looks, presses = self.run_script(appears_at_look=None, wait_seconds=2)
         self.assertEqual(said, runner.LOST_STOP_NEVER)
-        self.assertGreaterEqual(len(looks), 2, "it kept looking until its bound")
+        self.assertEqual(len(looks), 2, "it kept looking until its bound, and no longer")
         self.assertEqual(presses, [])
 
     def test_the_runner_reads_the_word_not_the_status(self) -> None:

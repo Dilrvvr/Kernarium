@@ -45,6 +45,9 @@ asks the host for the application's run state (foreground, background or
 suspended) instead, and the host's query resumes a suspended process of the
 application it names: it is no way to check that an application is not running.
 
+A command that needs the host's record (`host.json` in the state directory) and
+finds it there but unreadable ends with status 66 and names the file.
+
 A caller that holds the device under a lease names the command that renews it
 in KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND: it runs before every device
 command a one-shot command makes (every command but build, start and watch),
@@ -358,6 +361,8 @@ EXIT_NEEDS_APPROVAL = 4
 # The command a caller named in BEFORE_COMMAND_VARIABLE did not end with status
 # 0, so the command in hand made no device command (and no later one).
 EXIT_COMMAND_REFUSED = 11
+# The device's `host.json` is there and cannot be read as a record.
+EXIT_UNREADABLE_RECORD = 66
 # A watch can end because it gave up, another watch holds the lock, or it
 # could not establish what it needs to act.
 EXIT_WATCH_GAVE_UP = 5
@@ -1019,8 +1024,22 @@ def state_path(options):
     return pathlib.Path(options.state_dir) / options.device
 
 
+class UnreadableRecord(Exception):
+    """A record that is there and cannot be read: it is not no record."""
+
+
 def local_record(options):
-    return read_json(state_dir(options) / "host.json")
+    """The host's record, or {} when there is none."""
+    path = state_dir(options) / "host.json"
+    try:
+        value = json.loads(read_file(path))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise UnreadableRecord(f"{path} cannot be read: {error}") from error
+    if not isinstance(value, dict):
+        raise UnreadableRecord(f"{path} is not a JSON object")
+    return value
 
 
 # `recorded_supervisor` answers None both for a supervisor that is not there and
@@ -5543,6 +5562,10 @@ def command_watch(options, stop=None):
         watch.set_awake = set_awake
         restarter.watch = watch
         return watch.run()
+    except UnreadableRecord as error:
+        log(str(error))
+        watch.record.update(state=WATCH_ERROR, detail=str(error))
+        return EXIT_UNREADABLE_RECORD
     except Exception as error:  # the watch must say why it ended
         log(traceback.format_exc().rstrip())
         if watch is not None:
@@ -6182,6 +6205,9 @@ def main(argv):
     except CommandRefused as error:
         log(f"{error}; no further device command was made")
         return EXIT_COMMAND_REFUSED
+    except UnreadableRecord as error:
+        log(str(error))
+        return EXIT_UNREADABLE_RECORD
 
 
 if __name__ == "__main__":

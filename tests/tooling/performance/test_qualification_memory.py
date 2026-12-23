@@ -13,7 +13,6 @@ from pathlib import Path
 import qualification_fixtures as fx
 from qualification_fixtures import inputs, judge
 from test_qualification_receipt import Fixture as CommitFixture
-from test_qualification_receipt import commit
 
 MIB = 1 << 20
 MEMORY = {
@@ -674,7 +673,7 @@ class ReceiptTests(CommitFixture):
         )
         value["memory"] = MEMORY
         fx.write(self.repository, inputs.MANIFEST_PATH, value)
-        commit(self.repository, "memory rows")
+        self.commit("memory rows")
 
     def session(self, b=25.0, built=None):
         built = built or self.candidate()
@@ -731,7 +730,7 @@ class ReceiptTests(CommitFixture):
         )
         value["memory"] = MEMORY
         fx.write(self.repository, inputs.MANIFEST_PATH, value)
-        commit(self.repository, "an idle row")
+        self.commit("an idle row")
         built = self.candidate()
         start = ANCHORS["steady"]
 
