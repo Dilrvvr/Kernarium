@@ -5582,9 +5582,7 @@ def system_shortcut(press):
     modifiers, key = press["modifiers"], press["key"].lower()
     return "command" in modifiers and (
         key in SYSTEM_SHORTCUT_KEYS
-        or any(
-            other in modifiers and key in keys for other, keys in SYSTEM_SHORTCUT_PAIRS.items()
-        )
+        or any(other in modifiers and key in keys for other, keys in SYSTEM_SHORTCUT_PAIRS.items())
     )
 
 
@@ -5618,8 +5616,7 @@ def build_command(options):
     # Under the built-in identifier too: a --runner of the caller's choosing does
     # not widen what is ours.
     if op in PRESSING_COMMANDS and not (
-        own_application(options.bundle, options.runner)
-        and own_application(options.bundle, RUNNER)
+        own_application(options.bundle, options.runner) and own_application(options.bundle, RUNNER)
     ):
         raise ValueError(
             f"{op} presses only with one of our own applications: {options.bundle!r} is not one"

@@ -1118,7 +1118,9 @@ def end_unserved(device: str, bundle_id: str, before: set[int]) -> None:
                 outcome = "was ended" if completed.returncode == 0 else "could not be ended"
                 say(f"the debugger did not say it let the launch go; its process {pid} {outcome}")
         except (DebuggerError, OSError, subprocess.SubprocessError) as error:
-            say(f"the debugger did not say it let the launch go and it may still be stopped: {error}")
+            say(
+                f"the debugger did not say it let the launch go and it may still be stopped: {error}"
+            )
 
 
 @contextlib.contextmanager

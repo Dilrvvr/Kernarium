@@ -783,9 +783,7 @@ class LldbChoiceTests(unittest.TestCase):
     def test_a_named_one_is_taken_and_the_option_goes_before_the_variable(self) -> None:
         versions = {"/a/lldb": "2103.0.37.1", "/b/lldb": "1600"}
         self.assertEqual(self.chosen(versions, variable="/a/lldb"), ("/a/lldb", "2103.0.37.1"))
-        self.assertEqual(
-            self.chosen(versions, "/b/lldb", variable="/a/lldb"), ("/b/lldb", "1600")
-        )
+        self.assertEqual(self.chosen(versions, "/b/lldb", variable="/a/lldb"), ("/b/lldb", "1600"))
         with self.assertRaisesRegex(debugger.DebuggerError, "does not run as an lldb"):
             self.chosen(versions, "/c/lldb")
 
@@ -848,9 +846,7 @@ class HostSideTests(unittest.TestCase):
     }
 
     def setUp(self) -> None:
-        chosen = mock.patch.object(
-            debugger, "choose_lldb", return_value=("/toolchain/lldb", "1")
-        )
+        chosen = mock.patch.object(debugger, "choose_lldb", return_value=("/toolchain/lldb", "1"))
         chosen.start()
         self.addCleanup(chosen.stop)
 
