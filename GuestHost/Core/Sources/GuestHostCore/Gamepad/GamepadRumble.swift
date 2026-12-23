@@ -31,10 +31,14 @@ enum GamepadRumble {
 
     struct Tone: Equatable {
         var target: HapticTarget
-        /// 0 through 1; 0 says the target stops.
+        /// 0 through 1, what iOS is asked for (`strength(_:)`); 0 says the target stops.
         var intensity: Float
         var sharpness: Float
     }
+
+    /// What iOS is asked for so that a controller's motor runs at `level`: the motor gets the square of the
+    /// strength asked (50 % arrives as 25 %), so the square root of the level is asked.
+    static func strength(_ level: Float) -> Float { level.squareRoot() }
 
     /// The tones of a slot's controller for the motors' levels.
     static func tones(slot: Int, haptics: GamepadHaptics, rumble: GamepadOutputEffects.Rumble) -> [Tone] {
@@ -44,10 +48,10 @@ enum GamepadRumble {
         case .handles:
             return [
                 Tone(
-                    target: .controller(slot: slot, locality: .leftHandle), intensity: rumble.strong,
+                    target: .controller(slot: slot, locality: .leftHandle), intensity: strength(rumble.strong),
                     sharpness: strongSharpness),
                 Tone(
-                    target: .controller(slot: slot, locality: .rightHandle), intensity: rumble.weak,
+                    target: .controller(slot: slot, locality: .rightHandle), intensity: strength(rumble.weak),
                     sharpness: weakSharpness),
             ]
         case .single:
@@ -59,7 +63,8 @@ enum GamepadRumble {
                 ? (rumble.strong * strongSharpness + rumble.weak * weakSharpness) / total : strongSharpness
             return [
                 Tone(
-                    target: .controller(slot: slot, locality: .standard), intensity: max(rumble.strong, rumble.weak),
+                    target: .controller(slot: slot, locality: .standard),
+                    intensity: strength(max(rumble.strong, rumble.weak)),
                     sharpness: sharpness)
             ]
         }

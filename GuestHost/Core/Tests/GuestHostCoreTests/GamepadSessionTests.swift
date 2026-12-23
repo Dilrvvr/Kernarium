@@ -881,6 +881,9 @@ struct GamepadSessionTests {
 
     // MARK: Rumble
 
+    /// What iOS is asked for when the guest sets a motor to `level` of 255 (`GamepadRumble.strength`).
+    private func asked(_ level: Float) -> Float { (level / 255).squareRoot() }
+
     private func tone(
         _ slot: Int, _ locality: HapticTarget.ControllerLocality, sequence: UInt32, intensity: Float, sharpness: Float
     ) -> GamepadFakePlayer.Call {
@@ -902,7 +905,7 @@ struct GamepadSessionTests {
         #expect(
             rig.player.calls == [
                 tone(0, .leftHandle, sequence: 1, intensity: 1, sharpness: 0.2),
-                tone(0, .rightHandle, sequence: 2, intensity: 51.0 / 255, sharpness: 0.8),
+                tone(0, .rightHandle, sequence: 2, intensity: asked(51), sharpness: 0.8),
             ])
     }
 
@@ -920,7 +923,7 @@ struct GamepadSessionTests {
         #expect(
             rig.player.calls == [
                 tone(0, .leftHandle, sequence: 1, intensity: 1, sharpness: 0.2),
-                .intensity(102.0 / 255, left),
+                .intensity(asked(102), left),
                 .stop(left),
             ])
         // Nothing playing: a zero asks for nothing.
@@ -942,14 +945,14 @@ struct GamepadSessionTests {
         #expect(
             rig.player.calls == [
                 tone(0, .leftHandle, sequence: 1, intensity: 1, sharpness: 0.2),
-                .intensity(102.0 / 255, left),
-                tone(0, .leftHandle, sequence: 2, intensity: 102.0 / 255, sharpness: 0.2),
+                .intensity(asked(102), left),
+                tone(0, .leftHandle, sequence: 2, intensity: asked(102), sharpness: 0.2),
             ])
         // The new tone is the one that is changed in place from now on.
         rig.player.toneAlive = true
         rig.guest.send(rumble(strong: 51, weak: 0))
         #expect(waitForCalls(rig, 4))
-        #expect(rig.player.calls[3] == .intensity(51.0 / 255, left))
+        #expect(rig.player.calls[3] == .intensity(asked(51), left))
         #expect(rig.player.calls.count == 4)
     }
 
