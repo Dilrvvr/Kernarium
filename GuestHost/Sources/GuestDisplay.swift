@@ -1212,7 +1212,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
         // What commits a composition takes its place.
         keyboardText.marked = ""
         keyboardText.selection = nil
-        for character in text {
+        for character in LinuxKeyboard.asciiForm(of: text) {
             guard let stroke = LinuxKeyboard.stroke(for: character) else {
                 print("Kernarium: unsupported keyboard character \(character)")
                 continue

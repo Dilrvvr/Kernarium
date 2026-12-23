@@ -614,6 +614,21 @@ struct GuestHardwareInputTests {
         #expect(view.hasText)
     }
 
+    /// The keyboard offers punctuation a US keyboard has no key for, and the
+    /// guest's map is a US one.
+    @Test func punctuationAUSKeyboardLacksIsTypedAsItsASCIIForm() throws {
+        var keys: [UInt16] = []
+        let (view, _) = try keyboardDisplay { keys.append($0) }
+        view.insertText("''''\"\"\"\"---...  ")
+        let plain = keys
+        #expect(!plain.isEmpty)
+        keys.removeAll()
+        view.insertText(
+            "\u{2018}\u{2019}\u{201A}\u{201B}\u{201C}\u{201D}\u{201E}\u{201F}\u{2013}\u{2014}\u{2015}\u{2026}\u{00A0}\u{202F}"
+        )
+        #expect(keys == plain)
+    }
+
     @Test func aPencilsStrokesOverATextDisplayAreNotHandwriting() throws {
         let view = TextGuestMetalView(frame: .zero, device: nil)
         let scribble = try #require(view.interactions.compactMap { $0 as? UIScribbleInteraction }.first)
