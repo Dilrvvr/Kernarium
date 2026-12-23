@@ -14,6 +14,7 @@
  * - a unit at the top of the compat32 address space goes with its page;
  * - a unit that the pool gave up is placed from the translated code files
  *   again, not translated again;
+ * - the two store orders of several processes, a space each, are all kept;
  * - nothing of a space that goes, or of code that changes, is found again,
  *   also with a second vCPU at work in the same address space;
  * - the pool takes more only while it fills within a second of the thread's
@@ -21,11 +22,13 @@
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/jit_cache_geometry.hpp"
 #include "cpu/x86_64/jit/translated_code_files.hpp"
 #include "cpu/x86_64/jit/translated_code_files_config.hpp"
 #include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
 
 #include "jit_flat_memory.hpp"
 
@@ -161,14 +164,14 @@ public:
 
 	Result run(uml::memory::GuestAddressSpace &memory, unsigned long generation,
 		std::uint64_t entry = code_base, bool single = false,
-		std::size_t budget = 200000)
+		std::size_t budget = 200000, bool ordered = false)
 	{
 		std::uint64_t seen_mapping = 0;
 		std::uint64_t seen_code = 0;
 		if (!engine.consumed_sequences(generation, x86_64::ExecutionMode::long64,
 			seen_mapping, seen_code))
 			engine.apply_changes(generation, x86_64::ExecutionMode::long64,
-				{.mapping_sequence = 1, .code_sequence = 1}, false);
+				{.mapping_sequence = 1, .code_sequence = 1}, ordered);
 		x86_64::CpuState cpu{};
 		cpu.rip = entry;
 		cpu.rflags = 0x202;
@@ -181,7 +184,7 @@ public:
 				.instruction_budget = budget,
 				.execution_context = nullptr,
 				.interrupt = &interrupt,
-				.orders_stores = false,
+				.orders_stores = ordered,
 				.single_instruction = single,
 			});
 			const auto reason = run.execution.reason;
@@ -264,6 +267,44 @@ void spaces_rest_and_wake_with_their_own_code()
 		}
 	}
 	expect(machine.engine.space_count() == spaces, "a space was released");
+}
+
+/* Six processes that each run alone and then share their memory, so that each
+ * has one space that orders its stores and one that does not: the engine keeps
+ * them all, and none of them translates again. */
+void both_store_orders_of_several_processes_are_kept()
+{
+	constexpr unsigned processes = 6;
+	auto options = pool(1024 * 1024);
+	options.awake_spaces = jit::maximum_awake_spaces_per_executor;
+	options.maximum_spaces =
+		jit::maximum_awake_spaces_per_executor * jit::kept_spaces_per_awake_space;
+	Machine machine{options};
+	std::vector<std::unique_ptr<Guest>> guests;
+	for (unsigned index = 0; index != processes; ++index) {
+		guests.push_back(std::make_unique<Guest>());
+		write_loop(*guests.back(), index + 1);
+	}
+	const auto run = [&](unsigned index, bool ordered) {
+		const auto result = machine.run(guests[index]->memory, index + 1,
+			code_base, false, 200000, ordered);
+		expect(result.finished && result.eax == 100 * (index + 1),
+			"process " + std::to_string(index) + ": " +
+				std::to_string(result.eax));
+	};
+	for (unsigned index = 0; index != processes; ++index) {
+		run(index, false);
+		run(index, true);
+	}
+	expect(machine.engine.space_count() == 2 * processes,
+		"a process does not have a space for each order");
+	const auto made = uml::platform::x86JitReading().figures.made;
+	for (unsigned round = 0; round != 3; ++round)
+		for (unsigned index = 0; index != processes; ++index)
+			run(index, true);
+	expect(uml::platform::x86JitReading().figures.made == made,
+		"a process translated again");
+	expect(machine.engine.evicted_spaces() == 0, "a space was released");
 }
 
 /* Two hundred call sites into one function, more than the pool records one by
@@ -679,6 +720,7 @@ void the_pool_grows_only_while_it_fills_quickly()
 int main()
 {
 	spaces_rest_and_wake_with_their_own_code();
+	both_store_orders_of_several_processes_are_kept();
 	branches_into_a_unit_that_goes_are_undone(8 * 1024 * 1024, 200);
 	branches_into_a_unit_that_goes_are_undone(64 * 1024, 1200);
 	a_program_longer_than_the_pool_runs_as_a_whole_one(1024 * 1024, true);
