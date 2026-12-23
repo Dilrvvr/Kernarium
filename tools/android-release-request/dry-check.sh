@@ -65,8 +65,8 @@ import re
 import sys
 from pathlib import Path
 
-rows = re.findall(r"^RELEASE_ID=([0-9]{8})-los24-r42$", Path(sys.argv[1]).read_text(), re.M)
-if len(rows) != 1 or sys.argv[2] != rows[0] + "-los24-r42":
+rows = re.findall(r"^RELEASE_ID=([0-9]{8})-los24-r43$", Path(sys.argv[1]).read_text(), re.M)
+if len(rows) != 1 or sys.argv[2] != rows[0] + "-los24-r43":
     raise SystemExit("expected one sealed release-day binding")
 datetime.datetime.strptime(rows[0], "%Y%m%d")
 print(f"PASS one sealed release-day binding {rows[0]}")
@@ -74,14 +74,14 @@ DAY_PIN
 shasum -a 256 -c --quiet SHA256SUMS
 (CDPATH= cd -- requests/build-stage && shasum -a 256 -c --quiet SHA256SUMS)
 (CDPATH= cd -- requests/cmp-stage && shasum -a 256 -c --quiet SHA256SUMS)
-(CDPATH= cd -- proof78 && shasum -a 256 -c --quiet SHA256SUMS)
+(CDPATH= cd -- proof80 && shasum -a 256 -c --quiet SHA256SUMS)
 echo "PASS release request, build stage, comparison stage and proof payload seals"
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/r38-archive.XXXXXX")
 trap 'rm -rf -- "${temporary:?}"' EXIT
 python3 -I -B "$U6/host/comparison-archive.py" "$U6/requests/cmp-stage" "$temporary/comparison-stage.tar"
 stage=$(shasum -a 256 requests/build-stage/SHA256SUMS | cut -d' ' -f1)
 STAGE_SHA256=$stage bash requests/u6-prep.sh
-STAGE_SHA256=$stage N=79 FLOOR=78 bash requests/u6-build.sh
+STAGE_SHA256=$stage N=81 FLOOR=80 bash requests/u6-build.sh
 for override in U6_MIN_PREP_GB U6_MIN_FREE_GB U6_CANARY U6_CANARY_ONLY U6_CONFIG_ONLY U6_RESTAGE REMOTE_KEY_BASE; do
 	if [ "${!override+x}" = x ]; then
 		echo "refused inherited $override" >&2; exit 64
@@ -117,7 +117,7 @@ python3 -I -B host/key-archive.py --check-only
 python3 -I -B fixtures/preflight.py
 python3 -I -B requests/unit-kit/unit.py check-only
 token=00000000000000000000000000000000
-N=79 RELEASE_ID=$RELEASE_PIN RUN_TOKEN=$token bash requests/u6-fetch.sh
+N=81 RELEASE_ID=$RELEASE_PIN RUN_TOKEN=$token bash requests/u6-fetch.sh
 python3 -B "$REPO/kernel/common/artifacts/verify-kernel-artifact.py" \
 	--artifact "$U6/requests/build-stage/$KNAME_PIN" \
 	--common-root "$REPO/kernel/common" --kernel-metadata "$REPO/kernel/mainline-6.18/patches/metadata.env" \

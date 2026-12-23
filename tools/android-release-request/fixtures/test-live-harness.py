@@ -26,8 +26,8 @@ def fixture_kit(source, destination):
     """Supply a synthetic pin and minimal manifests to the checked-in kit sources."""
     shutil.copytree(source, destination)
     (destination / "REQUEST.env").write_text(
-        "RELEASE_ID=20000102-los24-r42\n"
-        "BASELINE_ID=20000101-los24-r41\n"
+        "RELEASE_ID=20000102-los24-r43\n"
+        "BASELINE_ID=20000101-los24-r42\n"
         f"PRODUCER={'1' * 40}\n"
         f"BASELINE_STAMP_SHA256={'2' * 64}\n"
     )
