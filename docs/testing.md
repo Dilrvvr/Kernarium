@@ -49,8 +49,9 @@ Rules every test follows:
   tracked.
 
 `repository-environment-portability` scans tracked and new unignored files for
-private host/account values, private addresses, `Claude-Session:` trailers, and
-Apple signing identifiers. Add site tokens to `UML_PORTABILITY_DENYLIST` (or
+private host/account values, private addresses, `Claude-Session:` trailers, Apple
+signing identifiers, and Xcode builds outside the validated list. Add site
+tokens to `UML_PORTABILITY_DENYLIST` (or
 `${XDG_CONFIG_HOME:-$HOME/.config}/linux-um-darwin/portability-denylist`);
 reviewed exceptions live in
 `tests/tooling/cmake/environment-portability-allow.tsv` (unused entries fail).
