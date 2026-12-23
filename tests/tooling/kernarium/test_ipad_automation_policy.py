@@ -508,21 +508,24 @@ class AutomationPolicyTests(unittest.TestCase):
             re.findall(r"([A-Za-z.()]+)\.typeKey\(", host), ["system", "system", "system"]
         )
         through = host[host.index("func throughSystem(") : host.index("func middle(of target:")]
+        self.assertIn("system.coordinate(withNormalizedOffset: .zero)", through)
+        # A point of a command goes through the system when its application is
+        # in front; only then is the screen there that application's.
+        point = host[host.index("private func point(") : host.index("func orientation(named")]
         self.assertLess(
-            through.index("guard app.state == .runningForeground else { return place }"),
-            through.index("return system.coordinate("),
+            point.index("guard app.state == .runningForeground else {"),
+            point.index("return throughSystem("),
         )
-        self.assertIn("place.screenPoint", through)
+        middle = host[
+            host.index("func middle(of target:") : host.index("func voiceOverDialogButton(")
+        ]
+        self.assertIn("guard app.state == .runningForeground,", middle)
+        self.assertIn("return throughSystem(middle)", middle)
         cases = operation_cases()
         for name in ("tap", "double-tap", "drag"):
-            body = cases[name]
             with self.subTest(operation=name):
-                # Every point of a command goes through the system.
-                self.assertEqual(
-                    len(re.findall(r"\bpoint\(app,", body)),
-                    len(re.findall(r"throughSystem\(\s*point\(app,", body)),
-                )
-                self.assertIn("point(app,", body)
+                self.assertIn("point(app,", cases[name])
+                self.assertNotIn(".coordinate(", cases[name])
         for name in ("tap", "double-tap"):
             body = cases[name]
             with self.subTest(element=name):

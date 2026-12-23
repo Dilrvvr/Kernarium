@@ -525,19 +525,14 @@ private struct Executor {
         return nil
     }
 
-    /// `place`, a place in `app`, as the same place of the system's screen when
-    /// `app` is in front. Before an event and after it XCTest waits, up to a
-    /// minute each time, for the application it was asked of to be idle, and one
-    /// that draws or animates all the time never is; the system is. With
-    /// another application in front `place` is left as it is, as the system's
-    /// screen shows something else there.
-    private func throughSystem(
-        _ place: XCUICoordinate, of app: XCUIApplication
-    ) -> XCUICoordinate {
-        guard app.state == .runningForeground else { return place }
-        let point = place.screenPoint
-        return system.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: point.x, dy: point.y))
+    /// `place`, a point of the front application's interface, through the
+    /// system. Before an event and after it XCTest waits, up to a minute each
+    /// time, for the application it was asked of to be idle, and one that draws
+    /// or animates all the time never is; the system is. XCTest turns the point
+    /// as the front application is turned, also where the system itself is not.
+    private func throughSystem(_ place: CGPoint) -> XCUICoordinate {
+        system.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: place.x, dy: place.y))
     }
 
     /// The middle of `target`, through the system, when it can be pressed where
@@ -545,11 +540,10 @@ private struct Executor {
     /// event is asked of the element, and then waits for the application.
     private func middle(of target: XCUIElement, in app: XCUIApplication) -> XCUICoordinate? {
         let frame = target.frame
-        guard app.state == .runningForeground,
-            app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)), target.isHittable
+        let middle = CGPoint(x: frame.midX, y: frame.midY)
+        guard app.state == .runningForeground, app.frame.contains(middle), target.isHittable
         else { return nil }
-        return throughSystem(
-            target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), of: app)
+        return throughSystem(middle)
     }
 
     /// The permitted button of the VoiceOver dialog in front of Settings, which
@@ -622,9 +616,15 @@ private struct Executor {
     }
 
     /// A point given as an offset in points from the application's frame
-    /// origin; springboard's frame is the whole screen.
+    /// origin; springboard's frame is the whole screen. In front, it is pressed
+    /// through the system, whose screen shows that application there; else it
+    /// is asked of the application.
     private func point(_ app: XCUIApplication, x: Double, y: Double) -> XCUICoordinate {
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        guard app.state == .runningForeground else {
+            return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        let origin = app.frame.origin
+        return throughSystem(CGPoint(x: origin.x + x, y: origin.y + y))
     }
 
     private static func orientation(named name: String) -> UIDeviceOrientation? {
@@ -725,7 +725,7 @@ private struct Executor {
         case "tap":
             let app = application(command)
             if let x = command["x"] as? Double, let y = command["y"] as? Double {
-                throughSystem(point(app, x: x, y: y), of: app).tap()
+                point(app, x: x, y: y).tap()
                 Self.wait(Self.settle)
                 return [:]
             }
@@ -764,7 +764,7 @@ private struct Executor {
                     throw Failure(message: "the point is outside the application")
                 }
                 try requireInFront(app, bundle: bundle(command))
-                throughSystem(point(app, x: x, y: y), of: app).doubleTap()
+                point(app, x: x, y: y).doubleTap()
                 Self.wait(Self.settle)
                 return [:]
             }
@@ -801,10 +801,8 @@ private struct Executor {
             // Presses, drags at the given speed, then holds before lifting;
             // a held start is what picks up a window's resize handle.
             let app = application(command)
-            let start = throughSystem(
-                point(app, x: try number(command, "x1"), y: try number(command, "y1")), of: app)
-            let end = throughSystem(
-                point(app, x: try number(command, "x2"), y: try number(command, "y2")), of: app)
+            let start = point(app, x: try number(command, "x1"), y: try number(command, "y1"))
+            let end = point(app, x: try number(command, "x2"), y: try number(command, "y2"))
             let velocity =
                 (command["velocity"] as? Double)
                 .map { XCUIGestureVelocity(rawValue: CGFloat($0)) } ?? .default
