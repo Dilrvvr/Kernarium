@@ -141,18 +141,22 @@ bool setCategory(AVAudioSession* session, const CategoryPlan& plan,
  * owed.
  *
  * The host's picture-in-picture window sets the movie-playback mode on the
- * same session. The guest's sound plays in that mode too, so in the playback
- * category (the mode is valid with no other) it stands for the standard mode
- * set here: a stream opened behind the window leaves the window's mode as it
- * is. */
+ * same session. The guest's sound plays in that mode too, so the playback
+ * category in that mode, with the options asked for, holds the playback plan
+ * whoever set it. The session itself is asked before anything remembered,
+ * which may be older than the window's call (the state left after a
+ * recording) or nothing yet: a stream that opens behind the window leaves its
+ * mode as it is. */
 bool holds(AVAudioSession* session, const CategoryPlan& plan) noexcept
 {
+    if (plan.category == Category::playback &&
+        [session.category isEqualToString:AVAudioSessionCategoryPlayback] &&
+        [session.mode isEqualToString:AVAudioSessionModeMoviePlayback] &&
+        session.categoryOptions == plan.options)
+        return true;
     return heldPlan == plan &&
         [session.category isEqualToString:heldCategory] &&
-        ([session.mode isEqualToString:heldMode] ||
-            (plan.category == Category::playback &&
-                [session.mode
-                    isEqualToString:AVAudioSessionModeMoviePlayback])) &&
+        [session.mode isEqualToString:heldMode] &&
         session.categoryOptions == heldOptions;
 }
 

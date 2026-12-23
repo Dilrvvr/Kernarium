@@ -492,9 +492,52 @@ void theWindowSets(AVAudioSessionMode mode)
     clearCounts();
 }
 
+[[nodiscard]] bool movieModeIsKept()
+{
+    return categories.load() == 0 &&
+        [[AVAudioSession sharedInstance].mode
+            isEqualToString:AVAudioSessionModeMoviePlayback];
+}
+
+[[nodiscard]] std::string categoriesAndState()
+{
+    return std::to_string(categories.load()) + " categories, " + sessionState();
+}
+
+/* The layer has set no category yet and the window has: the first stream
+ * leaves the window's mode as it is. It runs before every other test, so that
+ * the layer remembers nothing. */
+void aFirstStreamKeepsTheWindowsMode()
+{
+    reset();
+    theWindowSets(AVAudioSessionModeMoviePlayback);
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+        "the first stream of the process opens behind the window");
+    check(movieModeIsKept(), "with no category set, the window's mode kept",
+        categoriesAndState());
+    uml::audio::session::release(Client::playback);
+}
+
+/* After a recording the layer remembers the playback category it left the
+ * session with, which mixes. The window sets the movie mode over it, and the
+ * next stream leaves that mode as it is. */
+void aStreamAfterARecordingKeepsTheWindowsMode()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the microphone takes the session");
+    uml::audio::session::release(Client::capture);
+    theWindowSets(AVAudioSessionModeMoviePlayback);
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+        "a stream opens after the recording, behind the window");
+    check(movieModeIsKept(), "with no category set, the window's mode kept",
+        categoriesAndState());
+    uml::audio::session::release(Client::playback);
+}
+
 /* A stream opened behind the picture-in-picture window, or again after the
- * last one was released, finds the window's movie-playback mode over the
- * category it set: it sets no category. Another mode is set again. */
+ * last one was released, finds the window's movie-playback mode: it sets no
+ * category. Another mode is set again. */
 void aStreamOpenedBehindTheWindowSetsNoCategory()
 {
     reset();
@@ -553,6 +596,7 @@ int main()
 {
     @autoreleasepool {
         installHooks();
+        aFirstStreamKeepsTheWindowsMode();
         releasingPlaybackWhileCaptureHoldsTheSessionActivatesNothing();
         aFalseGuardMakesNoSystemCall();
         aQueuedAcquireIsSupersededWhenTheEpochMoves();
@@ -561,6 +605,7 @@ int main()
         aReleasedMicrophoneLeavesThePlaybackCategory();
         aMicrophoneThatGetsNoSessionLeavesThePlaybackCategory();
         aStreamOpenedBehindTheWindowSetsNoCategory();
+        aStreamAfterARecordingKeepsTheWindowsMode();
         aCycleChangedWhileTheSessionIsHeldIsSentAtOnce();
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
