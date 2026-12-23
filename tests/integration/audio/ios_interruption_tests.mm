@@ -1850,6 +1850,84 @@ void aStartInFrontPlaysOnceTheInterruptionIsOver()
     otherAudioPlaying = false;
 }
 
+// The stream goes on running while the interruption ends with no advice and an
+// app plays on. Coming to front takes the session, whether the end or the front
+// came first. An application that stayed in front, and media the host holds,
+// are left muted.
+void aMutedRunningStreamPlaysWhenItsAppComesToFront()
+{
+    using uml::audio::BackgroundMode;
+    enum class Order { endThenFront, frontThenEnd, stayedInFront, held };
+    struct Case {
+        Order order;
+        const char* name;
+    };
+    for (const auto& test :
+        {Case {Order::endThenFront, "end, then front"},
+            Case {Order::frontThenEnd, "front, then end"},
+            Case {Order::stayedInFront, "the app stayed in front"},
+            Case {Order::held, "held media"}}) {
+        const std::string name = test.name;
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        background->setMode(BackgroundMode::front);
+        Stream stream(background);
+        check(stream.open(), (name + ": the stream opens").c_str());
+        auto seen = stream.window(300ms, 1000ms);
+        check(seen.playing(), (name + ": the stream plays").c_str(), seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = stream.window(400ms, 1000ms);
+        check(seen.muted(), (name + ": the other app mutes it").c_str(),
+            seen.text());
+        auto mark = activations.load();
+        const auto muted = [&](const char* what) {
+            seen = stream.window(400ms, 1500ms);
+            check(seen.muted() && activations.load() == mark,
+                (name + ": " + what).c_str(), seen.text());
+        };
+        if (test.order == Order::stayedInFront) {
+            postInterruptionEnded(false);
+            muted("the end alone takes nothing from the app that plays");
+            background->setMode(BackgroundMode::media);
+            muted("and nothing behind the screen");
+            background->setMode(BackgroundMode::front);
+        } else if (test.order == Order::frontThenEnd) {
+            background->setMode(BackgroundMode::media);
+            background->setMode(BackgroundMode::front);
+            muted("in front with no end, the interrupter keeps the session");
+            postInterruptionEnded(false);
+        } else if (test.order == Order::endThenFront) {
+            background->setMode(BackgroundMode::media);
+            postInterruptionEnded(false);
+            muted("behind the screen the stream stays muted");
+            background->setMode(BackgroundMode::front);
+        } else {
+            background->setMode(BackgroundMode::media);
+            postInterruptionEnded(false);
+            stream.hold(true);
+            background->setMode(BackgroundMode::front);
+            // A held mute completes no period either: the host holds the
+            // media.
+            seen = stream.window(400ms, 1500ms);
+            check(seen.scheduled == 0 && activations.load() == mark,
+                (name + ": held media takes nothing").c_str(), seen.text());
+            stream.hold(false);
+        }
+        const auto taken = stream.untilPlayed(recoveryLimit);
+        check(taken < recoveryLimit && activations.load() == mark + 1,
+            (name + ": it plays in front, by one activation").c_str(),
+            std::to_string(taken.count()) + " ms, " +
+                std::to_string(activations.load() - mark) + " activation(s)");
+        seen = stream.window(300ms, 1500ms);
+        check(seen.playing() && seen.nominal() && stream.healthy(),
+            (name + ": and plays on").c_str(), seen.text());
+        stream.close();
+        otherAudioPlaying = false;
+    }
+}
+
 // A host that never says where its app is (Kernarium) may be behind the
 // screen: its start takes nothing from an app that plays.
 void aStartWithNoWordFromTheHostTakesNothing()
@@ -6064,6 +6142,7 @@ int main(int argc, char** argv)
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},
         {"aStartInFrontPlaysOnceTheInterruptionIsOver", aStartInFrontPlaysOnceTheInterruptionIsOver},
+        {"aMutedRunningStreamPlaysWhenItsAppComesToFront", aMutedRunningStreamPlaysWhenItsAppComesToFront},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
         {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},
         {"aMediaClaimDoesNotOutliveAnOutputThatFailed", aMediaClaimDoesNotOutliveAnOutputThatFailed},

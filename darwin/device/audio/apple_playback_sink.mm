@@ -1593,6 +1593,7 @@ private:
                 ++interruptions_;
                 endPending_ = false;
                 interruptionOver_ = false;
+                cameToFront_ = false;
                 continue;
             }
             endPending_ = true;
@@ -1600,6 +1601,23 @@ private:
             endAdvice_ = event.resumeRecommended;
         }
         return began;
+    }
+
+    /* A stream that runs muted when the interruption is over, with an app that
+     * plays on, has no start to ask for the session. Once the application has
+     * come to front since the interruption began, it takes the session as a
+     * start in front does, whichever of the two came first. An application
+     * that stayed in front is left as it was, and so is media the host
+     * holds. */
+    void takeBackInFront(bool modeSet, bool mayStart)
+    {
+        cameToFront_ = cameToFront_ || (modeSet && shownInFront());
+        if (!cameToFront_ || !mayStart || !interrupted_ || !interruptionOver_ ||
+            !muted_ || !running_ || held_ || resumption_ != nullptr ||
+            !shownInFront())
+            return;
+        cameToFront_ = false;
+        beginResume();
     }
 
     // Whether the host says that its app is in front. A host that never sets
@@ -3035,7 +3053,11 @@ private:
             in.resumeAdvised = endAdvice_;
 #endif
             Effects effects {*this, mayStart};
-            if (!plan_.run(in, claim_, effects))
+            const bool again = plan_.run(in, claim_, effects);
+#if TARGET_OS_IPHONE
+            takeBackInFront(in.modeSet, mayStart);
+#endif
+            if (!again)
                 return;
         }
     }
@@ -3625,6 +3647,8 @@ private:
     // The system said that the last interruption is over. The output may still
     // wait, because an app plays (endInterruption).
     bool interruptionOver_ {};
+    // The application came to front since that interruption began.
+    bool cameToFront_ {};
     // The stream runs but plays nothing: the mute clock completes its periods.
     bool muted_ {};
     MuteClock muteClock_;
