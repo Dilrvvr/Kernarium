@@ -701,8 +701,8 @@ classic 3D resource; `VK_KHR_external_memory_fd` and
 render target or overlay usage) with the four-byte X format, since the host has
 no 24-bit pixel format, and keeps one that only the CPU touches as three bytes a
 pixel, up to a third of the host's largest texture wide. It reports a 24-bit
-buffer that the CPU shares with the GPU, a camera or a video codec as
-unsupported (`kernarium_ahb_rgb888`). The guest Vulkan driver refuses a 24-bit
+buffer that the CPU shares with the GPU, a camera or a video codec, and one for
+front rendering, as unsupported (`kernarium_ahb_rgb888`). The guest Vulkan driver refuses a 24-bit
 hardware buffer, since the renderer has no 24-bit image: its image-format query
 and its hardware-buffer format properties say so. The
 platform's Vulkan loader asks it that way before it lists a 24-bit surface

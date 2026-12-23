@@ -46,6 +46,17 @@
  * a stride of 16 pixels or a multiple and holds what is written to it at three bytes a pixel, locked whole and in part,
  * and a buffer for the GPU and the display's overlay allocates.
  *
+ * Of the buffers for the CPU alone:
+ *
+ *  - cpu-reaches-host: what is written, whole and in part, is in the host's image. A lock reads the guest's pages alone,
+ *    so the probe imports the buffer through the render node, writes other bytes into the pages and transfers the image
+ *    from the host again;
+ *  - cpu-planes: AHardwareBuffer_lockPlanes gives one plane of three bytes a pixel with those bytes;
+ *  - cpu-width-limit: the host's image is three times as wide as the padded rows of pixels, so the widest buffer is a
+ *    third of the largest texture: that one holds what is written to it, and a wider one, 6000 pixels among them, is
+ *    refused;
+ *  - front-buffer-refused: a front buffer usage, alone or with the CPU's, is refused, as the display reads such a buffer.
+ *
  * The Vulkan driver must not call such a buffer importable. The renderer has no 24-bit image, so for a GPU buffer of
  * this format the driver refuses what a Vulkan application asks about it:
  *
@@ -72,11 +83,16 @@
  * Usage: kernarium_ahb_rgb888
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -84,6 +100,9 @@
 #include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
+#include <drm/drm.h>
+#include <drm/virtgpu_drm.h>
+#include <vndk/hardware_buffer.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
 
@@ -697,68 +716,222 @@ void fill(uint8_t* mapped, uint32_t stride, const ARect& rect, uint32_t seed) {
     }
 }
 
-// A CPU-only buffer of one size: written whole, then in part, and read back. The part starts at an odd pixel.
-bool cpuBufferHolds(uint32_t width, uint32_t height, char* why, size_t whySize) {
-    const uint64_t usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
-    const Answer answer = ask(width, height, usage);
+constexpr uint64_t kCpuUsage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
+
+// The part that is written second: it starts at an odd pixel.
+ARect writtenPart(uint32_t width, uint32_t height) {
+    return {3, 5, static_cast<int32_t>(width) - 2, static_cast<int32_t>(height) - 7};
+}
+
+// Allocates a CPU-only buffer of a size, at the stride of its pixels' rows, and writes it whole, then in part.
+AHardwareBuffer* writtenBuffer(uint32_t width, uint32_t height, uint32_t* stride, char* why, size_t whySize) {
+    const Answer answer = ask(width, height, kCpuUsage);
     AHardwareBuffer_Desc described = {};
     if (answer.buffer) AHardwareBuffer_describe(answer.buffer, &described);
-    note("usage 0x%llx %ux%u: isSupported=%d allocate=%d stride %u", static_cast<unsigned long long>(usage), width,
+    note("usage 0x%llx %ux%u: isSupported=%d allocate=%d stride %u", static_cast<unsigned long long>(kCpuUsage), width,
          height, answer.supported, answer.rc, described.stride);
     if (answer.supported != 1 || !answer.buffer || described.stride != expectedCpuStride(width)) {
         snprintf(why, whySize, "%ux%u: supported %d, allocate %d, stride %u, wanted %u", width, height,
                  answer.supported, answer.rc, described.stride, expectedCpuStride(width));
         if (answer.buffer) AHardwareBuffer_release(answer.buffer);
-        return false;
+        return nullptr;
     }
+    *stride = described.stride;
 
     const ARect whole = {0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
-    const ARect part = {3, 5, static_cast<int32_t>(width) - 2, static_cast<int32_t>(height) - 7};
+    const ARect part = writtenPart(width, height);
     const struct {
         const ARect* rect;
         const ARect& area;
         uint32_t seed;
     } writes[] = {{nullptr, whole, 1}, {&part, part, 2}};
-    bool ok = true;
     for (const auto& write : writes) {
         void* mapped = nullptr;
         const int rc = AHardwareBuffer_lock(answer.buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, write.rect,
                                             &mapped);
         if (rc != 0 || !mapped) {
             snprintf(why, whySize, "%ux%u: lock to write -> %d", width, height, rc);
-            ok = false;
-            break;
+            AHardwareBuffer_release(answer.buffer);
+            return nullptr;
         }
         fill(static_cast<uint8_t*>(mapped), described.stride, write.area, write.seed);
         AHardwareBuffer_unlock(answer.buffer, nullptr);
     }
-    void* mapped = nullptr;
-    const int rc = ok ? AHardwareBuffer_lock(answer.buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &mapped)
-                      : 0;
-    if (ok && (rc != 0 || !mapped)) {
-        snprintf(why, whySize, "%ux%u: lock to read -> %d", width, height, rc);
-        ok = false;
-    }
-    if (ok) {
-        const uint8_t* bytes = static_cast<const uint8_t*>(mapped);
-        for (uint32_t y = 0; y < height && ok; y++) {
-            for (uint32_t x = 0; x < width && ok; x++) {
-                const bool inPart = static_cast<int>(x) >= part.left && static_cast<int>(x) < part.right &&
-                        static_cast<int>(y) >= part.top && static_cast<int>(y) < part.bottom;
-                for (uint32_t c = 0; c < 3; c++) {
-                    const uint8_t got = bytes[(static_cast<size_t>(y) * described.stride + x) * 3 + c];
-                    const uint8_t want = pixel(inPart ? 2 : 1, x, y, c);
-                    if (got == want) continue;
-                    snprintf(why, whySize, "%ux%u: pixel %u,%u channel %u reads %u, wanted %u", width, height, x, y, c,
-                             got, want);
-                    ok = false;
-                    break;
-                }
+    return answer.buffer;
+}
+
+// Whether the rows at `bytes`, `rowBytes` apart, hold what writtenBuffer wrote.
+bool holdsWritten(const uint8_t* bytes, size_t rowBytes, uint32_t width, uint32_t height, char* why, size_t whySize) {
+    const ARect part = writtenPart(width, height);
+    for (uint32_t y = 0; y < height; y++) {
+        for (uint32_t x = 0; x < width; x++) {
+            const bool inPart = static_cast<int>(x) >= part.left && static_cast<int>(x) < part.right &&
+                    static_cast<int>(y) >= part.top && static_cast<int>(y) < part.bottom;
+            for (uint32_t c = 0; c < 3; c++) {
+                const uint8_t got = bytes[y * rowBytes + x * 3 + c];
+                const uint8_t want = pixel(inPart ? 2 : 1, x, y, c);
+                if (got == want) continue;
+                snprintf(why, whySize, "%ux%u: pixel %u,%u channel %u reads %u, wanted %u", width, height, x, y, c,
+                         got, want);
+                return false;
             }
         }
-        AHardwareBuffer_unlock(answer.buffer, nullptr);
     }
-    AHardwareBuffer_release(answer.buffer);
+    return true;
+}
+
+// A CPU-only buffer of one size holds what is written to it, read back by a lock.
+bool cpuBufferHolds(uint32_t width, uint32_t height, char* why, size_t whySize) {
+    uint32_t stride = 0;
+    AHardwareBuffer* buffer = writtenBuffer(width, height, &stride, why, whySize);
+    if (!buffer) return false;
+    void* mapped = nullptr;
+    const int rc = AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &mapped);
+    bool ok = rc == 0 && mapped;
+    if (!ok) snprintf(why, whySize, "%ux%u: lock to read -> %d", width, height, rc);
+    if (ok) ok = holdsWritten(static_cast<const uint8_t*>(mapped), size_t{stride} * 3, width, height, why, whySize);
+    if (rc == 0) AHardwareBuffer_unlock(buffer, nullptr);
+    AHardwareBuffer_release(buffer);
+    return ok;
+}
+
+// The same bytes by AHardwareBuffer_lockPlanes: one plane, three bytes a pixel.
+bool cpuBufferPlanes(uint32_t width, uint32_t height, char* why, size_t whySize) {
+    uint32_t stride = 0;
+    AHardwareBuffer* buffer = writtenBuffer(width, height, &stride, why, whySize);
+    if (!buffer) return false;
+    AHardwareBuffer_Planes planes = {};
+    const int rc = AHardwareBuffer_lockPlanes(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &planes);
+    const AHardwareBuffer_Plane& plane = planes.planes[0];
+    note("lockPlanes %ux%u -> %d: %u plane, pixel stride %u, row stride %u", width, height, rc, planes.planeCount,
+         plane.pixelStride, plane.rowStride);
+    bool ok = rc == 0 && planes.planeCount == 1 && plane.data && plane.pixelStride == 3 &&
+            plane.rowStride == stride * 3;
+    if (!ok) {
+        snprintf(why, whySize, "%ux%u: lockPlanes -> %d, %u planes, pixel stride %u, row stride %u, wanted 1, 3, %u",
+                 width, height, rc, planes.planeCount, plane.pixelStride, plane.rowStride, stride * 3);
+    } else {
+        ok = holdsWritten(static_cast<const uint8_t*>(plane.data), plane.rowStride, width, height, why, whySize);
+    }
+    if (rc == 0) AHardwareBuffer_unlock(buffer, nullptr);
+    AHardwareBuffer_release(buffer);
+    return ok;
+}
+
+// A second view of a buffer past the allocator, through the render node: the guest pages of its image, and the
+// transfer of the whole image, three times as wide as the stride, from the host into them.
+class HostImage {
+  public:
+    ~HostImage() {
+        if (pages_ != MAP_FAILED) munmap(pages_, size_);
+        if (handle_ != 0) {
+            drm_gem_close close_handle = {};
+            close_handle.handle = handle_;
+            ioctl(node_, DRM_IOCTL_GEM_CLOSE, &close_handle);
+        }
+        if (node_ >= 0) close(node_);
+    }
+
+    bool open(const AHardwareBuffer* buffer, uint32_t stride, uint32_t height) {
+        stride_ = stride;
+        height_ = height;
+        size_ = size_t{stride} * 3 * height;
+        const native_handle_t* native = AHardwareBuffer_getNativeHandle(buffer);
+        if (!native || native->numFds < 1) return failed("the buffer's native handle");
+        node_ = ::open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+        if (node_ < 0) return failed("open of the render node");
+        drm_prime_handle prime = {};
+        prime.fd = native->data[0];
+        if (ioctl(node_, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) != 0) return failed("import of the buffer");
+        handle_ = prime.handle;
+        drm_virtgpu_map map = {};
+        map.handle = handle_;
+        if (ioctl(node_, DRM_IOCTL_VIRTGPU_MAP, &map) != 0) return failed("DRM_IOCTL_VIRTGPU_MAP");
+        pages_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_SHARED, node_, map.offset);
+        if (pages_ == MAP_FAILED) return failed("mmap of the buffer");
+        return true;
+    }
+
+    // Returns when the transfers asked so far have ended.
+    bool wait() {
+        drm_virtgpu_3d_wait request = {};
+        request.handle = handle_;
+        return ioctl(node_, DRM_IOCTL_VIRTGPU_WAIT, &request) == 0 || failed("DRM_IOCTL_VIRTGPU_WAIT");
+    }
+
+    bool readFromHost() {
+        drm_virtgpu_3d_transfer_from_host transfer = {};
+        transfer.bo_handle = handle_;
+        transfer.box.w = stride_ * 3;
+        transfer.box.h = height_;
+        transfer.box.d = 1;
+        if (ioctl(node_, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &transfer) != 0) {
+            return failed("DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST");
+        }
+        return wait();
+    }
+
+    uint8_t* bytes() const { return static_cast<uint8_t*>(pages_); }
+    size_t size() const { return size_; }
+    const char* problem() const { return problem_; }
+
+  private:
+    bool failed(const char* step) {
+        snprintf(problem_, sizeof problem_, "%s: %s", step, strerror(errno));
+        return false;
+    }
+
+    int node_ = -1;
+    uint32_t handle_ = 0;
+    uint32_t stride_ = 0;
+    uint32_t height_ = 0;
+    size_t size_ = 0;
+    void* pages_ = MAP_FAILED;
+    char problem_[160] = {};
+};
+
+// What the CPU wrote to a buffer reached the host's image: read back from it over pages that hold other bytes.
+bool cpuBufferReaches(uint32_t width, uint32_t height, char* why, size_t whySize) {
+    uint32_t stride = 0;
+    AHardwareBuffer* buffer = writtenBuffer(width, height, &stride, why, whySize);
+    if (!buffer) return false;
+    HostImage image;
+    // The wait comes first: the transfer to the host reads these pages.
+    bool ok = image.open(buffer, stride, height) && image.wait();
+    if (ok) {
+        memset(image.bytes(), 0xa5, image.size());
+        ok = image.readFromHost();
+    }
+    if (!ok) snprintf(why, whySize, "%ux%u: %s", width, height, image.problem());
+    if (ok) ok = holdsWritten(image.bytes(), size_t{stride} * 3, width, height, why, whySize);
+    AHardwareBuffer_release(buffer);
+    return ok;
+}
+
+// The host's image of a CPU-only buffer is three times as wide as its rows of pixels, so the widest one is a third of
+// the largest texture: that one holds what is written to it, and a wider one is neither supported nor allocated.
+bool cpuWidthLimit(uint32_t largestTexture, char* why, size_t whySize) {
+    const uint32_t widest = largestTexture / 48 * 16;
+    note("largest texture %u: widest CPU-only buffer %u", largestTexture, widest);
+    if (widest == 0) {
+        snprintf(why, whySize, "no largest texture size");
+        return false;
+    }
+    if (!cpuBufferHolds(widest, 16, why, whySize) || !cpuBufferReaches(widest, 16, why, whySize)) return false;
+    bool ok = true;
+    const uint32_t wider[] = {widest + 1, 6000};
+    for (uint32_t width : wider) {
+        if (width <= widest) continue;
+        const Answer answer = ask(width, 16, kCpuUsage);
+        note("usage 0x%llx %ux16: isSupported=%d allocate=%d", static_cast<unsigned long long>(kCpuUsage), width,
+             answer.supported, answer.rc);
+        if (answer.supported != 0 || answer.buffer) {
+            snprintf(why, whySize, "%ux16: supported %d, allocate %d, wanted neither", width, answer.supported,
+                     answer.rc);
+            ok = false;
+        }
+        if (answer.buffer) AHardwareBuffer_release(answer.buffer);
+    }
     return ok;
 }
 
@@ -1449,6 +1622,16 @@ int main() {
     };
     verdict(allRefused(withCpu, sizeof withCpu / sizeof withCpu[0], why, sizeof why), "gpu-cpu-refused", why);
 
+    // A front buffer is read by the display while it is written, so it is not the CPU's alone.
+    const uint64_t frontBuffer[] = {
+            kCpuUsage | AHARDWAREBUFFER_USAGE_FRONT_BUFFER,
+            AHARDWAREBUFFER_USAGE_FRONT_BUFFER,
+            // The allocator's own front rendering bit.
+            kCpuUsage | AHARDWAREBUFFER_USAGE_VENDOR_0,
+    };
+    verdict(allRefused(frontBuffer, sizeof frontBuffer / sizeof frontBuffer[0], why, sizeof why),
+            "front-buffer-refused", why);
+
     // A buffer for the CPU alone is bytes to it, three a pixel: of the sizes, the odd width has a padded row.
     bool cpuOnly = true;
     why[0] = 0;
@@ -1456,6 +1639,19 @@ int main() {
     cpuOnly = cpuOnly && cpuBufferLocks(AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, why, sizeof why);
     cpuOnly = cpuOnly && cpuBufferLocks(AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, why, sizeof why);
     verdict(cpuOnly, "cpu-only-lockable", why);
+
+    bool reaches = true;
+    why[0] = 0;
+    for (const Size& size : kSizes) reaches = reaches && cpuBufferReaches(size.width, size.height, why, sizeof why);
+    verdict(reaches, "cpu-reaches-host", why);
+
+    why[0] = 0;
+    verdict(cpuBufferPlanes(241, 400, why, sizeof why), "cpu-planes", why);
+
+    GLint largestTexture = 0;
+    if (haveGl) glGetIntegerv(GL_MAX_TEXTURE_SIZE, &largestTexture);
+    why[0] = 0;
+    verdict(cpuWidthLimit(static_cast<uint32_t>(largestTexture), why, sizeof why), "cpu-width-limit", why);
 
     // The display's overlay is a GPU usage: the buffer allocates, as a scanout that the host cannot show is dropped.
     {

@@ -13,7 +13,10 @@ as a GL_RGB8 texture and renderbuffer over one storage, reads its alpha as 255,
 uploads and copies pixels into and out of it, and finds a CPU lock refused;
 beside them a buffer for the GPU and the CPU is refused, and one for the video
 encoder, one for the CPU alone holds what is written to it, whole and in part,
-and one for the GPU and the overlay allocates. The Vulkan driver
+and one for the GPU and the overlay allocates. What the CPU writes also reaches
+the host's image and reads by AHardwareBuffer_lockPlanes, the widest CPU-only
+buffer is a third of the host's largest texture, and a front buffer usage is
+refused. The Vulkan driver
 must not call such a buffer importable either: its image-format query and its
 hardware-buffer properties refuse it, an import tried anyway fails without a
 crash, and over the driver's equivalence table the buffer query accepts
@@ -84,7 +87,11 @@ SIZE_CHECKS = (
 )
 GLOBAL_CHECKS = (
     "gpu-cpu-refused",
+    "front-buffer-refused",
     "cpu-only-lockable",
+    "cpu-reaches-host",
+    "cpu-planes",
+    "cpu-width-limit",
     "overlay-allocates",
     "vulkan-query-refused",
     "vulkan-properties-refused",
