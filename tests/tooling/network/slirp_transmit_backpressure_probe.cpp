@@ -14,7 +14,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <errno.h>
+#include <poll.h>
+#include <sys/event.h>
+#include <sys/ioctl.h>
 #include <thread>
+#include <unistd.h>
 
 namespace {
 
@@ -104,12 +108,106 @@ bool fail(const char *message)
 	return false;
 }
 
+/* Only a frame that finds the ring empty wakes the loop, so a lost wake would
+ * leave a burst queued until the loop's one-second poll timeout. */
+bool bursts_are_taken_promptly(void *network, SlirpProvider &provider)
+{
+	for (int burst = 0; burst < 2000; ++burst) {
+		for (int index = 0; index <= burst % 4; ++index)
+			if (write_frame(network) != 0)
+				return fail("a burst frame was refused");
+		const auto deadline =
+			Clock::now() + std::chrono::milliseconds{500};
+		while (provider.processed_transmits_for_testing() !=
+		       accepted_frames.load(std::memory_order_relaxed)) {
+			if (Clock::now() >= deadline)
+				return fail("a queued burst did not wake the loop");
+			std::this_thread::yield();
+		}
+	}
+	return true;
+}
+
+/* The kernel watches the interrupt descriptor edge-triggered, so every frame
+ * must raise it again. It stays readable until the last queued frame is read,
+ * and a ring that never empties must not fill it. */
+bool receive_readiness_follows_the_ring(void *network, SlirpProvider &provider)
+{
+	const std::array<std::byte, 64> received{};
+	std::array<std::byte, 64> buffer{};
+	const int descriptor = uml_slirp_net_irq_fd(network);
+	pollfd irq{descriptor, POLLIN, 0};
+	const auto deliver = [&] {
+		return provider.enqueue_received_for_testing(received) ==
+		       static_cast<slirp_ssize_t>(received.size());
+	};
+	const auto take = [&] {
+		return uml_slirp_net_read(network, buffer.data(),
+					  buffer.size()) ==
+		       static_cast<int>(received.size());
+	};
+
+	const int queue = ::kqueue();
+	struct kevent change{};
+	EV_SET(&change, static_cast<uintptr_t>(descriptor), EVFILT_READ,
+	       EV_ADD | EV_CLEAR, 0, 0, nullptr);
+	if (queue < 0 || ::kevent(queue, &change, 1, nullptr, 0, nullptr) != 0)
+		return fail("the interrupt descriptor could not be watched");
+	for (int index = 0; index < 3; ++index) {
+		struct kevent event{};
+		const timespec now{};
+		if (!deliver() ||
+		    ::kevent(queue, nullptr, 0, &event, 1, &now) != 1)
+			return fail("a frame did not raise the interrupt again");
+	}
+	::close(queue);
+	for (int index = 0; index < 3; ++index) {
+		if (::poll(&irq, 1, 0) != 1)
+			return fail("queued frames left the interrupt quiet");
+		if (!take())
+			return fail("a queued frame was not read");
+	}
+	if (::poll(&irq, 1, 0) != 0)
+		return fail("an empty ring left the interrupt raised");
+
+	if (!deliver())
+		return fail("a received frame was refused");
+	for (int index = 0; index < 100000; ++index) {
+		int pending = 0;
+		if (!deliver() || !take() ||
+		    ::ioctl(descriptor, FIONREAD, &pending) != 0 || pending < 1 ||
+		    pending > static_cast<int>(uml::network::ring_size) + 1)
+			return fail("a busy ring let the interrupt pipe grow");
+	}
+	if (!take() || ::poll(&irq, 1, 0) != 0)
+		return fail("the drained ring left the interrupt raised");
+
+	/* A burst can arrive between two reads, leaving more bytes in the
+	 * pipe than one batch takes. */
+	if (!deliver())
+		return fail("a received frame was refused");
+	for (int round = 0; round < 8; ++round) {
+		for (int index = 0; index < 200; ++index)
+			if (!deliver())
+				return fail("a burst frame was refused");
+		for (int index = 0; index < 200; ++index)
+			if (!take() || ::poll(&irq, 1, 0) != 1)
+				return fail("a burst left the interrupt quiet");
+	}
+	if (!take() || ::poll(&irq, 1, 0) != 0)
+		return fail("a drained burst left the interrupt raised");
+	return true;
+}
+
 bool run(void *network, SlirpProvider &provider)
 {
 	unsigned char mac[6];
 	unsigned int mtu;
 	if (uml_slirp_net_open(network, mac, &mtu) != 0)
 		return fail("network open failed");
+	if (!receive_readiness_follows_the_ring(network, provider) ||
+	    !bursts_are_taken_promptly(network, provider))
+		return false;
 	if (!fill_parked_ring(network, provider))
 		return fail("a parked ring did not accept its capacity");
 
