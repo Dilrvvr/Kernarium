@@ -9,6 +9,24 @@ import Testing
 /// H13n, H15g and H15q, P-flush, send and P-overflow.
 @MainActor
 struct ClipboardHostKeysTests {
+    /// The chord's text is waited for no longer than a paste may take: a pasteboard that does not answer fails it.
+    @Test func aChordReadThatNeverAnswersFailsThePasteInTime() {
+        let kit = ClipboardKit()
+        kit.env.copyElsewhere("words")
+        kit.env.holds = true
+        kit.pressCmdV()
+        _ = kit.keyUp(ClipboardKit.v)
+        _ = kit.keyUp(ClipboardKit.command)
+        kit.rig.wait(10_000)
+        #expect(kit.env.failures == 1 && kit.host.queue.isEmpty)
+        let keys = kit.env.keys.count
+        kit.env.holds = false
+        kit.env.answer()
+        kit.rig.pump()
+        kit.rig.wait(10_000)
+        #expect(kit.env.failures == 1 && kit.env.keys.count == keys && kit.guest.appliedSets.isEmpty)
+    }
+
     private typealias Key = FakeClipboardEnvironment.Key
     private static let command = ClipboardKit.command
     private static let c = ClipboardKit.c
@@ -100,7 +118,7 @@ struct ClipboardHostKeysTests {
         let passedDown = kit.keyDown(Self.v)
         #expect(passedDown, "K5p: V goes up the responder chain")
         #expect(kit.keys.isEmpty)
-        kit.host.paste()
+        kit.paste()
         #expect(kit.keys == ClipboardKit.controlV)
         let passedUp = kit.keyUp(Self.v)
         #expect(passedUp, "K5r")
@@ -235,9 +253,9 @@ struct ClipboardHostKeysTests {
         let reads = kit.env.contentReads
         _ = kit.keyDown(Self.command)
         _ = kit.keyDown(Self.v)
-        kit.host.paste()
-        kit.host.paste()
-        kit.host.paste()
+        kit.paste()
+        kit.paste()
+        kit.paste()
         #expect(kit.keys == ClipboardKit.controlV)
         #expect(kit.env.contentReads == reads + 1)
         _ = kit.keyUp(Self.v)
@@ -250,7 +268,7 @@ struct ClipboardHostKeysTests {
         let kit = ClipboardKit()
         kit.env.copyElsewhere("phone")
         let reads = kit.env.contentReads
-        kit.host.paste()
+        kit.paste()
         #expect(kit.env.contentReads == reads)
         #expect(kit.env.failures == 0)
         #expect(kit.keys.isEmpty)
@@ -279,7 +297,7 @@ struct ClipboardHostKeysTests {
         _ = kit.keyDown(Self.v)
         _ = kit.keyUp(Self.command)
         #expect(kit.keys.isEmpty)
-        kit.host.paste()
+        kit.paste()
         #expect(kit.keys == ClipboardKit.controlV)
     }
 
@@ -311,7 +329,7 @@ struct ClipboardHostKeysTests {
         kit.host.responderChanged(true)
         let passed = kit.keyDown(Self.v)
         #expect(passed)
-        kit.host.paste()
+        kit.paste()
         #expect(kit.keys == [down(Self.command), up(Self.command)] + ClipboardKit.controlV)
         #expect(!kit.host.metaDown)
     }
@@ -359,8 +377,9 @@ struct ClipboardHostKeysTests {
         #expect(kit.keys == [down(Self.a), up(Self.a)])
         kit.rig.pump()
         kit.releaseCmdV()
-        #expect(kit.keys == [down(Self.a), up(Self.a)] + ClipboardKit.controlV
-            + [down(Self.command), down(Self.c), up(Self.c), up(Self.command)])
+        #expect(
+            kit.keys == [down(Self.a), up(Self.a)] + ClipboardKit.controlV
+                + [down(Self.command), down(Self.c), up(Self.c), up(Self.command)])
         #expect(kit.host.queue.isEmpty)
         #expect(kit.host.staleDeliveries == 0)
     }
@@ -497,7 +516,7 @@ struct ClipboardHostKeysTests {
         kit.host.willResignActive()
         #expect(kit.env.failures == 1)
         #expect(!kit.host.vArmed)
-        kit.host.paste()
+        kit.paste()
         #expect(kit.env.failures == 1)
     }
 
