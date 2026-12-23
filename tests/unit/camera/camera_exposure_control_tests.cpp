@@ -1071,6 +1071,24 @@ void aLockWhoseBiasTheDeviceCannotReachIsLatchedWhereItStays()
     require(reads(wait + 1, 640) == CameraControlState::locked, "the wait ends it, at what the device holds");
 }
 
+// A device that goes on adjusting ends the run of readings that stay short of the bias, as of those that are at rest: the
+// second is counted again from where it stops.
+void anAdjustingDeviceEndsTheRunOfReadingsThatStay()
+{
+    const ExposureReading limit {33'333'333, 640};
+    BiasedLock late;
+    late.lock(2.0);
+    const auto reads = [&](bool adjusting) {
+        const auto shown = late.tracker.resolveFrame(frame(late.at, limit, automatic, adjusting));
+        late.at += 33 * millisecond;
+        return shown.ae;
+    };
+    // The device has not taken the lock's mode yet: two frames begin a run, and then it adjusts for nearly a second.
+    for (int step = 0; step < 2; ++step) require(reads(false) == CameraControlState::searching, "short of the exposure asked");
+    for (int step = 0; step < 30; ++step) require(reads(true) == CameraControlState::searching, "adjusting");
+    require(late.next(limit).ae == CameraControlState::searching, "the readings have not stayed a second since");
+}
+
 // What the bias moves from is the exposure of the last frames before the sync time, where the preview had not settled before
 // the write, and none where nothing was seen: the lock is then latched as before.
 void theExposureABiasMovesFromIsTheOneOfTheFramesBeforeTheSyncTime()
@@ -2517,6 +2535,7 @@ int main()
     aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt();
     aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved();
     aLockWhoseBiasTheDeviceCannotReachIsLatchedWhereItStays();
+    anAdjustingDeviceEndsTheRunOfReadingsThatStay();
     theExposureABiasMovesFromIsTheOneOfTheFramesBeforeTheSyncTime();
     aBiasThatMovesNothingIsNotWaitedFor();
     aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag();

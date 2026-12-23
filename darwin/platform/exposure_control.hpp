@@ -739,6 +739,7 @@ private:
             // A device that goes on adjusting with nothing moving has settled, once the wait for it has run out.
             if (!adjustingPastBound(in, current)) {
                 latest.rest.end();
+                latest.stays.end();
                 latest.settled = false;
                 return decided(in, current, CameraControlState::searching);
             }
