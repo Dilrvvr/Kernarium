@@ -123,6 +123,14 @@ uml_add_tooling_test(
 )
 
 uml_add_tooling_test(
+    NAME kernarium-ipad-automation-policy
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_ipad_automation_policy.py
+    LABELS kernarium
+    TIMEOUT 300
+)
+
+uml_add_tooling_test(
     NAME kernarium-bluetooth-keyboard-report
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_bluetooth_keyboard_report.py

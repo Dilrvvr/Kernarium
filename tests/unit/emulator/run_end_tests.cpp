@@ -18,11 +18,13 @@
 #include "session_record.hpp"
 #include "wait_until.hpp"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -517,6 +519,86 @@ void test_a_finished_run_releases_its_disk_lock()
 	close(disk);
 }
 
+/* A descriptor, above any the test itself holds, over 32 bytes: the key of a
+ * code cache. */
+int key_descriptor(const std::string &path, int number)
+{
+	const int file = open(path.c_str(), O_RDONLY);
+	require(file >= 0, "open a key");
+	require(dup2(file, number) == number, "place the key");
+	close(file);
+	return number;
+}
+
+int run_with_cache(uml_emulator *emulator, int key, const char *extra = nullptr)
+{
+	const std::string descriptor =
+		"--x86-code-cache-key-fd=" + std::to_string(key);
+	const char *arguments[]{"uml-run-end", "--x86-code-cache=/nonexistent/code",
+		descriptor.c_str(), extra};
+	return uml_emulator_run(emulator, extra == nullptr ? 3 : 4, arguments,
+		nullptr);
+}
+
+/* The key's descriptor is read and closed once in a handle's life, on every
+ * path a run can take: a run that follows a restart names the same number,
+ * which by then may be anything's. */
+void test_the_code_cache_key_is_taken_once()
+{
+	const uml::testing::ScratchSubdirectory scratch{"run-end-key.XXXXXX"};
+	const auto path = (scratch.path() / "key").string();
+	{
+		std::ofstream file{path, std::ios::binary};
+		file << std::string(32, 'k');
+	}
+	constexpr int number = 201;
+	const auto closed = [] {
+		return fcntl(number, F_GETFD) == -1 && errno == EBADF;
+	};
+
+	auto emulator = make_emulator(scripted_kernel);
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart};
+	require(run_with_cache(emulator.get(), key_descriptor(path, number)) == 0,
+		"the first run failed");
+	require(closed(), "a run left the key's descriptor open");
+
+	/* The number is another file's now: the restart's run leaves it. */
+	key_descriptor(path, number);
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart};
+	require(run_with_cache(emulator.get(), number) == 0,
+		"the run after a restart failed");
+	require(!closed() && lseek(number, 0, SEEK_CUR) == 0,
+		"the run after a restart read or closed what now has the number");
+	close(number);
+
+	/* A run that keeps no translations still takes the key from it. */
+	const auto takes = [&](const char *extra, uml_emulator *handle) {
+		script = {.emulator = handle};
+		(void)run_with_cache(handle, key_descriptor(path, number), extra);
+		require(closed(), extra == nullptr ?
+			"a handle without a kernel left the key's descriptor open" :
+			"a run left the key's descriptor open");
+	};
+	auto gadgets = make_emulator(scripted_kernel);
+	takes("--execution-engine=gadgets", gadgets.get());
+	auto refused = make_emulator(scripted_kernel);
+	takes("--execution-engine=nonsense", refused.get());
+	auto informational = make_emulator(scripted_kernel);
+	takes("--version", informational.get());
+
+	const uml_emulator_config no_kernel{
+		.abi_version = UML_EMULATOR_ABI_VERSION,
+		.struct_size = sizeof(uml_emulator_config),
+	};
+	uml_emulator *bare = nullptr;
+	require(uml_emulator_create(&no_kernel, &bare) == UML_EMULATOR_OK,
+		"could not create a handle without a kernel");
+	takes(nullptr, bare);
+	uml_emulator_destroy(bare);
+}
+
 } // namespace
 
 int main()
@@ -531,6 +613,7 @@ int main()
 		test_healthy_boots_on_an_unread_console_are_never_limited();
 		test_a_failed_run_records_what_its_kernel_returned();
 		test_a_finished_run_releases_its_disk_lock();
+		test_the_code_cache_key_is_taken_once();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "run end test failed: %s\n", error.what());
 		return EXIT_FAILURE;

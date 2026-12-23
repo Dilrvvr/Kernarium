@@ -1203,6 +1203,23 @@ uml_add_guest_integration_test(
     CPUS 2
 )
 
+# The kernel's CRC32C, which checks file system metadata and data, is the
+# CRC-32C of every buffer, whatever its address, length and seed.
+uml_add_guest_integration_test(
+    NAME guest-kernel-crc32c
+    SCRIPT support/run_guest_probe.py
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/crc32c_probe.py
+        --ncpus
+        2
+        --probe-timeout
+        120
+    LABELS guest;kernel
+    TIMEOUT 300
+    CPUS 2
+)
+
 # The host threads the guest kernel creates carry their names.
 uml_add_guest_integration_test(
     NAME guest-kernel-thread-names

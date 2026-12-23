@@ -19,20 +19,14 @@ SOURCE = Path(__file__).resolve().parents[3]
 FORMAT = runpy.run_path(str(SOURCE / "scripts/check-formatting.py"))
 invoke = FORMAT["invoke"]
 XCRUN = "/usr/bin/xcrun"
-XCODE_VERSION = b"Xcode 27.3\nBuild version 27C47"
 PLIST_SUFFIXES = {".plist", ".entitlements", ".xcprivacy"}
 # Xcode runs the C preprocessor on these templates before parsing them.
 PREPROCESSED_PLISTS = {"Andarium/Config/Info.plist", "Deckarium/Config/Info.plist"}
 
 
-def verify_xcode(root):
-    # xcprojformatter ships with Xcode and has no --version option.
-    if invoke([XCRUN, "xcodebuild", "-version"], root, timeout=5).strip() != XCODE_VERSION:
-        raise ValueError("xcprojformatter requires Xcode 27.3 (build 27C47)")
-
-
 def check(root):
-    verify_xcode(root)
+    # xcprojformatter ships with Xcode and has no --version option: the build names it.
+    FORMAT["verify_xcode"](root)
     projects = changed = plists = invalid = skipped = 0
     failed = False
     policy = FORMAT["POLICY"]
@@ -151,11 +145,41 @@ class AppleMetadataCases(unittest.TestCase):
             source.symlink_to("missing.plist")
             self.assertIn(f"{plist}: refusing symlink:", self.result(root, 1))
 
-    def test_rejects_different_xcode_build_before_checking_files(self):
-        with patch(__name__ + ".invoke", return_value=b"Xcode 27.3\nBuild version 27C48") as run:
-            with self.assertRaisesRegex(ValueError, "requires Xcode 27.3"):
+    def test_unlisted_xcode_build_is_refused_before_checking_files(self):
+        # A listed version with another build: the build decides.
+        calls = []
+
+        def xcodebuild(command, root, **kwargs):
+            calls.append(command)
+            return b"Xcode 27.3\nBuild version 27C48\n"
+
+        with patch.dict(FORMAT["verify_xcode"].__globals__, invoke=xcodebuild):
+            with self.assertRaises(ValueError) as refused:
                 check(SOURCE)
-        run.assert_called_once_with([XCRUN, "xcodebuild", "-version"], SOURCE, timeout=5)
+        self.assertEqual(calls, [[XCRUN, "xcodebuild", "-version"]])
+        message = str(refused.exception)
+        for part in (
+            "27C48 is not a validated build",
+            "add its row to XCODE_BUILDS in scripts/check-formatting.py",
+            "`xcrun swift-format --version`",
+            "`cmake --workflow --preset check-style`",
+        ):
+            self.assertIn(part, message)
+        # One sentence on one line.
+        self.assertNotIn("\n", message)
+        self.assertNotIn(". ", message)
+
+    def test_each_listed_xcode_build_is_accepted(self):
+        verify_xcode = FORMAT["verify_xcode"]
+        self.assertTrue(FORMAT["XCODE_BUILDS"])
+        for (version, build), swift_format in FORMAT["XCODE_BUILDS"].items():
+            printed = f"Xcode {version}\nBuild version {build}\n".encode()
+
+            def xcodebuild(*args, output=printed, **kwargs):
+                return output
+
+            with patch.dict(verify_xcode.__globals__, invoke=xcodebuild):
+                self.assertEqual(verify_xcode(SOURCE), (build, swift_format))
 
 
 if __name__ == "__main__":
