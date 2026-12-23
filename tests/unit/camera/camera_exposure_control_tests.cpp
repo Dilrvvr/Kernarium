@@ -2533,22 +2533,25 @@ public:
     float bias {};
     std::uint64_t at {start};
     unsigned writes {};  // custom exposures written
+    bool delivers {true};  // the session delivers frames: before that the device states no exposure
     CameraSettings held;
     bool applied {};
 
     [[nodiscard]] ExposureLock::Device device() const
     {
-        return {duration, iso, bias, mode == manual, format.shortest, format.longest, format.lowestIso, format.highestIso, format.frame};
+        return {delivers ? duration : ExposureDuration {0, 1}, delivers ? iso : 0.0f, bias, mode == manual, format.shortest,
+                format.longest, format.lowestIso, format.highestIso, format.frame};
     }
 
     [[nodiscard]] double light() const { return secondsOf(duration) * iso; }
 
     void apply(const CameraSettings& wanted, bool force = false)
     {
-        const bool modeChanges = exposureModeChanged(held, wanted, applied, force);
-        const bool biasChanges = exposureBiasChanged(held, wanted, applied, force);
         const bool hostLock = wanted.exposureMode == locked && manualExposure;
         if (!hostLock) lock.release();
+        const bool lockDue = lock.waits();
+        const bool modeChanges = lockDue || exposureModeChanged(held, wanted, applied, force);
+        const bool biasChanges = lockDue || exposureBiasChanged(held, wanted, applied, force);
         if (modeChanges || biasChanges) {
             const float stops = wanted.exposureBiasStops;
             ExposureLock::Writes underLock;
@@ -2572,6 +2575,7 @@ public:
                 bias = *written;
             }
         }
+        tracker.lockWaits(lock.waits());
         held = wanted;
         applied = true;
     }
@@ -2599,6 +2603,8 @@ public:
         const ExposureReading reading {exposureNanosecondsFloor(duration), exposureIsoNearest(iso)};
         const auto shown = tracker.resolveFrame(frame(at, reading, mode));
         at += 33 * millisecond;
+        // The backend writes a waiting lock on its queue (writeWaitingLock).
+        if (shown.lockReadable && lock.waits()) apply(held);
         return shown;
     }
 
@@ -2905,6 +2911,42 @@ void aCameraOpenedAgainTakesItsLockAnew()
             "the new scene, moved by the bias");
 }
 
+// A lock with a bias that is written before the session delivers, when the device states no exposure, is written once it
+// does, with its bias, whether the guest wrote the two at once or one after the other; an unlock before that leaves nothing
+// waiting.
+void aLockBeforeTheSessionDeliversIsWrittenWhenItDoes()
+{
+    for (const bool twoWrites : {false, true}) {
+        PhoneCamera camera({}, {1, 100}, 200.0f);
+        camera.delivers = false;
+        if (twoWrites) {
+            camera.lockWith(1.0f);
+        } else {
+            CameraSettings wanted;
+            wanted.exposureMode = locked;
+            wanted.exposureBiasStops = 1.0f;
+            camera.apply(wanted);
+        }
+        require(camera.mode == automatic && camera.writes == 0, "no lock of an exposure that no frame has shown");
+        camera.delivers = true;
+        require(camera.next().ae == CameraControlState::searching, "not locked yet");
+        const auto shown = camera.until(CameraControlState::locked);
+        require(shown.ae == CameraControlState::locked && camera.mode == locked &&
+                    within1Percent(productOf(shown.reading), 2.0 * 200.0 * 10'000'000),
+                "the lock, with its bias");
+        camera.biasTo(0.0f);
+        const auto back = camera.until(CameraControlState::locked);
+        require(within1Percent(productOf(back.reading), 200.0 * 10'000'000), "and the slider moves from it");
+    }
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.delivers = false;
+    camera.lockWith(1.0f);
+    camera.unlock();
+    camera.delivers = true;
+    require(camera.until(CameraControlState::converged, 40).ae == CameraControlState::converged && camera.mode == automatic,
+            "an unlock leaves nothing waiting");
+}
+
 }  // namespace
 
 int main()
@@ -3007,5 +3049,6 @@ int main()
     aRewriteOfLostSettingsPutsTheLocksExposureBack();
     aRegionUnderALockAndACameraWithoutManualExposureWriteNoCustomExposure();
     aCameraOpenedAgainTakesItsLockAnew();
+    aLockBeforeTheSessionDeliversIsWrittenWhenItDoes();
     return 0;
 }

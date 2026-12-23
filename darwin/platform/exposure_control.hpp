@@ -203,7 +203,12 @@ public:
     {
         kept_.reset();
         written_.reset();
+        waits_ = false;
     }
+
+    // A write found no exposure to keep, as before the session delivers: it wrote no lock, and the backend writes it again
+    // once the device states one.
+    [[nodiscard]] bool waits() const noexcept { return waits_; }
 
     // The writes of one apply under the lock, with `biasStops` the guest's bias as the device takes it (`modeChanges`,
     // `biasChanges`: exposureModeChanged, exposureBiasChanged). `forced`: what the device holds is not known, so the
@@ -216,8 +221,10 @@ public:
         // A custom exposure from before the lock was moved by no bias: the guest's is the lock's own.
         if (!kept_ && exposureDurationUsable(device.duration) && device.iso > 0.0f)
             kept_ = Kept {device.duration, device.iso, device.custom ? biasStops : device.biasStops};
+        waits_ = !kept_;
+        if (waits_) return writes;
         // A lock at its own bias is the locked device's to hold.
-        if (kept_ && (written_ || forced || std::abs(biasStops - kept_->biasStops) >= sameBiasStops)) writes.custom = moved(device);
+        if (written_ || forced || std::abs(biasStops - kept_->biasStops) >= sameBiasStops) writes.custom = moved(device);
         if (writes.custom) written_ = writes.custom->write;
         else writes.lock = modeChanges;
         return writes;
@@ -279,6 +286,7 @@ private:
     std::optional<Kept> kept_;              // the exposure of the lock, and the bias it was metered with
     std::optional<ExposureWrite> written_;  // the custom exposure written for it
     float biasStops_ {};                    // the guest's bias
+    bool waits_ {};
 };
 
 // A frame's own attachment states the exposure of that frame in the camera's standard steps (a time as 1/N of a second
@@ -447,6 +455,8 @@ struct ExposureDecision {
     std::uint64_t frameDurationNanoseconds {};
     // The frame is not to be shown: one of the first of a video that waits for its manual exposure.
     bool held {};
+    // A lock waits for an exposure to keep (ExposureTracker::lockWaits), and the device states one at this frame.
+    bool lockReadable {};
 };
 
 // What the guest is told of a camera's exposure, from its own writes and what the device and its frames say: one model
@@ -599,6 +609,14 @@ public:
         movesByLocked(stops);
     }
 
+    // Whether a lock waits for an exposure to keep (ExposureLock::waits): none is held meanwhile, so the exposure is searching,
+    // and a frame whose device states one says so (ExposureDecision::lockReadable).
+    void lockWaits(bool waits)
+    {
+        std::lock_guard lock(mutex_);
+        lockWaits_ = waits;
+    }
+
     // A device call of the target that has begun is about to be made, which moves the exposure by `stops` (movesBy); the
     // ticket its answer carries.
     [[nodiscard]] Ticket call(double stops = 0.0)
@@ -687,6 +705,7 @@ public:
         starting_ = false;
         resumePending_ = false;
         heldSince_.reset();
+        lockWaits_ = false;
         opened_ = false;
         openedAt_.reset();
         regionMoves_ = 0;
@@ -824,6 +843,11 @@ private:
     {
         const ExposureReading current = reconcileExposure(in.attachment, in.device);
         if (!in.deviceAdjusting) adjusting_.end();
+        if (lockWaits_) {
+            ExposureDecision decision = decided(in, current, CameraControlState::searching);
+            decision.lockReadable = in.device.nanoseconds != 0 && in.device.iso != 0;
+            return decision;
+        }
         if (targets_.empty()) {
             const CameraControlState rest =
                 in.deviceMode == CameraExposureMode::locked ? CameraControlState::locked : CameraControlState::converged;
@@ -1047,6 +1071,7 @@ private:
     std::uint64_t regionMovedAt_ {};    // the last of them
     std::uint64_t regionWaitAt_ {};     // the last of them that began a target
     std::optional<std::uint64_t> searchedAt_;     // the clock at the last delivered frame, where it was searching
+    bool lockWaits_ {};                           // a lock waits for an exposure to keep
 };
 
 // The open of a camera ends (its input leaves the session): nothing of its exposure is waited for afterwards, and no lock's

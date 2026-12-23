@@ -1385,12 +1385,14 @@ public:
         // alone does not write the mode, so that neither undoes the other. A region alone under a lock is not written (the
         // device meters nothing then, and the lock written again would begin a target that has lost the bias under way): the
         // settings kept here hold it, and the write of the mode that unlocks carries it.
-        const bool modeChanges = exposureModeChanged(running.settings, settings, running.applied, force);
-        const bool biasChanges = exposureBiasChanged(running.settings, settings, running.applied, force);
         // A locked device takes a bias without moving the exposure it holds: a camera with manual exposure writes the
         // lock's exposure moved by the bias instead.
         const bool hostLock = settings.exposureMode == CameraExposureMode::locked && info.manualExposure;
         if (!hostLock) running.exposureLock.release();
+        // A lock that found no exposure to keep (ExposureLock::waits) is written anew, its mode and its bias.
+        const bool lockDue = running.exposureLock.waits();
+        const bool modeChanges = lockDue || exposureModeChanged(running.settings, settings, running.applied, force);
+        const bool biasChanges = lockDue || exposureBiasChanged(running.settings, settings, running.applied, force);
         // A region among moves that go on is written with no new wait (beginsSettling).
         const bool settles = (modeChanges || biasChanges) &&
                              entry.exposureTracker->beginsSettling(running.settings, settings, running.applied, force, settleNow());
@@ -1485,6 +1487,8 @@ public:
                 });
             }
         });
+        // A frame says when the device states an exposure for a lock that waits for one (writeWaitingLock).
+        entry.exposureTracker->lockWaits(running.exposureLock.waits());
         // Focus. The point of interest comes first: the device takes it up when the
         // focus mode is set. A new trigger runs one scan in any mode (the device
         // locks where it ends), and a stop ends a scan that is under way, the lens
@@ -1565,6 +1569,15 @@ public:
         running.focusStopSerial = settings.focusStopSerial;
         running.focusDistanceSerial = settings.focusDistanceSerial;
         running.applied = true;
+    }
+
+    // A lock that found no exposure to keep is written, now that a frame has said the device states one, or that the session
+    // of a camera that delivers no frames has started.
+    void writeWaitingLock(std::size_t camera)
+    {
+        const auto found = cameras_.find(camera);
+        if (stopped_ || found == cameras_.end() || found->second.input == nil || !found->second.exposureLock.waits()) return;
+        writeSettingsOnQueue(camera, found->second.settings, false);
     }
 
     // The frames the device runs at have changed (a rate, or what the system's pressure leaves of one): the custom exposure
@@ -1934,7 +1947,11 @@ public:
         // own stand-in frames bridge the gap as they do at a session's start.
         if (!ratioAdmitsSample(camera, nanosecondsOf(presentation), CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))) return;
         bool held = false;
-        const CameraExposure exposure = exposureOf(camera, sample, held);
+        bool lockReadable = false;
+        const CameraExposure exposure = exposureOf(camera, sample, held, lockReadable);
+        // The session's queue writes it. This runs under the state's mutex while the session lives, and stop() waits for the
+        // queue after clearing that state, so the block runs before the session can end (as in deliverStill).
+        if (lockReadable) dispatch_async(queue_, ^{ writeWaitingLock(camera); });
         // A video that starts shows no frame without the manual exposure the guest set.
         if (held) return;
         // A frame of the session that is shown, in the foreground: a departure from now on has video to lose.
@@ -2102,8 +2119,9 @@ public:
 #endif
     }
 
-    // `held` is set where the frame is not to be shown (exposure_control.hpp).
-    CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample, bool& held) const
+    // `held` is set where the frame is not to be shown, `lockReadable` where a lock that waits can be written
+    // (exposure_control.hpp).
+    CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample, bool& held, bool& lockReadable) const
     {
         DeviceExposureState state;
         CameraExposure exposure = deviceExposureOf(camera, &state);
@@ -2139,11 +2157,13 @@ public:
         exposure.ae = decision.ae;
         exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
         held = decision.held;
+        lockReadable = decision.lockReadable;
         // A frame that is held back is shown to nothing: the white balance is not watched on it either.
         if (held) return exposure;
         exposure.awb = whiteBalanceStateOf(camera, exposure);
 #else
         (void)held;
+        (void)lockReadable;
         exposure.exposureNanoseconds = attachment.nanoseconds;
         exposure.iso = attachment.iso;
 #endif
@@ -2945,6 +2965,8 @@ private:
         if (plan.addInput || plan.addVideo || activeBefore != anchor->format) entry.exposureTracker->configured(settleNow());
         logJoin(camera);
         startSession();
+        // A camera that takes stills alone delivers no frame that would say a waiting lock can be written.
+        if (!running.video) writeWaitingLock(camera);
         armRatioWatch(camera);
         return true;
     }
