@@ -59,9 +59,88 @@ struct AdbStartWithAndroidTests {
     }
 
     @Test func theAlertsButtonOpensSettingsAtTheAdbSection() {
-        let (model, _) = model()
+        let (model, _) = model(keep: false)
+        boot(model)
         model.openAdbSettings()
         #expect(model.sessionSettingsOpen && model.settingsScrollRequest == "developer")
+    }
+
+    @Test func theAlertsButtonDoesNothingWithoutARunningSession() {
+        // At Home, while Android boots, and in Recovery.
+        let without = [
+            { (_: AppModel) in },
+            { (model: AppModel) in model.start(.normal) },
+            { (model: AppModel) in
+                model.start(.recovery)
+                model.finishBoot(.recovery)
+            },
+        ]
+        for arrange in without {
+            let (model, _) = model(keep: false)
+            arrange(model)
+            model.openAdbSettings()
+            #expect(!model.sessionSettingsOpen && model.settingsScrollRequest == nil, "\(model.phase)")
+        }
+    }
+
+    @Test func aRefusedButtonLeavesNoScrollForALaterSettings() {
+        let (model, _) = model(keep: false)
+        boot(model)
+        model.alert = AppAlert(title: "Another", message: "Something else.")
+        model.openAdbSettings()
+        #expect(!model.sessionSettingsOpen && model.settingsScrollRequest == nil)
+    }
+
+    @Test func theAlertGoesWhenAdbOverNetworkGoes() async throws {
+        let ways: [(String, (AppModel, StubDriver) async -> Void)] = [
+            ("switched off", { model, _ in model.setAdbOverNetwork(false) }),
+            ("Android restarts", { model, _ in model.restart() }),
+            ("powered off", { model, _ in model.powerOff() }),
+            (
+                "USB debugging off",
+                { model, driver in
+                    driver.debugging = false
+                    await model.refreshUsbDebugging()
+                }
+            ),
+            ("paused for space", { model, _ in model.guestPausingForSpace(freeBytes: 0) }),
+        ]
+        for (way, take) in ways {
+            let (model, driver) = model()
+            boot(model)
+            #expect(await eventually { model.alert?.opensAdbSettings == true }, "\(way)")
+            await take(model, driver)
+            #expect(!model.session.adb && model.alert?.opensAdbSettings != true, "\(way)")
+        }
+    }
+
+    @Test func anotherAlertStaysWhenTheAdbOneGoes() async {
+        let (model, _) = model()
+        boot(model)
+        #expect(await eventually { model.alert?.opensAdbSettings == true })
+        model.alert = AppAlert(title: "Another", message: "Something else.")
+        model.setAdbOverNetwork(false)
+        #expect(model.alert?.title == "Another")
+    }
+
+    @Test func theAdbAlertWaitingBehindAnotherGoesToo() async throws {
+        let (model, _) = model()
+        model.start(.normal)
+        model.alert = AppAlert(title: "Another", message: "Something else.")
+        model.finishBoot(.normal)
+        #expect(await eventually { model.session.adb })
+        model.setAdbOverNetwork(false)
+        let first = try #require(model.alert)
+        #expect(first.title == "Another")
+        model.answerAlert(first.id)
+        #expect(model.alert == nil)
+    }
+
+    @Test func switchingItOffInRecoveryLeavesTheChoice() {
+        let (model, _) = model()
+        boot(model, .recovery)
+        model.setAdbOverNetwork(false)
+        #expect(model.keepsAdbOverNetwork)
     }
 
     @Test func aBootWithTheSettingOffStartsNothing() async {

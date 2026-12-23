@@ -2415,11 +2415,13 @@ final class AppModel {
     /// or directly in Recovery using host-key authentication); turning it off,
     /// USB debugging going off in a normal run, or the run ending or restarting
     /// closes it. It lasts for this run only; `keepAdbOverNetwork` turns it on
-    /// again at the next boot, and turning it off by hand clears that too.
+    /// again at the next boot, and turning it off by hand in a normal run
+    /// clears that too.
     func setAdbOverNetwork(_ on: Bool) {
         guard capabilities.adbOverNetwork else { return }
         guard on else {
-            guest?.keepAdbOverNetwork = false
+            // Recovery offers no Start with Android: its switch leaves the choice.
+            if phase != .running(.recovery) { guest?.keepAdbOverNetwork = false }
             adbKeeper?.cancel()
             stopAdbOverNetwork()
             return
@@ -2483,10 +2485,13 @@ final class AppModel {
     /// Whether ADB over network turns itself on at every boot of Android.
     var keepsAdbOverNetwork: Bool { guest?.keepAdbOverNetwork ?? false }
 
-    /// Opens Settings at the ADB over network section.
+    /// Opens Settings at the ADB over network section, over the running
+    /// Android that the alert spoke of. Settings can be refused
+    /// (`refusesSheets`), and then no scroll is left for one opened later.
     func openAdbSettings() {
-        settingsScrollRequest = "developer"
+        guard case .running(.normal) = phase else { return }
         sessionSettingsOpen = true
+        if sessionSettingsOpen { settingsScrollRequest = "developer" }
     }
 
     /// Start with Android. It takes effect at the next boot: switching it on
@@ -2498,9 +2503,10 @@ final class AppModel {
     }
 
     /// Android is up. With Start with Android set, asks the guest for its USB
-    /// debugging setting until it answers, up to a minute, and turns ADB over
-    /// network on when the setting is on. An answer of off clears the choice
-    /// (`refreshUsbDebugging`).
+    /// debugging setting until it answers, `adbKeepAttempts` times at most,
+    /// and turns ADB over network on when the setting is on. A guest that does
+    /// not answer holds each reading to its own limit, so the wait can last
+    /// minutes. An answer of off clears the choice (`refreshUsbDebugging`).
     func adbOverNetworkBootFinished() {
         adbKeeper?.cancel()
         guard keepsAdbOverNetwork, driver != nil, capabilities.adbOverNetwork else { return }
@@ -2530,11 +2536,20 @@ final class AppModel {
         adbWatcher?.cancel()
         adbWatcher = nil
         driver?.stopAdbOverNetwork()
+        withdrawAdbAlert()
         guard session.adb || session.adbAddress != nil else { return }
         withAnimation(.snappy) {
             session.adb = false
             session.adbAddress = nil
         }
+    }
+
+    /// The alert that ADB over network is on, shown or waiting its turn, goes:
+    /// it no longer holds, and its button belongs to the run it was said in.
+    private func withdrawAdbAlert() {
+        guard alerts.contains(where: \.opensAdbSettings) else { return }
+        alerts.removeAll(where: \.opensAdbSettings)
+        if alerts.isEmpty { alertsAnswered() }
     }
 
     /// The run is over or starts again: nothing about the guest's settings

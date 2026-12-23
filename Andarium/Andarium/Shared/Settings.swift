@@ -583,14 +583,17 @@ struct SessionSettingsSheet: View {
                     [ConnectCommand(verb: "adb connect", target: "127.0.0.1:\(port)")],
                     place: "device", heading: "In an app on this device, run:")
             }
-            Toggle(isOn: Binding(get: { model.keepsAdbOverNetwork }, set: { model.setKeepAdbOverNetwork($0) })) {
-                Text(
-                    "Start with Android",
-                    comment: "The switch under ADB over network: turn ADB over network on each time Android starts."
-                )
+            // Recovery has no boot of Android for the choice to act at.
+            if !recoverySession {
+                Toggle(isOn: Binding(get: { model.keepsAdbOverNetwork }, set: { model.setKeepAdbOverNetwork($0) })) {
+                    Text(
+                        "Start with Android",
+                        comment: "The switch under ADB over network: turn ADB over network on each time Android starts."
+                    )
+                }
+                // With USB debugging off it could only be cleared again.
+                .disabled(!model.keepsAdbOverNetwork && !model.adbOverNetworkAvailable)
             }
-            // With USB debugging off it could only be cleared again.
-            .disabled(!model.keepsAdbOverNetwork && !model.adbOverNetworkAvailable)
         } header: {
             Text("Developer")
         } footer: {
