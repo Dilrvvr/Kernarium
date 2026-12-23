@@ -21,10 +21,17 @@ and returns it with the creation. The host is told of a context's device
 memory under the client's number while its key is open, and under 0 once
 the client has closed it, so the number can be given again at once.
 
-An allocation on a ring's thread that finds no room waits up to ten seconds
-for ending contexts before the host is asked. A ring's wait for fences or
-semaphores of more than a second is made in slices, and ends when the ring
-is told to stop.
+An allocation on a ring's thread that finds no room is tried again as each
+ending context goes, for up to ten seconds in all, before the host is
+asked. A ring's wait for fences or semaphores of more than a second is made
+in slices, and ends when the ring is told to stop, which the destroy of its
+context does at once by closing the context's key: the command then ends,
+and a thread of the context's that waits for the ring goes on. Such a ring
+asks for no memory again. Every ring of a
+destroyed context is told to stop before the first is waited for.
+
+Neither end keeps the descriptor of a context's shared memory once it has
+mapped it.
 
 virgl_renderer_get_venus_ending_contexts says how many destroyed contexts
 are still ending.
@@ -33,8 +40,8 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  server/render_client.c        |  41 +++++++-
  server/render_client.h        |  10 ++
- server/render_context.c       |  15 +--
- server/render_context.h       |   8 ++
+ server/render_context.c       |  22 ++---
+ server/render_context.h       |   9 +-
  server/render_protocol.h      |  20 +++-
  server/render_server.c        |   3 +
  server/render_state.c         | 109 ++++++++++++++++-----
@@ -43,22 +50,22 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  server/render_worker.h        |   8 ++
  src/proxy/proxy_client.c      |  37 ++++---
  src/proxy/proxy_client.h      |  11 ++-
- src/proxy/proxy_context.c     |  31 +++++-
+ src/proxy/proxy_context.c     |  35 ++++++-
  src/proxy/proxy_context.h     |   2 +
- src/venus/vkr_context.c       |  39 ++++++--
+ src/venus/vkr_context.c       |  43 ++++++--
  src/venus/vkr_context.h       |  12 +++
  src/venus/vkr_device.c        |   5 +-
- src/venus/vkr_device_memory.c |  77 ++++++++++++---
+ src/venus/vkr_device_memory.c | 112 +++++++++++++++++----
  src/venus/vkr_device_memory.h |   2 +-
  src/venus/vkr_queue.c         |  36 ++++++-
  src/venus/vkr_renderer.c      | 125 +++++++++++++++++++++++-
  src/venus/vkr_renderer.h      |  46 ++++++++-
- src/venus/vkr_ring.c          |  22 ++++-
- src/venus/vkr_ring.h          |   9 ++
+ src/venus/vkr_ring.c          |  45 +++++++--
+ src/venus/vkr_ring.h          |  14 +++
  src/venus/vkr_transport.c     |  10 +-
  src/virglrenderer.c           |  10 ++
  src/virglrenderer.h           |  10 ++
- 27 files changed, 782 insertions(+), 111 deletions(-)
+ 27 files changed, 844 insertions(+), 128 deletions(-)
 
 diff --git a/server/render_client.c b/server/render_client.c
 index 605268d662ac20cdf45b798772f0afda3bc553bd..7b360192cd40b93676ab73361fed83e41062a114 100644
@@ -180,7 +187,7 @@ index 62a181b30f444bb00784035d30611f67e915fc79..2d48130165b0c001b00f542fb93feb62
 +
  #endif /* RENDER_CLIENT_H */
 diff --git a/server/render_context.c b/server/render_context.c
-index 165cffc4e493eb7a7dfa6089a6685e8aa03e1a57..6c5f2e9e70f7b1a4fe5a3b0eebd3e4e1b6f40e86 100644
+index 165cffc4e493eb7a7dfa6089a6685e8aa03e1a57..dcb9a577c0ce9f764caca8361bd4ce066eb68943 100644
 --- a/server/render_context.c
 +++ b/server/render_context.c
 @@ -62,7 +62,7 @@ render_context_dispatch_submit_fence(struct render_context *ctx,
@@ -228,7 +235,17 @@ index 165cffc4e493eb7a7dfa6089a6685e8aa03e1a57..6c5f2e9e70f7b1a4fe5a3b0eebd3e4e1
                                            req->blob_size, req->blob_flags, &reply.fd_type,
                                            &res_fd, &reply.map_info, &reply.vulkan_info);
     if (!ok)
-@@ -353,7 +353,7 @@ render_context_fail(struct render_context *ctx)
+@@ -194,7 +194,8 @@ render_context_dispatch_init(struct render_context *ctx,
+    ctx->last_fences = last_fences;
+    mtx_unlock(&ctx->fence_mutex);
+ 
+-   ctx->shmem_fd = shmem_fd;
++   /* the mapping is all that is used from here on */
++   close(shmem_fd);
+    ctx->shmem_size = req->shmem_size;
+    ctx->shmem_ptr = shmem_ptr;
+    ctx->shmem_timelines = shmem_ptr;
+@@ -353,7 +354,7 @@ render_context_fail(struct render_context *ctx)
     /* Destroying the context joins its sync threads and ring threads, so
      * nothing writes a timeline once it returns and what the context did
      * not finish is not going to be finished. */
@@ -237,7 +254,7 @@ index 165cffc4e493eb7a7dfa6089a6685e8aa03e1a57..6c5f2e9e70f7b1a4fe5a3b0eebd3e4e1
  
     /* Retire every fence it accepted: a waiter on one is waiting for work that
      * is gone, and would otherwise wait for the host to give up on it. */
-@@ -387,7 +387,7 @@ static void
+@@ -387,13 +388,10 @@ static void
  render_context_fini(struct render_context *ctx)
  {
     /* destroy the context first to join its sync threads and ring threads */
@@ -246,19 +263,27 @@ index 165cffc4e493eb7a7dfa6089a6685e8aa03e1a57..6c5f2e9e70f7b1a4fe5a3b0eebd3e4e1
  
     if (ctx->shmem_ptr)
        munmap(ctx->shmem_ptr, ctx->shmem_size);
-@@ -479,6 +479,7 @@ render_context_init(struct render_context *ctx, const struct render_context_args
+-   if (ctx->shmem_fd >= 0)
+-      close(ctx->shmem_fd);
+-
+    if (ctx->fence_eventfd >= 0)
+       close(ctx->fence_eventfd);
+ 
+@@ -479,8 +477,8 @@ render_context_init(struct render_context *ctx, const struct render_context_args
  {
     memset(ctx, 0, sizeof(*ctx));
     ctx->ctx_id = args->ctx_id;
 +   ctx->given_key = args->key;
     render_socket_init(&ctx->socket, args->ctx_fd);
-    ctx->shmem_fd = -1;
+-   ctx->shmem_fd = -1;
     ctx->fence_eventfd = -1;
+    mtx_init(&ctx->fence_mutex, mtx_plain);
+ 
 diff --git a/server/render_context.h b/server/render_context.h
-index 88b482b13bbedf01693e75cce9e316684d907106..719f2d25067e5179893a09cb5915215b6de4f13d 100644
+index 88b482b13bbedf01693e75cce9e316684d907106..9e2bf840580e499e6f5a1245f02ac5cd293ae92b 100644
 --- a/server/render_context.h
 +++ b/server/render_context.h
-@@ -14,6 +14,13 @@
+@@ -14,13 +14,19 @@
  
  struct render_context {
     uint32_t ctx_id;
@@ -272,7 +297,14 @@ index 88b482b13bbedf01693e75cce9e316684d907106..719f2d25067e5179893a09cb5915215b
     struct render_socket socket;
     struct list_head head;
  
-@@ -47,6 +54,7 @@ struct render_context_args {
+    char *name;
+    size_t name_len;
+ 
+-   int shmem_fd;
+    size_t shmem_size;
+    void *shmem_ptr;
+    atomic_uint *shmem_timelines;
+@@ -47,6 +53,7 @@ struct render_context_args {
     uint32_t init_flags;
  
     uint32_t ctx_id;
@@ -1084,7 +1116,7 @@ index 5a21b0c16896c6e6c751afd89456e6fe06d0b534..75dc421597a38a4784423d312796192a
  int
  proxy_client_sync(struct proxy_client *client, unsigned timeout_ms);
 diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
-index 6363bb714135c7a49b34a26a28febb56d68f8237..b1628be91715df08ac8c0011375391277a8512cb 100644
+index 6363bb714135c7a49b34a26a28febb56d68f8237..1412472e592029e3f782c563321057e16a8d581b 100644
 --- a/src/proxy/proxy_context.c
 +++ b/src/proxy/proxy_context.c
 @@ -16,6 +16,9 @@
@@ -1124,7 +1156,18 @@ index 6363bb714135c7a49b34a26a28febb56d68f8237..b1628be91715df08ac8c001137539127
     /* ask the server process to terminate the context process */
     if (!proxy_client_destroy_context(ctx->client, ctx->base.ctx_id))
        proxy_log("failed to destroy ctx %d", ctx->base.ctx_id);
-@@ -721,19 +739,30 @@ proxy_context_create(uint32_t ctx_id,
+@@ -708,6 +726,10 @@ proxy_context_init(struct proxy_context *ctx, uint32_t ctx_flags)
+       return false;
+    }
+ 
++   /* the server has its own copy, and here the mapping is all that is used */
++   close(ctx->shmem.fd);
++   ctx->shmem.fd = -1;
++
+    return true;
+ }
+ 
+@@ -721,19 +743,30 @@ proxy_context_create(uint32_t ctx_id,
     struct proxy_context *ctx;
  
     int ctx_fd;
@@ -1170,7 +1213,7 @@ index ce29ecaea7fa06f4e6cc8d6d1646099489423aa7..4ba8426818a065573b291270e7f04c36
  
     /* this tracks resources early attached in get_blob */
 diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
-index df5fd95dc10a91f24cd9d982d15e340b67e2c296..afe92a0d064129fcef856ed6c91a948d9998de62 100644
+index df5fd95dc10a91f24cd9d982d15e340b67e2c296..4191201dbc80a37b02f1c42ce8d28cbf4aaf9339 100644
 --- a/src/venus/vkr_context.c
 +++ b/src/venus/vkr_context.c
 @@ -582,7 +582,9 @@ vkr_context_destroy_resource(struct vkr_context *ctx, uint32_t res_id)
@@ -1225,7 +1268,7 @@ index df5fd95dc10a91f24cd9d982d15e340b67e2c296..afe92a0d064129fcef856ed6c91a948d
        mtx_unlock(&ctx->ring_monitor.mutex);
     }
  
-@@ -801,19 +813,30 @@ vkr_context_destroy(struct vkr_context *ctx)
+@@ -801,19 +813,34 @@ vkr_context_destroy(struct vkr_context *ctx)
     /* TODO Move the entire teardown process to a separate thread so that the main thread
      * cannot get blocked by the vkDeviceWaitIdle upon device destruction.
      */
@@ -1240,6 +1283,10 @@ index df5fd95dc10a91f24cd9d982d15e340b67e2c296..afe92a0d064129fcef856ed6c91a948d
 +   /* the monitor walks the rings, so it goes before them */
 +   if (ctx->ring_monitor.started)
 +      vkr_context_ring_monitor_fini(ctx);
++
++   /* every ring is told to stop before any of them is waited for */
++   list_for_each_entry (struct vkr_ring, ring, &ctx->rings, head)
++      vkr_ring_ask_stop(ring);
 +
     list_for_each_entry_safe (struct vkr_ring, ring, &ctx->rings, head) {
        vkr_ring_stop(ring);
@@ -1260,7 +1307,7 @@ index df5fd95dc10a91f24cd9d982d15e340b67e2c296..afe92a0d064129fcef856ed6c91a948d
                vkr_context_get_name(ctx));
  
        vkr_instance_destroy(ctx, ctx->instance, false);
-@@ -830,6 +853,9 @@ vkr_context_destroy(struct vkr_context *ctx)
+@@ -830,6 +857,9 @@ vkr_context_destroy(struct vkr_context *ctx)
  
     vkr_library_unload(&ctx->vulkan_library);
  
@@ -1270,7 +1317,7 @@ index df5fd95dc10a91f24cd9d982d15e340b67e2c296..afe92a0d064129fcef856ed6c91a948d
     free(ctx->debug_name);
     free(ctx);
  }
-@@ -897,6 +923,7 @@ vkr_context_create(uint32_t ctx_id,
+@@ -897,6 +927,7 @@ vkr_context_create(uint32_t ctx_id,
     }
  
     ctx->ctx_id = ctx_id;
@@ -1330,7 +1377,7 @@ index e83c074d82681e922ec6538c95957f20d103bde9..1009dc3fe4c0698a88f632a465769a23
        vkr_queue_destroy(ctx, queue);
  
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..7c7ce7599a8410b88f0e95d16f3dda596b0d0b2b 100644
+index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb6b7d3c58 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
 @@ -13,6 +13,7 @@
@@ -1341,7 +1388,7 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..7c7ce7599a8410b88f0e95d16f3dda59
  
  static bool
  vkr_get_fd_info_from_resource(const struct vkr_resource *res,
-@@ -238,6 +239,44 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
+@@ -238,6 +239,79 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
  
  #endif /* ENABLE_GBM_ALLOCATION */
  
@@ -1361,88 +1408,121 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..7c7ce7599a8410b88f0e95d16f3dda59
 +   return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
 +}
 +
-+/* Waits for the ending contexts, once an allocation: whether it did, and the
-+ * allocation is to be tried again. Only a ring's thread may, which holds no
-+ * lock that they need, and not one whose ring is itself to stop.
++/* How an allocation that was refused has waited so far. */
++struct vkr_memory_retry {
++   /* how many contexts were ending when it was last asked for */
++   uint32_t ending;
++   /* when its wait for them is over, 0 before it has begun */
++   uint64_t deadline;
++   /* how often the host has waited for room */
++   uint32_t attempt;
++};
++
++/* Waits for the number of ending contexts to fall: whether it did, and the
++ * allocation is to be tried again.  Only a ring's thread may, which holds no
++ * lock that they need, and not one whose ring is to stop.  All the waits of an
++ * allocation have one bound.
 + */
 +static bool
-+vkr_device_memory_wait_ending(bool *waited)
++vkr_device_memory_wait_ending(struct vkr_memory_retry *retry)
 +{
-+   if (*waited || !vkr_ring_thread_is_current() || vkr_ring_thread_stopping() ||
-+       !vkr_renderer_get_ending_contexts())
++   if (!retry->ending || !vkr_ring_thread_is_current() || vkr_ring_thread_stopping())
 +      return false;
-+   *waited = true;
 +
-+   const uint64_t deadline = vkr_device_memory_now() + VKR_ENDING_WAIT_NS;
-+   do {
++   if (!retry->deadline)
++      retry->deadline = vkr_device_memory_now() + VKR_ENDING_WAIT_NS;
++   uint32_t last = retry->ending;
++   while (vkr_device_memory_now() < retry->deadline) {
++      const uint32_t ending = vkr_renderer_get_ending_contexts();
++      if (ending < last)
++         return true;
++      if (vkr_ring_thread_stopping())
++         break;
++      last = ending;
 +      const struct timespec pause = { .tv_nsec = 10 * 1000 * 1000 };
 +      nanosleep(&pause, NULL);
-+   } while (vkr_renderer_get_ending_contexts() && !vkr_ring_thread_stopping() &&
-+            vkr_device_memory_now() < deadline);
++   }
 +
-+   return true;
++   return false;
++}
++
++/* Whether a refused allocation is to be asked for again: once fewer contexts
++ * are ending, or once the host has waited for room.  A ring that is to stop,
++ * whose command nobody waits for, does neither.
++ */
++static bool
++vkr_device_memory_retry(struct vkr_context *ctx,
++                        VkDeviceSize size,
++                        struct vkr_memory_retry *retry)
++{
++   if (!vkr_device_memory_wait_ending(retry)) {
++      if (vkr_ring_thread_stopping() ||
++          !vkr_renderer_device_memory_wait(vkr_context_memory_ctx_id(ctx), size,
++                                           retry->attempt))
++         return false;
++      retry->attempt++;
++   }
++   return !vkr_ring_thread_stopping();
 +}
 +
  /* vkr_device_memory_create, but an allocation whose heap the driver could not
   * charge to the host's pool is asked for again for as long as the host waits
   * for room. The arguments are translated once, and every attempt passes the
-@@ -261,16 +300,23 @@ vkr_device_memory_create_waiting(struct vkr_context *ctx,
+@@ -260,17 +334,18 @@ vkr_device_memory_create_waiting(struct vkr_context *ctx,
+ 
     /* handles in args are replaced */
     vn_replace_vkAllocateMemory_args_handle(args);
-    uint32_t attempt = 0;
+-   uint32_t attempt = 0;
 -   for (;; attempt++) {
-+   bool waited_ending = false;
++   struct vkr_memory_retry retry = { 0 };
 +   for (;;) {
++      retry.ending = vkr_renderer_get_ending_contexts();
        args->ret = vk->AllocateMemory(args->device, args->pAllocateInfo, NULL,
                                       &mem->base.handle.device_memory);
--      if (args->ret != VK_ERROR_OUT_OF_DEVICE_MEMORY ||
+       if (args->ret != VK_ERROR_OUT_OF_DEVICE_MEMORY ||
 -          !vkr_renderer_device_memory_wait(
 -             ctx->ctx_id, args->pAllocateInfo->allocationSize, attempt))
-+      if (args->ret != VK_ERROR_OUT_OF_DEVICE_MEMORY)
-+         break;
-+      if (vkr_device_memory_wait_ending(&waited_ending))
-+         continue;
-+      if (!vkr_renderer_device_memory_wait(vkr_context_memory_ctx_id(ctx),
-+                                           args->pAllocateInfo->allocationSize,
-+                                           attempt))
++          !vkr_device_memory_retry(ctx, args->pAllocateInfo->allocationSize, &retry))
           break;
-+      attempt++;
     }
-    if (attempt)
+-   if (attempt)
 -      vkr_renderer_device_memory_waited(ctx->ctx_id, args->ret == VK_SUCCESS);
++   if (retry.attempt)
 +      vkr_renderer_device_memory_waited(vkr_context_memory_ctx_id(ctx),
 +                                        args->ret == VK_SUCCESS);
     if (args->ret != VK_SUCCESS) {
        free(mem);
        return NULL;
-@@ -465,16 +511,22 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+@@ -464,17 +539,21 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+        * counts them once the driver has made a Metal buffer over them.
         */
        const VkDeviceSize charge = align(alloc_info->allocationSize, getpagesize());
-       uint32_t attempt = 0;
+-      uint32_t attempt = 0;
 -      for (; !vkr_renderer_device_memory_reserve(charge); attempt++) {
 -         if (!vkr_renderer_device_memory_wait(ctx->ctx_id, charge, attempt)) {
-+      bool waited_ending = false;
-+      while (!vkr_renderer_device_memory_reserve(charge)) {
-+         if (vkr_device_memory_wait_ending(&waited_ending))
-+            continue;
-+         if (!vkr_renderer_device_memory_wait(vkr_context_memory_ctx_id(ctx),
-+                                              charge, attempt)) {
-             if (attempt)
+-            if (attempt)
 -               vkr_renderer_device_memory_waited(ctx->ctx_id, false);
++      struct vkr_memory_retry retry = { 0 };
++      for (;;) {
++         retry.ending = vkr_renderer_get_ending_contexts();
++         if (vkr_renderer_device_memory_reserve(charge))
++            break;
++         if (!vkr_device_memory_retry(ctx, charge, &retry)) {
++            if (retry.attempt)
 +               vkr_renderer_device_memory_waited(vkr_context_memory_ctx_id(ctx),
 +                                                 false);
              args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
              return;
           }
-+         attempt++;
        }
-       if (attempt)
+-      if (attempt)
 -         vkr_renderer_device_memory_waited(ctx->ctx_id, true);
++      if (retry.attempt)
 +         vkr_renderer_device_memory_waited(vkr_context_memory_ctx_id(ctx), true);
        *reserved = charge;
  
        host_shm = virgl_host_shm_alloc(
-@@ -622,11 +674,10 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+@@ -622,11 +701,10 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
     /* The host learns which context holds the memory the driver made for it.
      * Pages the driver imports are the renderer's or another resource's.
      */
@@ -1456,7 +1536,7 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..7c7ce7599a8410b88f0e95d16f3dda59
     }
  
     vkr_device_add_object(ctx, dev, &mem->base);
-@@ -795,7 +846,7 @@ void
+@@ -795,7 +873,7 @@ void
  vkr_device_memory_release(struct vkr_device_memory *mem)
  {
     if (mem->accounted_size) {
@@ -1795,7 +1875,7 @@ index 23ff5932f9887c5b208ad4b84b3594ba12cf4b6c..86923ec6bdfcde8ce5079d9d4d8c0138
  vkr_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size);
  
 diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
-index 9fb99d18336b7ee0110f0dd4579dfaaf37ab11ef..0ace44bfabba71923357c586f0e2f7cded09ea0c 100644
+index 9fb99d18336b7ee0110f0dd4579dfaaf37ab11ef..d826b8440f679c2feffa60462b1da0c323b331c2 100644
 --- a/src/venus/vkr_ring.c
 +++ b/src/venus/vkr_ring.c
 @@ -211,7 +211,8 @@ vkr_ring_figures_claim(struct vkr_ring *ring)
@@ -1808,7 +1888,7 @@ index 9fb99d18336b7ee0110f0dd4579dfaaf37ab11ef..0ace44bfabba71923357c586f0e2f7cd
        atomic_store_explicit(&slot->ring_id, ring->id, memory_order_relaxed);
        atomic_store_explicit(&slot->version, 0, memory_order_relaxed);
        atomic_store_explicit(&slot->start_ns, 0, memory_order_relaxed);
-@@ -522,6 +523,21 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
+@@ -522,6 +523,24 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
     return true;
  }
  
@@ -1824,13 +1904,16 @@ index 9fb99d18336b7ee0110f0dd4579dfaaf37ab11ef..0ace44bfabba71923357c586f0e2f7cd
 +bool
 +vkr_ring_thread_stopping(void)
 +{
-+   return vkr_ring_served && !vkr_ring_served->started;
++   /* Its ring's stop, or the client's destroying its context, which closes the
++    * context's key before anything here is told to stop. */
++   return vkr_ring_served && (!vkr_ring_served->started ||
++                              !vkr_context_memory_ctx_id(vkr_ring_served->dispatch.data));
 +}
 +
  static int
  vkr_ring_thread(void *arg)
  {
-@@ -529,8 +545,10 @@ vkr_ring_thread(void *arg)
+@@ -529,8 +548,10 @@ vkr_ring_thread(void *arg)
     struct vkr_context *ctx = ring->dispatch.data;
     char thread_name[16];
  
@@ -1842,11 +1925,52 @@ index 9fb99d18336b7ee0110f0dd4579dfaaf37ab11ef..0ace44bfabba71923357c586f0e2f7cd
     /* The thread dispatches this ring's commands for as long as it lives. */
     vkr_context_set_dispatching(ctx);
  #ifndef __APPLE__
+@@ -665,19 +686,25 @@ vkr_ring_start(struct vkr_ring *ring)
+    }
+ }
+ 
+-bool
+-vkr_ring_stop(struct vkr_ring *ring)
++void
++vkr_ring_ask_stop(struct vkr_ring *ring)
+ {
+    mtx_lock(&ring->mutex);
+-   if (thrd_equal(ring->thread, thrd_current())) {
+-      mtx_unlock(&ring->mutex);
+-      return false;
+-   }
+-   assert(ring->started);
+    ring->started = false;
+    cnd_signal(&ring->cond);
+    mtx_unlock(&ring->mutex);
++}
++
++bool
++vkr_ring_stop(struct vkr_ring *ring)
++{
++   mtx_lock(&ring->mutex);
++   const bool own = thrd_equal(ring->thread, thrd_current());
++   mtx_unlock(&ring->mutex);
++   if (own)
++      return false;
+ 
++   vkr_ring_ask_stop(ring);
+    thrd_join(ring->thread, NULL);
+ 
+    return true;
 diff --git a/src/venus/vkr_ring.h b/src/venus/vkr_ring.h
-index 480f4d7b02a243de0da02e6b0458ff1939ff5eb5..32f11e0ccb75f65d55fff90604693a2afbb1044b 100644
+index 480f4d7b02a243de0da02e6b0458ff1939ff5eb5..2c3ab362f1ee3970eb023e7084eee866fd7a2b17 100644
 --- a/src/venus/vkr_ring.h
 +++ b/src/venus/vkr_ring.h
-@@ -188,6 +188,15 @@ vkr_ring_start(struct vkr_ring *ring);
+@@ -185,9 +185,23 @@ vkr_ring_read_figures(struct virgl_venus_ring_figures *out, uint32_t max);
+ void
+ vkr_ring_start(struct vkr_ring *ring);
+ 
++/* Tells the ring's thread to end without waiting for it, which vkr_ring_stop
++ * does. */
++void
++vkr_ring_ask_stop(struct vkr_ring *ring);
++
  bool
  vkr_ring_stop(struct vkr_ring *ring);
  

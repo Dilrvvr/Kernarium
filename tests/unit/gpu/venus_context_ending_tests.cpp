@@ -68,19 +68,27 @@ std::atomic<bool> holdCommands{false};
 std::atomic<bool> briefCommands{false};
 std::atomic<int> commandsHeld{0};
 std::atomic<int> commandsOver{0};
-std::atomic<unsigned> releases{0};
+/* How many calls have been held, and how many of them, the oldest first, are
+ * let go. */
+std::atomic<unsigned> held{0};
+std::atomic<unsigned> released{0};
 std::atomic<bool> overran{false};
 
 void releaseCommands() {
-    ++releases;
+    released = held.load();
+}
+
+/* Lets go the oldest call that is held, and no other. */
+void releaseOldestCommand() {
+    ++released;
 }
 
 /* A call of the provider's that returns when the test lets it. */
 void holdCall() {
-    const unsigned seen = releases.load();
+    const unsigned ticket = held++;
     ++commandsHeld;
     const auto deadline = Clock::now() + holdLimit;
-    while (releases.load() == seen) {
+    while (released.load() <= ticket) {
         if (Clock::now() > deadline) {
             overran = true;
             break;
@@ -107,15 +115,19 @@ VKAPI_ATTR VkResult VKAPI_CALL fakeEnumerateInstanceVersion(std::uint32_t* versi
 int fakeObjects[4];
 std::atomic<bool> holdDeviceIdle{false};
 std::atomic<bool> holdAllocations{false};
+std::atomic<bool> holdHostWaits{false};
 /* How many allocations there can be at once, and how many there are. */
 std::atomic<int> allocationLimit{INT_MAX};
 std::atomic<int> allocationsLive{0};
+/* How often the driver has been asked for memory. */
+std::atomic<int> allocationCalls{0};
 /* The provider imports the renderer's memory, which the renderer charges. */
 std::atomic<bool> externalHostMemory{false};
 std::atomic<bool> reserveRefused{false};
 std::atomic<bool> reserveRefusedWhileEnding{false};
 /* Whether what a wait waits for has happened, and every wait's time limit. */
 std::atomic<bool> waitsSignalled{true};
+std::atomic<bool> waitsLost{false};
 std::mutex waitMutex;
 std::vector<std::uint64_t> waitLimits;
 
@@ -228,6 +240,7 @@ VKAPI_ATTR VkResult VKAPI_CALL fakeAllocate(
     VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory* memory) {
     if (holdAllocations.load())
         holdCall();
+    ++allocationCalls;
     if (allocationsLive.load() >= allocationLimit.load())
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     ++allocationsLive;
@@ -262,6 +275,10 @@ VkResult fakeWait(std::uint64_t limit) {
     {
         const std::lock_guard lock{waitMutex};
         waitLimits.push_back(limit);
+    }
+    if (waitsLost.load()) {
+        (void)::usleep(1000);
+        return VK_ERROR_DEVICE_LOST;
     }
     const auto start = Clock::now();
     while (!waitsSignalled.load()) {
@@ -342,10 +359,15 @@ void poolAccount(void*, std::uint32_t context, std::int64_t delta) {
     accounts.emplace_back(context, delta);
 }
 std::atomic<std::uint32_t> waitedFor{0};
+/* how often the host has been asked to wait for room */
+std::atomic<int> hostWaits{0};
 /* whom the renderer told that its wait for room is over */
 std::atomic<std::uint32_t> waitOverFor{0};
 bool poolWait(void*, std::uint32_t context, std::uint64_t, std::uint32_t attempt) {
     waitedFor = context;
+    ++hostWaits;
+    if (holdHostWaits.load())
+        holdCall();
     /* room is tried for once more, so that the renderer says how the wait went */
     return attempt == 0;
 }
@@ -661,6 +683,12 @@ void forgetLimits() {
 [[nodiscard]] bool ringAt(const std::uint8_t* memory, std::uint32_t bytes) {
     return __atomic_load_n(reinterpret_cast<const std::uint32_t*>(memory), __ATOMIC_SEQ_CST) ==
         bytes;
+}
+
+[[nodiscard]] bool ringFailed(const std::uint8_t* memory) {
+    constexpr std::uint32_t fatalStatus = 2; // VK_RING_STATUS_FATAL_BIT_MESA
+    return (__atomic_load_n(reinterpret_cast<const std::uint32_t*>(memory + 128), __ATOMIC_SEQ_CST) &
+               fatalStatus) != 0;
 }
 
 int rendererCookie = 0;
@@ -1361,6 +1389,206 @@ void contextsMadeOutOfOrder() {
     virgl_renderer_set_device_memory_pool(nullptr);
 }
 
+/* A wait on the virtqueue for the ring to have run `bytes` of its commands. */
+void waitForRing(std::uint32_t context, std::uint32_t bytes) {
+    Stream wait;
+    wait.command(waitRingSeqno);
+    wait.u64(ringId);
+    wait.u64(bytes);
+    submit(context, wait);
+}
+
+/* The guest waits for a ring that waits for a fence, or for a semaphore,
+ * without a limit, and its program ends. */
+void waitedRingInAnEndlessWait() {
+    waitsSignalled = false;
+    std::uint32_t context = 0;
+    for (const bool semaphores : {false, true}) {
+        ++context;
+        createContext(context);
+        createDeviceOf(context);
+        createWaitables(context);
+        require(createRingBlob(context, context) == 0, "a ring got no memory");
+        forgetLimits();
+        const Stream command = semaphores ? semaphoreWait(UINT64_MAX) : fenceWait(UINT64_MAX);
+        (void)startRingOn(context, context, command);
+        require(waitFor([] { return !limitsSoFar().empty(); }), "the ring did not wait");
+        waitForRing(context, command.size());
+        letTheWaitBegin();
+        virgl_renderer_context_destroy(context);
+        require(virgl_renderer_wait_context_teardown(5000) == 0,
+            "a context whose ring is waited for did not end");
+    }
+    waitsSignalled = true;
+}
+
+/* The same while the ring's allocation is refused: the only context that is
+ * ending is its own, and nobody waits for what it allocates. */
+void waitedRingRefusedMemory() {
+    createContext(1);
+    createDeviceOf(1);
+    require(createRingBlob(1, 1) == 0, "a ring got no memory");
+    const Stream command = allocation();
+    allocationCalls = 0;
+    hostWaits = 0;
+    holdAllocations = true;
+    (void)startRingOn(1, 1, command);
+    require(waitFor([] { return commandsHeld.load() == 1; }), "the allocation did not start");
+    holdAllocations = false;
+    waitForRing(1, command.size());
+    letTheWaitBegin();
+    allocationLimit = 0;
+    virgl_renderer_context_destroy(1);
+    letTheWaitBegin();
+    require(ending() == 1, "the ending context is not counted");
+    releaseCommands();
+    require(virgl_renderer_wait_context_teardown(5000) == 0, "the context waited for itself");
+    require(allocationCalls.load() == 1 && hostWaits.load() == 0,
+        "memory was asked for after the context had been destroyed");
+    allocationLimit = INT_MAX;
+}
+
+/* A ring that waits for an ending context's memory, as its own context is
+ * destroyed, asks neither for it again nor the host for room. */
+void stoppingRingAsksNothing() {
+    allocationLimit = 1;
+    startEndingContext(1, 1);
+    createContext(2);
+    createDeviceOf(2);
+    require(createRingBlob(2, 2) == 0, "a ring got no memory");
+    allocationCalls = 0;
+    hostWaits = 0;
+    (void)startRingOn(2, 2, allocation());
+    require(waitFor([] { return allocationCalls.load() == 1; }), "the ring did not allocate");
+    letTheWaitBegin();
+    virgl_renderer_context_destroy(2);
+    require(virgl_renderer_wait_context_teardown(3000) == ETIMEDOUT && ending() == 1,
+        "the ring went on waiting");
+    require(allocationCalls.load() == 1 && hostWaits.load() == 0,
+        "a ring that was to stop asked again");
+    releaseCommands();
+    requireAllEnded();
+
+    /* and one whose context is destroyed while the host makes room */
+    allocationLimit = 0;
+    createContext(3);
+    createDeviceOf(3);
+    require(createRingBlob(3, 3) == 0, "a ring got no memory");
+    allocationCalls = 0;
+    holdHostWaits = true;
+    (void)startRingOn(3, 3, allocation());
+    require(waitFor([] { return commandsHeld.load() == 1; }), "the host was not asked");
+    holdHostWaits = false;
+    virgl_renderer_context_destroy(3);
+    letTheWaitBegin();
+    releaseCommands();
+    requireAllEnded();
+    require(allocationCalls.load() == 1 && hostWaits.load() == 1,
+        "a ring that was to stop asked again after the host's wait");
+    allocationLimit = INT_MAX;
+}
+
+/* A refused allocation is tried again as soon as one of the ending contexts is
+ * gone, not only once the last is. */
+void allocationRetriesAsContextsEnd() {
+    allocationLimit = 1;
+    startEndingContext(1, 1); // holds the only allocation
+    startCompile(3, 3);       // ends later, holds nothing
+    virgl_renderer_context_destroy(3);
+    createContext(2);
+    createDeviceOf(2);
+    require(createRingBlob(2, 2) == 0, "a ring got no memory");
+    hostWaits = 0;
+    const Stream command = allocation();
+    const std::uint8_t* memory = startRingOn(2, 2, command);
+    letTheWaitBegin();
+    require(ending() == 2 && !ringAt(memory, command.size()), "the allocation did not wait");
+    /* one more begins to end, so that as many are left as there were */
+    startCompile(4, 4);
+    virgl_renderer_context_destroy(4);
+    require(waitFor([] { return ending() == 3; }), "the third context is not ending");
+    letTheWaitBegin();
+    const auto freed = Clock::now();
+    releaseOldestCommand();
+    require(waitFor([&] { return ringAt(memory, command.size()); }), "the allocation did not end");
+    require(millisecondsSince(freed) < 3000.0 && commandsHeld.load() == 2 && hostWaits.load() == 0,
+        "the allocation waited for a context that holds nothing");
+    releaseCommands();
+    requireAllEnded();
+
+    /* with none ending a ring asks the host at once */
+    allocationLimit = 0;
+    require(createRingBlob(2, 22) == 0, "a ring got no memory");
+    const auto asked = Clock::now();
+    (void)startRingOn(2, 22, allocation(), 1, {.id = 22});
+    require(waitFor([] { return hostWaits.load() == 2; }) && millisecondsSince(asked) < 3000.0,
+        "the host was not asked at once");
+    allocationLimit = INT_MAX;
+}
+
+/* Every ring of an ended context is told to stop before any is waited for,
+ * whichever of them is the one that compiles. */
+void everyRingIsToldToStop() {
+    std::uint32_t resource = 0;
+    for (const std::uint64_t compiling : {1, 2}) {
+        createContext(1);
+        for (const std::uint64_t id : {1, 2}) {
+            ++resource;
+            if (id == compiling)
+                startCompile(1, resource, false, 1, {.id = id});
+            else
+                (void)startRing(1, resource, 0, {.id = id});
+        }
+        (void)::usleep(200'000);
+        const int before = liveThreads();
+        const auto asked = Clock::now();
+        virgl_renderer_context_destroy(1);
+        require(waitFor([&] { return liveThreads() < before; }) && millisecondsSince(asked) < 2000.0 &&
+                commandsHeld.load() == 1,
+            "an idle ring waited for the compiling one");
+        releaseCommands();
+        requireAllEnded();
+    }
+}
+
+/* A wait that the driver ends with a lost device is over, however long it was
+ * asked to last: the context fails, which its ring's status says. */
+void lostDeviceEndsAnEndlessWait() {
+    waitsLost = true;
+    std::uint32_t context = 0;
+    for (const bool semaphores : {false, true}) {
+        ++context;
+        createContext(context);
+        createDeviceOf(context);
+        createWaitables(context);
+        require(createRingBlob(context, context) == 0, "a ring got no memory");
+        forgetLimits();
+        const std::uint8_t* memory = startRingOn(
+            context, context, semaphores ? semaphoreWait(UINT64_MAX) : fenceWait(UINT64_MAX));
+        require(waitFor([&] { return ringFailed(memory); }), "a lost wait did not end");
+        require(limitsSoFar().size() == 1, "a lost wait was asked again");
+        virgl_renderer_context_destroy(context);
+        requireAllEnded();
+    }
+    waitsLost = false;
+}
+
+/* A second wait for the ended contexts is not answered by the end of the ones
+ * the first waited for while a later one still compiles. */
+void secondWaitForTheTeardown() {
+    startCompile(1, 1);
+    virgl_renderer_context_destroy(1);
+    require(virgl_renderer_wait_context_teardown(50) == ETIMEDOUT, "the wait did not wait");
+    startCompile(2, 2);
+    virgl_renderer_context_destroy(2);
+    releaseOldestCommand();
+    require(waitFor([] { return ending() == 1; }), "the older context did not end");
+    require(virgl_renderer_wait_context_teardown(200) == ETIMEDOUT && commandsHeld.load() == 1,
+        "the second wait was answered by the older context's end");
+    releaseCommands();
+    requireAllEnded();
+}
+
 struct Case {
     const char* name;
     void (*run)();
@@ -1388,6 +1616,13 @@ constexpr Case cases[] = {
     {"order", &contextsMadeOutOfOrder},
     {"failed-creation", &failedCreation},
     {"worker-limit", &oneContextTooMany},
+    {"waited-ring-wait", &waitedRingInAnEndlessWait},
+    {"waited-ring-memory", &waitedRingRefusedMemory},
+    {"stopping-memory", &stoppingRingAsksNothing},
+    {"memory-fall", &allocationRetriesAsContextsEnd},
+    {"ring-stop-all", &everyRingIsToldToStop},
+    {"lost-wait", &lostDeviceEndsAnEndlessWait},
+    {"second-sync", &secondWaitForTheTeardown},
 };
 
 } // namespace

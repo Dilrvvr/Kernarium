@@ -210,10 +210,12 @@ guest's wait for or destroy of that ring holds up no other context, and neither
 does the render server's answer to a wait for ended contexts. A destroyed
 context's number is free at once, and what the context still frees or allocates
 is counted as no context's. It keeps its memory until the command returns, so
-a ring's allocation that finds no room waits up to ten seconds for such
-contexts before it asks the host for any. A guest's wait in a ring for a fence
-or a semaphore ends within a second of the ring being told to stop. Each
-context, ending or not, has one of the render server's 256 workers, and a
+a ring's allocation that finds no room is tried again as each such context
+goes, for up to ten seconds in all, before it asks the host for any. A guest's
+wait in a ring for a fence or a semaphore ends within a second of the ring
+being told to stop, which destroying its context does at once, also while the
+context's own thread waits for that ring; such a ring asks for no memory again.
+Each context, ending or not, has one of the render server's 256 workers, and a
 context past that is refused.
 
 ## Holding the host's GPU still
