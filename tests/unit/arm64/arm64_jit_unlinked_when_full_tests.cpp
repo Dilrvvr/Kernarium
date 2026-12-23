@@ -499,7 +499,7 @@ void unlinked_entries_are_published_and_counted_anew(
 	/* One entry past a batch, and a limit a little further off. */
 	constexpr std::uint64_t counted = batch + 1;
 	constexpr std::uint64_t limit = counted + 1000;
-	Chain filler{generation, isa, Flavor::direct, 120};
+	Chain filler{generation, isa, Flavor::direct, 240};
 	Chain chain{generation + 1, isa, Flavor::direct};
 	auto executor = JitExecutor{JitExecutorOptions{},
 		JitExecutorDiagnosticsOptions{
@@ -693,7 +693,7 @@ void an_indirect_chain_runs_with_a_full_direct_link_table(
  * recycled executor goes on. */
 void a_full_arena_still_recycles_the_cache(Isa isa, unsigned long generation)
 {
-	Chain chain{generation, isa, Flavor::direct, 120};
+	Chain chain{generation, isa, Flavor::direct, 240};
 	auto executor = make_executor(std::nullopt, std::nullopt,
 				      16U * 1024U);
 	StaticGuestMemory memory;
@@ -714,7 +714,7 @@ void a_full_arena_still_recycles_the_cache(Isa isa, unsigned long generation)
 void a_recycled_cache_links_again(Isa isa, unsigned long generation)
 {
 	constexpr std::size_t capacity = 8;
-	Chain filler{generation, isa, Flavor::direct, 120};
+	Chain filler{generation, isa, Flavor::direct, 240};
 	Chain chain{generation + 1, isa, Flavor::direct};
 	auto executor = make_executor(capacity, std::nullopt,
 				      16U * 1024U);

@@ -66,6 +66,7 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
   if (kept_gprs_) {
     keep_gprs_across_links();
     share_gpr_write_back();
+    share_cold_paths();
   }
   attach_link_resolver(link_context, link_resolver);
   attach_indirect_link_resolver(link_context, indirect_link_resolver);
@@ -238,13 +239,17 @@ Result A32Compiler::compile(const Request &request) {
     counts_.kept_entry = kept_gprs_;
     counts_.pool_padding_words = emitter_.pool_padding_words();
     counts_.traffic_words += counts_.exits.traffic_words;
-    // The relocations the translation holds, plus those a conversion would
-    // add: one for each eligible site and slow exit, and one for the constant
+    // The link relocations the translation holds, plus those a conversion
+    // would add: one for each eligible site and slow exit, and one for the constant
     // target of each direct exit with a record. An indirect exit has no
     // constant target, and its link record is one of the relocations held.
-    counts_.relocation_bucket = std::bit_width(
-        translation.relocations.size() + counts_.sites[0] +
-        counts_.slow_eligible + counts_.exits.direct_with_record);
+    const auto links = static_cast<std::size_t>(std::ranges::count_if(
+        translation.relocations, [](const JitRelocation &relocation) {
+          return relocation.kind != JitRelocationKind::cold_routine;
+        }));
+    counts_.relocation_bucket =
+        std::bit_width(links + counts_.sites[0] + counts_.slow_eligible +
+                       counts_.exits.direct_with_record);
   }
   return result;
 }
@@ -424,8 +429,8 @@ void A32Compiler::emit_block() {
 A32Compiler::Flow A32Compiler::emit_instruction() {
   const auto &d = cur();
   const auto &inst = d.inst;
-  begin_s_shadows();
-  begin_d_shadows();
+  const auto info = op_info(inst.form);
+  begin_shadows(info.op);
   if (count_ + 1U == block_.size()) {
     if (probing_)
       record_loop_plan();
@@ -440,7 +445,7 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
    * the run fuses and can be linked to (try_fuse_exclusive): the helper that
    * runs any other waits for every other vCPU's published store block, and
    * so it runs after the dispatch's publication, not inside a chain's. */
-  if (is_exclusive_op(op_info(inst.form).op)) {
+  if (is_exclusive_op(info.op)) {
     if (count_ != 0U) {
       exit_direct(key_of(d), d.it, count_);
       return Flow::split;
@@ -454,10 +459,10 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
   }
   const unsigned condition = inst.cond;
   if (count_ + 1U < block_.size() && d.side_exit)
-    return emit_side_exit_branch();
+    return emit_side_exit_branch(info.op);
   if (inst.status == Status::nop || condition >= 14U)
-    return emit_operation();
-  return emit_guarded(condition);
+    return emit_operation(info);
+  return emit_guarded(condition, info);
 }
 
 /* A conditional branch back is as likely to be a `continue` that is rarely
@@ -481,12 +486,11 @@ bool A32Compiler::continues_through(const Decoded &d) const {
  * a cold side exit that publishes the registers dirty here and links to the
  * target, and the block goes on with the fall-through, its registers and
  * flags still in the host. */
-A32Compiler::Flow A32Compiler::emit_side_exit_branch() {
+A32Compiler::Flow A32Compiler::emit_side_exit_branch(Op op) {
   const auto &inst = cur().inst;
   const auto &o = inst.operands;
-  const auto info = op_info(inst.form);
   const std::uint32_t target = pc_read() + static_cast<std::uint32_t>(o.imm32);
-  if (info.op == Op::b) {
+  if (op == Op::b) {
     load_flags();
     const auto side = cold_exit(ColdPath::Kind::branch);
     cold_.back().target = thumb_ ? aarch32::t32_key(target & ~1U)
@@ -496,7 +500,7 @@ A32Compiler::Flow A32Compiler::emit_side_exit_branch() {
     const unsigned n = use(static_cast<unsigned>(o.n), 9);
     const auto side = cold_exit(ColdPath::Kind::branch);
     cold_.back().target = aarch32::t32_key(target);
-    emitter_.compare_zero(side, n, false, info.op == Op::cbnz);
+    emitter_.compare_zero(side, n, false, op == Op::cbnz);
   }
   return Flow::next;
 }
@@ -518,10 +522,9 @@ void A32Compiler::emit_run_exit_branch(Arm64Emitter::Label rollback) {
   }
 }
 
-bool A32Compiler::can_predicate() const {
+bool A32Compiler::can_predicate(OpInfo info) const {
   const auto &inst = cur().inst;
   const auto &o = inst.operands;
-  const auto info = op_info(inst.form);
   switch (info.op) {
   case Op::adc: case Op::add: case Op::and_: case Op::bic: case Op::eor:
   case Op::mov: case Op::mvn: case Op::orn: case Op::orr: case Op::rsb:
@@ -535,21 +538,21 @@ bool A32Compiler::can_predicate() const {
   }
 }
 
-A32Compiler::Flow A32Compiler::emit_predicated(unsigned condition) {
+A32Compiler::Flow A32Compiler::emit_predicated(unsigned condition, OpInfo info) {
   /* The instruction runs on both arms with the guest's flags in the host
    * NZCV, which it leaves alone, and writes its result to a scratch
    * register; done() selects between that and the destination's old value. */
   load_flags();
   predicated_ = true;
   predicate_condition_ = condition;
-  const auto flow = emit_operation();
+  const auto flow = emit_operation(info);
   predicated_ = false;
   return flow;
 }
 
-A32Compiler::Flow A32Compiler::emit_guarded(unsigned condition) {
-  if (can_predicate())
-    return emit_predicated(condition);
+A32Compiler::Flow A32Compiler::emit_guarded(unsigned condition, OpInfo info) {
+  if (can_predicate(info))
+    return emit_predicated(condition, info);
   /* The body runs on one arm only. Publish the flags both arms keep, branch
    * on the host flags, and leave both arms with the same register bindings
    * (restore_residency/close_conditional_body). */
@@ -559,7 +562,7 @@ A32Compiler::Flow A32Compiler::emit_guarded(unsigned condition) {
   const auto mode_before = fp_mode_;
   const auto skip = make_label();
   branch_condition(skip, condition ^ 1U);
-  const auto flow = emit_operation();
+  const auto flow = emit_operation(info);
   if (flow == Flow::end) {
     restore_residency(mark);
     bind(skip);

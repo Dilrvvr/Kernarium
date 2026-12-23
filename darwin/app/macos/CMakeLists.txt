@@ -95,7 +95,10 @@ endfunction()
 #
 # NETWORK_PROVIDER names the user network the launcher links instead of the
 # product's. TEST_ONLY makes a launcher for the tests that is no product: it is
-# no macOS app target of the identity checks and has no dSYM. EDGE_TEST (a
+# no macOS app target of the identity checks and has no dSYM, and it takes
+# `--cold-metal-cache`, which starts it with an empty Metal shader cache of its
+# own (gpu/cold_metal_shader_cache.hpp) and which no product launcher accepts.
+# EDGE_TEST (a
 # TEST_ONLY launcher only) compiles in the pipe that plays the application's
 # leaving the foreground to the synthetic camera's run
 # (edge_test/background_edge_control.hpp); no product launcher compiles it.
@@ -235,6 +238,9 @@ function(uml_add_macos_embedded_kernel_app TARGET_NAME MAIN_SOURCE ARTIFACT_TARG
             UML::DeviceKernelCommandLine
             UML::DeviceHostFault
     )
+    if(_uml_app_TEST_ONLY)
+        target_link_libraries("${TARGET_NAME}" PRIVATE UML::GpuColdMetalShaderCache)
+    endif()
     if(_uml_app_GNSS_TEST_SOURCE)
         target_link_libraries("${TARGET_NAME}" PRIVATE UML::GnssTestSource)
     endif()
@@ -257,6 +263,7 @@ function(uml_add_macos_embedded_kernel_app TARGET_NAME MAIN_SOURCE ARTIFACT_TARG
             UML_APP_GNSS_TEST_SOURCE=$<BOOL:${_uml_app_GNSS_TEST_SOURCE}>
             UML_APP_INPUT_SCRIPT=$<BOOL:${_uml_app_INPUT_SCRIPT}>
             UML_APP_COLOUR_TEST=$<BOOL:${_uml_app_COLOUR_TEST}>
+            UML_APP_COLD_METAL_CACHE=$<BOOL:${_uml_app_TEST_ONLY}>
     )
     # The executable carries its property list in __TEXT,__info_plist, where
     # CoreFoundation reads the identifier of a process that is not an
