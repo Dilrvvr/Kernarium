@@ -40,7 +40,10 @@
  *			function with no link between the stores while three
  *			other vCPUs run the function, and after the thread
  *			flags that it is done every one of them must run both
- *			patches.
+ *			patches;
+ *	linked-stubs	functions on many pages jump to each other, a few of
+ *			them the target of many, and are rewritten one at a
+ *			time while the others still jump to them.
  *
  * A case that sees a value its code no longer holds is a stale translation.
  * Prints one line per case and, last, "code-change: abi=... verdict=ok" when
@@ -1747,6 +1750,89 @@ void case_alias_vcpu()
 
 } // namespace
 
+/* Stubs of 64 bytes, "mov $v, %eax; dec %reg; jz 1f; jmp next; 1: ret", on
+ * stub_pages pages. A walk of n steps returns the value of the stub it ends
+ * on, and after every batch of walks one stub gets a new value or a new next
+ * one. Most nexts are one of a few stubs, so that one stub has many callers. */
+constexpr unsigned stub_pages = 24, stubs_per_page = 64,
+	stub_count = stub_pages * stubs_per_page, shared_stubs = 12;
+#if defined(__x86_64__)
+using stub_function = unsigned (*)(unsigned);
+constexpr unsigned char stub_dec = 0xcf; /* dec %edi */
+#else
+using stub_function = __attribute__((fastcall)) unsigned (*)(unsigned);
+constexpr unsigned char stub_dec = 0xc9; /* dec %ecx */
+#endif
+
+unsigned stub_value[stub_count];
+unsigned stub_next[stub_count];
+unsigned stub_random = 1;
+
+unsigned random_below(unsigned limit)
+{
+	stub_random ^= stub_random << 13;
+	stub_random ^= stub_random >> 17;
+	stub_random ^= stub_random << 5;
+	return stub_random % limit;
+}
+
+unsigned random_stub()
+{
+	return random_below(3) != 0 ?
+		random_below(shared_stubs) * (stub_count / shared_stubs) :
+		random_below(stub_count);
+}
+
+void put_stub(unsigned char *code, unsigned index)
+{
+	volatile unsigned char *at = code + index * 64;
+	const unsigned value = stub_value[index];
+	const unsigned rel = (stub_next[index] - index) * 64 - 14;
+	at[0] = 0xb8;
+	at[5] = 0xff;
+	at[6] = stub_dec;
+	at[7] = 0x74;
+	at[8] = 5;
+	at[9] = 0xe9;
+	at[14] = 0xc3;
+	for (unsigned byte = 0; byte != 4; ++byte) {
+		at[1 + byte] = static_cast<unsigned char>(value >> (8 * byte));
+		at[10 + byte] = static_cast<unsigned char>(rel >> (8 * byte));
+	}
+}
+
+void case_linked_stubs()
+{
+	auto *code = map_region(stub_pages);
+	for (unsigned index = 0; index != stub_count; ++index) {
+		stub_value[index] = random_below(1U << 30);
+		stub_next[index] = random_stub();
+		put_stub(code, index);
+	}
+	for (unsigned round = 0; round != 1000; ++round) {
+		for (unsigned walk = 0; walk != 50; ++walk) {
+			const unsigned from = random_below(stub_count);
+			const unsigned steps = 1 + random_below(60);
+			unsigned end = from;
+			for (unsigned step = 1; step != steps; ++step)
+				end = stub_next[end];
+			const unsigned got = reinterpret_cast<stub_function>(
+				code + from * 64)(steps);
+			if (got != stub_value[end]) {
+				expect("linked-stubs", stub_value[end], got);
+				return;
+			}
+		}
+		const unsigned index = random_below(stub_count);
+		if (random_below(2) != 0)
+			stub_value[index] = random_below(1U << 30);
+		else
+			stub_next[index] = random_stub();
+		put_stub(code, index);
+	}
+	expect("linked-stubs", 0, 0);
+}
+
 extern "C" {
 #if defined(__x86_64__)
 __asm__(".text\n"
@@ -1876,6 +1962,7 @@ int probe_main()
 	case_two_patch(barrier_system_call);
 	case_two_patch(barrier_cpuid);
 	case_two_patch(barrier_iret);
+	case_linked_stubs();
 	print("code-change: abi="); print(abi);
 	print(" checks="); print(checks);
 	print(" failed="); print(failures);
