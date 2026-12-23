@@ -337,7 +337,8 @@ class AutomationPolicyTests(unittest.TestCase):
         self.assertEqual(self.said["behind"], ["behind", ""])
 
     def test_a_press_after_which_the_application_had_left_is_not_counted(self) -> None:
-        self.assertEqual(self.said["interrupted"], [2, "gone", ["a", "b", "c"], [1, 2]])
+        reason = "gone; the key on its way then is not counted and may have reached the other application"
+        self.assertEqual(self.said["interrupted"], [2, reason, ["a", "b", "c"], [1, 2]])
 
     def test_the_host_presses_through_the_policy(self) -> None:
         # The host's side of it runs only on a device or a Simulator: this says

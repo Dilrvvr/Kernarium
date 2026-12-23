@@ -78,9 +78,11 @@ are not pressed, and a double tap waits at most 60 s for its element.
 `keys` and `key` type into the system, which hands a key to what is in front:
 XCTest never brings the application back for it. `keys` looks again after each
 press, and a press after which the application is not in front is not counted:
-the run ends there with `stopped after K of N keys`. A switch made between a
-look and its press can still send that one key elsewhere. `key` and `type`
-send only with the named application in front. XCTest does not say which of two
+the run ends there with `stopped after K of N keys` and says that the key on
+its way may have reached the other application. A switch made between a look
+and its press, within about a second, does send that one key elsewhere: never
+put anything into `keys`, `type` or `key` that must not appear in another
+application. `key` and `type` send only with the named application in front. XCTest does not say which of two
 visible applications has the keyboard, so in Split View or Stage Manager name
 the one that does.
 

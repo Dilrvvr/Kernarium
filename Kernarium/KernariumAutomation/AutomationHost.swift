@@ -812,9 +812,7 @@ private struct Executor {
                 send: { system.typeKey($0.key, modifierFlags: $0.flags) },
                 left: {
                     Self.wait(Self.settle)
-                    return Self.notInFront(app, bundle: name).map {
-                        "\($0); the key on its way then is not counted"
-                    }
+                    return Self.notInFront(app, bundle: name)
                 },
                 counted: { answers.pressed($0, of: presses.count) }
             )

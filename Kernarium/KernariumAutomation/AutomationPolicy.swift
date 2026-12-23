@@ -99,8 +99,9 @@ enum AutomationPolicy {
 
     /// Presses the keys one after another, `gap` apart. `stop` is asked right
     /// before each press and, when it says why, nothing more is pressed. `left`
-    /// is asked right after each: a press after which it says why is not
-    /// counted, as what received it is not known. `counted` hears of each that is.
+    /// is asked right after each and says why the application is no longer in
+    /// front: that press is not counted, as what received it is not known, and
+    /// the reason says so. `counted` hears of each that is.
     static func press<Key>(
         _ keys: [Key],
         gap: TimeInterval,
@@ -122,7 +123,9 @@ enum AutomationPolicy {
             }
             send(key)
             if let reason = left() {
-                done.stopped = reason
+                done.stopped =
+                    "\(reason); the key on its way then is not counted and may have "
+                    + "reached the other application"
                 break
             }
             let now = Date()
