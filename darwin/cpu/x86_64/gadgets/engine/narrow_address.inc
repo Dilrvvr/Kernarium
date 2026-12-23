@@ -183,6 +183,31 @@ jump_indirect_register jump_indirect_16_r_cached, ldrh, w, 1
 jump_indirect_memory jump_indirect_16_m, 16, ldrh, w
 jump_indirect_memory jump_indirect_16_m_cached, 16, ldrh, w, 1
 
+/* A 32-bit program's stack pointer wraps at 4 GiB at a 16-bit operand size
+ * too, which the forms that long mode shares do not: these are theirs
+ * (load_store.inc and legacy_control.inc instantiate the 64-bit ones). */
+push_register 16, ldrh, w, strh, 1, _compat
+push_immediate 16, w, strh, 1, _compat
+pop_register 16, ldrh, w, strh, w, 1, _compat
+push_flags 16, strh, w, 1, _compat
+pop_flags 16, ldrh, w, 1, _compat
+leave 16, ldrh, w, strh, w, 1, _compat
+push_memory 16, ldrh, w, strh, w, 1, _compat
+pop_memory 16, ldrh, w, strh, w, 1, _compat
+enter_gadget 16, ldrh, w, strh, w, 1, _compat
+
+.purgem enter_gadget
+.purgem enter_load
+.purgem enter_push
+.purgem pop_memory
+.purgem push_memory
+.purgem leave
+.purgem pop_flags
+.purgem push_flags
+.purgem pop_register
+.purgem push_immediate
+.purgem push_register
+.purgem push_value
 .purgem call_indirect_memory
 .purgem call_indirect_register
 .purgem call_direct
