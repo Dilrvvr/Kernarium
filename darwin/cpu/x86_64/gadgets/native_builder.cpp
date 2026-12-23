@@ -3377,6 +3377,27 @@ inline void note_vector_result(const Instruction &instruction,
 		produced = {*destination, instruction.destination.width};
 }
 
+/* The sixteen TBL indices PSHUFD (prefix 1), PSHUFHW (2), PSHUFLW (3) and the
+ * MMX PSHUFW (0) read their source through, as two stream words: element n of
+ * the four takes the element that bits 2n+1:2n of the immediate name, and every
+ * byte outside them stays. */
+[[nodiscard]] std::array<std::uintptr_t, 2> shuffle_index_words(
+	std::uint8_t prefix, std::uint8_t control) noexcept
+{
+	const std::size_t size = prefix == 1 ? 4U : 2U;
+	const std::size_t first = prefix == 2 ? 8U : 0U;
+	std::array<std::uint8_t, 16> indices{};
+	for (std::size_t byte = 0; byte < indices.size(); ++byte)
+		indices[byte] = static_cast<std::uint8_t>(byte);
+	for (std::size_t lane = 0; lane < 4U; ++lane) {
+		const std::size_t selected = (control >> (lane * 2U)) & 3U;
+		for (std::size_t byte = 0; byte < size; ++byte)
+			indices[first + lane * size + byte] = static_cast<std::uint8_t>(
+				first + selected * size + byte);
+	}
+	return std::bit_cast<std::array<std::uintptr_t, 2>>(indices);
+}
+
 [[nodiscard]] bool append_vector_integer(StreamWords &stream,
 	const Gadget &gadget, const VectorResult &available) noexcept
 {
@@ -3404,9 +3425,8 @@ inline void note_vector_result(const Instruction &instruction,
 		instruction.destination.width, memory);
 	if (entry == nullptr)
 		return false;
-	const auto shuffle = static_cast<std::uintptr_t>(
-		instruction.vector_control) |
-		(static_cast<std::uintptr_t>(instruction.vector_prefix) << 8U);
+	const auto shuffle = shuffle_index_words(
+		instruction.vector_prefix, instruction.vector_control);
 	if (!memory) {
 		const auto right = vector_state_offset(instruction.auxiliary);
 		if (!right)
@@ -3420,8 +3440,10 @@ inline void note_vector_result(const Instruction &instruction,
 			(static_cast<std::uintptr_t>(*right) << 32U) |
 			(static_cast<std::uintptr_t>(forwarded ? 1U : 0U) << 62U) |
 			vex_tag(instruction));
-		if (instruction.vector_opcode == 0x70)
-			stream.push_back(shuffle);
+		if (instruction.vector_opcode == 0x70) {
+			stream.push_back(shuffle[0]);
+			stream.push_back(shuffle[1]);
+		}
 		return true;
 	}
 	const auto encoded = encode_memory(
@@ -3431,8 +3453,10 @@ inline void note_vector_result(const Instruction &instruction,
 	append_memory_words(stream, entry_address(entry), *encoded, gadget,
 		DescriptorTag::vex);
 	stream.push_back(pack_offsets(*left) | vex_tag(instruction));
-	if (instruction.vector_opcode == 0x70)
-		stream.push_back(shuffle);
+	if (instruction.vector_opcode == 0x70) {
+		stream.push_back(shuffle[0]);
+		stream.push_back(shuffle[1]);
+	}
 	return true;
 }
 
