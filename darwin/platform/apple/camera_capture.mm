@@ -2553,13 +2553,13 @@ private:
 #endif
 
     // A camera's input left the session, or the admission that added it was undone: the open of the camera is over. Nothing
-    // of its exposure is waited for afterwards, and the next admission adds its input and writes its settings again
-    // (settingsWrittenAgain). The one place, called exactly where the input goes: a video that stops while a still is on its
-    // way leaves the input, and what the still reports of its exposure, in place.
+    // of its exposure is waited for afterwards, nor is a lock's exposure kept (exposureOpenEnds), and the next admission adds
+    // its input and writes its settings again (settingsWrittenAgain). The one place, called exactly where the input goes: a
+    // video that stops while a still is on its way leaves the input, and what the still reports of its exposure, in place.
     void cameraInputLeft(std::size_t camera)
     {
         forgetRatio(camera);
-        entries_[camera].exposureTracker->reset();
+        exposureOpenEnds(*entries_[camera].exposureTracker, cameras_[camera].exposureLock);
         entries_[camera].whiteBalanceWatch->reset();
     }
 

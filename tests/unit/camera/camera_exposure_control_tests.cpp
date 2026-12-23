@@ -2633,6 +2633,15 @@ public:
         apply(wanted);
     }
 
+    // The camera is left and opened again: the open ends, and the admission writes the settings it holds again.
+    void reopen()
+    {
+        exposureOpenEnds(tracker, lock);
+        pending.reset();
+        apply(held, true);
+        tracker.configured(at);
+    }
+
 private:
     void custom(const ExposureLock::Custom& written, ExposureTracker::Ticket ticket)
     {
@@ -2878,6 +2887,24 @@ void aRegionUnderALockAndACameraWithoutManualExposureWriteNoCustomExposure()
     require(zoom.writes == 0 && zoom.mode == locked && shown.reading.iso == lockedAt.iso, "a locked mode that a bias does not move");
 }
 
+// A camera that is left and opened again keeps no lock's exposure: the lock its settings hold is taken from what the camera
+// meters then, moved by the bias.
+void aCameraOpenedAgainTakesItsLockAnew()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    (void)lockedPreview(camera);
+    camera.biasTo(1.0f);
+    (void)camera.until(CameraControlState::locked);
+    // Left, and pointed at a darker scene, which the device meters.
+    camera.mode = automatic;
+    camera.sceneSensitivity = 1600.0f;
+    (void)camera.next();
+    camera.reopen();
+    const auto shown = camera.until(CameraControlState::locked);
+    require(shown.ae == CameraControlState::locked && within1Percent(productOf(shown.reading), 2.0 * 1600.0 * 10'000'000),
+            "the new scene, moved by the bias");
+}
+
 }  // namespace
 
 int main()
@@ -2979,5 +3006,6 @@ int main()
     aRateChangeKeepsTheBrightnessOfTheLock();
     aRewriteOfLostSettingsPutsTheLocksExposureBack();
     aRegionUnderALockAndACameraWithoutManualExposureWriteNoCustomExposure();
+    aCameraOpenedAgainTakesItsLockAnew();
     return 0;
 }

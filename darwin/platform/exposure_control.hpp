@@ -1049,6 +1049,14 @@ private:
     std::optional<std::uint64_t> searchedAt_;     // the clock at the last delivered frame, where it was searching
 };
 
+// The open of a camera ends (its input leaves the session): nothing of its exposure is waited for afterwards, and no lock's
+// exposure is carried to the next open.
+inline void exposureOpenEnds(ExposureTracker& tracker, ExposureLock& lock)
+{
+    tracker.reset();
+    lock.release();
+}
+
 // The white balance a camera states: a device that says it adjusts it is searching for the wait of a write, and has
 // converged past it where its gains stay at rest (a flag that never goes out would hold the guest's state searching for
 // ever). Kept per open of the camera.
