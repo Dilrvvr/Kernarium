@@ -82,8 +82,10 @@ device reset, so single-stream guests allocate only one audio-session client.
   no other app plays, and a change of the engine's configuration does not
   prepare a kept engine while the wait holds no session (`FrontRetry`,
   `guardsActivation`, `mayPrepareEngine`, `playback_output_recovery.hpp`).
-  That wait owes nothing; a wait that was in front throughout, and every other
-  failure, asks again only on a change of the route or a start.
+  Where the rule above for an ended interruption applies, that wait takes the
+  session whatever plays. That wait owes nothing; a wait that was in front
+  throughout, and every other failure, asks again only on a change of the route
+  or a start.
 - **A stream set up again.** On iOS the second and later set ups of a stream
   in the front mode make the output's engine stale
   (`replaceEngineWhenSetUpAgain`, `playback_output_recovery.hpp`): the next
