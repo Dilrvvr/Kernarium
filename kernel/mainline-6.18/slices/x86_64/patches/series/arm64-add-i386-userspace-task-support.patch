@@ -824,7 +824,7 @@ index 04e2fecb1c4fa74bb31a4909df942b67bf01ce20..d933703dc7124526c511f191bc15baa5
  upt_x86_64_segment_selector(const struct uml_pt_regs *regs, unsigned int index)
  {
 diff --git a/arch/arm64/um/signal.c b/arch/arm64/um/signal.c
-index 775f7b80119886229c864f2b7dd16f9b57b836ba..84b1210e87c4a7280016c2c16f6f2a6d3eb67c4a 100644
+index 8171dee18a02521e3b0f88845334bc5cc1232531..be43ac4aca6c1ecdab1b03e72a8cf68e242d9d6e 100644
 --- a/arch/arm64/um/signal.c
 +++ b/arch/arm64/um/signal.c
 @@ -1,7 +1,9 @@
@@ -1370,7 +1370,7 @@ index 775f7b80119886229c864f2b7dd16f9b57b836ba..84b1210e87c4a7280016c2c16f6f2a6d
  	return setup_x86_64_signal_stack(stack_top, ksig, regs, mask);
  }
  
-@@ -540,3 +973,72 @@ SYSCALL_DEFINE0(rt_sigreturn)
+@@ -543,3 +976,72 @@ SYSCALL_DEFINE0(rt_sigreturn)
  	force_sig(SIGSEGV);
  	return 0;
  }
@@ -2066,7 +2066,7 @@ index 0000000000000000000000000000000000000000..05a36dea0110573f859fc4487e04f89e
 +	return copy_to_user(user_desc, &info, sizeof(info)) ? -EFAULT : 0;
 +}
 diff --git a/arch/arm64/um/x86_64_syscalls.c b/arch/arm64/um/x86_64_syscalls.c
-index b6ca0deceb0be89d1cbc56dfc8d3a9b864510b86..2e716a9e40f02ccb588adc49d96ae5115d29e08a 100644
+index cf4d29369cd011192cc1cd50b8eea8077e05caaa..f865be219d028f55f7bb3db2f7932403cc037fa2 100644
 --- a/arch/arm64/um/x86_64_syscalls.c
 +++ b/arch/arm64/um/x86_64_syscalls.c
 @@ -20,6 +20,7 @@
@@ -2241,7 +2241,7 @@ index b6ca0deceb0be89d1cbc56dfc8d3a9b864510b86..2e716a9e40f02ccb588adc49d96ae511
  
  	return sys_mq_open((const char __user *)UPT_SYSCALL_ARG1(regs), flags,
  		UPT_SYSCALL_ARG3(regs),
-@@ -624,117 +608,11 @@ int uml_x86_64_special_syscall(struct uml_pt_regs *regs, long *result)
+@@ -625,117 +609,11 @@ int uml_x86_64_special_syscall(struct uml_pt_regs *regs, long *result)
  	return 1;
  }
  
@@ -2601,7 +2601,7 @@ index 0000000000000000000000000000000000000000..3548f941b5af59cc04f7e667c527f6e4
 +
 +#endif
 diff --git a/arch/um/kernel/ptrace.c b/arch/um/kernel/ptrace.c
-index 79a25e436086aed18bd760f68efb87a77e18586e..980cb4daeef7de8a48034a42cd2a5759f12fcff1 100644
+index 0a64dd952de14600f5861413fd8ccd20223168d2..674af766877d420952b60d78a8c8372a225b7d7f 100644
 --- a/arch/um/kernel/ptrace.c
 +++ b/arch/um/kernel/ptrace.c
 @@ -4,6 +4,7 @@
@@ -2648,7 +2648,7 @@ index 705b9ca9d065199f8c0e288e93eccbccf50dd8d2..3578f84851a571004edecacfae919460
  {
  	current->thread.arch.tpidr_el0 = tls;
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index 1d6fae652eac7ea62935479e644194ab229833c8..225bc24041953e2ec6af456bc5c62792cb8a1fd7 100644
+index 0963a09f59ed7db83a0c1d112f7c04a8607bf7d5..1e3623c7e4289fd052900fbff1b0eda50305bbf1 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -6,6 +6,7 @@
@@ -2659,7 +2659,7 @@ index 1d6fae652eac7ea62935479e644194ab229833c8..225bc24041953e2ec6af456bc5c62792
  #include <kern_util.h>
  #include <sysdep/ptrace.h>
  #include <sysdep/ptrace_user.h>
-@@ -78,6 +79,11 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -73,6 +74,11 @@ void handle_syscall(struct uml_pt_regs *r)
  	UPT_SYSCALL_NR(r) = UPT_SYSCALL_ARCH_NR(r);
  	if (UPT_SYSCALL_PRESET_ENOSYS(r))
  		PT_REGS_SET_SYSCALL_RETURN(regs, -ENOSYS);
@@ -2671,7 +2671,7 @@ index 1d6fae652eac7ea62935479e644194ab229833c8..225bc24041953e2ec6af456bc5c62792
  
  	if (syscall_trace_enter(regs))
  		goto out;
-@@ -96,12 +102,10 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -91,12 +97,10 @@ void handle_syscall(struct uml_pt_regs *r)
  			goto out;
  		}
  	}

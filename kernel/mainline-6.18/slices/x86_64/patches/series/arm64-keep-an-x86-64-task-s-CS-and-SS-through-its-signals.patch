@@ -58,7 +58,7 @@ index e4eda41e0416698b81be7c6df6d04c537406d019..258d800eb22e428d8d7e99f7481d9a45
  {
  	struct mm_struct *mm = current->mm;
 diff --git a/arch/arm64/um/signal.c b/arch/arm64/um/signal.c
-index 0707bdfd0051e48c6eb91afcd6d2d7dd31d17bc0..d5b4dca002aa063374e4ba27b0c25e02050f0841 100644
+index 7aa9a1d9a898aa0f11a25550cfd3332c59aa9728..fe3d48dfc5350a2cb53e17b1775f78eab09c6ce6 100644
 --- a/arch/arm64/um/signal.c
 +++ b/arch/arm64/um/signal.c
 @@ -12,6 +12,7 @@
@@ -133,13 +133,15 @@ index 0707bdfd0051e48c6eb91afcd6d2d7dd31d17bc0..d5b4dca002aa063374e4ba27b0c25e02
  			  &frame->uc.uc_flags);
  	error |= put_user(0, &frame->uc.uc_link);
  	error |= __save_altstack(&frame->uc.uc_stack,
-@@ -915,15 +932,17 @@ SYSCALL_DEFINE0(rt_sigreturn)
+@@ -915,6 +932,7 @@ SYSCALL_DEFINE0(rt_sigreturn)
  	struct pt_regs *regs = current_pt_regs();
  	struct uml_x86_64_rt_sigframe __user *frame;
  	unsigned long sp = UPT_X86_64(&regs->regs, UML_X86_64_RSP);
 +	unsigned long uc_flags;
  	sigset_t set;
  
+ 	/* The handler's own calls are not for restart_syscall to continue. */
+@@ -923,10 +941,11 @@ SYSCALL_DEFINE0(rt_sigreturn)
  	frame = (void __user *)(sp - sizeof(unsigned long));
  	if (!access_ok(frame, sizeof(*frame)))
  		goto bad_frame;
