@@ -6069,17 +6069,30 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	return true;
 }
 
+/* The count an immediate shift uses, masked as its width masks it. A zero
+ * count leaves the flags alone. */
+[[nodiscard]] unsigned masked_shift_count(
+	const Instruction &instruction) noexcept
+{
+	const unsigned mask =
+		instruction.destination.width == OperandWidth::qword ? 63U : 31U;
+	return static_cast<unsigned>(instruction.source.immediate) & mask;
+}
+
 /* Whether the next instruction in the block replaces every arithmetic flag
  * before anything can read the ones before it: a register-only ADD, SUB, AND,
- * OR, XOR, CMP or TEST, which cannot fault or leave first and writes a whole
- * record. (LOCK never takes a register destination.) A next instruction the
- * block cannot hold ends it before that instruction, and the rebuild leaves
- * this one last. */
+ * OR, XOR, CMP or TEST, or a register SHL, SHR or SAR by an immediate count
+ * that does not mask to zero. It cannot fault or leave first and writes a
+ * whole record. (LOCK never takes a register destination.) A next instruction
+ * the block cannot hold ends it before that instruction, and the rebuild
+ * leaves this one last. */
 [[nodiscard]] bool flags_replaced_next(std::span<const Gadget> rest) noexcept
 {
 	if (rest.empty())
 		return false;
 	const auto &next = rest[0].instruction;
+	if (next.destination.kind != OperandKind::reg)
+		return false;
 	switch (next.operation) {
 	case Operation::add:
 	case Operation::subtract:
@@ -6088,13 +6101,85 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	case Operation::bit_xor:
 	case Operation::compare:
 	case Operation::test:
-		break;
+		return next.source.kind == OperandKind::reg ||
+			next.source.kind == OperandKind::immediate;
+	case Operation::shift_left:
+	case Operation::shift_right:
+	case Operation::shift_arithmetic_right:
+		return next.source.kind == OperandKind::immediate &&
+			masked_shift_count(next) != 0;
 	default:
 		return false;
 	}
-	return next.destination.kind == OperandKind::reg &&
-		(next.source.kind == OperandKind::reg ||
-		 next.source.kind == OperandKind::immediate);
+}
+
+/* The bank's entries for a 32- or 64-bit register destination: SHL, SHR and
+ * SAR by an immediate, and IMUL reg, reg. Each takes its twin without flags
+ * when the next instruction replaces them, as a register producer does
+ * (append_unrecorded). A shift whose count masks to zero writes no flags and
+ * keeps the ordinary entry. */
+[[nodiscard]] bool baked_register_destination(
+	const Instruction &instruction) noexcept
+{
+	const auto &destination = instruction.destination;
+	return destination.kind == OperandKind::reg &&
+		destination.reg.index < baked::gpr_slots &&
+		(destination.width == OperandWidth::dword ||
+		 destination.width == OperandWidth::qword);
+}
+
+[[nodiscard]] bool append_baked_shift(StreamWords &stream,
+	const Gadget &gadget, std::span<const Gadget> rest)
+{
+	const auto &instruction = gadget.instruction;
+	if (!baked_register_destination(instruction) ||
+		instruction.source.kind != OperandKind::immediate)
+		return false;
+	const auto count = masked_shift_count(instruction);
+	if (count == 0)
+		return false;
+	const bool wide = instruction.destination.width == OperandWidth::qword;
+	const bool skip = flags_replaced_next(rest);
+	const std::uintptr_t *table{};
+#define UML_X86_SHIFT(op) \
+	table = wide ? \
+		(skip ? baked::uml_x86_64_baked_##op##_64_ri_unrecorded : \
+			baked::uml_x86_64_baked_##op##_64_ri) : \
+		(skip ? baked::uml_x86_64_baked_##op##_32_ri_unrecorded : \
+			baked::uml_x86_64_baked_##op##_32_ri); \
+	break;
+	switch (instruction.operation) {
+	case Operation::shift_left: UML_X86_SHIFT(shl)
+	case Operation::shift_right: UML_X86_SHIFT(shr)
+	case Operation::shift_arithmetic_right: UML_X86_SHIFT(sar)
+	default:
+		return false;
+	}
+#undef UML_X86_SHIFT
+	stream.push_back(table[instruction.destination.reg.index]);
+	stream.push_back(count);
+	return true;
+}
+
+[[nodiscard]] bool append_baked_multiply(StreamWords &stream,
+	const Gadget &gadget, std::span<const Gadget> rest)
+{
+	const auto &instruction = gadget.instruction;
+	const auto &source = instruction.source;
+	if (!baked_register_destination(instruction) ||
+		source.kind != OperandKind::reg ||
+		source.reg.index >= baked::gpr_slots ||
+		instruction.auxiliary.kind != OperandKind::none)
+		return false;
+	const bool wide = instruction.destination.width == OperandWidth::qword;
+	const std::uintptr_t *table = flags_replaced_next(rest) ?
+		(wide ? baked::uml_x86_64_baked_imul_64_rr_unrecorded :
+			baked::uml_x86_64_baked_imul_32_rr_unrecorded) :
+		(wide ? baked::uml_x86_64_baked_imul_64_rr :
+			baked::uml_x86_64_baked_imul_32_rr);
+	stream.push_back(table[instruction.destination.reg.index *
+		baked::gpr_slots + source.reg.index]);
+	return true;
 }
 
 /* A register-only ADD, SUB, AND, OR or XOR at 32 or 64 bits whose flags the
@@ -6213,6 +6298,12 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	case Operation::push:
 	case Operation::pop:
 		return append_baked_stack(stream, gadget);
+	case Operation::shift_left:
+	case Operation::shift_right:
+	case Operation::shift_arithmetic_right:
+		return append_baked_shift(stream, gadget, rest);
+	case Operation::multiply_signed:
+		return append_baked_multiply(stream, gadget, rest);
 	default:
 		return false;
 	}
