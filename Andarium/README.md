@@ -860,7 +860,11 @@ authorized via `android_adb_public_key`.
   (`AppModel.screenReaderAction`). The run's start sentence, and the key bar's
   where the bar comes up in a run, are spoken at high priority, and the card,
   the news that a reader is on, Android's alerts and the display's focus wait
-  until VoiceOver has spoken them. The display takes VoiceOver's focus only
+  until VoiceOver has spoken them. Where Andarium switches the reader, it and
+  VoiceOver do not speak at once: VoiceOver says that the reader is on before it
+  is turned on, and that it is off after the reader's own last words, each wait
+  within a bound; the display, where VoiceOver then lands, says only its name for
+  a few seconds. The display takes VoiceOver's focus only
   while no screen, sheet, alert or question of Andarium's is over it and the
   text message bar is closed. During Android's setup the display's hint
   says setup needs the built-in reader
