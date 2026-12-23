@@ -460,9 +460,6 @@ final class AudioActivityBridge {
     private let tell: @MainActor (AudioEvent) -> Void
     private var stream = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED)
     private var silence = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND)
-    /// A sound was told from the state before its start's hint ran: that hint
-    /// is then no news of its own.
-    private var startTold = false
     private let query: @MainActor () -> (stream: Int32, silence: Int32)?
 
     /// `query` is the runtime's `get_audio_activity` unless a test says
@@ -494,7 +491,6 @@ final class AudioActivityBridge {
     func reset() {
         stream = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED)
         silence = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND)
-        startTold = false
     }
 
     /// Reads the output's state and tells the policy what changed. The stream
@@ -506,23 +502,20 @@ final class AudioActivityBridge {
     /// of the stop (the runtime's state has none). `hint` is the event this
     /// look was asked for, if one was: after a stop or a release the policy
     /// heard, a sound that ended before the look leaves the state as it was,
-    /// and only its start's hint says that there was one.
+    /// and only its start's hint says that there was one. A sound that an
+    /// earlier look already told may then be told again, which keeps its
+    /// window a little longer: better than losing the next sound.
     func sync(hint: Int32? = nil) {
         guard let state = query() else { return }
         let started = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED)
         let wasRunning = stream == started
-        let startNews = hint == started && !startTold
-        if hint == started { startTold = false }
-        let endedUnseen = startNews && !wasRunning && state.stream != started
+        let endedUnseen = hint == started && !wasRunning && state.stream != started
         if state.stream != stream || endedUnseen {
             stream = state.stream
             switch state.stream {
             case started: tell(.outputStarted)
             case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED):
-                if !wasRunning {
-                    tell(.outputStarted)
-                    startTold = !startNews
-                }
+                if !wasRunning { tell(.outputStarted) }
                 tell(.outputStopped)
             default:
                 if endedUnseen { tell(.outputStarted) }

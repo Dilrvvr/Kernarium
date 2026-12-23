@@ -134,32 +134,49 @@ struct AudioActivityBridgeTests {
         #expect(rig.told == [.outputStarted, .outputStopped, .outputStarted, .outputReleased])
     }
 
-    @Test func aSoundToldAheadOfItsStartHintIsNotToldAgain() {
-        // The sound is read from the state by a late release of the stream
-        // before it, or by a look at an edge with no hint: its own start's
-        // hint runs after that.
-        for ahead in [Self.released, nil] {
-            let rig = Rig()
-            rig.state = (Self.stopped, Self.sound)
-            rig.bridge.sync(hint: ahead)
-            rig.bridge.sync(hint: Self.started)
-            rig.bridge.sync(hint: Self.stopped)
-            #expect(rig.told == [.outputStarted, .outputStopped])
-            // The next sound is told as ever.
-            rig.bridge.sync(hint: Self.started)
-            #expect(rig.told == [.outputStarted, .outputStopped, .outputStarted, .outputStopped])
-        }
-    }
-
-    @Test func aSoundToldAheadOfItsStartHintAndReleasedIsToldOnce() {
+    @Test func aSoundReadWhenTheHandlerIsSetDoesNotHideTheNext() {
+        // The first sound's start hint predates the handler and never comes.
         let rig = Rig()
         rig.state = (Self.stopped, Self.sound)
         rig.bridge.sync()
         rig.state = (Self.released, Self.sound)
+        rig.bridge.sync(hint: Self.released)
+        expectAWholeSoundToBeHeard(rig)
+    }
+
+    @Test func aStartHintWhoseReadFailsDoesNotHideTheNextSound() {
+        // A look told the sound before the failed read of its start's hint.
+        let rig = Rig()
+        rig.state = (Self.stopped, Self.sound)
+        rig.bridge.sync(hint: Self.released)
+        rig.state = nil
+        rig.bridge.sync(hint: Self.started)
+        rig.state = (Self.released, Self.sound)
+        rig.bridge.sync(hint: Self.released)
+        expectAWholeSoundToBeHeard(rig)
+    }
+
+    @Test func aSoundToldAfterItsStartHintsReadFailedDoesNotHideTheNext() {
+        // The read of the start's hint fails, and the stop's hint tells it.
+        let rig = Rig()
+        rig.state = nil
+        rig.bridge.sync(hint: Self.started)
+        rig.state = (Self.stopped, Self.sound)
+        rig.bridge.sync(hint: Self.stopped)
+        rig.state = (Self.released, Self.sound)
+        rig.bridge.sync(hint: Self.released)
+        expectAWholeSoundToBeHeard(rig)
+    }
+
+    /// A sound that started, stopped and was released before its hints ran:
+    /// the state is the same as before it, and only its start's hint says that
+    /// there was one.
+    private func expectAWholeSoundToBeHeard(_ rig: Rig) {
+        let before = rig.told
         rig.bridge.sync(hint: Self.started)
         rig.bridge.sync(hint: Self.stopped)
         rig.bridge.sync(hint: Self.released)
-        #expect(rig.told == [.outputStarted, .outputStopped, .outputReleased])
+        #expect(rig.told == before + [.outputStarted, .outputReleased])
     }
 
     @Test func silenceFollowsTheStreamSoASoundIsOfARunningStream() {
