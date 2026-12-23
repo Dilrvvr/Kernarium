@@ -471,6 +471,16 @@ a switch between the two sends that press to the other application: never put
 anything into its `keys`, `type` or `key` that must not appear in another
 application.
 
+XCTest waits, before an event and after it, up to a minute each time, for the
+application it is asked of to be idle, which one that draws or animates all the
+time never is. The host therefore makes taps, drags and keys through the
+system, at the same place on the screen. `type`, `launch`, `activate`,
+`terminate` and an element that has to be scrolled into view still ask the
+application: they are answered at their bound, `ping` is answered meanwhile,
+and the commands behind them are not run until XCTest returns.
+No alert or card is answered on the way to an event: the host replaces a private
+XCTest getter for that, and sends nothing where the getter is missing.
+
 Script options live in each script's `--help` or header. Three non-obvious
 rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
 re-run the full set after `--runtimes android` before building Kernarium;
