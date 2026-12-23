@@ -656,6 +656,28 @@ u32 tls_note_size(const char* path) {
     return result;
 }
 
+/* tls_note_size() of the core file that process `pid` left in /tmp, and removes
+ * that file. It is core.PID with core_uses_pid, which systemd sets, and core
+ * without it. */
+u32 take_tls_note_size(u32 pid) {
+    static char numbered[] = "/tmp/core.0000000000";
+    u32 end = sizeof("/tmp/core.") - 1;
+    u32 divisor = 1000000000;
+    while (divisor > 1 && pid / divisor == 0)
+        divisor /= 10;
+    for (; divisor != 0; divisor /= 10)
+        numbered[end++] = static_cast<char>('0' + pid / divisor % 10);
+    numbered[end] = '\0';
+    const char* path = numbered;
+    u32 size = tls_note_size(path);
+    if (size == ~0U) {
+        path = "/tmp/core";
+        size = tls_note_size(path);
+    }
+    call(nr_unlink, word(path));
+    return size;
+}
+
 /* A child dumps core with its TLS entries all empty, or with entry 13 alone. */
 u32 dumped_tls_note_size(bool with_entry) {
     const long pid = call(nr_fork);
@@ -676,9 +698,7 @@ u32 dumped_tls_note_size(bool with_entry) {
     u32 status = 0;
     call(nr_wait4, static_cast<u32>(pid), word(&status));
     check("the child dumped core", status & 0xff, 0x80 | sigabrt);
-    const u32 size = tls_note_size("/tmp/core");
-    call(nr_unlink, word("/tmp/core"));
-    return size;
+    return take_tls_note_size(static_cast<u32>(pid));
 }
 
 void core_cases() {

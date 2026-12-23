@@ -63,7 +63,8 @@ def main() -> int:
         arguments.rootfs,
         "512M",
         "tmpfs",
-        kernel_arguments=("ncpus=10",),
+        # The core file is then core.PID, as on a system with systemd.
+        kernel_arguments=("ncpus=10", "sysctl.kernel.core_uses_pid=1"),
         init_shell=True,
         engine=arguments.engine,
         payloads=payloads,
