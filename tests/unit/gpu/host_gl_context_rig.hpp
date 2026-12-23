@@ -15,7 +15,6 @@
 #include <chrono>
 #include <cstdio>
 #include <string>
-#include <thread>
 
 namespace uml::gpu::testing::rig {
 
@@ -250,26 +249,6 @@ private:
     void* first_ {};
     void* second_ {};
 };
-
-/* Runs `body` with the second context current on a thread of its own, while the
- * first stays current on this one, as an application that has a context on each
- * of two threads: nothing switches away from the first context, so what it
- * queued is still on its driver thread when `body` starts. The first context is
- * current here and the second is not. */
-template <typename Body>
-void onASecondThread(Rig& rig, Body&& body)
-{
-    // The first context's last calls may still be on its GL thread, where no
-    // other context can see them: the query has them run, and waits for no
-    // driver thread.
-    require(glGetError() == GL_NO_ERROR, "the first context raised a GL error");
-    std::thread thread {[&] {
-        rig.useSecond();
-        body();
-        (void)rig.provider().makeCurrent(nullptr);
-    }};
-    thread.join();
-}
 
 /* The shader the first draw compiles is the slowest, so the case begins with
  * one nobody times. Returns what a fresh draw costs this driver thread. */

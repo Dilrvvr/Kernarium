@@ -926,11 +926,10 @@ protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
         damage = unionRectangles(pendingScanout_->damage, flushed);
     /* The guest flushes a scanout only once the fence of the rendering it
      * shows has retired, and a Virgl context fence retires only when the
-     * host GPU has finished that work. Where the GPU still writes the texture
-     * (a guest that draws into what it shows), the renderer says so without
-     * waiting for it, though the switch of context it asks from has waited for
-     * the old context's driver thread, and the display keeps its picture until
-     * the poll finds it ready. */
+     * host GPU has finished that work. A context's driver thread may still
+     * have its commands for the texture queued, though, behind a shader it
+     * compiles for another application; the renderer then says so at once,
+     * and the display keeps its picture until the poll finds it ready. */
 #if !UML_GPU_SOFTWARE_RENDERER
     VirglRenderer::NativeTexture nativeTexture;
     int textureResult = UML_GPU_RENDERER.resourceMetalTexture(

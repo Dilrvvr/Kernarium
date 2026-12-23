@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:51:17 +0900
+Subject: [PATCH] zink: clear and blit on this context's own attachments
+
+A resource's fb_binds say at which attachments some context has it bound.
+glClearTexImage on an attached texture chose the attachment by them, and
+cleared another attachment or none; a blit chose by them which pending
+clears of its destination to keep, so that a clear before the blit could
+be applied after it.
+
+Take the attachment at which this context's framebuffer has the texture,
+and build the blit's mask from that framebuffer.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_blit.c  | 15 +++++++++++----
+ src/gallium/drivers/zink/zink_clear.c |  2 +-
+ 2 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
+index ee7f7b1edcf2e39a41a4ae52dd926e2c01562001..1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412 100644
+--- a/src/gallium/drivers/zink/zink_blit.c
++++ b/src/gallium/drivers/zink/zink_blit.c
+@@ -475,8 +475,15 @@ zink_blit(struct pipe_context *pctx,
+       .last_layer = info->dst.box.z + info->dst.box.depth - 1,
+       .level = info->dst.level,
+    };
++   unsigned fb_binds = 0;
++   for (unsigned i = 0; i < ctx->fb_state.nr_cbufs; i++) {
++      if (ctx->fb_state.cbufs[i].texture == &dst->base.b)
++         fb_binds |= BITFIELD_BIT(i);
++   }
++   if (ctx->fb_state.zsbuf.texture == &dst->base.b)
++      fb_binds |= BITFIELD_BIT(PIPE_MAX_COLOR_BUFS);
+    /* 1. compare surface binds */
+-   u_foreach_bit(slot, dst->fb_binds) {
++   u_foreach_bit(slot, fb_binds) {
+       if (slot == PIPE_MAX_COLOR_BUFS) {
+          if (&dst->base.b != ctx->fb_state.zsbuf.texture) {
+             can_store_clears = false;
+@@ -496,17 +503,17 @@ zink_blit(struct pipe_context *pctx,
+    /* 2. check base framebuffer state */
+    can_store_clears &= ctx->dynamic_fb.info.layerCount == info->dst.box.depth && ctx->fb_state.width == info->dst.box.width && ctx->fb_state.height == info->dst.box.height;
+    if (can_store_clears) {
+-      if (!dst->fb_binds) {
++      if (!fb_binds) {
+          /* avoid applying clears from fb unbind by storing and re-setting them after the blit */
+          ctx->rp_clears_enabled = 0;
+          ctx->clears_enabled = 0;
+       } else {
+          unsigned bit;
+          /* convert to PIPE_CLEAR_XYZ */
+-         if (dst->fb_binds & BITFIELD_BIT(PIPE_MAX_COLOR_BUFS))
++         if (fb_binds & BITFIELD_BIT(PIPE_MAX_COLOR_BUFS))
+             bit = PIPE_CLEAR_DEPTHSTENCIL;
+          else
+-            bit = dst->fb_binds << 2;
++            bit = fb_binds << 2;
+          rp_clears_enabled &= ~bit;
+          clears_enabled &= ~bit;
+          ctx->rp_clears_enabled &= bit;
+diff --git a/src/gallium/drivers/zink/zink_clear.c b/src/gallium/drivers/zink/zink_clear.c
+index aa29cab408a7fe03eec2aece37462670defb89f4..c8a24cedfd2e58d276a674dae904abfc723a48eb 100644
+--- a/src/gallium/drivers/zink/zink_clear.c
++++ b/src/gallium/drivers/zink/zink_clear.c
+@@ -543,7 +543,7 @@ zink_clear_texture_dynamic(struct pipe_context *pctx,
+       if (needs_rp)
+          clear_att.colorAttachment = idx == -1 ? 0 : idx;
+       else if (!util_format_is_depth_or_stencil(pres->format))
+-         clear_att.colorAttachment = ffs(res->fb_binds) - 1;
++         clear_att.colorAttachment = idx;
+       clear_att.clearValue = att.clearValue;
+ 
+       VKCTX(CmdClearAttachments)(cmdbuf, 1, &clear_att, 1, &rect);
