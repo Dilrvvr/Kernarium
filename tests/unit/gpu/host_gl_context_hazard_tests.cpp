@@ -10,12 +10,12 @@
 //  - the storage of a texture is replaced by the first image bind and by the
 //    first view of another format, so a bind, a view and an export name the
 //    storage the writer leaves behind, and a view that another context keeps
-//    bound has to follow;
+//    bound has to follow, as does an image bound again;
 //  - a render pass that ends in a resolve begins batches before the resolve is
 //    known;
 //  - an unbind changes the object's bind counts and barrier state;
-//  - a buffer's storage is replaced under the bindings of the other context;
-//    and
+//  - a buffer's storage is replaced under the bindings of the other context,
+//    also while that one replaces storage of its own; and
 //  - a context that is destroyed lets go of everything it had bound.
 //
 // The contract under test is what each context reads, and that the process
@@ -63,6 +63,8 @@ constexpr unsigned bufferFloats = 256;
 /* How long after the second context's flush its next call comes: the first
  * context's compile has then not ended. */
 constexpr unsigned afterAFlush = 20000;
+/* More batches than the driver keeps before it reuses a finished one. */
+constexpr unsigned batchesKept = 24;
 
 constexpr std::uint32_t red = 0xff0000ffU;
 constexpr std::uint32_t green = 0xff00ff00U;
@@ -358,6 +360,54 @@ void imageReplacedUnderAView(World& world) {
     drop(written);
 }
 
+/* Draws in enough batches that the current context reuses finished ones and
+ * drops what they held. Attaches `framebuffer`, the context's own. */
+void recycle(World& world, GLuint framebuffer) {
+    const GLuint into = texture(0);
+    attach(GL_FRAMEBUFFER, framebuffer, into);
+    for (unsigned at = 0; at < batchesKept; ++at) {
+        drawColour(world, greenColour);
+        glFinish();
+    }
+    drop(into);
+}
+
+/* The second context keeps a texture bound as an image, the first gives the
+ * texture new storage by a view in another format, and the second binds the
+ * same image again. Only an address sanitizer sees what it took if that is the
+ * old view. */
+void imageBoundAgain(World& world) {
+    world.second();
+    const GLuint written = texture(blue);
+    const auto bind = [&](const Colour& colour) {
+        glUseProgram(world.fill);
+        glUniform4fv(world.fillColour, 1, colour.data());
+        glBindImageTexture(0, written, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        glDispatchCompute(1, 1, 1);
+        glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    };
+    bind(redColour);
+    recycle(world, world.secondTarget);
+    world.first();
+    GLuint alias = 0;
+    glGenTextures(1, &alias);
+    glTextureView(alias, GL_TEXTURE_2D, written, GL_R32UI, 0, 1, 0, 1);
+    glUseProgram(world.fill);
+    glBindImageTexture(0, alias, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
+    glDispatchCompute(1, 1, 1);
+    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    glClearTexImage(alias, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, &green);
+    recycle(world, world.firstTarget);
+    world.second();
+    bind(blueColour);
+    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    expect(pixel(world.secondRead, written), blue,
+        "a write through an image bound again did not reach the texture");
+    drop(written);
+    world.first();
+    drop(alias);
+}
+
 /* The second context asks for the Metal texture of a texture the first has
  * just bound as an image and written. */
 void exported(World& world) {
@@ -578,6 +628,65 @@ void replacedBuffers(World& world, Slot kind, Write how, bool rebind) {
     world.second();
     expect(pixel(world.secondRead, theirs), green, "the second context's last draw");
     bindSlot(kind, 0, 0, 0);
+    glDeleteBuffers(others.size(), others.data());
+    drop(mine);
+    drop(theirs);
+    glDeleteProgram(use);
+}
+
+/* The second context replaces the storage of a buffer that the first has bound.
+ * With `both`, the first then replaces storage that only the second has bound,
+ * and its own step of the count of replacements must not stand for the
+ * second's when it draws. */
+void replacedBeforeADraw(World& world, bool both) {
+    const GLuint use = bufferProgram(Slot::uniform, 1);
+    /* New contents mean new storage while the buffer has work outstanding. */
+    const auto replace = [](GLuint buffer, const Colour& colour) {
+        const std::uint32_t zero = 0;
+        glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
+        glClearBufferSubData(
+            GL_COPY_WRITE_BUFFER, GL_R32UI, 0, 16, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+        put(buffer, colour, Write::data);
+    };
+    world.second();
+    Buffers buffers{blueColour};
+    const GLuint kept = buffers.names[0];
+    const GLuint elsewhere = buffers.names[1];
+    const GLuint mine = texture(0);
+    const GLuint theirs = texture(0);
+    world.first();
+    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+    glUseProgram(use);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, elsewhere);
+    draw();
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, kept);
+    draw();
+    glFinish();
+    world.second();
+    attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+    glUseProgram(use);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, elsewhere);
+    draw();
+    replace(kept, greenColour);
+    glFinish();
+    world.first();
+    if (both)
+        replace(elsewhere, greenColour);
+    glFinish();
+    world.second();
+    /* What would be read at the old address if the draw still used it. */
+    std::array<GLuint, 4U * many> others{};
+    glGenBuffers(others.size(), others.data());
+    for (const auto other : others)
+        put(other, redColour, Write::data);
+    glFinish();
+    world.first();
+    draw();
+    expect(pixel(world.firstTarget, mine), green,
+        "a draw used a buffer's storage that another context had replaced");
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, 0);
+    world.second();
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, 0);
     glDeleteBuffers(others.size(), others.data());
     drop(mine);
     drop(theirs);
@@ -814,6 +923,11 @@ constexpr Row rows[]{
         [](World& world) { resolve(world, true, true); }},
     {"a sampler view of what another context wrote as an image", sampled},
     {"a view kept bound while another context replaces the image", imageReplacedUnderAView},
+    {"an image bound again after another context replaced it", imageBoundAgain},
+    {"a uniform buffer replaced by another context before a draw",
+        [](World& world) { replacedBeforeADraw(world, false); }},
+    {"uniform buffers replaced by both contexts before a draw",
+        [](World& world) { replacedBeforeADraw(world, true); }},
     {"an export of what another context wrote as an image", exported},
     {"attachments taken off while another context writes them", attachmentsTakenOff},
     {"vertex buffers replaced under another context",
