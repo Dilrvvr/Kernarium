@@ -35,8 +35,9 @@ prepared it. The arm64 product builds the engine only for unit tests.
 The macOS x86-64 product runs the JIT by an iOS device's rules: the budget of
 the device's process limit and vCPU count, the same plan and translated store,
 the same region (one mapping that stays read-execute, written through its
-alias, wired) and the same dropping and starting over. Figures measured on a
-Mac are therefore a device's. A run states its plan at start on both systems.
+alias, wired) and the same dropping and starting over. The cache's figures are
+therefore a device's; speed is not. A run states its plan at start on both
+systems.
 
 `--jit-device=<name>` chooses the device
 ([`x86_jit_device.hpp`](../../../runtime/x86_jit_device.hpp)); `ipad-mini-8` is
@@ -49,6 +50,10 @@ guest of 2 GiB or more:
 
 - No debugger takes part: the process prepares the region itself, which costs
   some tens of milliseconds once at start.
+- Code written through the alias and then run takes page faults on a Mac, so a
+  workload that translates or links much code runs several times slower than it
+  would through a `MAP_JIT` window. What a device pays for the same step has not
+  been measured.
 - The guest's RAM, the GPU budget and the gadget cache are the Mac's unless
   `--memory-limit=` states a limit.
 - The host is a Mac: its cores and caches, and no jetsam.
