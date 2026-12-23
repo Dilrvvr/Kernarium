@@ -44,8 +44,8 @@ enum KeysEdge: Equatable {
 /// would with them closed, and the guest's display closes the keys when it
 /// receives that touch (`SessionState.closeSideKeys`).
 struct SideKeysOverlay: View {
-    /// How the keys open and close.
-    static let motion = Animation.spring(duration: 0.36, bounce: 0.22)
+    /// How the keys open and close (`SideKeyMotion`, which Deckarium's keys share).
+    static let motion = SideKeyMotion.keys
 
     let mode: StartMode
     /// Whether the guest's screen is on, for Power's light.
@@ -371,12 +371,7 @@ struct SideKeysOverlay: View {
 
     /// The keys Android has and an iPhone does not swell out from the edge after the rest.
     private var guestKeysTransition: AnyTransition {
-        .asymmetric(
-            insertion: .scale(scale: 0.6, anchor: leading ? .leading : .trailing)
-                .combined(with: .opacity)
-                .animation(.spring(duration: 0.34, bounce: 0.25).delay(0.04)),
-            removal: .opacity.animation(.easeOut(duration: 0.12))
-        )
+        SideKeyMotion.companions(anchor: leading ? .leading : .trailing)
     }
 
     private func pressed(_ action: () -> Void) {

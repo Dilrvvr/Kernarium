@@ -1402,6 +1402,26 @@ add device 2: /dev/input/event1
         self.assertTrue(runner.xbox_bluetooth_evdev_key_problems(keys | {"BTN_EXTRA"}))
         self.assertTrue(runner.xbox_bluetooth_evdev_key_problems(None))
 
+    def test_the_chord_goes_down_and_up_in_one_report(self) -> None:
+        def lines(*events: str) -> str:
+            return "".join(f"[   12.000000] {event}\n" for event in events)
+
+        down = ("EV_KEY       BTN_GAMEPAD          DOWN", "EV_KEY       KEY_RECORD           DOWN")
+        up = ("EV_KEY       BTN_GAMEPAD          UP", "EV_KEY       KEY_RECORD           UP")
+        syn = "EV_SYN       SYN_REPORT           00000000"
+
+        def problems(*events: str) -> list[str]:
+            return runner.chord_grouping_problems(runner.parse_getevent_syn_groups(lines(*events)))
+
+        self.assertEqual(problems(*down, syn, *up, syn), [])
+        split_up = problems(*down, syn, up[0], syn, up[1], syn)
+        self.assertEqual(len(split_up), 1)
+        self.assertIn(" UP ", split_up[0])
+        split_down = problems(down[0], syn, down[1], syn, *up, syn)
+        self.assertEqual(len(split_down), 1)
+        self.assertIn(" DOWN ", split_down[0])
+        self.assertEqual(len(problems()), 2)
+
     def test_motion_range_check_catches_wrong_flat_or_missing_axis(self) -> None:
         good = {
             axis: {"min": mn, "max": mx, "flat": fl, "fuzz": fz}

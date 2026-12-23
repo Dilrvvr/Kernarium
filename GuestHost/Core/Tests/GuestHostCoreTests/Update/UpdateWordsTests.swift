@@ -161,17 +161,18 @@ struct UpdateWordsTests {
     @Test(arguments: ["es", "ar"])
     func updateWordsInALanguageRequireAnApplicationThatOffersIt(language: String) {
         let preferences = [language, "en"]
-        let deckarium = Bundle.preferredLocalizations(from: ["en", "ja", "zh-Hans", "zh-Hant"], forPreferences: preferences)
-        let andarium = Bundle.preferredLocalizations(from: deckarium + [language], forPreferences: preferences)
-        let deckariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(deckarium)) {
+        let without = Bundle.preferredLocalizations(
+            from: ["en", "ja", "zh-Hans", "zh-Hant"], forPreferences: preferences)
+        let offering = Bundle.preferredLocalizations(from: without + [language], forPreferences: preferences)
+        let withoutTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(without)) {
             UpdateWords.cardTitle
         }
-        let andariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(andarium)) {
+        let offeringTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(offering)) {
             UpdateWords.cardTitle
         }
-        #expect(deckariumTitle == "Update available")
-        #expect(andariumTitle == text("Update available", in: language))
-        #expect(andariumTitle != deckariumTitle)
+        #expect(withoutTitle == "Update available")
+        #expect(offeringTitle == text("Update available", in: language))
+        #expect(offeringTitle != withoutTitle)
         #expect(UpdateWords.applicationLocale([]).identifier == "en")
         #expect(UpdateWords.applicationLocale(["Base"]).identifier == "en")
     }
