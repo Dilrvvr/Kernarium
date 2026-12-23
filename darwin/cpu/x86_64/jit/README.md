@@ -153,7 +153,7 @@ file tier.
 ## Counts for the session record
 
 Each engine counts what it compiles, places, evicts, wraps and loses, outside
-translated code, and times one store request in sixteen
+translated code, and times one store request in 64
 ([`x86_jit_figures.hpp`](../../../platform/x86_jit_figures.hpp)). The
 [session record](../../../runtime/session_record.hpp) reads them at its
 checkpoints.

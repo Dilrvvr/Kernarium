@@ -67,8 +67,9 @@ constexpr std::size_t tlb_entries = std::size_t{1} << Core::EMBEDDER_TLB_BITS;
  * its middle: one 16-byte record per instruction at most. */
 constexpr std::int64_t maximum_dispatch_budget = 64 * 1024;
 constexpr std::size_t callret_size = Core::InternalThreadState::CALLRET_STACK_SIZE;
-/* One in this many requests to the translated code store is timed. */
-constexpr std::uint64_t timed_store_requests = 16;
+/* One in this many requests to the translated code store is timed: a read
+ * of the thread's CPU time costs many times what counting does. */
+constexpr std::uint64_t timed_store_requests = 64;
 static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 	"a dispatch cannot leave the call-return stack");
 /* The address spaces one vCPU keeps translations for at once, in each store
@@ -829,7 +830,7 @@ struct FexEngine::Impl final {
 	std::size_t stuck_spaces{};
 	FexEngine::Diagnostics diagnostics;
 	/* This engine's counts for the session record, and its requests to the
-	 * store, every sixteenth of which is timed. */
+	 * store, some of which are timed (`timed_store_requests`). */
 	::uml::platform::X86JitCounters &figures{::uml::platform::claimX86JitCounters()};
 	std::uint64_t store_requests{};
 	std::vector<std::unique_ptr<Space>> spaces;

@@ -764,8 +764,8 @@ void an_engine_trims_its_registry_across_full_code_invalidations()
 		"the registry at the end is over the limit");
 }
 
-/* An engine with a translated code store times every sixteenth of its
- * requests to it. This memory holds no frame, so nothing is placed and every
+/* An engine with a translated code store times one in 64 of its requests to
+ * it. This memory holds no frame, so nothing is placed and every
  * block is a request. */
 void an_engine_times_its_store_requests()
 {

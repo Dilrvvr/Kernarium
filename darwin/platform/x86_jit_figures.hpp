@@ -31,7 +31,7 @@ struct X86JitFigures final {
      * writer it lost count of. A publication that reaches more addresses
      * than it can name drops translations without counting here. */
     std::uint64_t lost{};
-    /* vCPU time in store requests: that of every sixteenth, times sixteen. */
+    /* vCPU time in store requests: that of one in 64, times 64. */
     std::uint64_t timedNs{};
 };
 
