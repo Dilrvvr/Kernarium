@@ -76,16 +76,19 @@ final class ClipboardTurnOn: ClipboardSetupDevice {
             background: watch.background, changed: began?.hasStrings != true || began?.count != found.count)
     }
 
+    /// The observers `follow` registered. They are never removed.
+    private static var followers: [any NSObjectProtocol] = []
+
     /// Follows, for as long as the application runs, what the setup needs to hear of: the application coming to the
     /// front, and its own writes to the pasteboard (iOS tells of no others).
     static func follow(
         _ model: AppModel, pasteboard: UIPasteboard = .general, center: NotificationCenter = .default
     ) {
-        _ = center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) {
+        let front = center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) {
             [weak model] _ in MainActor.assumeIsolated { model?.clipboardBecameActive() }
         }
         let written = pasteboard
-        _ = center.addObserver(forName: UIPasteboard.changedNotification, object: pasteboard, queue: .main) {
+        let writes = center.addObserver(forName: UIPasteboard.changedNotification, object: pasteboard, queue: .main) {
             [weak model] _ in
             // The count is asked off the main thread, as all the pasteboard's metadata is.
             metadata.async {
@@ -93,5 +96,6 @@ final class ClipboardTurnOn: ClipboardSetupDevice {
                 DispatchQueue.main.async { MainActor.assumeIsolated { model?.clipboardWrote(changeCount: count) } }
             }
         }
+        followers += [front, writes]
     }
 }

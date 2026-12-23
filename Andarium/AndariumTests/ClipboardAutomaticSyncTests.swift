@@ -73,7 +73,7 @@ struct ClipboardAutomaticSyncTests {
     @Test func aRunWithTheSwitchOffReadsNothingAndOffersTheCard() {
         let rig = rig(automatic: false)
         copy("plain", on: rig)
-        #expect(rig.reads.count == 0 && rig.pasteboard.contentReads == 0)
+        #expect(rig.reads.isEmpty && rig.pasteboard.contentReads == 0)
         #expect(rig.offers == 1)
     }
 
@@ -91,7 +91,7 @@ struct ClipboardAutomaticSyncTests {
         copy("old", on: rig)
         end(rig)
         rig.wait(2_000)
-        #expect(rig.reads.count == 0 && rig.stops.isEmpty)
+        #expect(rig.reads.isEmpty && rig.stops.isEmpty)
         #expect(rig.offers == 1, "the card offers the copy that could not go")
     }
 

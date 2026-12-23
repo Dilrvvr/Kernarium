@@ -128,6 +128,8 @@ final class HeldReads {
 
     var count: Int { held.count }
 
+    var isEmpty: Bool { held.isEmpty }
+
     var runner: ClipboardSync.ReadRunner {
         { [self] read, done in
             started += 1
