@@ -379,7 +379,13 @@ def check_audio_output(harness) -> list[str]:
         with tempfile.TemporaryDirectory() as name:
             directory = pathlib.Path(name)
             emulator = directory / "emulator"
-            emulator.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{directory}/argv'\nexit 0\n")
+            # Written beside the file the test waits for, then renamed, so
+            # that it is never read half written.
+            emulator.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s\\n' \"$@\" > '{directory}/argv.new'\n"
+                f"mv '{directory}/argv.new' '{directory}/argv'\n"
+            )
             emulator.chmod(0o755)
             guest = harness.SteamGuest(
                 emulator,
