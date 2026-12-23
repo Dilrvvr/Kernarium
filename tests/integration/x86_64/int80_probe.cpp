@@ -12,11 +12,11 @@
  * 0x80, below 4 GiB, and has seccomp trap a number a tracer set. Numbers are
  * ints: a tracer's number below -1 fails with ENOSYS whatever RAX it left,
  * and a SYSCALL read numbered with bit 63 set starts again after a signal as
- * any read does, as an open so numbered takes x86 flags. A tracer still reads
- * a call's number at a second signal stop, and after a handler returned,
- * restart_syscall fails with EINTR. The i386 build executes SYSCALL, which an Intel CPU has not
- * in 32-bit code. Prints one line per case and exits with the number of
- * failures. */
+ * any read does, as an fstat so numbered writes x86's struct stat. A tracer
+ * still reads a call's number at a second signal stop, and after a handler
+ * returned, restart_syscall fails with EINTR. The i386 build executes SYSCALL,
+ * which an Intel CPU has not in 32-bit code. Prints one line per case and exits
+ * with the number of failures. */
 
 #if defined(__x86_64__)
 
@@ -34,6 +34,7 @@ constexpr long nr_read = 0;
 constexpr long nr_write = 1;
 constexpr long nr_open = 2;
 constexpr long nr_close = 3;
+constexpr long nr_fstat = 5;
 constexpr long nr_mmap = 9;
 constexpr long nr_rt_sigaction = 13;
 constexpr long nr_pipe = 22;
@@ -110,7 +111,6 @@ constexpr unsigned frame_rcx = 19;
 constexpr unsigned frame_rip = 21;
 
 constexpr u64 eintr = static_cast<u64>(-4);
-constexpr u64 enotdir = static_cast<u64>(-20);
 constexpr u64 enosys = static_cast<u64>(-38);
 constexpr u64 erestartsys = static_cast<u64>(-512);
 constexpr u64 eintr_from_seccomp = static_cast<u64>(-77);
@@ -484,11 +484,13 @@ void odd_numbers() {
     check("odd-numbered read without SA_RESTART", ": handled", handled, 1);
     check("odd-numbered read without SA_RESTART", ": result", static_cast<u64>(result), eintr);
 
-    /* open is translated outside the table: x86's O_DIRECTORY, which the
-     * arm64 kernel takes for another flag. */
-    result = probe_syscall(
-        static_cast<long>((1UL << 63) | nr_open), address("/dev/null"), 0x10000, 0);
-    check("odd-numbered open", ": O_DIRECTORY of a device", static_cast<u64>(result), enotdir);
+    /* fstat is answered outside the table, whose arm64 struct stat has the
+     * mode elsewhere. */
+    u64 stat[18]{};
+    result =
+        probe_syscall(static_cast<long>((1UL << 63) | nr_fstat), full.read_end, address(stat), 0);
+    check("odd-numbered fstat", ": result", static_cast<u64>(result), 0);
+    check("odd-numbered fstat", ": a pipe's mode at x86's offset", stat[3] & 0170000, 0010000);
 }
 
 void on_count(int, void*, u64*) {
