@@ -54,7 +54,8 @@ enum GamepadRumble {
             // One engine plays both: the stronger level, as sharp as the two
             // motors' mix.
             let total = rumble.strong + rumble.weak
-            let sharpness = total > 0
+            let sharpness =
+                total > 0
                 ? (rumble.strong * strongSharpness + rumble.weak * weakSharpness) / total : strongSharpness
             return [
                 Tone(

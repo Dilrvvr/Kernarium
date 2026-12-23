@@ -278,43 +278,43 @@ struct SideKeysOverlay: View {
                     touchWidth: ClosedKeysPlacement.touchWidth(
                         turn: turn, noticeShowing: model?.noticesShowing ?? false)
                 )
-                    .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
-                        if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
-                        guard !fade.keepsKeysOpaque else { return }
-                        try? await Task.sleep(for: model?.sideKeysIdleDelay ?? Self.idleDelay)
-                        guard !Task.isCancelled else { return }
-                        withAnimation(.easeOut(duration: 0.6)) { idle = true }
-                    }
-                    // SwiftUI's own popover, not `popoverTip`: TipKit leaves
-                    // its popover on screen when the keys it points at go
-                    // away (opening, or the session ending), over the open
-                    // keys or Home, where its card takes their touches.
-                    // SwiftUI dismisses its popover with the closed keys.
-                    .popover(
-                        // A popover cannot turn: the tip waits while Android is turned. Under VoiceOver it
-                        // would be a place to go that nobody asked for, so it is not shown and not counted.
-                        isPresented: Binding(
-                            get: { tipShown && !sheetOverScreens && turn == .upright && !modal },
-                            set: { tipShown = $0 }),
-                        arrowEdge: leading ? .leading : .trailing
-                    ) {
-                        SideKeysTipCard(
-                            tip: tip, maxHeight: SideKeysTipCard.maxHeight(in: size.height),
-                            width: SideKeysTipCard.width(in: size.width)
-                        )
-                        .readingDirection(readingDirection)
-                    }
-                    .task {
-                        for await shows in tip.shouldDisplayUpdates { tipShown = shows }
-                    }
-                    .onDisappear { tipShown = false }
-                    .accessibilityFocused($focus, equals: .closed)
-                    .accessibilityAction { setOpen(true) }
-                    .accessibilityActions { closedKeysActions(in: size) }
-                    .takesTouchesFromAndroid()
-                    .position(x: closed.midX, y: closed.midY)
-                    .gesture(dragKeys(size: size))
-                    .onTapGesture { setOpen(true) }
+                .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
+                    if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
+                    guard !fade.keepsKeysOpaque else { return }
+                    try? await Task.sleep(for: model?.sideKeysIdleDelay ?? Self.idleDelay)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.6)) { idle = true }
+                }
+                // SwiftUI's own popover, not `popoverTip`: TipKit leaves
+                // its popover on screen when the keys it points at go
+                // away (opening, or the session ending), over the open
+                // keys or Home, where its card takes their touches.
+                // SwiftUI dismisses its popover with the closed keys.
+                .popover(
+                    // A popover cannot turn: the tip waits while Android is turned. Under VoiceOver it
+                    // would be a place to go that nobody asked for, so it is not shown and not counted.
+                    isPresented: Binding(
+                        get: { tipShown && !sheetOverScreens && turn == .upright && !modal },
+                        set: { tipShown = $0 }),
+                    arrowEdge: leading ? .leading : .trailing
+                ) {
+                    SideKeysTipCard(
+                        tip: tip, maxHeight: SideKeysTipCard.maxHeight(in: size.height),
+                        width: SideKeysTipCard.width(in: size.width)
+                    )
+                    .readingDirection(readingDirection)
+                }
+                .task {
+                    for await shows in tip.shouldDisplayUpdates { tipShown = shows }
+                }
+                .onDisappear { tipShown = false }
+                .accessibilityFocused($focus, equals: .closed)
+                .accessibilityAction { setOpen(true) }
+                .accessibilityActions { closedKeysActions(in: size) }
+                .takesTouchesFromAndroid()
+                .position(x: closed.midX, y: closed.midY)
+                .gesture(dragKeys(size: size))
+                .onTapGesture { setOpen(true) }
             }
         }
     }
@@ -477,14 +477,16 @@ struct ClosedKeys: View {
         .padding(leading ? .leading : .trailing, ClosedKeysPlacement.edgeInset)
         .frame(
             width: ClosedKeysPlacement.size.width, height: ClosedKeysPlacement.size.height,
-            alignment: leading ? .leading : .trailing)
+            alignment: leading ? .leading : .trailing
+        )
         // The strip is the part of the frame at the glass's edge: a shape's own coordinates do not turn with a
         // right-to-left layout, where the keys' edge does (`leading` is the layout's).
         .contentShape(EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight)))
         .accessibilityElement()
         .accessibilityLabel("Side keys")
         .accessibilityHint(
-            recovery ? "Opens Power, Up, Down and Settings" : "Opens Power, volume, Back, Home and Settings")
+            recovery ? "Opens Power, Up, Down and Settings" : "Opens Power, volume, Back, Home and Settings"
+        )
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("side-keys")
     }
@@ -530,8 +532,14 @@ struct OpenKeys: View {
                 .accessibilityFocused(focus, equals: .power)
 
             KeyPair(
-                top: (recovery ? "chevron.up" : "plus", recovery ? String(localized: "Up") : String(localized: "Volume up"), volumeUp),
-                bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), volumeDown)
+                top: (
+                    recovery ? "chevron.up" : "plus",
+                    recovery ? String(localized: "Up") : String(localized: "Volume up"), volumeUp
+                ),
+                bottom: (
+                    recovery ? "chevron.down" : "minus",
+                    recovery ? String(localized: "Down") : String(localized: "Volume down"), volumeDown
+                )
             )
             .matchedGeometryEffect(id: "rocker", in: space)
         }
@@ -623,7 +631,8 @@ struct SettingsKey: View {
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityLabel("Settings")
         .accessibilityHint(
-            recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options")
+            recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options"
+        )
         .accessibilityActions {
             if let reader = model?.screenReaderAction {
                 Button(reader.name) {
@@ -676,7 +685,8 @@ struct KeyPair: View {
                 .turnedGlyph()
                 .frame(
                     width: axis == .vertical ? KeyMetrics.width : KeyMetrics.deckKey.width - 0.75,
-                    height: axis == .vertical ? keyHeight - 0.75 : KeyMetrics.deckKey.height)
+                    height: axis == .vertical ? keyHeight - 0.75 : KeyMetrics.deckKey.height
+                )
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(key.label)
@@ -704,8 +714,15 @@ struct KeyRail: View {
                 recovery: recovery, lit: lit, size: key, power: { pressed(actions.power) }, powerHold: holdPower,
                 powerMenu: powerMenu)
             KeyPair(
-                top: (recovery ? "chevron.up" : "plus", recovery ? String(localized: "Up") : String(localized: "Volume up"), { pressed(actions.volumeUp) }),
-                bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), { pressed(actions.volumeDown) }),
+                top: (
+                    recovery ? "chevron.up" : "plus",
+                    recovery ? String(localized: "Up") : String(localized: "Volume up"), { pressed(actions.volumeUp) }
+                ),
+                bottom: (
+                    recovery ? "chevron.down" : "minus",
+                    recovery ? String(localized: "Down") : String(localized: "Volume down"),
+                    { pressed(actions.volumeDown) }
+                ),
                 keyHeight: key.height
             )
             SettingsKey(recovery: recovery, size: key, action: actions.settings)
@@ -771,10 +788,16 @@ struct KeyDeck: View {
             SettingsKey(recovery: recovery, size: KeyMetrics.deckKey, action: actions.settings)
             Spacer(minLength: 16)
             KeyPair(
-                top: (recovery ? "chevron.up" : "minus", recovery ? String(localized: "Up") : String(localized: "Volume down"),
-                      { pressed(recovery ? actions.volumeUp : actions.volumeDown) }),
-                bottom: (recovery ? "chevron.down" : "plus", recovery ? String(localized: "Down") : String(localized: "Volume up"),
-                         { pressed(recovery ? actions.volumeDown : actions.volumeUp) }),
+                top: (
+                    recovery ? "chevron.up" : "minus",
+                    recovery ? String(localized: "Up") : String(localized: "Volume down"),
+                    { pressed(recovery ? actions.volumeUp : actions.volumeDown) }
+                ),
+                bottom: (
+                    recovery ? "chevron.down" : "plus",
+                    recovery ? String(localized: "Down") : String(localized: "Volume up"),
+                    { pressed(recovery ? actions.volumeDown : actions.volumeUp) }
+                ),
                 axis: .horizontal
             )
             .padding(.trailing, 14)
@@ -825,11 +848,14 @@ nonisolated struct SideKeysTip: Tip {
 
     /// The tip's words: the keys, and a second line for Install APK.
     static func words(offersInstall: Bool, locale: Locale = .current) -> String {
-        let keys = String(localized: LocalizedStringResource(
-            "Tap for Back, Home and Settings. Hold Power for the power menu. Drag to move.", locale: locale))
+        let keys = String(
+            localized: LocalizedStringResource(
+                "Tap for Back, Home and Settings. Hold Power for the power menu. Drag to move.", locale: locale))
         guard offersInstall else { return keys }
-        return keys + "\n" + String(localized: LocalizedStringResource(
-            "Install apps from Settings › Install APK.", locale: locale))
+        return keys + "\n"
+            + String(
+                localized: LocalizedStringResource(
+                    "Install apps from Settings › Install APK.", locale: locale))
     }
 
     var image: Image? { Image(systemName: "hand.tap") }
@@ -914,12 +940,14 @@ private struct PopoverPassthrough: UIViewRepresentable {
             var responder: UIResponder? = self
             while let current = responder {
                 if let controller = current as? UIViewController,
-                   let popover = controller.popoverPresentationController {
+                    let popover = controller.popoverPresentationController
+                {
                     watch = popover.observe(\.passthroughViews, options: [.initial, .new]) { popover, _ in
                         // UIKit and SwiftUI set the list on the main thread.
                         MainActor.assumeIsolated {
                             guard let screen = popover.presentingViewController.view,
-                                  popover.passthroughViews ?? [] != [screen] else { return }
+                                popover.passthroughViews ?? [] != [screen]
+                            else { return }
                             popover.passthroughViews = [screen]
                         }
                     }
