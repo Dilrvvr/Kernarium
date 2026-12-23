@@ -297,13 +297,10 @@ Lx86_arpl_memory_unchanged:
 
 .purgem arpl_flags
 
-.macro push_all width
-gadget push_all_\width
-	ldr x23, [_stream], #8
-	ldr x26, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	sub w25, w26, #(8 * (\width / 8))
-	mov x7, x25
-	translate 1, UML_X86_64_TLB_WRITE_PAGE, (8 * (\width / 8)), cross=Lx86_push_all_cross\@
+/* PUSHA's block as it lies in memory, EDI at the lowest address and EAX at
+ * the highest, the ESP the instruction found (w26) among them: into w8-w15,
+ * then stored at `base`. */
+.macro push_all_values width
 	.if \width == 32
 	ldr w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 7 * 8)]
 	ldr w9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 6 * 8)]
@@ -313,10 +310,6 @@ gadget push_all_\width
 	ldr w13, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 2 * 8)]
 	ldr w14, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
 	ldr w15, [_vcpu, #UML_X86_64_CPU_REGISTERS]
-	stp w8, w9, [x7]
-	stp w10, w11, [x7, #8]
-	stp w12, w13, [x7, #16]
-	stp w14, w15, [x7, #24]
 	.else
 	ldrh w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 7 * 8)]
 	ldrh w9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 6 * 8)]
@@ -326,76 +319,50 @@ gadget push_all_\width
 	ldrh w13, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 2 * 8)]
 	ldrh w14, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
 	ldrh w15, [_vcpu, #UML_X86_64_CPU_REGISTERS]
-	strh w8, [x7]
-	strh w9, [x7, #2]
-	strh w10, [x7, #4]
-	strh w11, [x7, #6]
-	strh w12, [x7, #8]
-	strh w13, [x7, #10]
-	strh w14, [x7, #12]
-	strh w15, [x7, #14]
 	.endif
+.endm
+
+.macro push_all_store width, base
+	.if \width == 32
+	stp w8, w9, [\base]
+	stp w10, w11, [\base, #8]
+	stp w12, w13, [\base, #16]
+	stp w14, w15, [\base, #24]
+	.else
+	strh w8, [\base]
+	strh w9, [\base, #2]
+	strh w10, [\base, #4]
+	strh w11, [\base, #6]
+	strh w12, [\base, #8]
+	strh w13, [\base, #10]
+	strh w14, [\base, #12]
+	strh w15, [\base, #14]
+	.endif
+.endm
+
+.macro push_all width
+gadget push_all_\width
+	ldr x23, [_stream], #8
+	ldr x26, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
+	sub w25, w26, #(8 * (\width / 8))
+	mov x7, x25
+	translate 1, UML_X86_64_TLB_WRITE_PAGE, (8 * (\width / 8)), cross=Lx86_push_all_cross\@
+	push_all_values \width
+	push_all_store \width, x7
 	b Lx86_push_all_done\@
 Lx86_push_all_cross\@:
-	.if \width == 32
-	ldr w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 7 * 8)]
-	ldr w9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 6 * 8)]
-	orr x2, x8, x9, lsl #32
+	/* One store of the whole block: a page that refuses any of it, also
+	 * past 4 GiB, leaves all of memory as it was. */
+	sub sp, sp, #(8 * (\width / 8))
+	push_all_values \width
+	push_all_store \width, sp
 	mov x0, _context
 	mov x1, x25
-	mov w3, #8
-	helper_call uml_x86_64_gadget_cross_page_store
+	mov x2, sp
+	mov w3, #(8 * (\width / 8))
+	helper_call uml_x86_64_gadget_bulk_store
+	add sp, sp, #(8 * (\width / 8))
 	cbz w0, Lx86_memory_fault
-	ldr w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
-	mov w9, w26
-	orr x2, x8, x9, lsl #32
-	mov x0, _context
-	add x1, x25, #8
-	mov w3, #8
-	helper_call uml_x86_64_gadget_cross_page_store
-	cbz w0, Lx86_memory_fault
-	ldr w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 3 * 8)]
-	ldr w9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 2 * 8)]
-	orr x2, x8, x9, lsl #32
-	mov x0, _context
-	add x1, x25, #16
-	mov w3, #8
-	helper_call uml_x86_64_gadget_cross_page_store
-	cbz w0, Lx86_memory_fault
-	ldr w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
-	ldr w9, [_vcpu, #UML_X86_64_CPU_REGISTERS]
-	orr x2, x8, x9, lsl #32
-	mov x0, _context
-	add x1, x25, #24
-	mov w3, #8
-	helper_call uml_x86_64_gadget_cross_page_store
-	cbz w0, Lx86_memory_fault
-	.else
-	ldrh w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 7 * 8)]
-	ldrh w9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 6 * 8)]
-	ldrh w10, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
-	uxth w11, w26
-	orr x2, x8, x9, lsl #16
-	orr x2, x2, x10, lsl #32
-	orr x2, x2, x11, lsl #48
-	mov x0, _context
-	mov x1, x25
-	mov w3, #8
-	helper_call uml_x86_64_gadget_cross_page_store
-	cbz w0, Lx86_memory_fault
-	ldrh w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 3 * 8)]
-	ldrh w9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 2 * 8)]
-	ldrh w10, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
-	ldrh w11, [_vcpu, #UML_X86_64_CPU_REGISTERS]
-	orr x2, x8, x9, lsl #16
-	orr x2, x2, x10, lsl #32
-	orr x2, x2, x11, lsl #48
-	mov x0, _context
-	add x1, x25, #8
-	mov w3, #8
-	helper_call uml_x86_64_gadget_cross_page_store
-	cbz w0, Lx86_memory_fault
-	.endif
 Lx86_push_all_done\@:
 	str x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
 	finish_store (8 * (\width / 8))
@@ -488,6 +455,8 @@ pop_all 32
 .purgem pop_all
 .purgem pop_all_cross_element
 .purgem push_all
+.purgem push_all_store
+.purgem push_all_values
 
 .macro push_segment_compat32
 gadget push_segment_32
