@@ -22,14 +22,26 @@ vertex_buffers_enabled_mask, which the set_vertex_buffers path for
 dynamic vertex input never sets, so the draw after it was recorded
 without the new buffers.
 
+An indexed draw binds the index buffer again only when the resource it
+names or the index size changes, and a buffer bound for indices alone is
+in no bind mask, so no rebind is counted for it. The draw also compares
+the resource's replacement count with the one it saw when it bound it.
+
+A vertex buffer that comes with the draw call, which the driver does
+not own, is in no bind mask either, so a draw also compares the
+replacement counts of the ones it has bound.
+
 Co-Authored-By: Claude Code <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  src/gallium/drivers/zink/zink_context.c  | 4 ++--
+ src/gallium/drivers/zink/zink_draw.cpp   | 7 ++++++-
  src/gallium/drivers/zink/zink_resource.c | 3 ++-
- 2 files changed, 4 insertions(+), 3 deletions(-)
+ src/gallium/drivers/zink/zink_types.h    | 1 +
+ 4 files changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b..4fdce2a40bbbfadba56ed0f7b2e5fb1de971bae1 100644
+index 46e171381109a31740fe829809c9c41866b9ce31..91cb197cbb6f15db4cd5a6656f1eb07d634558ea 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -5849,7 +5849,7 @@ zink_resource_rebind(struct zink_context *ctx, struct zink_resource *res)
@@ -41,7 +53,7 @@ index ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b..4fdce2a40bbbfadba56ed0f7b2e5fb1d
     ctx->dirty_so_targets = ctx->num_so_targets > 0;
     if (ctx->num_so_targets)
        zink_screen(ctx->base.screen)->buffer_barrier(ctx, zink_resource(ctx->dummy_xfb_buffer),
-@@ -5980,7 +5980,7 @@ zink_context_replace_buffer_storage(struct pipe_context *pctx, struct pipe_resou
+@@ -5983,7 +5983,7 @@ zink_context_replace_buffer_storage(struct pipe_context *pctx, struct pipe_resou
     }
     unsigned rebind_count = num_rebinds ? rebind_buffer(ctx, d, rebind_mask, num_rebinds) : 0;
     if (rebind_count != d->bind_count[0] + d->bind_count[1])
@@ -50,6 +62,26 @@ index ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b..4fdce2a40bbbfadba56ed0f7b2e5fb1d
     if (ctx->index_buffer == dst)
        ctx->index_buffer = NULL;
  }
+diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
+index 83c303bfdd9ad04660d0488ce36644a64e390392..76b5fef19e83c11b338f037aa14230660f2dbf24 100644
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -619,9 +619,14 @@ zink_draw(struct pipe_context *pctx,
+             zink_batch_reference_resource_move(ctx, zink_resource(index_buffer));
+          else
+             zink_batch_reference_resource(ctx, zink_resource(index_buffer));
+-      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size) {
++      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size ||
++                 /* any context may have given it new storage, and a buffer
++                  * bound for indices alone is in no bind mask
++                  */
++                 ctx->index_rebind_count != zink_resource(dinfo->index.resource)->rebind_count) {
+          ctx->index_buffer = index_buffer = dinfo->index.resource;
+          ctx->index_size = dinfo->index_size;
++         ctx->index_rebind_count = zink_resource(index_buffer)->rebind_count;
+          zink_batch_resource_usage_set(ctx->bs, zink_resource(index_buffer), false, true);
+       }
+       assert(index_size <= 4 && index_size != 3);
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
 index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..eb78d789524ea46b61bc33a0bab39d4a4f09d299 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
@@ -68,3 +100,15 @@ index f82eb2e92d4cefc11b7c8eb727b43df2eac320a0..eb78d789524ea46b61bc33a0bab39d4a
     return true;
  }
  
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+index f2da77e78607b394044a548433de5de0053636b1..ad04ac135742066cdb6e75090e7246f8559f8d59 100644
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -2085,6 +2085,7 @@ struct zink_context {
+ 
+    struct pipe_resource *index_buffer; //last index buffer
+    unsigned index_size;
++   unsigned index_rebind_count; //its storage when it was bound
+ 
+    unsigned rp_counter;
+    unsigned last_transfer_sync;

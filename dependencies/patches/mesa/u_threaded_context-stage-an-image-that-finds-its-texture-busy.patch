@@ -270,7 +270,7 @@ index c3d5fd677494b2cf43951d1ef0064c7538d37282..13010c903de5d1fdb328c945febb1d71
     uint8_t buffer_list_successor[TC_MAX_BUFFER_LISTS];
     uint8_t buffer_list_predecessor[TC_MAX_BUFFER_LISTS];
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 0d8a8f2473b6b987f62ad6d980cc58855ad49e74..af70b6ec2c35f49d9aa1fede2b8c37a5f378d84c 100644
+index be5a7dd296112a7de0e0acd35e6d7bf145a9185b..158005dbed8a4ed1aae65b962414e8a56ac5b31e 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -5688,7 +5688,16 @@ zink_image_copy_buffer(struct pipe_context *pctx,
