@@ -626,6 +626,25 @@ void aRefusedIdleCategoryIsSetAtTheInterruptionsEnd()
         "with no activation and no deactivation");
 }
 
+/* Before iOS 27 one notification says both: the beginning of another
+ * interruption is no moment at which the system allows the change. */
+void anInterruptionsBeginningLeavesTheChangeOwed()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the microphone takes the session");
+    refuseCategory = true;
+    uml::audio::session::release(Client::capture);
+    refuseCategory = false;
+    clearCounts();
+    postInterruptionBegan();
+    std::this_thread::sleep_for(500ms);
+    check(categoryIs(AVAudioSessionCategoryPlayAndRecord) && categories.load() == 0,
+        "an interruption's beginning tries nothing", categoriesAndState());
+    postInterruptionEnded(false);
+    check(soon(idle), "and its end sets the idle category", sessionState());
+}
+
 /* The same with an output that goes on playing: it gets its own category back
  * at a route change. */
 void aRefusedPlaybackCategoryIsSetAtARouteChange()
@@ -709,6 +728,7 @@ int main()
         aStreamOpenedBehindTheWindowSetsNoCategory();
         aStreamAfterARecordingKeepsTheWindowsMode();
         aRefusedIdleCategoryIsSetAtTheInterruptionsEnd();
+        anInterruptionsBeginningLeavesTheChangeOwed();
         aRefusedPlaybackCategoryIsSetAtARouteChange();
         anOwedCategoryLeavesAnotherCategoryAlone();
         aCycleChangedWhileTheSessionIsHeldIsSentAtOnce();

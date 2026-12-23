@@ -270,7 +270,13 @@ void oweRestore() noexcept
                 addObserverForName:AVAudioSessionInterruptionNotification
                             object:session
                              queue:nil
-                        usingBlock:retry];
+                        usingBlock:^(NSNotification* notification) {
+                          // Posted for a beginning too.
+                          NSNumber* const type =
+                              notification.userInfo[AVAudioSessionInterruptionTypeKey];
+                          if ([type isEqual:@(AVAudioSessionInterruptionTypeEnded)])
+                              retry(notification);
+                        }];
 #pragma clang diagnostic pop
         }
     } @catch (NSException*) {
