@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+boot-base-sha256	c4746d3a73322bdc98244ce8c16771895433a33b95f8c2c25c8bc48b17bc1714
+package	version	architecture	licences	notice_sha256
+busybox	1.38.0	x86_64	GPL-2.0-only; BSD-3-Clause; MIT; public-domain	494299362218e9422ce4cfdda2f7ab6bb4045ab11da9fe3c40e4d0577cb1242c
+e2fsprogs	1.47.4	x86_64	GPL-2.0-only; LGPL-2.0-only; MIT; public-domain	dcd95e655d286327710236de35464c4d7a2f7eb91296fd98995952b8ba6f31e1
+musl	1.2.6	x86_64	MIT; public-domain	22ffba1bc818e0366a42d0013e3b285e9e3a87fbfcbbc1ae12d58a2a1b0d49de
+util-linux	2.41.5	x86_64	LGPL-2.1-or-later; BSD-3-Clause; BSD-2-Clause; MIT; public-domain	91c510f003cf755c0eaca8d5968b5edb9c834d8cc4403f7d3965e7c79b92b4a1
