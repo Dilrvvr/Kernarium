@@ -217,6 +217,15 @@ int darwin_uml_static_vm_execution_context_code_change_ranges(
 	void *context, uint64_t sequence,
 	struct darwin_uml_static_code_change *changes, size_t capacity,
 	uint64_t *current_sequence);
+/* For a caller the ranges cannot serve any more: sets `changed` for each of
+ * the `count` guest pages in `pages` whose code may have changed after
+ * `sequence`, clears it for the others, and returns how many it set. A set
+ * page may be unchanged; one that changed is never cleared. A negative result
+ * means the history cannot tell them apart, which is always so outside builds
+ * with the x86-64 JIT runtime, and the caller retires everything. */
+int darwin_uml_static_vm_execution_context_code_pages_changed(
+	void *context, uint64_t sequence, const uint64_t *pages, size_t count,
+	uint8_t *changed);
 void darwin_uml_static_vm_invalidate_code(unsigned long address);
 /* darwin_uml_static_vm_invalidate_code() for a guest's own code
  * synchronization (IC IVAU) that must say whether it found the frame: 1 when

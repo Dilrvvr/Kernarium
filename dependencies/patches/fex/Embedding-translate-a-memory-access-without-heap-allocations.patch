@@ -1,0 +1,383 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:39:38 +0900
+Subject: [PATCH] Embedding: translate a memory access without heap allocations
+
+Each access allocated its cold site, and a store's emitter once more in
+a std::function. Keep a unit's sites for the next unit and store the
+emitter's plain captures in the site.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../Interface/Core/JIT/EmbedderFloat.cpp      | 12 +--
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 32 +++----
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  | 83 +++++++++++++++++--
+ 3 files changed, 90 insertions(+), 37 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
+index 1ac84ae19aa0346913502f96e1ebc1cc60637627..598c670f7cd4b1d853e37df398385c7ba5bcd75f 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
+@@ -481,7 +481,7 @@ DEF_OP(EmbedderFPCheck) {
+   const FPDescriptor Desc {Op->Descriptor};
+   LOGMAN_THROW_A_FMT(Embedded() && (Desc.Bytes() <= 16 || Desc.ExceptionsOnly()), "Unexpected EmbedderFPCheck {:#x}", Desc.Raw);
+ 
+-  auto Site = fextl::make_unique<EmbedderFPSite>();
++  auto* Site = EmbedderFPSites.Add();
+   Site->Sources[0] = GetVReg(Op->Source1);
+   Site->Sources[1] = GetVReg(Op->Source2);
+   Site->Sources[2] = GetVReg(Op->Source3);
+@@ -566,7 +566,6 @@ DEF_OP(EmbedderFPCheck) {
+   }
+   }
+   (void)Bind(&Site->Done);
+-  EmbedderFPSites.push_back(std::move(Site));
+ }
+ 
+ // The guest's MXCSR exception flags while it masks them all: the host's
+@@ -619,7 +618,7 @@ DEF_OP(EmbedderKeep) {}
+ DEF_OP(EmbedderFPModeCheck) {
+   const auto Op = IROp->C<IR::IROp_EmbedderFPModeCheck>();
+   LOGMAN_THROW_A_FMT(Embedded(), "EmbedderFPModeCheck outside embedding");
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = Op->NextRIP;
+   // NextRIP 0: a branch stored its target.
+   Site->RIPInState = Op->NextRIP == 0;
+@@ -676,7 +675,6 @@ DEF_OP(EmbedderFPModeCheck) {
+     }
+   }
+   cbnz_OrRestart(ARMEmitter::Size::i32Bit, TMP2, &Site->Entry);
+-  EmbedderBudgetSites.push_back(std::move(Site));
+ }
+ 
+ DEF_OP(EmbedderX87Wait) {
+@@ -685,14 +683,13 @@ DEF_OP(EmbedderX87Wait) {
+   EmbedderX87NextRIP = Op->NextRIP;
+   // #MF while an unmasked exception is pending, before the instruction does
+   // anything. No NZCV writes: guest flags are live.
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = EmbedderCurrentRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_X87_FAULT;
+   Site->Unretired = EmbedderUnretired(false);
+   ldrb(TMP1.W(), STATE, offsetof(FEXCore::Core::CPUState, flags) + FEXCore::X86State::X87FLAG_ES_LOC);
+   cbnz_OrRestart(ARMEmitter::Size::i32Bit, TMP1, &Site->Entry);
+   str(ARMEmitter::WReg::zr, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.X87Raised));
+-  EmbedderBudgetSites.push_back(std::move(Site));
+ }
+ 
+ DEF_OP(EmbedderX87Commit) {
+@@ -700,14 +697,13 @@ DEF_OP(EmbedderX87Commit) {
+   LOGMAN_THROW_A_FMT(Embedded() && EmbedderX87NextRIP != 0, "EmbedderX87Commit without EmbedderX87Wait");
+   // The instruction retires with the status word its exception set, and
+   // nothing else. No NZCV writes.
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = EmbedderX87NextRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_X87_EXCEPTION;
+   Site->Unretired = EmbedderUnretired(true);
+   ldr(TMP1.W(), STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.X87Raised));
+   and_(ARMEmitter::Size::i32Bit, TMP1, TMP1, Op->Mask);
+   cbnz_OrRestart(ARMEmitter::Size::i32Bit, TMP1, &Site->Entry);
+-  EmbedderBudgetSites.push_back(std::move(Site));
+ }
+ 
+ void Arm64JITCore::EmitEmbedderFPSites() {
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index 37df81ba48ce615c63ea1e3211085918b78e7432..ccd2638aae07305d37aca4338850a9cef69c2a0c 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -42,7 +42,7 @@ void Arm64JITCore::EmitEmbedderUnretired(uint32_t Count) {
+ }
+ 
+ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
+-                                                     std::function<void(ARMEmitter::Register)> PreStore) {
++                                                     EmbedderAccessEmitter PreStore) {
+   LOGMAN_THROW_A_FMT(Address != TMP1 && Address != TMP2 && Address != TMP3, "Translation temporaries would clobber the address");
+   LOGMAN_THROW_A_FMT(Size > 0 && Size <= 64, "Unexpected access size {}", Size);
+ 
+@@ -53,7 +53,7 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Addres
+   }
+   Flags &= ~Core::EMBEDDER_ACCESS_PART;
+ 
+-  auto Site = fextl::make_unique<EmbedderColdSite>();
++  auto* Site = EmbedderColdSites.Add();
+   Site->Address = Address;
+   // The cold path puts a store's bytes in the bounce buffer before the call.
+   if (PreStore) {
+@@ -92,7 +92,6 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Addres
+   add(ARMEmitter::Size::i64Bit, TMP1, Address, TMP3);
+   (void)Bind(&Site->Resume);
+ 
+-  EmbedderColdSites.push_back(std::move(Site));
+   return TMP1;
+ }
+ 
+@@ -102,13 +101,12 @@ void Arm64JITCore::EmbedderAlignmentCheck(ARMEmitter::Register Address, uint32_t
+     return;
+   }
+   LOGMAN_THROW_A_FMT(Address != TMP2, "The alignment check would clobber the address");
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = EmbedderCurrentRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_ALIGNMENT_FAULT;
+   Site->Unretired = EmbedderUnretired(false);
+   and_(ARMEmitter::Size::i64Bit, TMP2, Address, Alignment - 1);
+   cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP2, &Site->Entry);
+-  EmbedderBudgetSites.push_back(std::move(Site));
+ }
+ 
+ DEF_OP(EmbedderAlignmentCheck) {
+@@ -183,7 +181,7 @@ DEF_OP(EmbedderProbeMaskedStore) {
+ DEF_OP(EmbedderRaiseGP) {
+   const auto Op = IROp->C<IR::IROp_EmbedderRaiseGP>();
+   LOGMAN_THROW_A_FMT(Embedded(), "EmbedderRaiseGP outside embedding");
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = EmbedderCurrentRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_BREAK;
+   Site->Unretired = EmbedderUnretired(false);
+@@ -196,25 +194,23 @@ DEF_OP(EmbedderRaiseGP) {
+   };
+   memcpy(&Site->FaultData, &Fault, sizeof(Site->FaultData));
+   auto* Entry = &Site->Entry;
+-  EmbedderBudgetSites.push_back(std::move(Site));
+   cbnz_OrRestart(ARMEmitter::Size::i32Bit, GetReg(Op->Value), Entry);
+ }
+ 
+ DEF_OP(EmbedderSerialize) {
+   const auto Op = IROp->C<IR::IROp_EmbedderSerialize>();
+   LOGMAN_THROW_A_FMT(Embedded(), "EmbedderSerialize outside embedding");
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = Op->NextRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_SERIALIZE;
+   Site->Unretired = EmbedderUnretired(true);
+   auto* Entry = &Site->Entry;
+-  EmbedderBudgetSites.push_back(std::move(Site));
+   b_OrRestart(Entry);
+ }
+ 
+-void Arm64JITCore::EmbedderAtomic(ARMEmitter::Register Address, uint32_t Size, std::function<void(ARMEmitter::Register)> Op) {
++void Arm64JITCore::EmbedderAtomic(ARMEmitter::Register Address, uint32_t Size, EmbedderAccessEmitter Op) {
+   const auto Host = EmbedderTranslate(Address, Size, Core::EMBEDDER_ACCESS_ATOMIC);
+-  auto* Site = EmbedderColdSites.back().get();
++  auto* Site = EmbedderColdSites.Last();
+   Op(Host);
+   (void)Bind(&Site->Done);
+   Site->SplitOp = std::move(Op);
+@@ -222,7 +218,7 @@ void Arm64JITCore::EmbedderAtomic(ARMEmitter::Register Address, uint32_t Size, s
+ 
+ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Base, IR::OrderedNodeWrapper Offset, IR::MemOffsetType OffsetType,
+                                                      uint8_t OffsetScale, IR::OpSize AccessSize, uint32_t Size, uint64_t Flags,
+-                                                     std::function<void(ARMEmitter::Register)> PreStore) {
++                                                     EmbedderAccessEmitter PreStore) {
+   auto Address = ApplyMemOperand(AccessSize, Base, TMP4, Offset, OffsetType, OffsetScale);
+   return EmbedderTranslate(Address, Size, Flags, std::move(PreStore));
+ }
+@@ -440,7 +436,7 @@ Arm64JITCore::EmbedderLoopSite* Arm64JITCore::EmbedderLoopBranch(ARMEmitter::BiD
+   if (!Embedded() || !Target->Backward.Location) {
+     return nullptr;
+   }
+-  auto Site = fextl::make_unique<EmbedderLoopSite>();
++  auto* Site = EmbedderLoopSites.Add();
+   Site->Target = Target;
+   Site->GuestRIP = EmbedderCurrentRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_YIELD;
+@@ -454,15 +450,13 @@ Arm64JITCore::EmbedderLoopSite* Arm64JITCore::EmbedderLoopBranch(ARMEmitter::BiD
+       Site->Unretired = 0;
+     }
+   }
+-  auto* Result = Site.get();
+-  EmbedderLoopSites.push_back(std::move(Site));
+-  return Result;
++  return Site;
+ }
+ 
+ void Arm64JITCore::EmitEmbedderBudgetCheck(uint64_t GuestRIP) {
+   // Spend this block's instructions; a block the budget cannot cover is not
+   // started. No NZCV writes: guest flags are live here.
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = GuestRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_BUDGET;
+   ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
+@@ -474,7 +468,6 @@ void Arm64JITCore::EmitEmbedderBudgetCheck(uint64_t GuestRIP) {
+     FEXCore::UncheckedLongJump::LongJump(ThreadState->RestartJump, FEXCore::ToUnderlying(RestartOptions::Control::EnableFarARM64Jumps));
+   }
+   str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
+-  EmbedderBudgetSites.push_back(std::move(Site));
+ }
+ 
+ void Arm64JITCore::EmitEmbedderDivide(bool Signed, IR::OpSize OpSize, ARMEmitter::Register Lower, std::optional<ARMEmitter::Register> Upper,
+@@ -488,7 +481,7 @@ void Arm64JITCore::EmitEmbedderDivide(bool Signed, IR::OpSize OpSize, ARMEmitter
+   // register allocator may give an output the architectural register the exit
+   // would report.
+   using ARMEmitter::Size;
+-  auto Site = fextl::make_unique<EmbedderBudgetSite>();
++  auto* Site = EmbedderBudgetSites.Add();
+   Site->GuestRIP = EmbedderCurrentRIP;
+   Site->ExitReason = Core::EMBEDDER_EXIT_BREAK;
+   Site->Unretired = EmbedderUnretired(false);
+@@ -501,7 +494,6 @@ void Arm64JITCore::EmitEmbedderDivide(bool Signed, IR::OpSize OpSize, ARMEmitter
+   };
+   memcpy(&Site->FaultData, &Fault, sizeof(Site->FaultData));
+   auto* DivideError = &Site->Entry;
+-  EmbedderBudgetSites.push_back(std::move(Site));
+ 
+   cbz_OrRestart(OpSize == IR::OpSize::i64Bit ? Size::i64Bit : Size::i32Bit, Divisor, DivideError);
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 6e3b9aafe1c04feac2ee304d4f31466853c89ea6..b720794a3974719fadff73584e347ca5c736e783 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -29,9 +29,12 @@ $end_info$
+ #include <CodeEmitter/Emitter.h>
+ 
+ #include <array>
++#include <cstddef>
+ #include <cstdint>
+ #include <functional>
++#include <new>
+ #include <optional>
++#include <type_traits>
+ #include <utility>
+ #include <variant>
+ 
+@@ -46,6 +49,68 @@ class RegisterAllocationPass;
+ }
+ 
+ namespace FEXCore::CPU {
++// A cold site's copy of an access's emitter, given the host address register.
++// The captures are plain values and are kept in place, so that translating an
++// access allocates nothing for them.
++class EmbedderAccessEmitter {
++public:
++  EmbedderAccessEmitter() = default;
++  template<typename F>
++  requires (!std::is_same_v<F, EmbedderAccessEmitter>)
++  EmbedderAccessEmitter(const F& Emit)
++    : Call {[](const void* Self, ARMEmitter::Register Host) { (*static_cast<const F*>(Self))(Host); }} {
++    static_assert(std::is_trivially_copyable_v<F> && sizeof(F) <= sizeof(Storage) && alignof(F) <= alignof(uint64_t));
++    ::new (static_cast<void*>(Storage)) F(Emit);
++  }
++  explicit operator bool() const {
++    return Call != nullptr;
++  }
++  void operator()(ARMEmitter::Register Host) const {
++    Call(Storage, Host);
++  }
++
++private:
++  alignas(uint64_t) std::byte Storage[64] {};
++  void (*Call)(const void*, ARMEmitter::Register) {};
++};
++
++// The cold sites of one kind of the unit being translated. A site's labels are
++// bound after it is added, so it must not move; a unit adds several, so the
++// objects are kept for the next one.
++template<typename T>
++class EmbedderSites {
++public:
++  T* Add() {
++    if (Count == Kept.size()) {
++      Kept.push_back(fextl::make_unique<T>());
++    } else {
++      *Kept[Count] = T {};
++    }
++    return Kept[Count++].get();
++  }
++  T* Last() const {
++    return Kept[Count - 1].get();
++  }
++  void clear() {
++    // A large unit's sites are not held for the rest of the thread.
++    if (Kept.size() > KeptLimit) {
++      Kept.resize(KeptLimit);
++    }
++    Count = 0;
++  }
++  auto begin() const {
++    return Kept.begin();
++  }
++  auto end() const {
++    return Kept.begin() + Count;
++  }
++
++private:
++  static constexpr size_t KeptLimit = 64;
++  fextl::vector<fextl::unique_ptr<T>> Kept;
++  size_t Count {};
++};
++
+ class Arm64JITCore final : public CPUBackend, public Arm64Emitter {
+ public:
+   explicit Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::InternalThreadState* Thread);
+@@ -133,15 +198,15 @@ private:
+     // crosses a guest page, or one the host must publish after it lands, can
+     // be completed by the host from the bounce buffer
+     // (EMBEDDER_ACCESS_VALUE).
+-    std::function<void(ARMEmitter::Register)> PreStore;
++    EmbedderAccessEmitter PreStore;
+     // A locked access: emits the op with the given host address, here on the
+     // copy in the bounce buffer of an operand that crosses a 16-byte granule,
+     // or on the operand itself when the host publishes its change after it
+     // lands (Embedder.PublishAfter), after which the code goes on at Done.
+-    std::function<void(ARMEmitter::Register)> SplitOp;
++    EmbedderAccessEmitter SplitOp;
+     ARMEmitter::BackwardLabel Done;
+   };
+-  fextl::vector<fextl::unique_ptr<EmbedderColdSite>> EmbedderColdSites;
++  EmbedderSites<EmbedderColdSite> EmbedderColdSites;
+   // Out-of-line exits with RIP at a guest instruction: a block entry whose
+   // budget ran out, or an exception the embedded backend checks for.
+   struct EmbedderBudgetSite {
+@@ -154,7 +219,7 @@ private:
+     // The instruction stored the RIP to report: GuestRIP is unused.
+     bool RIPInState {};
+   };
+-  fextl::vector<fextl::unique_ptr<EmbedderBudgetSite>> EmbedderBudgetSites;
++  EmbedderSites<EmbedderBudgetSite> EmbedderBudgetSites;
+   // A backward branch spends budget and leaves the dispatch when the budget is
+   // gone, so the host can take an interrupt. One inside a guest instruction (a
+   // repeated compare, scan or load) spends a unit that retires nothing and
+@@ -168,7 +233,7 @@ private:
+     uint32_t ExitReason {};
+     uint32_t Unretired {};
+   };
+-  fextl::vector<fextl::unique_ptr<EmbedderLoopSite>> EmbedderLoopSites;
++  EmbedderSites<EmbedderLoopSite> EmbedderLoopSites;
+   // The guest RIP of each entry-point block by block ID, else zero: a branch
+   // back to one has completed its instruction and resumes at that RIP.
+   fextl::vector<uint64_t> EmbedderBlockRIPs;
+@@ -191,7 +256,7 @@ private:
+     uint64_t GuestRIP {};
+     bool Filtered {};
+   };
+-  fextl::vector<fextl::unique_ptr<EmbedderFPSite>> EmbedderFPSites;
++  EmbedderSites<EmbedderFPSite> EmbedderFPSites;
+   void EmitEmbedderFPSites();
+   void EmbedderFPBranchIfAny(ARMEmitter::VRegister Mask, uint32_t Bytes, ARMEmitter::ForwardLabel* Target);
+   void EmbedderFPBranchIfNaN(ARMEmitter::VRegister Value, uint32_t ElementBytes, uint32_t Bytes, ARMEmitter::ForwardLabel* Target);
+@@ -244,17 +309,17 @@ private:
+   // an access of Size bytes and returns TMP1 holding the host address.
+   // Clobbers TMP1-TMP3. Flags is a mask of Core::EMBEDDER_ACCESS_*.
+   ARMEmitter::Register EmbedderTranslate(ARMEmitter::Register Address, uint32_t Size, uint64_t Flags,
+-                                         std::function<void(ARMEmitter::Register)> PreStore = {});
++                                         EmbedderAccessEmitter PreStore = {});
+   // As above for Base + Offset, the address formed in TMP4 when needed.
+   ARMEmitter::Register EmbedderTranslate(ARMEmitter::Register Base, IR::OrderedNodeWrapper Offset, IR::MemOffsetType OffsetType,
+                                          uint8_t OffsetScale, IR::OpSize AccessSize, uint32_t Size, uint64_t Flags,
+-                                         std::function<void(ARMEmitter::Register)> PreStore = {});
++                                         EmbedderAccessEmitter PreStore = {});
+   // Emits a locked access of Size bytes at the guest address in Address
+   // through Op, given the operand's host address. An operand that crosses a
+   // 16-byte granule has no single-copy-atomic host access: the host copies
+   // it into the bounce buffer under its process-wide split-operand lock, Op
+   // runs on the copy, and the host writes the copy back and unlocks.
+-  void EmbedderAtomic(ARMEmitter::Register Address, uint32_t Size, std::function<void(ARMEmitter::Register)> Op);
++  void EmbedderAtomic(ARMEmitter::Register Address, uint32_t Size, EmbedderAccessEmitter Op);
+   // A locked access through Op: on the guest address itself, or embedded,
+   // through EmbedderAtomic.
+   template<typename F>

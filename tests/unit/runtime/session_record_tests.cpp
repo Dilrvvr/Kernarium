@@ -6,6 +6,7 @@
  * kernel crash and an exit() of the process, which runs in a child.
  */
 #include "platform/jit_link_figures.hpp"
+#include "platform/x86_jit_figures.hpp"
 #include "session_record.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
@@ -1395,9 +1396,10 @@ std::vector<std::vector<std::string>> history_rows(const std::string &slot)
 
 /* A row's figures from the span on: span frames gap thermal pressure
  * compressed internal reliefs shed renewals largest cpu vcpu perf mhz
- * energy underruns throttle/raise. */
+ * energy underruns throttle/raise made placed evicted wrapped lost kept
+ * jitms. */
 constexpr std::size_t span_word = 11;
-constexpr std::size_t row_words = span_word + 18;
+constexpr std::size_t row_words = span_word + 25;
 
 std::vector<std::string> run_words(const std::vector<std::string> &row)
 {
@@ -1427,7 +1429,8 @@ void test_memory_terms()
 		has(first, "\nhistory seconds footprint available guest gpu "
 			"graphics cache heaps malloc other span frames gap thermal "
 			"pressure compressed internal reliefs shed renewals largest "
-			"cpu vcpu perf mhz energy underruns throttle/raise\n") &&
+			"cpu vcpu perf mhz energy underruns throttle/raise made "
+			"placed evicted wrapped lost kept jitms\n") &&
 		count_of(first, "\nh ") == 1,
 		"the first checkpoint has no terms: " + first);
 	/* Enough checkpoints to fill both histories, which then stay at their
@@ -1539,7 +1542,10 @@ void script_set(const uml::runtime::RunFigures &figures)
  * has reached, so a checkpoint the background thread adds changes none. Each
  * step flushes 10 frames, the longest gap is 20 ms but at the step
  * `spike_step`, uses 100 ms of CPU on the process and 80 ms on the carriers,
- * 60 ms of it on performance cores, 300 million cycles and 200 million nJ. */
+ * 60 ms of it on performance cores, 300 million cycles and 200 million nJ.
+ * The x86-64 JIT makes 1500 units, places 999 and spends 5 ms on them, and
+ * drops an address space in every fourth step, wraps in every third and loses
+ * one in every seventh. */
 constexpr std::uint64_t spike_step = 25;
 
 uml::runtime::RunFigures stepped_figures(bool) noexcept
@@ -1552,7 +1558,15 @@ uml::runtime::RunFigures stepped_figures(bool) noexcept
 		uml::runtime::RunFigures::largest | uml::runtime::RunFigures::cpu |
 		uml::runtime::RunFigures::carriers | uml::runtime::RunFigures::usage |
 		uml::runtime::RunFigures::cycle_count | uml::runtime::RunFigures::audio |
-		uml::runtime::RunFigures::background;
+		uml::runtime::RunFigures::background | uml::runtime::RunFigures::x86_jit |
+		uml::runtime::RunFigures::x86_jit_time;
+	figures.jit_made = 1500 * step;
+	figures.jit_placed = 999 * step;
+	figures.jit_evicted = step / 4;
+	figures.jit_wrapped = step / 3;
+	figures.jit_lost = step / 7;
+	figures.jit_kept = 1001 * step;
+	figures.jit_timed_ns = 5'000'000ULL * step;
 	figures.audio_underruns = 3 * step;
 	figures.throttle_ns = 40'000'000ULL * step;
 	figures.raise_ns = 25'000'000ULL * step;
@@ -1633,7 +1647,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 1, "the begin wrote no row");
 	require((run_words(rows[0]) == std::vector<std::string>{"-", "-", "1",
 			"0", "12", "5000", "-", "-", "-", "150", "-", "-", "-", "-",
-			"-", "-", "-"}),
+			"-", "-", "-", "-", "-", "-", "-", "-", "-", "-"}),
 		"the first row of a session has no interval to speak of");
 
 	/* The next checkpoint: 120 more frames, the longest gap 45 ms, a state a
@@ -1670,7 +1684,8 @@ void test_run_figures_in_a_row()
 	 * CPU time is 3000 MHz, and 11.8 J. */
 	require((run_words(row) == std::vector<std::string>{"120", "45", "2",
 			"1", "12", "5000", "1", "2", "3", "158", "5900", "5000", "74",
-			"3000", "11800", "7", "3500/2400"}),
+			"3000", "11800", "7", "3500/2400", "-", "-", "-", "-", "-",
+			"-", "-"}),
 		"a row did not say what the run did in its interval");
 
 	/* A source that has nothing to say is "-": here the host's state, the
@@ -1687,7 +1702,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 3 &&
 		(run_words(rows[2]) == std::vector<std::string>{"60", "16", "-",
 			"-", "12", "5000", "-", "-", "-", "-", "2000", "1000", "-",
-			"-", "-", "-", "-"}),
+			"-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"}),
 		"absent sources were not left out of a row");
 
 	/* A counter that fell, as the carriers' time does when one ends, counts
@@ -1775,6 +1790,126 @@ void test_jit_link_line()
 	finish_session(path);
 }
 
+/* A row says what the x86-64 JIT made and lost in its interval, with the
+ * units in thousands rounded up, the slot says at what sizes, and both say
+ * nothing where the reader has no such JIT. The product's reader reports the
+ * engines' counts too. */
+void test_x86_jit_figures()
+{
+	using F = uml::runtime::RunFigures;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&scripted_figures);
+	F first;
+	first.sources = F::x86_jit | F::x86_jit_time;
+	first.jit_made = 5000;
+	first.jit_placed = 7000;
+	first.jit_evicted = 1;
+	first.jit_wrapped = 2;
+	first.jit_lost = 3;
+	first.jit_timed_ns = 4'000'000'000ULL;
+	first.jit_vcpus = 8;
+	first.jit_spaces = 4;
+	first.jit_buffer_kib = 13312;
+	first.jit_store_kib = 86016;
+	first.jit_region_mib = 314;
+	script_set(first);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	auto rows = history_rows(slot_of(read_file(path)));
+	const std::vector<std::string> none(7, "-");
+	const auto jit_words = [&](const std::vector<std::string> &row) {
+		const auto run = run_words(row);
+		return std::vector<std::string>(run.end() - 7, run.end());
+	};
+	require(rows.size() == 1 && jit_words(rows[0]) == none,
+		"the first row has no interval to count in");
+	require(has(slot_of(read_file(path)),
+			"\njit-plan vcpus 8 spaces 4 buffer-kib 13312 store-kib 86016 "
+			"region-mib 314\nhistory "),
+		"the slot does not say the run's sizes");
+
+	/* A unit more shows as a thousand, a thousand and one as two. */
+	F second = first;
+	second.jit_made += 1;
+	second.jit_placed += 2000;
+	second.jit_evicted += 3;
+	second.jit_wrapped += 4;
+	second.jit_lost += 5;
+	second.jit_kept += 6000;
+	second.jit_timed_ns += 7'900'000;
+	script_set(second);
+	uml::runtime::checkpoint_session_memory();
+	rows = history_rows(slot_of(read_file(path)));
+	require(rows.size() == 2 && jit_words(rows[1]) ==
+			std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7"},
+		"a row did not say what the JIT did in its interval");
+
+	/* Without a store there is no time, and a run that takes no plan has no
+	 * sizes to say. */
+	F third = second;
+	third.sources = F::x86_jit;
+	third.jit_made += 1001;
+	third.jit_vcpus = 0;
+	script_set(third);
+	uml::runtime::checkpoint_session_memory();
+	rows = history_rows(slot_of(read_file(path)));
+	require(rows.size() == 3 && jit_words(rows[2]) ==
+			std::vector<std::string>{"2", "0", "0", "0", "0", "0", "-"},
+		"a run without a store did not leave only the time out");
+	require(!has(slot_of(read_file(path)), "jit-plan"),
+		"a run without a plan said its sizes");
+
+	F fourth = third;
+	fourth.sources = F::frames;
+	script_set(fourth);
+	uml::runtime::checkpoint_session_memory();
+	rows = history_rows(slot_of(read_file(path)));
+	require(rows.size() == 4 && jit_words(rows[3]) == none,
+		"a reader without the JIT gave its figures");
+
+	/* The product's reader: the engines' counts, the run's plan, and
+	 * nothing once the run has ended. */
+	auto &engine = uml::platform::claimX86JitCounters();
+	const auto before = uml::runtime::run_figures(false);
+	require((before.sources & (F::x86_jit | F::x86_jit_time)) == 0,
+		"no run of the JIT, yet it reported one");
+	uml::platform::beginX86JitRun({2, 4, 1024, 2048, 16});
+	engine.made.fetch_add(10);
+	engine.placed.fetch_add(9);
+	engine.evicted.fetch_add(8);
+	engine.wrapped.fetch_add(7);
+	engine.lost.fetch_add(6);
+	engine.timedNs.fetch_add(5);
+	engine.kept.fetch_add(4);
+	auto after = uml::runtime::run_figures(false);
+	require((after.sources & F::x86_jit) != 0 &&
+			(after.sources & F::x86_jit_time) == 0 &&
+			after.jit_made - before.jit_made == 10 &&
+			after.jit_placed - before.jit_placed == 9 &&
+			after.jit_evicted - before.jit_evicted == 8 &&
+			after.jit_wrapped - before.jit_wrapped == 7 &&
+			after.jit_lost - before.jit_lost == 6 &&
+			after.jit_kept - before.jit_kept == 4 &&
+			after.jit_timed_ns - before.jit_timed_ns == 5 &&
+			after.jit_vcpus == 2 && after.jit_spaces == 4 &&
+			after.jit_buffer_kib == 1024 &&
+			after.jit_store_kib == 2048 && after.jit_region_mib == 16,
+		"the product's reader did not report the JIT's counts");
+	uml::platform::noteX86JitTimed();
+	after = uml::runtime::run_figures(false);
+	require((after.sources & F::x86_jit_time) != 0,
+		"the product's reader did not report a timed run");
+	uml::platform::endX86JitRun();
+	after = uml::runtime::run_figures(false);
+	require((after.sources & (F::x86_jit | F::x86_jit_time)) == 0 &&
+			after.jit_vcpus == 0 &&
+			after.jit_made - before.jit_made == 10,
+		"an ended run was still reported, or its totals were lost");
+	finish_session(path);
+}
+
 /* A row of the older history stands for the checkpoints between it and the
  * older row before, and says what the run did in all of them. */
 void test_older_rows_sum_their_window()
@@ -1804,7 +1939,9 @@ void test_older_rows_sum_their_window()
 		const auto run = run_words(rows[n]);
 		require(run[0] == "10" && run[1] == "20" && run[10] == "100" &&
 			run[11] == "80" && run[12] == "60" && run[13] == "3000" &&
-			run[14] == "200" && run[15] == "3" && run[16] == "40/25",
+			run[14] == "200" && run[15] == "3" && run[16] == "40/25" &&
+			run[17] == "2" && run[18] == "1" && run[22] == "2" &&
+			run[23] == "5",
 			"a recent row is not one interval");
 	}
 	/* The older rows are the checkpoints at multiples of the stride that
@@ -1838,7 +1975,12 @@ void test_older_rows_sum_their_window()
 			run[14] == std::to_string(200 * memory_history_older_stride) &&
 			run[15] == std::to_string(3 * memory_history_older_stride) &&
 			run[16] == std::to_string(40 * memory_history_older_stride) +
-				"/" + std::to_string(25 * memory_history_older_stride),
+				"/" + std::to_string(25 * memory_history_older_stride) &&
+			/* 22500 units made, 14985 placed and 15015 pages kept, in
+			 * thousands rounded up, and the sums of the rest. */
+			run[17] == "23" && run[18] == "15" && run[19] == per(4) &&
+			run[20] == per(3) && run[21] == per(7) && run[22] == "16" &&
+			run[23] == std::to_string(5 * memory_history_older_stride),
 			"an older row did not sum its window: " + std::to_string(n) +
 			" " + slot);
 	}
@@ -1864,12 +2006,24 @@ uml::runtime::MemoryTerms huge_terms(bool) noexcept
 	};
 }
 
+/* Terms whose every figure in a row is as wide as a figure gets. */
+uml::runtime::MemoryTerms widest_terms(bool) noexcept
+{
+	constexpr std::uint64_t widest = std::uint64_t{999999} << 20;
+	return {
+		.guest_held = widest, .gpu_budget = widest, .gpu_held = widest,
+		.gpu_age_ms = 3500, .graphics = widest, .media = widest,
+		.cache = widest, .heaps = widest, .malloc_allocated = widest,
+		.malloc_in_use = widest, .internal = widest, .compressed = widest,
+	};
+}
+
 uml::runtime::RunFigures huge_figures(bool) noexcept
 {
 	const std::lock_guard guard{script.lock};
 	const std::uint64_t huge = std::uint64_t{1} << 60;
 	uml::runtime::RunFigures figures;
-	figures.sources = 0x1ff;
+	figures.sources = (uml::runtime::RunFigures::x86_jit_time << 1) - 1;
 	figures.flushes = huge / 1000 * (script.step + 1);
 	figures.longest_gap_ns = huge;
 	figures.thermal = 3;
@@ -1884,44 +2038,65 @@ uml::runtime::RunFigures huge_figures(bool) noexcept
 	figures.cycles = figures.cpu_ns;
 	figures.energy_nj = figures.cpu_ns;
 	figures.audio_underruns = figures.cpu_ns;
+	figures.throttle_ns = figures.cpu_ns;
+	figures.raise_ns = figures.cpu_ns;
+	figures.jit_unlinked_hits = figures.cpu_ns;
+	figures.jit_link_recycles = figures.cpu_ns;
+	figures.jit_made = figures.cpu_ns;
+	figures.jit_placed = figures.cpu_ns;
+	figures.jit_evicted = figures.cpu_ns;
+	figures.jit_wrapped = figures.cpu_ns;
+	figures.jit_lost = figures.cpu_ns;
+	figures.jit_timed_ns = figures.cpu_ns;
+	figures.jit_vcpus = 999999;
+	figures.jit_spaces = 999999;
+	figures.jit_buffer_kib = 999999;
+	figures.jit_store_kib = 999999;
+	figures.jit_region_mib = 999999;
 	return figures;
 }
 
 /* A row has a size whatever its figures are, and a history that does not fit
- * the slot loses its oldest rows, never the newest. */
+ * the slot loses its oldest rows, never the newest: with every figure of a row
+ * at its widest, and with terms wider still. */
 void test_rows_never_overflow_the_slot()
 {
-	uml::runtime::reset_session_record();
-	uml::runtime::set_memory_terms_reader(&huge_terms);
-	uml::runtime::set_run_figures_reader(&huge_figures);
-	set_step(0);
-	const std::string path = temporary_record();
-	require(uml::runtime::begin_session_record(path, {}));
-	uml::runtime::end_session_record(SessionEnd::stopped, 0);
-	for (std::uint64_t step = 1; step <= 400; ++step) {
-		set_step(step);
-		uml::runtime::checkpoint_session_memory();
+	for (const auto terms : {&widest_terms, &huge_terms}) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_memory_terms_reader(terms);
+		uml::runtime::set_run_figures_reader(&huge_figures);
+		set_step(0);
+		const std::string path = temporary_record();
+		require(uml::runtime::begin_session_record(path, {}));
+		uml::runtime::end_session_record(SessionEnd::stopped, 0);
+		for (std::uint64_t step = 1; step <= 400; ++step) {
+			set_step(step);
+			uml::runtime::checkpoint_session_memory();
+		}
+		const std::string record = read_file(path);
+		const std::string slot = slot_of(record);
+		const auto rows = history_rows(slot);
+		require(!rows.empty() && slot[slot_bytes - 1] == '\n',
+			"the slot lost its end");
+		const auto &newest = rows.back();
+		require(newest.size() == row_words, "the newest row was cut");
+		/* The newest checkpoint is in the slot, which the seconds of a
+		 * session that ran nothing cannot tell from the one before it:
+		 * the row count shows rows were dropped from the old end. */
+		require(rows.size() < uml::runtime::memory_history_recent +
+				uml::runtime::memory_history_older &&
+			rows.size() >= uml::runtime::memory_history_recent,
+			"the oldest rows were not the ones dropped: " +
+			std::to_string(rows.size()));
+		std::printf("rows kept in the widest case: %zu of %u\n",
+			rows.size(), uml::runtime::memory_history_recent +
+				uml::runtime::memory_history_older);
+		for (const auto &row : rows)
+			require(row.size() == row_words, "a row was cut");
+		require(record.substr(state_offset).starts_with("state ended\n"),
+			"the slot touched the state");
+		finish_session(path);
 	}
-	const std::string record = read_file(path);
-	const std::string slot = slot_of(record);
-	const auto rows = history_rows(slot);
-	require(!rows.empty() && slot[slot_bytes - 1] == '\n',
-		"the slot lost its end");
-	const auto &newest = rows.back();
-	require(newest.size() == row_words, "the newest row was cut");
-	/* The newest checkpoint is in the slot, which the seconds of a session
-	 * that ran nothing cannot tell from the one before it: the row count
-	 * shows rows were dropped from the old end. */
-	require(rows.size() < uml::runtime::memory_history_recent +
-			uml::runtime::memory_history_older &&
-		rows.size() >= uml::runtime::memory_history_recent,
-		"the oldest rows were not the ones dropped: " +
-		std::to_string(rows.size()));
-	for (const auto &row : rows)
-		require(row.size() == row_words, "a row was cut");
-	require(record.substr(state_offset).starts_with("state ended\n"),
-		"the slot touched the state");
-	finish_session(path);
 }
 
 void *crash_on_a_thread(void *)
@@ -3532,6 +3707,7 @@ int main(int argc, char **argv)
 		test_memory_terms();
 		test_run_figures_in_a_row();
 		test_jit_link_line();
+		test_x86_jit_figures();
 		test_older_rows_sum_their_window();
 		test_rows_never_overflow_the_slot();
 		test_kernel_crash();
