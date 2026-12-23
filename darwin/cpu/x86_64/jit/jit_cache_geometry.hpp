@@ -44,9 +44,10 @@ inline constexpr std::size_t kept_spaces_per_awake_space = 3;
 
 /* The bytes of code that one awake context stands for, a multiple of the
  * granule: the least that is worth a context and the most it takes however
- * large the budget. A vCPU's pool and its tables take the sum of the shares of
- * its awake contexts. The derivation prefers the most awake contexts whose
- * shares are each at least preferred_code_share_bytes. */
+ * large the budget. A vCPU's pool and its tables take what the code and block
+ * metadata of its awake contexts would, share by share. The derivation prefers
+ * the most awake contexts whose shares are each at least
+ * preferred_code_share_bytes. */
 inline constexpr std::size_t minimum_code_share_bytes = 512U * 1024U;
 inline constexpr std::size_t preferred_code_share_bytes = 2U * 1024U * 1024U;
 inline constexpr std::size_t maximum_code_share_bytes = 32U * 1024U * 1024U;
@@ -74,9 +75,8 @@ inline constexpr std::size_t minimum_lookup_l1_entries = 8U * 1024U;
 inline constexpr std::size_t maximum_lookup_l1_entries = 128U * 1024U;
 inline constexpr std::size_t code_bytes_per_lookup_entry = 256;
 
-/* The metadata FEXCore keeps for the translations of code outside a pool (the
- * block list and links) is charged as 1 / this much of the code; a pool's
- * tables are part of the sum of the shares. */
+/* The block metadata of a context's translations (the block list and links) is
+ * charged as 1 / this much of its code; a pool keeps it in its own tables. */
 inline constexpr std::size_t code_metadata_divisor = 8;
 
 /* The guest pages a context holds code for are counted in its address space's
@@ -138,9 +138,10 @@ struct JitCacheGeometry final {
 /* The geometry of the whole-process budget `total_bytes` over `executors`
  * engines, each taking at most `per_executor_bytes`: invalid where the budget
  * leaves an engine too little for the fewest awake spaces of the least shares.
- * The pool and its tables take no more than the sum of the shares, and the
- * whole no more than that many contexts of that much code each. A pure
- * function of its arguments, bounded by the executable-region ceiling. */
+ * The pool and its tables take no more than the code and block metadata of
+ * those shares, and the whole no more than that many contexts of that much
+ * code each. A pure function of its arguments, bounded by the
+ * executable-region ceiling. */
 [[nodiscard]] JitCacheGeometry derive_jit_cache_geometry(
 	std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;

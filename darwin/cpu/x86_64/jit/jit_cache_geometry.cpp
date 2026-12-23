@@ -89,13 +89,13 @@ namespace {
 }
 
 /* The longest pool of whole segments that, with its tables, takes no more than
- * `awake` shares of `share` bytes, leaves the engine within what `awake`
- * contexts of that share would take and fits `executors` engines in the
- * region; zero where even four segments do not. */
+ * the code and block metadata of `awake` shares of `share` bytes, leaves the
+ * engine within what `awake` contexts of that share would take and fits
+ * `executors` engines in the region; zero where even four segments do not. */
 [[nodiscard]] std::size_t pool_for(std::size_t share, std::size_t awake,
 	unsigned executors) noexcept
 {
-	const auto code = awake * share;
+	const auto code = awake * (share + share / code_metadata_divisor);
 	const auto limit = awake * retained_for(share);
 	const auto fits = [&](std::size_t pool) {
 		return pool + table_bytes(pool) <= code &&

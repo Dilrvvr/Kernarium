@@ -61,13 +61,16 @@ std::size_t pool_tables(std::size_t pool)
 	return FEXCore::Context::EmbedderCodePool::TableBytes(pool);
 }
 
-/* Whether the code of the geometry is more than its awake contexts' shares, or
- * the whole more than they would take, or the region past the ceiling. */
+/* Whether the pool and its tables are more than the code and block metadata of
+ * the awake contexts' shares, or the whole more than those contexts would
+ * take, or the region past the ceiling. */
 bool past_its_contexts(const jit::JitCacheGeometry &geometry)
 {
 	const auto awake = geometry.awake_spaces_per_executor;
 	return geometry.code_pool_bytes + pool_tables(geometry.code_pool_bytes) >
-			awake * geometry.code_share_bytes ||
+			awake * (geometry.code_share_bytes +
+					geometry.code_share_bytes /
+						jit::code_metadata_divisor) ||
 		geometry.retained_bytes_per_executor() >
 			awake * context_of_its_own(geometry.code_share_bytes,
 				geometry.lookup_l1_entries) ||
@@ -248,15 +251,15 @@ struct Device {
 };
 
 constexpr Device devices[] = {
-	{2867, 6, 1536, 4, 7616, 25472},
-	{4096, 6, 2560, 4, 7616, 25472},
-	{4608, 6, 3072, 4, 7616, 25472},
-	{5632, 6, 3584, 4, 11408, 37888},
-	{6144, 6, 4096, 4, 11408, 37888},
-	{6144, 8, 4096, 4, 9040, 30464},
-	{8192, 6, 4096, 4, 15376, 51584},
-	{8192, 8, 4096, 4, 12032, 40064},
-	{12288, 8, 4096, 4, 12032, 40064},
+	{2867, 6, 1536, 4, 7616, 27392},
+	{4096, 6, 2560, 4, 7616, 27392},
+	{4608, 6, 3072, 4, 7616, 27392},
+	{5632, 6, 3584, 4, 11408, 41600},
+	{6144, 6, 4096, 4, 11408, 41600},
+	{6144, 8, 4096, 4, 9040, 32640},
+	{8192, 6, 4096, 4, 15376, 57088},
+	{8192, 8, 4096, 4, 12032, 44032},
+	{12288, 8, 4096, 4, 12032, 44032},
 };
 
 void every_device_class_has_a_geometry_inside_its_budget()
