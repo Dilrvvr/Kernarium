@@ -19,6 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <string_view>
 
 namespace uml::cpu::x86_64::jit {
 class FexEngine;
@@ -66,6 +68,9 @@ using X86JitEngine = std::unique_ptr<::uml::cpu::x86_64::jit::FexEngine,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 [[nodiscard]] bool x86_jit_set_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
+void x86_jit_set_code_files(std::string_view directory,
+	std::span<const std::uint8_t, 32> key) noexcept;
 
 void x86_jit_end_cache_run() noexcept;
 

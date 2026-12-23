@@ -47,6 +47,18 @@ add_library(UML::GpuMesaShaderCache ALIAS uml_gpu_mesa_shader_cache)
 uml_configure_gpu_component(uml_gpu_mesa_shader_cache)
 target_link_libraries(uml_gpu_mesa_shader_cache PRIVATE UML::GpuProcessCacheLocation)
 
+# Gives a macOS test launcher an empty Metal shader cache of its own; see
+# cold_metal_shader_cache.hpp. No product links it.
+if(UML_TARGET_MACOS)
+    add_library(uml_gpu_cold_metal_shader_cache STATIC cold_metal_shader_cache.cpp)
+    add_library(UML::GpuColdMetalShaderCache ALIAS uml_gpu_cold_metal_shader_cache)
+    uml_configure_gpu_component(uml_gpu_cold_metal_shader_cache)
+    target_link_libraries(
+        uml_gpu_cold_metal_shader_cache
+        PRIVATE UML::GpuProcessCacheLocation "-framework CoreFoundation" "-framework Metal"
+    )
+endif()
+
 add_library(uml_gpu_device_memory_pool STATIC device_memory_pool.cpp)
 add_library(UML::GpuDeviceMemoryPool ALIAS uml_gpu_device_memory_pool)
 uml_configure_gpu_component(uml_gpu_device_memory_pool)

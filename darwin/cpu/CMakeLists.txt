@@ -637,6 +637,7 @@ set(_uml_cpu_jit_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_compiler_simd_arithmetic.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_emitter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_tlb_translate.S
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_a32_cold.S
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_a32_frame.S
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_compiler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_cssc.cpp
@@ -663,6 +664,18 @@ target_link_libraries(
     uml_arm64_jit
     PRIVATE uml_cpu_executable_memory uml_arm64_aarch32_decoder uml_arm64_aarch32_semantics
 )
+
+# Every start of an application compiles its code, and the compilers call the
+# emitter and the AArch32 decoder, which are separate units, for each word. The
+# executor and the semantics stay out: they switch the host floating-point
+# environment around calls that must remain calls.
+if(_uml_gadget_ipo_supported)
+    set_target_properties(
+        uml_arm64_jit
+        uml_arm64_aarch32_decoder
+        PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON
+    )
+endif()
 
 set(_uml_cpu_jit_executor_sources
     arm64/jit/a32/a32_execute.cpp

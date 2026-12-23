@@ -106,6 +106,13 @@ uml_add_tooling_test(
 )
 
 uml_add_tooling_test(
+    NAME kernel-uml-crc32
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_uml_crc32.py
+    LABELS kernel
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
     NAME kernel-darwin-irq-edge
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_darwin_irq_edge.py
     LABELS kernel

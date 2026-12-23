@@ -697,7 +697,7 @@ index e8d509dab1e4e87fe0d4d9db8e065385d5be54b9..b5928e08d6271161496d9163b97032d1
 +}
 +#endif
 diff --git a/arch/arm64/um/signal.c b/arch/arm64/um/signal.c
-index 84b1210e87c4a7280016c2c16f6f2a6d3eb67c4a..0707bdfd0051e48c6eb91afcd6d2d7dd31d17bc0 100644
+index be43ac4aca6c1ecdab1b03e72a8cf68e242d9d6e..7aa9a1d9a898aa0f11a25550cfd3332c59aa9728 100644
 --- a/arch/arm64/um/signal.c
 +++ b/arch/arm64/um/signal.c
 @@ -12,6 +12,7 @@
@@ -1243,7 +1243,7 @@ index 0000000000000000000000000000000000000000..37fb45bfd63c73d635d7c8ad61f50234
 +
 +#endif
 diff --git a/arch/um/kernel/ptrace.c b/arch/um/kernel/ptrace.c
-index 980cb4daeef7de8a48034a42cd2a5759f12fcff1..8f39b59dc820cb707b29193c9bcb100cedf0d4e9 100644
+index 674af766877d420952b60d78a8c8372a225b7d7f..47d56cae9d36c61ecac7300efa3a79e6f8f52a27 100644
 --- a/arch/um/kernel/ptrace.c
 +++ b/arch/um/kernel/ptrace.c
 @@ -4,7 +4,6 @@

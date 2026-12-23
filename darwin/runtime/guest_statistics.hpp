@@ -112,6 +112,9 @@ struct RunFigures final {
 	static constexpr std::uint32_t audio = 1U << 8;
 	static constexpr std::uint32_t background = 1U << 9;
 	static constexpr std::uint32_t jit_links = 1U << 10;
+	static constexpr std::uint32_t x86_jit = 1U << 11;
+	/* Its engines' requests to the translated code store are timed. */
+	static constexpr std::uint32_t x86_jit_time = 1U << 12;
 	std::uint32_t sources{};
 
 	/* Scanout flushes since the process began (platform/frame_figures.hpp),
@@ -154,6 +157,23 @@ struct RunFigures final {
 	 * began (platform/jit_link_figures.hpp). */
 	std::uint64_t jit_unlinked_hits{};
 	std::uint64_t jit_link_recycles{};
+	/* What the x86-64 JIT has made, placed, dropped and kept since the
+	 * process began, and the CPU time of its store requests, in
+	 * nanoseconds; then
+	 * the sizes of the run, all zero where it has no plan
+	 * (platform/x86_jit_figures.hpp). */
+	std::uint64_t jit_made{};
+	std::uint64_t jit_placed{};
+	std::uint64_t jit_evicted{};
+	std::uint64_t jit_wrapped{};
+	std::uint64_t jit_lost{};
+	std::uint64_t jit_kept{};
+	std::uint64_t jit_timed_ns{};
+	std::uint32_t jit_vcpus{};
+	std::uint32_t jit_spaces{};
+	std::uint32_t jit_buffer_kib{};
+	std::uint32_t jit_store_kib{};
+	std::uint32_t jit_region_mib{};
 };
 
 /* The figures now; any thread, and it never waits on the guest. `session_begins`

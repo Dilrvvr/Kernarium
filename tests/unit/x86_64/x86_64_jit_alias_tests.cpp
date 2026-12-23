@@ -23,17 +23,22 @@
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/translated_code_files.hpp"
 #include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "cpu/x86_64/segments.hpp"
+#include "execution_gate.hpp"
 #include "frame_accounting.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
 #include "require.hpp"
+#include "runtime/x86_jit_sync.hpp"
 #include "scratch_backing.hpp"
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
 #include "x86_64_save_alias_cases.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -42,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -81,6 +87,17 @@ void *operator new(std::size_t size)
 	throw std::bad_alloc{};
 }
 
+/* The standard form of this comes to the one above, but a sanitizer's own
+ * does not, and the refusal would be lost. */
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept
+{
+	try {
+		return ::operator new(size);
+	} catch (const std::bad_alloc &) {
+		return nullptr;
+	}
+}
+
 void operator delete(void *block) noexcept
 {
 	std::free(block);
@@ -104,6 +121,7 @@ using uml::testing::require;
 constexpr unsigned long page = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr int rw = PROT_READ | PROT_WRITE;
 constexpr int rx = PROT_READ | PROT_EXEC;
+constexpr int rwx = rw | PROT_EXEC;
 
 [[nodiscard]] bool generation_live(unsigned long generation) noexcept
 {
@@ -171,6 +189,9 @@ private:
  * execution context entered, the engine handed what changed, then the run. */
 class Space final {
 public:
+	/* Whether the space keeps x86's order between its stores. */
+	bool orders_stores{};
+
 	/* `owner` is false for a second vCPU of a generation another Space made
 	 * and will destroy. */
 	explicit Space(unsigned long generation, bool owner = true, jit::TranslatedCodeStore *store = nullptr)
@@ -210,79 +231,49 @@ public:
 	}
 
 	/* What the runtime hands the engine before each run. */
-	void sync(const darwin_uml_static_sequences &sequences)
+	void sync(const darwin_uml_static_sequences &sequences,
+		x86_64::ExecutionMode mode = x86_64::ExecutionMode::long64)
 	{
-		const auto mode = x86_64::ExecutionMode::long64;
-		engine_.settle_stuck_participants(generation_, mode);
-		jit::AddressSpaceChanges changes{};
-		changes.mapping_sequence = sequences.mapping_changes;
-		changes.code_sequence = sequences.code_changes;
-		std::uint64_t mapping_seen = 0;
-		std::uint64_t code_seen = 0;
-		if (!engine_.consumed_sequences(generation_, mode, mapping_seen,
-			code_seen)) {
-			engine_.apply_changes(generation_, mode, changes, false);
-			return;
-		}
-		if (mapping_seen == sequences.mapping_changes &&
-			code_seen == sequences.code_changes)
-			return;
-		std::array<darwin_uml_static_mapping_change, 256> mapped;
-		std::array<jit::GuestRange, 256> mapping_ranges;
-		if (mapping_seen != sequences.mapping_changes) {
-			std::uint64_t current = sequences.mapping_changes;
-			const int count = darwin_uml_static_vm_mapping_changes(generation_,
-				mapping_seen, mapped.data(), mapped.size(), &current);
-			if (count < 0) {
-				changes.all_mappings = true;
-			} else {
-				for (int index = 0; index < count; ++index)
-					mapping_ranges[index] = {mapped[index].address,
-						mapped[index].length};
-				changes.mapping_ranges = {mapping_ranges.data(),
-					static_cast<std::size_t>(count)};
-				changes.mapping_sequence = current;
-			}
-		}
-		std::array<darwin_uml_static_code_change, 256> coded;
-		std::array<jit::GuestRange, 256> code_ranges;
-		if (code_seen != sequences.code_changes) {
-			std::uint64_t current = sequences.code_changes;
-			const int count =
-				darwin_uml_static_vm_execution_context_code_change_ranges(
-					context_, code_seen, coded.data(), coded.size(), &current);
-			if (count < 0) {
-				changes.all_code = true;
-			} else {
-				for (int index = 0; index < count; ++index)
-					code_ranges[index] = {coded[index].address,
-						coded[index].length};
-				changes.code_ranges = {code_ranges.data(),
-					static_cast<std::size_t>(count)};
-				changes.code_sequence = current;
-			}
-		}
-		engine_.apply_changes(generation_, mode, changes, false);
+		struct Scope final {
+			void *execution;
+			[[nodiscard]] void *context() const noexcept { return execution; }
+		};
+		uml::runtime::sync_x86_jit_engine(engine_, Scope{context_},
+			generation_, mode, sequences, orders_stores);
+	}
+
+	/* Publishes more changes at `address` than the history names ranges for,
+	 * so a reader that has not seen them is told none. */
+	void overrun_history(std::uint64_t address)
+	{
+		require(darwin_uml_static_vm_execution_context_begin(context_,
+			address) == 0);
+		for (std::size_t change = 0;
+		     change <= DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY; ++change)
+			require(uml::memory::execution_context_publish_code_change(
+				context_, address));
+		require(darwin_uml_static_vm_execution_context_end(context_) == 0);
 	}
 
 	[[nodiscard]] jit::JitRunResult run(x86_64::CpuState &cpu, bool single = false,
-		const PublicationBoundary::Action &before_publication = {})
+		const PublicationBoundary::Action &before_publication = {},
+		std::size_t budget = 1000)
 	{
 		require(darwin_uml_static_vm_execution_context_begin(context_,
 			cpu.rip) == 0, "the execution context was not entered");
 		const auto sequences =
 			darwin_uml_static_vm_execution_context_sequences(context_);
 		memory_.prepare(generation_, sequences.mapping_changes);
-		sync(sequences);
+		sync(sequences, cpu.execution_mode);
 		uml::cpu::InterruptToken interrupt{};
 		PublicationBoundary boundary{memory_, before_publication};
 		auto &memory = before_publication ? static_cast<uml::memory::GuestAddressSpace &>(boundary) : memory_;
 		const auto result = engine_.run(cpu, memory, {
 			.generation = generation_,
-			.instruction_budget = 1000,
+			.instruction_budget = budget,
 			.execution_context = context_,
 			.interrupt = &interrupt,
-			.orders_stores = false,
+			.orders_stores = orders_stores,
 			.single_instruction = single,
 		});
 		require(darwin_uml_static_vm_execution_context_end(context_) == 0);
@@ -944,6 +935,170 @@ void test_replaying_with_an_incomplete_page_index()
 		"whole-page replay skipped a translation missing from the local index");
 }
 
+/* A vCPU further behind than the history names ranges, from the address space
+ * through the runtime's hand-over into the engine: the page written runs its
+ * new bytes, and the page that was not keeps its translation, which is why the
+ * bytes changed under it without a publication still do not run. */
+void test_a_lost_history_drops_only_the_changed_pages()
+{
+	const Clean clean;
+	darwin_uml_static_vm_require_coherent_kernel_code_writes();
+	constexpr unsigned long generation = 9230;
+	constexpr std::uint64_t written = 0x1500'0000;
+	constexpr std::uint64_t kept = written + page;
+	constexpr std::uint64_t elsewhere = 0x7000'0000;
+	ScratchBacking frame{"uml-x86-jit-lost-XXXXXX", page};
+	ScratchBacking other{"uml-x86-jit-lost-other-XXXXXX", page};
+	load_return(frame, 1);
+	load_return(other, 3);
+	Space space{generation};
+	space.map(written, frame, 0, rx, 1);
+	space.map(kept, other, 0, rx, 1);
+	require(darwin_uml_static_vm_activate(generation) == 0);
+	/* Past the changes below which the history marks no page. */
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(written) == 1);
+	require(space.to_system_call(kept) == 3);
+	const auto before = space.engine().diagnostics();
+
+	const std::uint8_t two = 2;
+	require(darwin_uml_static_vm_copy_from_buffer(written + 1, &two,
+		sizeof two) == 0);
+	load_return(other, 4);
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(written) == 2,
+		"the page written ran its old code");
+	require(space.to_system_call(kept) == 3,
+		"a page that did not change was translated again");
+	const auto after = space.engine().diagnostics();
+	require(after.selective_drops == before.selective_drops + 1 &&
+		after.selective_pages_dropped == before.selective_pages_dropped + 1 &&
+		after.selective_pages_kept == before.selective_pages_kept + 1 &&
+		after.whole_drops_unknown == before.whole_drops_unknown &&
+		after.whole_drops_broad == before.whole_drops_broad,
+		"the hand-over was not a selective drop");
+}
+
+/* A page the engine holds code for and could not note leaves it unable to ask
+ * about its pages, so everything goes. */
+void test_a_lost_history_with_an_incomplete_page_index()
+{
+	const Clean clean;
+	darwin_uml_static_vm_require_coherent_kernel_code_writes();
+	constexpr unsigned long generation = 9231;
+	constexpr std::uint64_t first = 0x1500'0000;
+	constexpr std::uint64_t second = first + page;
+	constexpr std::uint64_t unnoted = first + 2 * page;
+	constexpr std::uint64_t elsewhere = 0x7000'0000;
+	ScratchBacking frame{"uml-x86-jit-unnoted-XXXXXX", 3 * page};
+	for (std::uint8_t at = 0; at < 3; ++at)
+		put(frame, at * page, {0xb8, static_cast<std::uint8_t>(at + 1), 0x00,
+			0x00, 0x00, 0x0f, 0x05});
+	Space space{generation};
+	for (std::uint64_t at = 0; at < 3; ++at)
+		space.map(first + at * page, frame, at, rx, 1);
+	require(darwin_uml_static_vm_activate(generation) == 0);
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(first) == 1);
+	require(space.to_system_call(second) == 2);
+	const auto tracked = space.engine().code_page_storage().space_pages;
+	failing_scalar_size = sizeof(void *) + sizeof(std::size_t) +
+		sizeof(std::uint64_t);
+	require(space.to_system_call(unnoted) == 3);
+	require(failing_scalar_size == 0 &&
+		space.engine().code_page_storage().space_pages == tracked,
+		"the JIT's local page insertion did not fail");
+	const auto before = space.engine().diagnostics();
+
+	const std::uint8_t changed = 9;
+	require(darwin_uml_static_vm_copy_from_buffer(unnoted + 1, &changed,
+		sizeof changed) == 0);
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(unnoted) == 9,
+		"a page missing from the index ran its old code");
+	const auto after = space.engine().diagnostics();
+	require(after.whole_drops_unknown == before.whole_drops_unknown + 1 &&
+		after.selective_drops == before.selective_drops);
+}
+
+/* The history is asked nothing about a space that holds nothing for want of a
+ * registry, and everything goes when the question cannot be put for want of
+ * memory. */
+struct Question final {
+	unsigned asked{};
+
+	static int ask(void *context, std::uint64_t, const std::uint64_t *,
+		std::size_t count, std::uint8_t *changed)
+	{
+		++static_cast<Question *>(context)->asked;
+		std::fill_n(changed, count, std::uint8_t{0});
+		return 0;
+	}
+};
+
+void hand_over_a_lost_history(jit::FexEngine &engine, unsigned long generation,
+	Question &question)
+{
+	std::uint64_t mapping = 0;
+	std::uint64_t code = 0;
+	const auto mode = x86_64::ExecutionMode::long64;
+	require(engine.consumed_sequences(generation, mode, mapping, code));
+	engine.apply_changes(generation, mode,
+		{.mapping_sequence = mapping, .code_sequence = code + 1,
+			.code_history_lost = true, .changed_pages = &Question::ask,
+			.changed_pages_context = &question},
+		false);
+}
+
+void test_a_lost_history_without_a_registry()
+{
+	const Clean clean;
+	constexpr unsigned long generation = 9232;
+	constexpr std::uint64_t executable = 0x1500'0000;
+	constexpr std::size_t page_counts = std::size_t{1} << 18;
+	ScratchBacking frame{"uml-x86-jit-unheld-XXXXXX", page};
+	load_return(frame, 1);
+	Space space{generation};
+	space.map(executable, frame, 0, rx, 1);
+	failing_array_size.store(page_counts);
+	auto cpu = Space::cpu_at(executable);
+	require(space.run(cpu).execution.reason ==
+		uml::cpu::ExitReason::memory_fault);
+	require(failing_array_size.load() == 0);
+	Question question;
+	hand_over_a_lost_history(space.engine(), generation, question);
+	require(question.asked == 0, "a space with no registry asked about pages");
+	require(space.to_system_call(executable) == 1);
+}
+
+void test_a_lost_history_with_no_memory_for_the_question()
+{
+	const Clean clean;
+	constexpr unsigned long generation = 9233;
+	constexpr std::uint64_t first = 0x1500'0000;
+	constexpr std::uint64_t second = first + page;
+	ScratchBacking frame{"uml-x86-jit-refused-XXXXXX", 2 * page};
+	load_return(frame, 1);
+	put(frame, page, {0xb8, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	Space space{generation};
+	space.map(first, frame, 0, rx, 1);
+	space.map(second, frame, 1, rx, 1);
+	require(space.to_system_call(first) == 1);
+	require(space.to_system_call(second) == 2);
+	const auto before = space.engine().diagnostics();
+	load_return(frame, 7);
+	Question question;
+	/* The two page addresses the question is put about. */
+	failing_scalar_size = 2 * sizeof(std::uint64_t);
+	hand_over_a_lost_history(space.engine(), generation, question);
+	require(failing_scalar_size == 0 && question.asked == 0,
+		"the question's memory was not refused");
+	require(space.engine().diagnostics().whole_drops_unknown ==
+		before.whole_drops_unknown + 1);
+	require(space.to_system_call(first) == 7,
+		"code survived a history that could not be asked about");
+}
+
 /* Fails every registration that reaches the holder list, as memory that
  * stays exhausted would. */
 void fail_every_holder_list(uml::memory::testing::AllocationSite site) noexcept
@@ -1036,6 +1191,9 @@ void test_translated_code_store()
 			"shifted call and return did not reach the expected exit");
 		require(cpu.gpr(x86_64::Register::rax) == pc + displacement, "shifted RIP-relative address is wrong");
 	};
+	/* The counts the session record reads, as the run goes. */
+	const auto counts = [] { return uml::platform::x86JitReading().figures; };
+	const auto start = counts();
 	jit::TranslatedCodeStore store;
 	{
 		Space producer{9501, true, &store};
@@ -1043,6 +1201,9 @@ void test_translated_code_store()
 		producer.map(stack, stack_frame, 0, rw, 0);
 		run(producer, source, 32);
 	}
+	const auto produced = counts();
+	require(produced.made > start.made && produced.placed == start.placed,
+		"the producer's units were not counted as made");
 	Space reader{9502, true, &store};
 	reader.map(destination, target, 0, rx, 1);
 	reader.map(stack, stack_frame, 0, rw, 0);
@@ -1052,6 +1213,12 @@ void test_translated_code_store()
 	run(reader, destination, 32);
 	require(reader.engine().diagnostics().translated_code_placements != 0,
 		"the shifted destination executed without placing stored code");
+	/* The reader needs the producer's units, each placed or made. */
+	require(counts().placed - produced.placed ==
+				reader.engine().diagnostics().translated_code_placements &&
+			counts().placed - produced.placed + counts().made - produced.made ==
+				produced.made - start.made,
+		"the reader's units were not counted as placed or made");
 #if UML_X86_TRANSLATED_CODE_REFERENCE
 	require(UmlX86CodeStoreChecked() > before, "shifted copy never reached the oracle");
 #endif
@@ -1096,15 +1263,25 @@ void test_translated_code_store()
 	stepping.map(source, original, 0, rx, 1);
 	auto cpu = Space::cpu_at(source);
 	cpu.rflags |= 0x100;
+	const auto before_step = counts();
 	const auto step = stepping.run(cpu).execution;
 	require(step.reason == ExitReason::single_step && step.retired_instructions == 1,
 		"an uncapped template ran with TF");
+	require(counts().made - before_step.made == 1 &&
+			counts().placed == before_step.placed,
+		"a single step was not counted as one unit made");
 	require(stepping.engine().diagnostics().translated_code_placements == 0,
 		"trap flag admitted a stored block");
 	Space capped{9506, true, &store};
 	capped.map(source, original, 0, rx, 1);
 	auto cap_cpu = Space::cpu_at(source);
+	const auto before_cap = counts();
 	const auto cap = capped.run(cap_cpu, true).execution;
+	/* The instruction, and the block after it, which is compiled before
+	 * the budget ends the run. */
+	require(counts().made - before_cap.made == 2 &&
+			counts().placed == before_cap.placed,
+		"a single instruction run was not counted as a unit made");
 	require(cap.reason == ExitReason::instruction_budget && cap.retired_instructions == 1 &&
 			cap_cpu.rip == source + 1 && capped.engine().diagnostics().translated_code_placements == 0,
 		"an uncapped template ran in a one-instruction compile without TF");
@@ -1112,6 +1289,145 @@ void test_translated_code_store()
 	require(UmlX86CodeStoreDifferences() == 0, "reference differences in shifted and remapped code");
 #endif
 	std::puts("translated code shift, remap, execute refusal, writer and allocation failure passed");
+}
+
+/* A stored unit placed at another address, and elsewhere in the code buffer
+ * than it was compiled at, names the place it runs at when its budget ends,
+ * when it faults and when it stores into its own page. */
+void test_translated_store_places_exits()
+{
+	using uml::cpu::ExitReason;
+	const Clean clean;
+	constexpr std::uint64_t source = 0x4a00'0000;
+	constexpr std::uint64_t destination = 0x4b00'0000;
+	constexpr std::uint64_t stack = 0x4c00'0000;
+	constexpr std::uint64_t unit = 64;
+	constexpr std::uint64_t own = 128;
+	ScratchBacking original{"uml-exit-source-XXXXXX", page};
+	ScratchBacking target{"uml-exit-target-XXXXXX", page};
+	ScratchBacking stack_frame{"uml-exit-stack-XXXXXX", page};
+	for (auto *backing : {&original, &target}) {
+		/* mov $7,%ecx; mov (%rbx),%eax; syscall */
+		put(*backing, unit, {0xb9, 0x07, 0x00, 0x00, 0x00, 0x8b, 0x03,
+			0x0f, 0x05});
+		/* movb $0x22 into the next instruction's immediate;
+		 * mov $0x11,%eax; syscall */
+		put(*backing, own, {0xc6, 0x05, 0x01, 0x00, 0x00, 0x00, 0x22,
+			0xb8, 0x11, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	}
+	/* The reader's own way into the unit: mov $1,%edx; mov $2,%esi; jmp.
+	 * Its code takes room the producer's buffer did not. */
+	put(target, 0, {0xba, 0x01, 0x00, 0x00, 0x00, 0xbe, 0x02, 0x00, 0x00,
+		0x00, 0xeb, unit - 12});
+	constexpr int rwx = PROT_READ | PROT_WRITE | PROT_EXEC;
+	jit::TranslatedCodeStore store;
+	{
+		Space producer{9510, true, &store};
+		producer.map(source, original, 0, rwx, 1);
+		producer.map(stack, stack_frame, 0, rw, 0);
+		require(producer.to_system_call(source + unit, stack) == 0);
+		require(producer.to_system_call(source + own) == 0x22);
+	}
+	Space reader{9511, true, &store};
+	reader.map(destination, target, 0, rwx, 1);
+	reader.map(stack, stack_frame, 0, rw, 0);
+	const auto placements = [&] {
+		return reader.engine().diagnostics().translated_code_placements;
+	};
+
+	auto cpu = Space::cpu_at(destination, stack);
+	auto output = reader.run(cpu, false, {}, 3).execution;
+	require(placements() == 1, "the unit was not placed from the store");
+	require(output.reason == ExitReason::instruction_budget &&
+			output.retired_instructions == 3 &&
+			cpu.rip == destination + unit,
+		"a placed unit left its budget at another address");
+
+	cpu = Space::cpu_at(destination + unit);
+	output = reader.run(cpu).execution;
+	require(output.reason == ExitReason::memory_fault &&
+			output.retired_instructions == 1 &&
+			cpu.rip == destination + unit + 5,
+		"a placed unit faulted at another address");
+
+	require(reader.to_system_call(destination + own) == 0x22,
+		"a placed unit's store into its own page was lost");
+	require(placements() > 1, "the storing unit was not placed");
+	std::puts("translated code exits at the place it runs at");
+}
+
+/* 40 90 cd 80 is inc eax, nop and int 0x80 in compatibility mode, and a nop
+ * with a REX prefix and int 0x80 in 64-bit mode. The same bytes at the same
+ * address are run as both, and neither mode is served the other's translation,
+ * from memory or from a file of an earlier store. */
+void test_translated_store_keeps_the_modes_apart()
+{
+	const Clean clean;
+	constexpr std::uint64_t source = 0x1f00'0000;
+	ScratchBacking frame{"uml-store-modes-XXXXXX", page};
+	put(frame, 0, {0x40, 0x90, 0xcd, 0x80});
+	std::string root = (std::filesystem::temp_directory_path() / "uml-store-modes-XXXXXX").string();
+	require(::mkdtemp(root.data()) != nullptr, "no temporary folder");
+	const auto run = [&](Space &space, bool compat32) {
+		auto cpu = Space::cpu_at(source);
+		if (compat32) {
+			cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+			(void)x86_64::enter_segments(cpu);
+		}
+		require(cpu.execution_mode == (compat32 ? x86_64::ExecutionMode::compat32 :
+			x86_64::ExecutionMode::long64), "the wrong mode was entered");
+		cpu.gpr(x86_64::Register::rax) = 7;
+		const auto output = space.run(cpu).execution;
+		require(output.reason == uml::cpu::ExitReason::system_call, "int 0x80 did not leave");
+		require(cpu.gpr(x86_64::Register::rax) == (compat32 ? 8U : 7U),
+			"the bytes ran as the other mode's code");
+	};
+	unsigned long generation = 9700;
+	for (const bool compat_first : {false, true}) {
+		for (const bool reopen : {false, true}) {
+			jit::TranslatedFilesConfig files;
+			files.directory = root + (compat_first ? "/compat" : "/long") + (reopen ? "-file" : "-memory");
+			arc4random_buf(files.key.data(), files.key.size());
+			files.flush_interval = std::chrono::seconds{60};
+			const auto open_store = [&] {
+				auto store = std::make_unique<jit::TranslatedCodeStore>(reopen ? &files : nullptr);
+				require(store->available(), "no store");
+				if (reopen) {
+					require(store->files() != nullptr, "no files");
+					store->files()->wait_open();
+				}
+				return store;
+			};
+			auto store = open_store();
+			{
+				Space producer{generation++, true, store.get()};
+				producer.map(source, frame, 0, rx, 1);
+				run(producer, compat_first);
+				require(producer.engine().diagnostics().translated_code_placements == 0,
+					"an empty store served a translation");
+			}
+			if (reopen) {
+				store->files()->flush();
+				store.reset();
+				store = open_store();
+			}
+			Space reader{generation++, true, store.get()};
+			reader.map(source, frame, 0, rx, 1);
+			run(reader, !compat_first);
+			require(reader.engine().diagnostics().translated_code_placements == 0,
+				"a translation of the other mode was served");
+			run(reader, compat_first);
+			require(reader.engine().diagnostics().translated_code_placements == 1,
+				"a mode was not served its own translation");
+			if (reopen) {
+				const auto counts = store->files()->counts();
+				require(counts.hits == 1 && counts.damaged == 0,
+					"the file did not serve its own mode once");
+			}
+		}
+	}
+	std::filesystem::remove_all(root);
+	std::puts("translated code of 32-bit and 64-bit programs stays apart");
 }
 
 void test_translated_store_guest_write_handover(std::string_view only = {})
@@ -1336,6 +1652,161 @@ void test_helper_stores_reach_the_next_instruction()
 		"the instruction after a helper-shaped store ran its old bytes");
 }
 
+/* The rows of an ordered space's store across a 16-byte granule, which
+ * completes on the page's write entry while the page has one. */
+
+/* One that leaves a page whose write entry stands takes the path of two
+ * pages: nothing lands when the second page refuses it, and code in the
+ * second page hears of it. */
+void test_ordered_split_stores_at_a_page_end()
+{
+	const Clean clean;
+	constexpr std::uint64_t first = 0x4100'0000, second = first + page;
+	constexpr std::uint64_t program = 0x4200'0000;
+	/* The half past the page end makes `mov eax, 2` of `mov eax, 1`. */
+	constexpr std::uint64_t value = 0x0000'02b8'1122'3344ULL;
+	enum class Second { data, code, absent, read_only };
+	unsigned long generation = 9400;
+	for (const auto view :
+		{Second::data, Second::code, Second::absent, Second::read_only}) {
+		ScratchBacking code{"uml-x86-jit-split-end-code-XXXXXX", page};
+		ScratchBacking low{"uml-x86-jit-split-end-low-XXXXXX", page};
+		ScratchBacking high{"uml-x86-jit-split-end-high-XXXXXX", page};
+		/* mov [rsi], rax ; mov [rdi], rax ; syscall */
+		put(code, 0, {0x48, 0x89, 0x06, 0x48, 0x89, 0x07, 0x0f, 0x05});
+		load_return(high, 1);
+		Space space{generation++};
+		space.orders_stores = true;
+		space.map(program, code, 0, rx, 1);
+		space.map(first, low, 0, rw, 0);
+		if (view == Second::data)
+			space.map(second, high, 0, rw, 0);
+		else if (view == Second::code)
+			space.map(second, high, 0, rwx, 1);
+		else if (view == Second::read_only)
+			space.map(second, high, 0, PROT_READ, 0);
+		if (view == Second::code)
+			require(space.to_system_call(second) == 1);
+		auto cpu = Space::cpu_at(program);
+		cpu.gpr(x86_64::Register::rsi) = first + 0x10c;
+		cpu.gpr(x86_64::Register::rdi) = second - 4;
+		cpu.gpr(x86_64::Register::rax) = value;
+		const auto result = space.run(cpu).execution;
+		std::uint64_t within = 0;
+		std::uint32_t before_end = 0, after_end = 0;
+		low.get(0x10c, std::as_writable_bytes(std::span{&within, 1}));
+		low.get(page - 4, std::as_writable_bytes(std::span{&before_end, 1}));
+		high.get(0, std::as_writable_bytes(std::span{&after_end, 1}));
+		require(within == value, "the store within the page did not land");
+		if (view == Second::absent || view == Second::read_only) {
+			require(result.reason == uml::cpu::ExitReason::memory_fault &&
+					result.fault.address == second &&
+					result.fault.access == uml::memory::MemoryAccess::write,
+				"the refused page's fault");
+			require(cpu.rip == program + 3, "the unit's end");
+			require(before_end == 0 && after_end == 0x0000'01b8U,
+				"a refused store wrote bytes");
+			continue;
+		}
+		require(result.reason == uml::cpu::ExitReason::system_call);
+		require(before_end == 0x1122'3344U && after_end == 0x0000'02b8U,
+			"the store across the page end did not land");
+		if (view == Second::code)
+			require(space.to_system_call(second) == 2,
+				"code past the page end ran its old bytes");
+	}
+}
+
+/* A page that holds code has no write entry: the running unit leaves before a
+ * store into itself, and a unit compiled earlier runs the new bytes. */
+void test_ordered_split_stores_into_code()
+{
+	const Clean clean;
+	constexpr std::uint64_t code = 0x4300'0000;
+	/* The immediate of the `mov eax` at 0x3d lies across offset 0x40. */
+	constexpr std::uint64_t returns = code + 0x3d, immediate = code + 0x3e;
+	ScratchBacking frame{"uml-x86-jit-split-code-XXXXXX", page};
+	const std::vector<std::byte> nops(0x3d, std::byte{0x90});
+	frame.put(0, nops);
+	/* mov [rdx], ebx, at the head of the unit that returns and on its own */
+	put(frame, 0, {0x89, 0x1a});
+	put(frame, 0x100, {0x89, 0x1a, 0x0f, 0x05});
+	put(frame, 0x3d, {0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	Space space{9410};
+	space.orders_stores = true;
+	space.map(code, frame, 0, rwx, 1);
+	for (const std::uint64_t value : {2U, 3U})
+		require(space.to_system_call(code, value, immediate) == value,
+			"the running unit ran its old bytes");
+	for (const std::uint64_t value : {4U, 5U}) {
+		(void)space.to_system_call(code + 0x100, value, immediate);
+		require(space.to_system_call(returns) == value,
+			"a unit compiled earlier ran its old bytes");
+	}
+}
+
+/* The same through another address of the code's frame, whether the code was
+ * compiled before the first such store or after one had filled the writer's
+ * entry. */
+void test_ordered_split_stores_through_an_alias()
+{
+	const Clean clean;
+	constexpr std::uint64_t executable = 0x4400'0000, alias = 0x4500'0000;
+	constexpr std::uint64_t writer = 0x4600'0000;
+	unsigned long generation = 9420;
+	for (const bool compiled_first : {true, false}) {
+		ScratchBacking frame{"uml-x86-jit-split-alias-XXXXXX", page};
+		ScratchBacking code{"uml-x86-jit-split-writer-XXXXXX", page};
+		put(frame, 0x3d, {0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05});
+		/* mov [rdx], ebx ; syscall */
+		put(code, 0, {0x89, 0x1a, 0x0f, 0x05});
+		Space space{generation++};
+		space.orders_stores = true;
+		space.map(writer, code, 0, rx, 1);
+		space.map(executable, frame, 0, rx, 1);
+		space.map(alias, frame, 0, rw, 0);
+		if (compiled_first)
+			require(space.to_system_call(executable + 0x3d) == 1);
+		else
+			(void)space.to_system_call(writer, 1, alias + 0x3e);
+		for (const std::uint64_t value : {2U, 3U}) {
+			(void)space.to_system_call(writer, value, alias + 0x3e);
+			require(space.to_system_call(executable + 0x3d) == value,
+				"a store through another address did not reach the code");
+		}
+	}
+}
+
+/* A data page another vCPU compiles from loses its write entry. */
+void test_ordered_split_stores_into_a_page_that_becomes_code()
+{
+	const Clean clean;
+	constexpr std::uint64_t data = 0x4700'0000, writer = 0x4800'0000;
+	ScratchBacking frame{"uml-x86-jit-split-becomes-XXXXXX", page};
+	ScratchBacking code{"uml-x86-jit-split-becomes-writer-XXXXXX", page};
+	put(frame, 0x3d, {0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	put(code, 0, {0x89, 0x1a, 0x0f, 0x05});
+	Space first{9430};
+	Space second{9430, false};
+	first.orders_stores = true;
+	second.orders_stores = true;
+	first.map(data, frame, 0, rwx, 1);
+	first.map(writer, code, 0, rx, 1);
+	for (const std::uint64_t value : {2U, 3U}) {
+		(void)first.to_system_call(writer, value, data + 0x3e);
+		require(second.to_system_call(data + 0x3d) == value,
+			"a store into a page another vCPU compiled did not reach it");
+	}
+}
+
+void test_ordered_split_stores()
+{
+	test_ordered_split_stores_at_a_page_end();
+	test_ordered_split_stores_into_code();
+	test_ordered_split_stores_through_an_alias();
+	test_ordered_split_stores_into_a_page_that_becomes_code();
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 3 && std::strcmp(argv[1], "translated-code-handover") == 0) {
@@ -1345,6 +1816,8 @@ int main(int argc, char **argv)
 
 	if (argc == 2 && std::strcmp(argv[1], "translated-code") == 0) {
 		test_translated_code_store();
+		test_translated_store_places_exits();
+		test_translated_store_keeps_the_modes_apart();
 		test_translated_store_guest_write_handover();
 		return 0;
 	}
@@ -1376,6 +1849,14 @@ int main(int argc, char **argv)
 		std::puts("incomplete index ok");
 		return EXIT_SUCCESS;
 	}
+	if (argc > 1 && std::strcmp(argv[1], "lost") == 0) {
+		test_a_lost_history_drops_only_the_changed_pages();
+		test_a_lost_history_with_an_incomplete_page_index();
+		test_a_lost_history_without_a_registry();
+		test_a_lost_history_with_no_memory_for_the_question();
+		std::puts("lost history ok");
+		return EXIT_SUCCESS;
+	}
 	if (argc > 1 && std::strcmp(argv[1], "whole") == 0) {
 		test_replaying_a_whole_page();
 		std::puts("whole-page replay ok");
@@ -1389,6 +1870,11 @@ int main(int argc, char **argv)
 	if (argc > 1 && std::strcmp(argv[1], "remapped") == 0) {
 		test_a_remote_write_after_the_target_remapped();
 		std::puts("remote write after a remap ok");
+		return EXIT_SUCCESS;
+	}
+	if (argc > 1 && std::strcmp(argv[1], "split") == 0) {
+		test_ordered_split_stores();
+		std::puts("ordered split stores ok");
 		return EXIT_SUCCESS;
 	}
 	const auto start = FrameAccounting::diagnostics();
@@ -1417,8 +1903,15 @@ int main(int argc, char **argv)
 	test_replaying_a_whole_page();
 	test_replaying_with_an_incomplete_page_index();
 	std::puts("whole-page replay ok");
+	test_a_lost_history_drops_only_the_changed_pages();
+	test_a_lost_history_with_an_incomplete_page_index();
+	test_a_lost_history_without_a_registry();
+	test_a_lost_history_with_no_memory_for_the_question();
+	std::puts("lost history ok");
 	test_helper_stores_reach_the_next_instruction();
 	std::puts("helper stores ok");
+	test_ordered_split_stores();
+	std::puts("ordered split stores ok");
 	test_a_remote_kernel_write_reaches_the_compiled_code();
 	std::puts("remote kernel write ok");
 	test_a_remote_write_after_the_target_remapped();

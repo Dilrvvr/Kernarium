@@ -34,9 +34,10 @@ constexpr std::size_t stripe_count = 4096;
 	return stripes[key & (stripe_count - 1U)];
 }
 
-/* A frame's stripe lock, held exclusively. Nothing allocates, makes a record
- * or takes another lock while it is held; the test variant counts every
- * allocation made under it. */
+/* A frame's stripe lock, held exclusively. Nothing allocates or makes a
+ * record while it is held, and the only lock taken under it is the one a code
+ * change ring's writers take turns by, which is a leaf; the test variant
+ * counts every allocation made under it. */
 class StripeLock final {
 public:
 	explicit StripeLock(WordSharedMutex &mutex) noexcept : mutex_{mutex}
@@ -930,12 +931,18 @@ FrameAccounting::Publication FrameAccounting::own_holders(
 		&writer, &here, own, capacity, false);
 }
 
-void FrameAccounting::publish_kernel_write(MappedBacking &backing,
+bool FrameAccounting::publish_kernel_write(MappedBacking &backing,
 	std::uint64_t frame_offset, std::uint64_t in_page,
-	std::uint64_t length) noexcept
+	std::uint64_t length, const GenerationState *watched,
+	std::uint64_t watched_page) noexcept
 {
-	(void)publish_at_holders(backing, frame_offset, in_page, length, nullptr,
-		nullptr, nullptr, 0);
+	/* The addresses at which one address space holds the frame: few. One
+	 * that does not fit is answered no, and its page told again. */
+	std::array<std::uint64_t, 4> heard{};
+	const auto done = publish_at_holders(backing, frame_offset, in_page,
+		length, watched, nullptr, heard.data(), heard.size());
+	const auto end = heard.begin() + done.own_count;
+	return std::find(heard.begin(), end, watched_page + in_page) != end;
 }
 
 namespace {

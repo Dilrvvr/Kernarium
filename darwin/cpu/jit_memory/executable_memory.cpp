@@ -22,9 +22,15 @@
 /* Which route this object takes to JIT memory.
  *
  * UML_JIT_MEMORY_REGION_ROUTE selects the debugger-prepared region of an iOS
- * device. The build defines it for the iOS device product and for the unit
- * test variant that exercises the region without a debugger
+ * device. The build defines it for the iOS device product, for a macOS x86-64
+ * build that takes the device's route (with UML_JIT_MEMORY_REGION_SELF) and
+ * for the unit test variant that exercises the region without a debugger
  * (UML_JIT_MEMORY_REGION_TEST).
+ *
+ * UML_JIT_MEMORY_REGION_SELF is the same region with no debugger in it: a Mac
+ * process whose signature has no hardened runtime may make its own pages
+ * executable, so the region is mapped, aliased, wired, checked and given its
+ * alias entries back as on a device, and only the blessing is missing.
  */
 #ifndef UML_JIT_MEMORY_REGION_ROUTE
 #define UML_JIT_MEMORY_REGION_ROUTE 0
@@ -37,9 +43,16 @@
 #ifndef UML_JIT_MEMORY_REGION_TEST
 #define UML_JIT_MEMORY_REGION_TEST 0
 #endif
+#ifndef UML_JIT_MEMORY_REGION_SELF
+#define UML_JIT_MEMORY_REGION_SELF 0
+#endif
 #if UML_JIT_MEMORY_REGION_ROUTE && !UML_JIT_MEMORY_REGION_TEST && \
-	(!TARGET_OS_IOS || TARGET_OS_SIMULATOR)
+	!UML_JIT_MEMORY_REGION_SELF && (!TARGET_OS_IOS || TARGET_OS_SIMULATOR)
 #error "debugger-prepared JIT memory exists on an iOS device only"
+#endif
+#if UML_JIT_MEMORY_REGION_SELF && \
+	(!UML_JIT_MEMORY_REGION_ROUTE || !TARGET_OS_OSX)
+#error "a self-prepared region is the macOS region route"
 #endif
 
 #if UML_JIT_MEMORY_REGION_TEST
@@ -63,7 +76,7 @@
 #include <mutex>
 #include <thread>
 
-#if !UML_JIT_MEMORY_REGION_TEST
+#if !UML_JIT_MEMORY_REGION_TEST && !UML_JIT_MEMORY_REGION_SELF
 /* The code-signing status of a process: the only way to read CS_KILL. */
 extern "C" int csops(pid_t pid, unsigned int operation, void *buffer,
 	std::size_t size);
@@ -345,6 +358,10 @@ enum class Reply : std::uint8_t {
 #if UML_JIT_MEMORY_REGION_TEST
 	const auto probe = test_traced_probe.load();
 	return probe == nullptr || probe();
+#elif UML_JIT_MEMORY_REGION_SELF
+	/* No debugger takes part: the preparation goes through as if one had
+	 * answered each request. */
+	return true;
 #else
 	struct kinfo_proc information {};
 	std::size_t length = sizeof information;
@@ -461,6 +478,11 @@ struct Answer final {
 			bless(reinterpret_cast<void *>(address), length);
 		return Reply::answered;
 	}
+#elif UML_JIT_MEMORY_REGION_SELF
+	(void)command;
+	(void)address;
+	(void)length;
+	return Reply::answered;
 #endif
 	if (!arm_trap_guard())
 		return Reply::unanswered;
@@ -488,7 +510,7 @@ struct Answer final {
 /* The process may run a bad page into SIGBUS and not into SIGKILL. */
 [[nodiscard]] bool kill_cleared() noexcept
 {
-#if UML_JIT_MEMORY_REGION_TEST
+#if UML_JIT_MEMORY_REGION_TEST || UML_JIT_MEMORY_REGION_SELF
 	return true;
 #else
 	constexpr unsigned status_operation = 0;
@@ -1241,9 +1263,14 @@ bool debugger_route() noexcept
 	return UML_JIT_MEMORY_REGION_ROUTE != 0;
 }
 
+bool self_prepared_route() noexcept
+{
+	return UML_JIT_MEMORY_REGION_SELF != 0;
+}
+
 bool debugger_attached() noexcept
 {
-#if UML_JIT_MEMORY_REGION_ROUTE
+#if UML_JIT_MEMORY_REGION_ROUTE && !UML_JIT_MEMORY_REGION_SELF
 	return traced();
 #else
 	return false;

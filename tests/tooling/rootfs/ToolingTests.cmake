@@ -143,6 +143,15 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The vCPUs the supervisor keeps a game, the sound and the rest of the session on.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-affinity
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_affinity.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-installer-fetch
     COMMAND ${Python3_EXECUTABLE} -B
@@ -235,6 +244,14 @@ uml_add_tooling_test(
     NAME rootfs-steam-x86-64-acknowledgements-interfaces
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_deckarium_acknowledgements_interfaces.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-ramdisk-licences
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_deckarium_ramdisk_licences.py
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 120
 )

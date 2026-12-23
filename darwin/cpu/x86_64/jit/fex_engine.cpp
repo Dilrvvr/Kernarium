@@ -2,6 +2,7 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 
 #include "code_memory.hpp"
+#include "string_elements.hpp"
 #include "translated_code_store.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_digest.hpp"
@@ -12,6 +13,7 @@
 #include "cpu/x86_64/fp_model.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "cpu/x86_64/split_operand_lock.hpp"
+#include "platform/x86_jit_figures.hpp"
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/CodeCache.h>
@@ -37,6 +39,7 @@
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <iterator>
@@ -65,6 +68,9 @@ constexpr std::size_t tlb_entries = std::size_t{1} << Core::EMBEDDER_TLB_BITS;
  * its middle: one 16-byte record per instruction at most. */
 constexpr std::int64_t maximum_dispatch_budget = 64 * 1024;
 constexpr std::size_t callret_size = Core::InternalThreadState::CALLRET_STACK_SIZE;
+/* One in this many requests to the translated code store is timed: a read
+ * of the thread's CPU time costs many times what counting does. */
+constexpr std::uint64_t timed_store_requests = 64;
 static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 	"a dispatch cannot leave the call-return stack");
 /* The address spaces one vCPU keeps translations for at once, in each store
@@ -395,6 +401,8 @@ private:
 	StoreRequest store_request_{};
 	StorePlacement store_placement_{};
 	std::optional<::uml::memory::ExtendedCodePageStamp> store_stamp_;
+	/* The thread's CPU time when a timed request began, 0 otherwise. */
+	std::uint64_t timed_from_{};
 };
 
 /* FEXCore's call-return prediction stack, which generated code addresses
@@ -446,7 +454,9 @@ struct Space final {
 	FexEngine::Impl *engine{};
 	std::unique_ptr<EmbeddedSyscallHandler> syscalls;
 	CallRetStack callret;
-	std::unique_ptr<Core::EmbedderTLBEntry[]> tlb;
+	/* The end of the thread's software TLB, which lies below its state
+	 * (FEXCore's Embedder.TLB); null until the thread exists. */
+	Core::EmbedderTLBEntry *tlb_end{};
 	fextl::unique_ptr<FEXCore::Context::Context> context;
 	Core::InternalThreadState *thread{};
 	/* The pages of this address space that any translator holds code for.
@@ -532,6 +542,7 @@ struct Space final {
 		if (thread != nullptr)
 			context->DestroyThread(thread);
 		thread = nullptr;
+		tlb_end = nullptr;
 		context.reset();
 	}
 
@@ -540,11 +551,11 @@ struct Space final {
 		auto &space = *static_cast<Space *>(context);
 		if (page == CodePageRegistry::all_pages) {
 			for (std::size_t index = 0; index < tlb_entries; ++index)
-				std::atomic_ref<std::uint64_t>{space.tlb[index].WriteTag}
+				std::atomic_ref<std::uint64_t>{space.tlb_entry(index).WriteTag}
 					.store(0, std::memory_order_relaxed);
 			return;
 		}
-		std::atomic_ref<std::uint64_t>{space.tlb[(page >> 12U) & (tlb_entries - 1)].WriteTag}
+		std::atomic_ref<std::uint64_t>{space.tlb_entry(page >> 12U).WriteTag}
 			.store(0, std::memory_order_relaxed);
 	}
 
@@ -560,7 +571,13 @@ struct Space final {
 
 	void flush_tlb() noexcept
 	{
-		std::memset(static_cast<void *>(tlb.get()), 0, sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+		std::memset(static_cast<void *>(tlb_end - tlb_entries), 0, sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+	}
+
+	/* The entry translated code reads for guest page number `page`. */
+	[[nodiscard]] Core::EmbedderTLBEntry &tlb_entry(std::uint64_t page) noexcept
+	{
+		return tlb_end[-1 - static_cast<std::ptrdiff_t>(page & (tlb_entries - 1))];
 	}
 
 	void retire_tlb_range(std::uint64_t address, std::uint64_t length) noexcept
@@ -574,7 +591,7 @@ struct Space final {
 			return;
 		}
 		for (auto page = first; page <= last; ++page) {
-			auto &entry = tlb[page & (tlb_entries - 1)];
+			auto &entry = tlb_entry(page);
 			if (entry.ReadTag == ~page)
 				entry.ReadTag = 0;
 			if (std::atomic_ref<std::uint64_t>{entry.WriteTag}.load(std::memory_order_relaxed) == ~page)
@@ -637,7 +654,7 @@ struct Space final {
 	void settle_stuck() noexcept
 	{
 		if (stuck_lost) {
-			clear_code();
+			lose_code();
 			return;
 		}
 		for (auto record = stuck.begin(); record != stuck.end();) {
@@ -664,6 +681,10 @@ struct Space final {
 	 * pages nobody holds. A block compiled after the wrap is compiled again,
 	 * which costs one more translation of the block, once per wrap. */
 	void reclaim_code_pages() noexcept;
+
+	/* Counts the wraps of the code buffer not yet counted, and says whether
+	 * there were any. */
+	bool count_wraps() noexcept;
 
 	void release_code_pages() noexcept
 	{
@@ -727,6 +748,10 @@ struct Space final {
 		trim_registry();
 		drop_stuck();
 	}
+
+	/* `clear_code` for a space whose translations are lost: counted, unless
+	 * it had none. */
+	void lose_code() noexcept;
 
 	/* Takes `key`, the floating-point mode and the check bits. A check
 	 * compares the descriptor's bounds, which admit every offset where a
@@ -805,7 +830,15 @@ struct FexEngine::Impl final {
 	 * the spaces' own storage is released, so declared before them. */
 	std::size_t stuck_spaces{};
 	FexEngine::Diagnostics diagnostics;
+	/* This engine's counts for the session record, and its requests to the
+	 * store, some of which are timed (`timed_store_requests`). */
+	::uml::platform::X86JitCounters &figures{::uml::platform::claimX86JitCounters()};
+	std::uint64_t store_requests{};
 	std::vector<std::unique_ptr<Space>> spaces;
+	/* The held pages of the space being handed over, and which of them
+	 * changed: kept for their storage. */
+	std::vector<std::uint64_t> asked_pages;
+	std::vector<std::uint8_t> changed_pages;
 	std::uint64_t clock{};
 	/* Valid during run(). */
 	GuestAddressSpace *memory{};
@@ -861,7 +894,10 @@ struct FexEngine::Impl final {
 		  generation_live{options.generation_live},
 		  maximum_tracked_pages{code_buffer_bytes != 0 ?
 			  maximum_tracked_pages_for(code_buffer_bytes) : 0U}
-	{}
+	{
+		if (store_scratch)
+			::uml::platform::noteX86JitTimed();
+	}
 
 	/* The scope every call that may allocate, write or free executable
 	 * memory runs in; none off the region route. */
@@ -921,6 +957,9 @@ struct FexEngine::Impl final {
 	[[nodiscard]] Space *create(unsigned long generation, ExecutionMode mode, bool orders_stores,
 		std::uint32_t fp_mode) noexcept;
 	void publish_code_write(Space &space, std::uint64_t address, std::size_t size) noexcept;
+	void apply_code_changes(Space &space, const AddressSpaceChanges &changes) noexcept;
+	[[nodiscard]] bool drop_changed_pages(
+		Space &space, const AddressSpaceChanges &changes) noexcept;
 };
 
 namespace {
@@ -1090,6 +1129,8 @@ void EmbeddedSyscallHandler::Begin(std::uint64_t rip, FEXCore::Context::StoreCon
 		static_cast<std::uint64_t>(space_.mode == ExecutionMode::compat32);
 	store_request_ = {rip, mode, config};
 	store_stamp_.reset();
+	timed_from_ = ++space_.engine->store_requests % timed_store_requests == 0 ?
+		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
 }
 
 bool EmbeddedSyscallHandler::pending_store_writer() const noexcept
@@ -1134,17 +1175,29 @@ void EmbeddedSyscallHandler::Compiled(TranslatedCodeStore::Page page,
 void EmbeddedSyscallHandler::Placed() noexcept
 {
 	++space_.engine->diagnostics.translated_code_placements;
+	space_.engine->figures.placed.fetch_add(1, std::memory_order_relaxed);
 	space_.engine->translated_store->placed(store_placement_);
 }
 
 void EmbeddedSyscallHandler::End() noexcept
 {
 	store_stamp_.reset();
+	if (timed_from_ == 0)
+		return;
+	space_.engine->figures.timedNs.fetch_add(
+		(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - timed_from_) * timed_store_requests,
+		std::memory_order_relaxed);
+	timed_from_ = 0;
 }
 
 std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::LookupExecutableFileSection(
 	Core::InternalThreadState *, uint64_t address)
 {
+	/* FEXCore asks here once for every block it compiles to keep, with the
+	 * store or without, and for nothing else: a placed one never comes here,
+	 * and neither does a single instruction run, which is counted where it
+	 * is dispatched. */
+	space_.engine->figures.made.fetch_add(1, std::memory_order_relaxed);
 	auto *recorder = space_.engine->code_map.get();
 	auto *memory = space_.engine->memory;
 	if (recorder == nullptr || memory == nullptr)
@@ -1358,7 +1411,10 @@ void store_from_bounce(std::byte *to, const std::byte *from, std::size_t size) n
  * such operand on any vCPU, in either engine. The first call loads the
  * operand into the bounce buffer, checks it for the store, and returns the
  * copy with the lock held; the op runs on the copy, and the COMMIT call stores
- * it back and unlocks. A fault in the first call leaves memory unchanged. */
+ * it back and unlocks. A fault in the first call leaves memory unchanged.
+ *
+ * x86's LOCK is a full barrier and the lock's acquire and release are not, so
+ * a fence stands before the one and after the other. */
 uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSpace &memory,
 	std::uint64_t address, std::size_t size, std::uint64_t info, ExitAt at)
 {
@@ -1379,6 +1435,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		if (written)
 			publish_store(space, memory, stored, length);
 		split_operand_lock.unlock();
+		std::atomic_thread_fence(std::memory_order_seq_cst);
 		if (!written) {
 			record_fault(frame, memory, stored, MemoryAccess::write, at);
 			return 0;
@@ -1393,6 +1450,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		record_code_write(frame, at);
 		return 0;
 	}
+	std::atomic_thread_fence(std::memory_order_seq_cst);
 	split_operand_lock.lock();
 	/* A locked operand faults as a write, on the first byte its pages refuse
 	 * in operand order: the write check comes before the copy, so a lower
@@ -1407,6 +1465,92 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 	space.split_address = address;
 	space.split_size = size;
 	return reinterpret_cast<uintptr_t>(bounce);
+}
+
+void fill_read_entry(Space &space, std::uint64_t address, const std::byte *pointer) noexcept
+{
+	const auto page = address >> 12U;
+	auto &entry = space.tlb_entry(page);
+	entry.ReadDelta = reinterpret_cast<std::uint64_t>(pointer) - address;
+	entry.ReadTag = ~page;
+}
+
+/* Fills the write entry of `address`'s page, whose byte there is at
+ * `pointer`, unless a store to the page owes a publication: false then, and
+ * no entry.
+ *
+ * A page some translator holds code for never gets a write entry, so each
+ * store to it comes to the miss handler and publishes once it has landed: a
+ * vCPU that took a publication made before the store and translated the page
+ * again would keep the old bytes. The registry is shared with the other
+ * vCPUs, one of which may be adding this very page, so the entry is settled
+ * like a sequence lock: fill, then re-read the change count, and take the
+ * entry back if it moved. The adder retires this entry after its own count
+ * bump, so either it sees the fill or the fill sees the bump. */
+[[nodiscard]] bool fill_write_entry(Space &space, GuestAddressSpace &memory,
+	std::uint64_t address, const std::byte *pointer)
+{
+	const auto page = address >> 12U;
+	const auto delta = reinterpret_cast<std::uint64_t>(pointer) - address;
+	auto &entry = space.tlb_entry(page);
+	for (;;) {
+		const auto changes = space.code_changes();
+		/* A frame that a translator holds at another address owes this
+		 * store a publication whatever this page holds: it is read with
+		 * the fill and settled like the registry's count. */
+		::uml::memory::FrameFill fill;
+		const bool framed = memory.frame_fill(address, space.engine->execution_context, fill);
+		if (space.publishes_by_page(memory, address) || (framed && fill.other_holder))
+			return false;
+		std::atomic_ref<std::uint64_t>{entry.WriteDelta}.store(delta, std::memory_order_relaxed);
+		std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(~page, std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_seq_cst);
+		if (space.code_changes() == changes && (!framed || memory.frame_fill_unchanged(fill)))
+			return true;
+		std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(0, std::memory_order_relaxed);
+	}
+}
+
+/* Completes an ordered load or store that crosses a 16-byte granule within
+ * one page on the host bytes its software TLB entry names, filling the entry
+ * when it has none. A write entry stands only while no store to its page owes
+ * a publication, so such a store asks nothing about code. False when the page
+ * refuses the access or a store there owes a publication.
+ *
+ * The bounce buffer holds a store's bytes and takes a load's, and the
+ * access's own release or acquire instruction then runs on it. The copy adds
+ * what that instruction cannot: a store after every access before it, and a
+ * load before every access after it. */
+[[nodiscard]] bool ordered_split_in_page(Space &space, GuestAddressSpace &memory,
+	std::uint64_t address, std::size_t size, bool store, bool writes, std::byte *bounce)
+{
+	const auto page = address >> 12U;
+	auto &entry = space.tlb_entry(page);
+	std::byte *host = nullptr;
+	/* Another vCPU retires a write entry; only this one fills either. */
+	if (!writes) {
+		if (entry.ReadTag == ~page)
+			host = reinterpret_cast<std::byte *>(address + entry.ReadDelta);
+	} else if (std::atomic_ref<std::uint64_t>{entry.WriteTag}.load(std::memory_order_relaxed) == ~page) {
+		host = reinterpret_cast<std::byte *>(address +
+			std::atomic_ref<std::uint64_t>{entry.WriteDelta}.load(std::memory_order_relaxed));
+	}
+	if (host == nullptr) {
+		host = memory.atomic_pointer(address, size, writes ? MemoryAccess::write : MemoryAccess::read);
+		if (host == nullptr)
+			return false;
+		if (!writes)
+			fill_read_entry(space, address, host);
+		else if (!fill_write_entry(space, memory, address, host))
+			return false;
+	}
+	if (store) {
+		store_from_bounce(host, bounce, size);
+	} else {
+		std::memcpy(bounce, host, size);
+		std::atomic_thread_fence(std::memory_order_acquire);
+	}
+	return true;
 }
 
 /* Returns the host address of a guest access the software TLB missed, or 0
@@ -1446,65 +1590,37 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 			record_fault(*frame, memory, address, access, at);
 			return 0;
 		}
-		const auto page = address >> 12U;
-		const auto delta = reinterpret_cast<std::uint64_t>(pointer) - address;
-		auto &entry = space.tlb[page & (tlb_entries - 1)];
 		if (!writes) {
-			entry.ReadDelta = delta;
-			entry.ReadTag = ~page;
+			fill_read_entry(space, address, pointer);
 			return reinterpret_cast<uintptr_t>(pointer);
 		}
-		/* A page some translator holds code for never gets a write entry,
-		 * so each store to it comes here and publishes once it has landed:
-		 * a vCPU that took a publication made before the store and
-		 * translated the page again would keep the old bytes. The
-		 * registry is shared with the other vCPUs, one of which may be
-		 * adding this very page, so the entry is settled like a sequence
-		 * lock: fill, then re-read the change count, and take the entry
-		 * back if it moved. The adder retires this entry after its own count
-		 * bump, so either it sees the fill or the fill sees the bump. */
-		for (;;) {
-			const auto changes = space.code_changes();
-			/* A frame that a translator holds at another address owes this
-			 * store a publication whatever this page holds: it is read with
-			 * the fill and settled like the registry's count. */
-			::uml::memory::FrameFill fill;
-			const bool framed = memory.frame_fill(address, engine.execution_context, fill);
-			if (space.publishes_by_page(memory, address) || (framed && fill.other_holder)) {
-				if (store_ends_unit(space, memory, address, size)) {
-					record_code_write(*frame, at);
-					return 0;
-				}
-				/* A store the cold path left in the bounce buffer lands
-				 * here, and the store's own code then writes the bounce
-				 * buffer again. */
-				if ((info & Core::EMBEDDER_ACCESS_VALUE) != 0) {
-					store_from_bounce(pointer, reinterpret_cast<std::byte *>(frame->Embedder.Bounce), size);
-					engine.publish_code_write(space, address, size);
-					return reinterpret_cast<uintptr_t>(frame->Embedder.Bounce);
-				}
-				/* A locked op runs on the operand in the cold path, whose
-				 * COMMIT call then publishes. */
-				if (atomic) {
-					space.publish_address = address;
-					space.publish_size = size;
-					frame->Embedder.PublishAfter = 1;
-					return reinterpret_cast<uintptr_t>(pointer);
-				}
-				/* The load of a read-modify-write publishes nothing: its
-				 * store comes here again. Every store's own access hands
-				 * over its bytes, so a write access without them is a
-				 * probe, which stores nothing (CLZERO, which would be
-				 * another, is not decoded). */
-				return reinterpret_cast<uintptr_t>(pointer);
-			}
-			std::atomic_ref<std::uint64_t>{entry.WriteDelta}.store(delta, std::memory_order_relaxed);
-			std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(~page, std::memory_order_relaxed);
-			std::atomic_thread_fence(std::memory_order_seq_cst);
-			if (space.code_changes() == changes && (!framed || memory.frame_fill_unchanged(fill)))
-				return reinterpret_cast<uintptr_t>(pointer);
-			std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(0, std::memory_order_relaxed);
+		if (fill_write_entry(space, memory, address, pointer))
+			return reinterpret_cast<uintptr_t>(pointer);
+		/* The page's stores publish. */
+		if (store_ends_unit(space, memory, address, size)) {
+			record_code_write(*frame, at);
+			return 0;
 		}
+		/* A store the cold path left in the bounce buffer lands here, and
+		 * the store's own code then writes the bounce buffer again. */
+		if ((info & Core::EMBEDDER_ACCESS_VALUE) != 0) {
+			store_from_bounce(pointer, reinterpret_cast<std::byte *>(frame->Embedder.Bounce), size);
+			engine.publish_code_write(space, address, size);
+			return reinterpret_cast<uintptr_t>(frame->Embedder.Bounce);
+		}
+		/* A locked op runs on the operand in the cold path, whose COMMIT
+		 * call then publishes. */
+		if (atomic) {
+			space.publish_address = address;
+			space.publish_size = size;
+			frame->Embedder.PublishAfter = 1;
+			return reinterpret_cast<uintptr_t>(pointer);
+		}
+		/* The load of a read-modify-write publishes nothing: its store
+		 * comes here again. Every store's own access hands over its bytes,
+		 * so a write access without them is a probe, which stores nothing
+		 * (CLZERO, which would be another, is not decoded). */
+		return reinterpret_cast<uintptr_t>(pointer);
 	}
 
 	/* A plain access across two guest pages completes through the bounce
@@ -1514,6 +1630,9 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 		return 0;
 	}
 	auto *bounce = reinterpret_cast<std::byte *>(frame->Embedder.Bounce);
+	if (ordered_split && (address & ~guest_page_mask) + size <= guest_page_size &&
+		ordered_split_in_page(space, memory, address, size, store, writes, bounce))
+		return reinterpret_cast<uintptr_t>(bounce);
 	if (ordered)
 		std::atomic_thread_fence(std::memory_order_seq_cst);
 	if (store) {
@@ -1727,6 +1846,14 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 		save_progress();
 		return std::uint64_t{1};
 	};
+	/* A chunk's pages refuse at the element the instruction is at, which
+	 * downwards is not the chunk's low end: the address the memory was
+	 * asked for, and records, is not the one to report. */
+	const auto fail_element = [&](std::uint64_t address, MemoryAccess access) {
+		record_fault(*frame, {address, access}, at);
+		save_progress();
+		return std::uint64_t{1};
+	};
 	/* Stops before elements that would store into the running unit's code,
 	 * with the progress made, as between elements. */
 	const auto code_write = [&] {
@@ -1772,15 +1899,30 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 			chunk = std::min(chunk, room(src_address));
 		chunk = std::min<std::uint64_t>(chunk, std::max<std::uint64_t>(check_bytes / element, 1));
 		if (chunk == 0) {
-			/* An element straddling a page boundary moves on its own,
-			 * through the address space's checked copy. */
+			/* One element, of which an operand straddles a page boundary.
+			 * That one moves through the address space's checked copy; the
+			 * other, in one page, is loaded or stored whole. */
 			std::array<std::byte, 8> bytes{};
-			if (copy && !read_guest(space.mode, memory, src_address, std::span{bytes.data(), element}))
+			if (copy && room(src_address) != 0) {
+				const auto *src = memory.atomic_pointer(src_address, element, MemoryAccess::read);
+				if (src == nullptr)
+					return fail_element(src_address, MemoryAccess::read);
+				move_element(bytes.data(), src, element);
+			} else if (copy && !read_guest(space.mode, memory, src_address, std::span{bytes.data(), element})) {
 				return fail(src_address, MemoryAccess::read);
+			}
+			std::byte *dest = nullptr;
+			if (room(dest_address) != 0) {
+				dest = memory.atomic_pointer(dest_address, element, MemoryAccess::write);
+				if (dest == nullptr)
+					return fail_element(dest_address, MemoryAccess::write);
+			}
 			if (store_ends_unit(space, memory, dest_address, element))
 				return code_write();
-			if (!write_guest(space.mode, memory, dest_address,
-					std::span<const std::byte>{copy ? bytes.data() : value.data(), element}))
+			const auto *moved = copy ? bytes.data() : value.data();
+			if (dest != nullptr)
+				move_element(dest, moved, element);
+			else if (!write_guest(space.mode, memory, dest_address, std::span{moved, element}))
 				return fail(dest_address, MemoryAccess::write);
 			publish_store(space, memory, dest_address, element);
 			const auto step = backward ? -static_cast<std::int64_t>(element) : static_cast<std::int64_t>(element);
@@ -1793,33 +1935,52 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 		}
 		const auto bytes = chunk * element;
 		const auto low_dest = backward ? dest_address + element - bytes : dest_address;
-		auto *dest = memory.atomic_pointer(low_dest, bytes, MemoryAccess::write);
-		if (dest == nullptr)
-			return fail(backward ? dest_address : low_dest, MemoryAccess::write);
-		if (store_ends_unit(space, memory, low_dest, bytes))
-			return code_write();
+		/* The source first: x86 loads an element before it stores it, so
+		 * where both operands refuse, the fault is the load's, and the
+		 * destination's pages are not asked for. */
+		const std::byte *src = nullptr;
 		if (copy) {
 			const auto low_src = backward ? src_address + element - bytes : src_address;
-			auto *src = memory.atomic_pointer(low_src, bytes, MemoryAccess::read);
+			src = memory.atomic_pointer(low_src, bytes, MemoryAccess::read);
 			if (src == nullptr)
-				return fail(backward ? src_address : low_src, MemoryAccess::read);
-			/* Overlap in the direction of travel repeats a pattern on x86;
-			 * otherwise the copy is a plain move. */
-			const bool repeats = backward ? (dest < src && dest + bytes > src) : (dest > src && dest < src + bytes);
-			if (!repeats) {
+				return fail_element(src_address, MemoryAccess::read);
+		}
+		auto *dest = memory.atomic_pointer(low_dest, bytes, MemoryAccess::write);
+		if (dest == nullptr)
+			return fail_element(dest_address, MemoryAccess::write);
+		if (store_ends_unit(space, memory, low_dest, bytes))
+			return code_write();
+		/* Overlap in the direction of travel repeats a pattern on x86. */
+		const bool repeats =
+			copy && (backward ? (dest < src && dest + bytes > src) : (dest > src && dest < src + bytes));
+		if (copy && !repeats) {
+			if (element == 1)
 				std::memmove(dest, src, bytes);
-			} else if (!backward) {
-				for (std::uint64_t index = 0; index < bytes; ++index)
-					dest[index] = src[index];
-			} else {
-				for (std::uint64_t index = bytes; index-- > 0;)
-					dest[index] = src[index];
-			}
-		} else if (element == 1) {
-			std::memset(dest, std::to_integer<int>(value[0]), bytes);
+			else
+				with_element_type(element, [&](auto type) {
+					copy_apart<decltype(type)>(dest, src, bytes, backward);
+				});
+		} else if (copy && (space.orders_stores ||
+				dest != (backward ? src - element : src + element))) {
+			with_element_type(element, [&](auto type) {
+				copy_repeating<decltype(type)>(dest, src, chunk, backward);
+			});
 		} else {
-			for (std::uint64_t index = 0; index < chunk; ++index)
-				std::memcpy(dest + index * element, value.data(), element);
+			/* STOS, or a copy whose pattern is one element long where no
+			 * stores are ordered: each is a fill, the copy's with the first
+			 * element it reads. A fill neither keeps the string's direction
+			 * nor stores each byte once, which another agent would see. */
+			auto filler = op.Value;
+			if (copy)
+				with_element_type(element, [&](auto type) {
+					filler = load_element<decltype(type)>(backward ? src + bytes - element : src);
+				});
+			if (element == 1)
+				std::memset(dest, static_cast<std::uint8_t>(filler), bytes);
+			else
+				with_element_type(element, [&](auto type) {
+					fill_elements<decltype(type)>(dest, filler, chunk);
+				});
 		}
 		/* Published once the elements have landed. */
 		if (space.stores_publish(memory, low_dest))
@@ -2114,6 +2275,11 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		released_restarts += restarts(**oldest);
 		released_wraps += wraps(**oldest);
 		released_splits += splits(**oldest);
+		(*oldest)->count_wraps();
+		/* A gone address space's space takes nothing that would be used
+		 * again with it. */
+		if (departed == spaces.end())
+			figures.evicted.fetch_add(1, std::memory_order_relaxed);
 		spaces.erase(oldest);
 		++evicted;
 	}
@@ -2121,7 +2287,6 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	try {
 		space = std::make_unique<Space>();
 		space->syscalls = std::make_unique<EmbeddedSyscallHandler>(*space);
-		space->tlb = std::make_unique<Core::EmbedderTLBEntry[]>(tlb_entries);
 		spaces.reserve(spaces.size() + 1);
 	} catch (...) {
 		return nullptr;
@@ -2139,7 +2304,6 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	space->diagnostics = &diagnostics;
 	if (!space->callret.reserve())
 		return nullptr;
-	space->flush_tlb();
 	{
 		std::lock_guard lock{context_build_lock()};
 		using FEXCore::Config::Set;
@@ -2186,7 +2350,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	pointers.EmbedderStringHelper = reinterpret_cast<uint64_t>(&embedder_string);
 	pointers.EmbedderRandomHelper = reinterpret_cast<uint64_t>(&guest_random);
 	pointers.EmbedderFPHelper = reinterpret_cast<uint64_t>(&embedder_fp);
-	frame->Embedder.TLB = reinterpret_cast<uint64_t>(space->tlb.get());
+	space->tlb_end = reinterpret_cast<Core::EmbedderTLBEntry *>(frame->Embedder.TLB);
 	frame->Embedder.HostContext = reinterpret_cast<uint64_t>(space.get());
 	frame->Embedder.CodeSizePerNode = code_bytes_per_node;
 	spaces.push_back(std::move(space));
@@ -2326,14 +2490,34 @@ FexEngine::CodePageStorage FexEngine::code_page_storage() const noexcept
 	return storage;
 }
 
-void Space::reclaim_code_pages() noexcept
+bool Space::count_wraps() noexcept
 {
 	const auto wraps = FexEngine::Impl::wraps(*this);
-	const auto limit = engine->maximum_tracked_pages;
-	if (wraps == wraps_seen && (limit == 0 || code_pages.size() <= limit))
-		return;
+	if (wraps == wraps_seen)
+		return false;
+	engine->figures.wrapped.fetch_add(wraps - wraps_seen, std::memory_order_relaxed);
 	wraps_seen = wraps;
+	return true;
+}
+
+void Space::lose_code() noexcept
+{
+	if (!code_pages.empty() || code_pages_incomplete)
+		engine->figures.lost.fetch_add(1, std::memory_order_relaxed);
 	clear_code();
+}
+
+void Space::reclaim_code_pages() noexcept
+{
+	const auto limit = engine->maximum_tracked_pages;
+	const bool wrapped = count_wraps();
+	if (!wrapped && (limit == 0 || code_pages.size() <= limit))
+		return;
+	/* A wrap has dropped the translations already. */
+	if (wrapped)
+		clear_code();
+	else
+		lose_code();
 	++engine->code_page_reclaims;
 }
 
@@ -2382,6 +2566,76 @@ void FexEngine::settle_stuck_participants(unsigned long generation, ExecutionMod
 			held->settle_stuck();
 }
 
+void FexEngine::Impl::apply_code_changes(
+	Space &space, const AddressSpaceChanges &changes) noexcept
+{
+	bool named = changes.all_code;
+	for (const auto &range : changes.code_ranges)
+		named = named || range.length == 0;
+	const bool holds = !space.code_pages.empty() || space.code_pages_incomplete;
+	if (named) {
+		diagnostics.whole_drops_named += holds;
+		space.lose_code();
+		return;
+	}
+	if (changes.code_history_lost) {
+		if (!drop_changed_pages(space, changes))
+			space.lose_code();
+		return;
+	}
+	for (const auto &range : changes.code_ranges) {
+		if (space.registry && !space.code_pages_incomplete &&
+		    range.length == guest_page_size &&
+		    (range.address & guest_page_mask) == range.address &&
+		    !space.code_pages.contains(range.address))
+			continue;
+		++diagnostics.replayed_code_ranges;
+		space.invalidate_code(range.address, range.length);
+	}
+}
+
+/* The history cannot name what changed, but it may still say which of the
+ * pages this space holds code for did: those go, and every other translation
+ * stays. False when the whole translation has to go: the pages cannot be told
+ * apart, or so many changed that starting the code buffer over, which the
+ * dropped pages' blocks otherwise fill, is the cheaper way. The count is
+ * bounded too, as each page costs a pass of its own over the thread's caches. */
+bool FexEngine::Impl::drop_changed_pages(
+	Space &space, const AddressSpaceChanges &changes) noexcept
+{
+	const bool holds = !space.code_pages.empty() || space.code_pages_incomplete;
+	int count = -1;
+	/* The held set is complete only with a registry and no lost insert. */
+	if (changes.changed_pages != nullptr && space.registry &&
+	    !space.code_pages_incomplete) {
+		try {
+			asked_pages.assign(space.code_pages.begin(), space.code_pages.end());
+			changed_pages.assign(asked_pages.size(), 0);
+			count = changes.changed_pages(changes.changed_pages_context,
+				space.code_sequence, asked_pages.data(), asked_pages.size(),
+				changed_pages.data());
+		} catch (const std::bad_alloc &) {
+		}
+	}
+	if (count < 0) {
+		diagnostics.whole_drops_unknown += holds;
+		return false;
+	}
+	const auto marked = static_cast<std::size_t>(count);
+	if (2 * marked > asked_pages.size() || marked > selective_page_limit) {
+		++diagnostics.whole_drops_broad;
+		return false;
+	}
+	for (std::size_t index = 0; index < asked_pages.size(); ++index)
+		if (changed_pages[index] != 0)
+			space.invalidate_code(asked_pages[index], guest_page_size);
+	diagnostics.selective_drops += !asked_pages.empty();
+	diagnostics.selective_pages_dropped += marked;
+	diagnostics.selective_pages_kept += asked_pages.size() - marked;
+	figures.kept.fetch_add(asked_pages.size() - marked, std::memory_order_relaxed);
+	return true;
+}
+
 void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 	const AddressSpaceChanges &changes, bool orders_stores) noexcept
 {
@@ -2405,22 +2659,7 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 			for (const auto &range : changes.mapping_ranges)
 				space->retire_tlb_range(range.address, range.length);
 		}
-		bool whole = changes.all_code;
-		for (const auto &range : changes.code_ranges)
-			whole = whole || range.length == 0;
-		if (whole) {
-			space->clear_code();
-		} else {
-			for (const auto &range : changes.code_ranges) {
-				if (space->registry && !space->code_pages_incomplete &&
-				    range.length == guest_page_size &&
-				    (range.address & guest_page_mask) == range.address &&
-				    !space->code_pages.contains(range.address))
-					continue;
-				++impl_->diagnostics.replayed_code_ranges;
-				space->invalidate_code(range.address, range.length);
-			}
-		}
+		impl_->apply_code_changes(*space, changes);
 		space->mapping_sequence = changes.mapping_sequence;
 		space->code_sequence = changes.code_sequence;
 	}
@@ -2635,6 +2874,14 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	/* Registrations of a page by another vCPU wait for this one to leave
 	 * the engine once, so a store it translated lands first. */
 	space->participant.engine_epoch.fetch_add(1, std::memory_order_seq_cst);
+	/* A run of a single instruction compiles a unit of one that nothing
+	 * keeps, without asking the hooks that count a compile. */
+	const auto run_one = [&](std::uint32_t mode) noexcept {
+		impl_->figures.made.fetch_add(1, std::memory_order_relaxed);
+		space->context->ExecuteEmbedded(thread, true, mode);
+	};
+	if (impl_->stepping || request.single_instruction)
+		impl_->figures.made.fetch_add(1, std::memory_order_relaxed);
 	space->context->ExecuteEmbedded(thread, request.single_instruction, 0);
 	for (;;) {
 		/* A store into the running unit's own code left before it
@@ -2642,7 +2889,11 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 		 * store publishes, and the dispatch goes on from freshly fetched
 		 * code. */
 		if (frame->Embedder.ExitReason == Core::EMBEDDER_EXIT_CODE_WRITE) {
-			space->context->ExecuteEmbedded(thread, true, 0);
+			/* The unit that left may have spent the whole budget: its
+			 * instruction, which has not retired, gets its own back. */
+			++frame->Embedder.Budget;
+			--frame->Embedder.Unretired;
+			run_one(0);
 			continue;
 		}
 		/* A fault the special checks did not settle in full: the
@@ -2655,8 +2906,7 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 			/* Its checks settle all its flags into MXCSR, so FPSR keeps
 			 * the guest's from before it. */
 			const auto fpsr = read_fpsr();
-			space->context->ExecuteEmbedded(thread, true,
-				(fp_mode & ~Core::EMBEDDER_FP_MODE_CHECK_SPECIAL) | Core::EMBEDDER_FP_MODE_CHECK_ALL);
+			run_one((fp_mode & ~Core::EMBEDDER_FP_MODE_CHECK_SPECIAL) | Core::EMBEDDER_FP_MODE_CHECK_ALL);
 			write_fpsr(fpsr);
 			space->fp_retrying = false;
 			continue;

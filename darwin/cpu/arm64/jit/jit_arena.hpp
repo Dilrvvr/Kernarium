@@ -88,11 +88,19 @@ public:
 	 * slab, whatever the distance between the arena and the image. A slab's
 	 * copy is written, in the window that stores the first block placed in
 	 * the slab, after every reset(); a block lies wholly in one slab, after
-	 * its copy. `thunk` must stay valid for the arena's life. Called before
-	 * the first store; an arena that never calls it keeps one run of blocks
-	 * and writes no copy. */
+	 * its copy.
+	 *
+	 * A `routine`, position-independent as well, is what the BLs of a block's
+	 * cold_routine relocations reach: a slab's copy of it is written by the
+	 * first store_block of such a block into the slab after a reset(), in
+	 * front of the block, so an arena that holds none of them pays nothing.
+	 *
+	 * `thunk` and `routine` must stay valid for the arena's life. Called
+	 * before the first store; an arena that never calls it keeps one run of
+	 * blocks and writes no copy. */
 	void enable_slabs(std::span<const std::uint32_t> thunk,
-		std::size_t slab_bytes) noexcept;
+		std::size_t slab_bytes,
+		std::span<const std::uint32_t> routine = {}) noexcept;
 	/* Where the next block of `bytes` is stored, and the start of its slab's
 	 * thunk copy (null without slabs): what store() will do, without doing
 	 * it, so that a block can be given its branch displacements first. Null
@@ -176,10 +184,15 @@ private:
 	std::size_t retired_{};
 	/* The slabs (enable_slabs): zero without them. */
 	std::span<const std::uint32_t> thunk_{};
+	std::span<const std::uint32_t> routine_{};
 	std::size_t slab_bytes_{};
 	/* The slabs, counted from the first, whose thunk copy has been written
 	 * since the last reset. */
 	std::size_t slabs_written_{};
+	/* Where the routine's newest copy of this fill begins: only the slab the
+	 * next block goes to can need it, as used_ only grows until reset(). */
+	static constexpr std::size_t no_routine = static_cast<std::size_t>(-1);
+	std::size_t routine_at_{no_routine};
 
 	/* The offset the next block of `bytes` takes: the next 16-byte boundary,
 	 * moved past a slab's thunk copy and into the next slab when it would
