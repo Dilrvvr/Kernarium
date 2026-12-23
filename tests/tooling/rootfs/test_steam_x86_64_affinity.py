@@ -3,19 +3,25 @@
 """Which vCPUs the Deckarium session's programs may use while Steam runs a game.
 
 Each case works on a fake /proc and on the kernel's affinity calls recorded over it; nothing starts
-a guest, an X server or a process.
+a guest, an X server or a process. The X server is a stand-in that speaks the protocol over a
+socket pair.
 """
 
 from __future__ import annotations
 
-import ctypes
 import importlib.util
 import os
 import shutil
 import signal
+import socket
+import struct
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest import mock
 
@@ -114,6 +120,96 @@ class Guest:
             hook(task)
 
 
+class Wire:
+    """The launcher's end of a socket pair: connected already, so `connect` does nothing."""
+
+    def __init__(self, end: socket.socket) -> None:
+        self.end = end
+
+    def connect(self, _path: str) -> None:
+        pass
+
+    def __getattr__(self, name: str):
+        return getattr(self.end, name)
+
+
+class FakeX:
+    """An X server with window properties and a pointer. `held`, it takes requests and answers none."""
+
+    def __init__(self) -> None:
+        self.properties: dict[int, dict[str, int]] = {1: {}}  # 1 is the root window
+        self.closed: list[int] = []  # listed as the root's children, gone when asked about
+        self.pointer = (0, 0)
+        self.warps: list[tuple[int, int]] = []
+        self.cookies: list[tuple[bytes, bytes]] = []
+        self.held = False
+        self.ends: list[socket.socket] = []
+
+    def socket(self, *_family: int) -> Wire:
+        client, server = socket.socketpair()
+        self.ends.append(server)
+        threading.Thread(target=self.serve, args=(server,), daemon=True).start()
+        return Wire(client)
+
+    def close(self) -> None:
+        for end in self.ends:
+            with suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+
+    def serve(self, end: socket.socket) -> None:
+        with suppress(OSError), end, end.makefile("rb") as stream:
+
+            def padded(size: int) -> bytes:
+                return stream.read(size + -size % 4)[:size]
+
+            head = stream.read(12)
+            if len(head) < 12:
+                return
+            name, secret = struct.unpack_from("<6xHH", head)
+            self.cookies.append((padded(name), padded(secret)))
+            if not self.held:
+                body = struct.pack("<16xHHBB10x", 4, 0, 1, 1) + b"fake" + bytes(8)
+                body += struct.pack("<I16xHH16x", 1, 1280, 720)  # the screen: its root and size
+                end.sendall(struct.pack("<BxHHH", 1, 11, 0, len(body) // 4) + body)
+            atoms: dict[int, str] = {}
+            event = struct.pack("<B31x", 34)  # one that no client asks for, before the first answer
+            while head := stream.read(4):
+                opcode, length = struct.unpack("<BxH", head)
+                body = stream.read(4 * length - 4)
+                if self.held:
+                    continue
+                answer = self.answer(opcode, body, atoms)
+                if answer is not None:
+                    end.sendall(event + answer)
+                    event = b""
+
+    def answer(self, opcode: int, body: bytes, atoms: dict[int, str]) -> bytes | None:
+        if opcode == 16:  # InternAtom
+            (size,) = struct.unpack_from("<H", body)
+            atom = 100 + len(atoms)
+            atoms[atom] = body[4 : 4 + size].decode()
+            return struct.pack("<BxHII20x", 1, 0, 0, atom)
+        if opcode == 20:  # GetProperty
+            window, atom = struct.unpack_from("<II", body)
+            if window not in self.properties:
+                return struct.pack("<BB30x", 0, 3)  # BadWindow
+            value = self.properties[window].get(atoms[atom])
+            if value is None:
+                return struct.pack("<B31x", 1)
+            return struct.pack("<BBHIIII12xI", 1, 32, 0, 1, 6, 0, 1, value)
+        if opcode == 15:  # QueryTree
+            children = [window for window in self.properties if window != 1] + self.closed
+            reply = struct.pack("<BxHIIIH14x", 1, 0, len(children), 1, 0, len(children))
+            return reply + struct.pack(f"<{len(children)}I", *children)
+        if opcode == 38:  # QueryPointer
+            return struct.pack("<BBHIIIhhhhH6x", 1, 1, 0, 0, 1, 0, *self.pointer, 0, 0, 0)
+        if opcode == 41:  # WarpPointer has no reply
+            self.warps.append(struct.unpack_from("<hh", body, 16))
+            return None
+        assert opcode == 43, opcode  # GetInputFocus
+        return struct.pack("<BxHII20x", 1, 0, 0, 1)
+
+
 class Screen:
     """What Gamescope says is in front, as the case sets it."""
 
@@ -124,6 +220,19 @@ class Screen:
     def game_in_front(self) -> bool:
         self.asked += 1
         return self.front
+
+
+def serve_x(case: unittest.TestCase) -> FakeX:
+    """A `FakeX` as the display of `case`, with time to answer that no loaded host misses."""
+    server = FakeX()
+    case.addCleanup(server.close)
+    stand_in = types.SimpleNamespace(socket=server.socket, AF_UNIX=socket.AF_UNIX)
+    case.enterContext(mock.patch.object(launcher, "socket", stand_in, create=True))
+    case.enterContext(mock.patch.object(launcher, "X_ANSWER_SECONDS", 5.0, create=True))
+    case.enterContext(mock.patch.dict(os.environ, {"DISPLAY": ":7"}))
+    case.enterContext(mock.patch.dict(os.environ))
+    os.environ.pop("XAUTHORITY", None)
+    return server
 
 
 class Case(unittest.TestCase):
@@ -436,6 +545,73 @@ class Binding(Case):
         self.tick()
         self.assertLess(len(made), 100)
 
+    def test_a_cleanup_that_fails_is_tried_again_until_it_is_done(self) -> None:
+        self.desktop()
+        tree = self.game()
+        self.tick(front=True)
+        failure = OSError(12, "no memory")
+        with (
+            mock.patch.object(launcher.os, "listdir", side_effect=failure),
+            mock.patch("builtins.print"),
+        ):
+            self.tick()  # the look fails, and so does the cleanup after it
+        self.guest.end(*tree)
+        self.tick()
+        self.assert_masks((*DESKTOP, *SOUND), EVERY)
+
+    def test_a_thread_that_could_not_be_freed_is_freed_at_a_later_wake(self) -> None:
+        self.desktop()
+        tree = self.game()
+        self.tick(front=True)
+        self.guest.end(*tree)
+
+        def fail_for_steam(task: int, cpus) -> None:
+            if task == 13:
+                raise OSError(12, "no memory")
+            self.guest.set(task, cpus)
+
+        with mock.patch.object(launcher.os, "sched_setaffinity", fail_for_steam, create=True):
+            self.tick()
+        self.assertEqual(self.guest.masks[13], {5})
+        self.tick()
+        self.assert_masks((*DESKTOP, *SOUND), EVERY)
+
+    def test_what_the_passes_leave_unplaced_is_taken_up_at_the_next_wake(self) -> None:
+        self.desktop()
+        tree = self.game()
+        chain = [tree[-1]]
+        real = launcher.session_tree
+
+        def tree_then_child(*args):
+            # Each program starts the next one after the processes were listed, before it is placed.
+            found = real(*args)
+            if args[0] and len(chain) < 5:
+                chain.append(self.guest.add(50 + len(chain), "child", chain[-1]))
+            return found
+
+        with mock.patch.object(launcher, "session_tree", tree_then_child):
+            self.tick()
+            self.assertEqual(self.guest.mask(chain[-1]), EVERY)
+            self.guest.masks[tree[-1]] = frozenset({2})  # the program's own choice meanwhile
+            self.tick()
+            self.tick()
+        self.assert_masks(chain[1:], {0, 1, 2, 3})
+        self.assertEqual(self.guest.masks[tree[-1]], {2})
+
+    def test_a_sound_service_that_restarts_during_a_game_gets_its_vcpu(self) -> None:
+        self.desktop()
+        self.game()
+        self.tick(front=True)
+        old = 20
+        # While the game is in front, and while Steam's menu is.
+        for pid, front in ((23, True), (24, False)):
+            with self.subTest(front=front):
+                self.guest.end(old)
+                self.guest.add(pid, "pipewire", group=f"{SERVICES}pipewire.service\n", threads=2)
+                self.tick(front)
+                self.assert_masks((pid,), {4})
+                old = pid
+
     def test_an_error_turns_the_binding_off_and_frees_everything(self) -> None:
         self.desktop()
         tree = self.game()
@@ -558,6 +734,30 @@ class AtRest(Case):
         self.assert_masks(WEB, {0, 1, 2, 3})
         self.assert_masks(NOT_WEB, {4, 5})
 
+    def test_a_client_that_restarts_after_setup_is_not_grouped_until_the_next_run(self) -> None:
+        for early in (False, True):
+            with self.subTest(early=early):
+                self.setUp()
+                self.affinity = launcher.Affinity(
+                    set(self.guest.every), self.screen, self.guest.proc, early=early
+                )
+                self.stands()
+                self.assert_masks(WEB, {0, 1, 2, 3})
+                self.affinity.setup_done()
+                self.assert_masks((*DESKTOP, *SOUND), EVERY)
+                # Steam restarts its client inside the launcher that runs.
+                self.guest.end(13, 14)
+                self.guest.add(15, "steam", 12, threads=2)
+                self.guest.add(16, "steamwebhelper", 15)
+                self.tick()
+                self.tick()
+                self.assert_masks((15, 16), EVERY)
+                self.affinity.release()
+                self.affinity.page_stands()
+                self.tick()
+                self.assert_masks((16,), {0, 1, 2, 3})
+                self.assert_masks((15,), {4, 5})
+
     def test_a_next_client_starts_free(self) -> None:
         self.stands()
         self.affinity.release()
@@ -615,26 +815,12 @@ class Switch(Case):
         self.assertEqual(released.call_count, 2)
 
 
-class Server:
-    """The X server's answers, as `GameScreen.value` and `GameScreen.windows` would read them."""
-
-    def __init__(self, focused: int | None, windows: dict[int, dict[str, int]]) -> None:
-        self.focused = focused
-        self.properties = windows
-        self.screen = launcher.GameScreen()
-        self.screen.root = 1
-        self.screen.connect = lambda: True
-        self.screen.drain = lambda: None
-        self.screen.windows = lambda: list(self.properties)
-        self.screen.value = self.value
-
-    def value(self, window: int, name: str) -> int | None:
-        if window == 1:
-            return self.focused if name == "GAMESCOPE_FOCUSED_APP" else None
-        return self.properties[window].get(name)
-
-
 class InFront(unittest.TestCase):
+    """What the X server says, asked over the protocol."""
+
+    def setUp(self) -> None:
+        self.server = serve_x(self)
+
     def test_an_app_other_than_steam_is_focused_and_no_overlay_takes_input(self) -> None:
         overlay = {"STEAM_OVERLAY": 1, "STEAM_INPUT_FOCUS": 0}
         cases = (
@@ -649,28 +835,99 @@ class InFront(unittest.TestCase):
         )
         for what, focused, windows, front in cases:
             with self.subTest(what=what):
-                self.assertIs(Server(focused, windows).screen.game_in_front(), front)
+                root = {} if focused is None else {"GAMESCOPE_FOCUSED_APP": focused}
+                self.server.properties = {1: root, **windows}
+                self.assertIs(launcher.GameScreen().game_in_front(), front)
 
     def test_neither_a_closed_window_nor_a_lost_server_ends_the_process(self) -> None:
-        xlib = mock.MagicMock()
-        xlib.XOpenDisplay.return_value = 5
-        xlib.XDefaultRootWindow.return_value = 1
+        self.server.properties = {1: {"GAMESCOPE_FOCUSED_APP": 440}, 2: {}}
+        self.server.closed = [3]
         screen = launcher.GameScreen()
-        with mock.patch.object(ctypes, "CDLL", return_value=xlib):
-            self.assertIs(screen.connect(), True)
-        # Xlib ends the process after its handler of a lost connection returns, unless the display's exit
-        # handler is replaced too, and its own handler does not return at all.
-        (ignored,), _ = xlib.XSetErrorHandler.call_args
-        (returns,), _ = xlib.XSetIOErrorHandler.call_args
-        (display, leave, data), _ = xlib.XSetIOErrorExitHandler.call_args
-        self.assertEqual((ignored(None, None), returns(None), display), (0, 0, 5))
-        leave(5, data)
-        self.assertIs(screen.connect(), False)
+        self.assertIs(screen.game_in_front(), True)
+        self.server.close()
+        with self.assertRaises(OSError):
+            screen.game_in_front()
+        # The connection that was lost is not kept: another is made once the pause is over.
+        screen.again = 0.0
+        self.assertIs(screen.game_in_front(), True)
 
-    def test_without_a_server_nothing_is_in_front(self) -> None:
+    def test_without_a_display_there_is_no_answer(self) -> None:
+        del os.environ["DISPLAY"]
+        with self.assertRaises(OSError):
+            launcher.GameScreen().game_in_front()
+
+    def test_the_cookie_of_the_display_is_shown_to_the_server(self) -> None:
+        def entry(number: bytes, secret: bytes) -> bytes:
+            fields = (b"host", number, b"MIT-MAGIC-COOKIE-1", secret)
+            return struct.pack(">H", 256) + b"".join(struct.pack(">H", len(f)) + f for f in fields)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Xauthority"
+            path.write_bytes(entry(b"6", b"other") + entry(b"7", b"the secret, 16 b"))
+            os.environ["XAUTHORITY"] = str(path)
+            launcher.GameScreen().game_in_front()
+        self.assertEqual(self.server.cookies, [(b"MIT-MAGIC-COOKIE-1", b"the secret, 16 b")])
+
+    def test_a_parked_pointer_is_moved_to_the_middle_and_another_is_left_alone(self) -> None:
+        for pointer, expected in (((1279, 719), [(640, 360)]), ((300, 200), [])):
+            with self.subTest(pointer=pointer):
+                self.server.pointer, self.server.warps = pointer, []
+                launcher.centre_parked_pointer()
+                self.assertEqual(self.server.warps, expected)
+
+    def test_a_pointer_question_without_an_answer_is_given_up(self) -> None:
+        self.server.held = True
+        with mock.patch.object(launcher, "X_ANSWER_SECONDS", 0.2, create=True):
+            began = time.monotonic()
+            launcher.centre_parked_pointer()
+        self.assertLess(time.monotonic() - began, 5)
+        del os.environ["DISPLAY"]
+        launcher.centre_parked_pointer()
+        self.assertEqual(self.server.warps, [])
+
+
+class Silence(Case):
+    """An X server that stops answering does not stop the supervisor."""
+
+    def test_a_held_reply_frees_everything_and_the_server_is_asked_again_later(self) -> None:
+        server = serve_x(self)
+        server.properties = {1: {"GAMESCOPE_FOCUSED_APP": 440}, 2: {}}
         screen = launcher.GameScreen()
-        with mock.patch.object(ctypes, "CDLL", side_effect=OSError("no libX11")):
-            self.assertIs(screen.game_in_front(), False)
+        self.affinity = launcher.Affinity(set(self.guest.every), screen, self.guest.proc)
+        self.desktop()
+        tree = self.game()
+        self.tick()
+        self.assert_masks(SOUND, {4})
+        with (
+            mock.patch.object(launcher, "X_ANSWER_SECONDS", 0.2, create=True),
+            mock.patch.object(launcher, "X_AGAIN_SECONDS", 60.0, create=True),
+            mock.patch("builtins.print") as told,
+        ):
+            screen.pause = 60.0
+            for held in (True, True, False):
+                server.held = held
+                began = time.monotonic()
+                self.tick()
+                self.assertLess(time.monotonic() - began, 5)
+                self.assert_masks((*DESKTOP, *SOUND, *tree), EVERY)
+        # Told once, and no further connection before the pause is over.
+        self.assertEqual(told.call_count, 1)
+        self.assertEqual(len(server.ends), 1)
+        screen.again = 0.0
+        self.tick()
+        self.assertEqual(len(server.ends), 2)
+        self.assert_masks(tree, {0, 1, 2, 3})
+        self.assert_masks(SOUND, {4})
+        self.assert_masks(DESKTOP, {5})
+
+    def test_a_server_that_does_not_greet_is_given_up_too(self) -> None:
+        server = serve_x(self)
+        server.held = True
+        with mock.patch.object(launcher, "X_ANSWER_SECONDS", 0.2, create=True):
+            began = time.monotonic()
+            with self.assertRaises(OSError):
+                launcher.GameScreen().game_in_front()
+        self.assertLess(time.monotonic() - began, 5)
 
 
 class Recorded:
@@ -688,6 +945,9 @@ class Recorded:
 
     def page_stands(self) -> None:
         self.events.append("page")
+
+    def setup_done(self) -> None:
+        self.events.append("setup_done")
 
     def release(self) -> None:
         self.events.append("release")
@@ -716,6 +976,8 @@ class Supervisor(unittest.TestCase):
         def sleep(_seconds: float) -> None:
             self.assertLess(self.polls, 100, "the loop did not end")
 
+        self.directory, self.client = directory, Client
+
         for target, name, value in (
             (launcher, "STEAM_PROGRESS", directory),
             (launcher, "CMDLINE", directory / "cmdline"),
@@ -736,6 +998,24 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(
             self.recorded.events, ["page", *["tick"] * 5, "release", "stop", "release", "stop"]
         )
+
+    def test_the_word_that_setup_is_complete_reaches_the_affinity(self) -> None:
+        log = self.directory / ".local/share/Steam" / launcher.OOBE_LOG
+        log.parent.mkdir(parents=True)
+
+        def client(*_args, **_options):
+            with log.open("a") as written:
+                written.write(f"{launcher.OOBE_COMPLETE}\n")
+            return self.client()
+
+        with (
+            mock.patch.object(launcher, "start", client),
+            mock.patch.object(launcher, "await_departure", return_value=True),
+        ):
+            launcher.run_session()
+        events = self.recorded.events
+        self.assertIn("setup_done", events)
+        self.assertLess(events.index("setup_done"), events.index("release"))
 
     def test_a_stop_in_play_frees_before_the_client_is_stopped(self) -> None:
         self.recorded.signal_then = signal.SIGTERM

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, closing, suppress
 import fcntl
 import hashlib
 import os
@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import select
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -409,6 +411,120 @@ def big_picture_visible() -> bool:
     return False
 
 
+X_ANSWER_SECONDS = 0.25  # for all that one look asks of the X server
+X_AGAIN_SECONDS = 0.5  # until a server that did not answer is asked again, doubled each time it does not
+X_AGAIN_MOST_SECONDS = 30.0
+
+
+def x_padded(data: bytes) -> bytes:
+    return data + bytes(-len(data) % 4)
+
+
+def x_cookie(number: str) -> tuple[bytes, bytes]:
+    """What $XAUTHORITY holds for display `number`: the protocol's name and secret, empty without one."""
+    data = proc_file(os.environ.get("XAUTHORITY", ""))
+    at = 0
+    while at < len(data):
+        at += 2  # the address family
+        fields = []
+        for _ in range(4):  # the address, the display's number, the protocol's name and its secret
+            size = int.from_bytes(data[at : at + 2], "big")
+            fields.append(data[at + 2 : at + 2 + size])
+            at += 2 + size
+        if fields[1] in (b"", number.encode()) and fields[2] == b"MIT-MAGIC-COOKIE-1":
+            return fields[2], fields[3]
+    return b"", b""
+
+
+class XServer:
+    """A connection to the X server on which nothing is waited for past `deadline`.
+
+    Xlib and XCB wait for a reply without a limit, and Xlib ends the process when the connection is lost, so
+    the few requests made here are written to the socket and read from it. OSError when the server is gone or
+    too late: the connection is of no use after that.
+    """
+
+    def __init__(self) -> None:
+        number = os.environ.get("DISPLAY", "").rpartition(":")[2].split(".")[0]
+        if not number.isdigit():
+            raise OSError("no X display")
+        self.atoms: dict[str, int] = {}
+        self.deadline = time.monotonic() + X_ANSWER_SECONDS
+        self.socket = socket.socket(socket.AF_UNIX)
+        try:
+            self.wait()
+            self.socket.connect(f"/tmp/.X11-unix/X{number}")
+            name, secret = x_cookie(number)
+            greeting = struct.pack("<cxHHHH2x", b"l", 11, 0, len(name), len(secret))  # little-endian, X11
+            self.send(greeting + x_padded(name) + x_padded(secret))
+            head = self.read(8)
+            body = self.read(4 * struct.unpack_from("<H", head, 6)[0])
+            if head[0] != 1:
+                raise OSError("the X server refused the connection")
+            vendor, formats = struct.unpack_from("<H", body, 16)[0], body[21]
+            screen = 32 + (vendor + 3 & ~3) + 8 * formats  # the first screen
+            self.root = struct.unpack_from("<I", body, screen)[0]
+            self.size = struct.unpack_from("<HH", body, screen + 20)
+        except OSError:
+            self.socket.close()
+            raise
+
+    def wait(self) -> None:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the X server did not answer in time")
+        self.socket.settimeout(left)
+
+    def send(self, data: bytes) -> None:
+        self.wait()
+        self.socket.sendall(data)
+
+    def read(self, size: int) -> bytes:
+        data = b""
+        while len(data) < size:
+            self.wait()
+            more = self.socket.recv(size - len(data))
+            if not more:
+                raise ConnectionError("the X server closed the connection")
+            data += more
+        return data
+
+    def ask(self, requests: list[tuple[int, bytes]]) -> list[bytes | None]:
+        """Send requests that each have a reply, all at once, and take the reply of each: None for one that
+        the server rejects, as for a window that has closed meanwhile."""
+        self.send(b"".join(struct.pack("<BxH", opcode, 1 + len(body) // 4) + body for opcode, body in requests))
+        replies: list[bytes | None] = []
+        while len(replies) < len(requests):
+            packet = self.read(32)
+            if packet[0] in (1, 35):  # a reply, or an event that has a length of its own
+                packet += self.read(4 * struct.unpack_from("<I", packet, 4)[0])
+            if packet[0] <= 1:  # any other is an event that the server sends unasked
+                replies.append(packet if packet[0] else None)
+        return replies
+
+    def values(self, windows: list[int], name: str) -> list[int | None]:
+        """The first value of each window's 32-bit property `name`, None without one."""
+        if name not in self.atoms:
+            data = name.encode()
+            reply = self.ask([(16, struct.pack("<H2x", len(data)) + x_padded(data))])[0]  # InternAtom
+            self.atoms[name] = struct.unpack_from("<I", reply, 8)[0]
+        replies = self.ask([(20, struct.pack("<IIIII", window, self.atoms[name], 0, 0, 1)) for window in windows])
+        return [  # GetProperty: the format is 32 and the length is not zero
+            struct.unpack_from("<I", reply, 32)[0] if reply and reply[1] == 32 and any(reply[16:20]) else None
+            for reply in replies
+        ]
+
+    def windows(self) -> list[int]:
+        """The windows just below the root."""
+        reply = self.ask([(15, struct.pack("<I", self.root))])[0]  # QueryTree
+        if reply is None:
+            return []
+        return list(struct.unpack_from(f"<{struct.unpack_from('<H', reply, 16)[0]}I", reply, 32))
+
+    def close(self) -> None:
+        self.socket.close()
+
+
 def centre_parked_pointer() -> None:
     """Move the X11 pointer from the screen's last pixel to the middle of the screen.
 
@@ -418,38 +534,13 @@ def centre_parked_pointer() -> None:
     first click. Gamescope parks it again as the windows settle, so this is
     asked repeatedly for a while; a pointer anywhere else is left alone.
     """
-    import ctypes
-
-    xlib = ctypes.CDLL("libX11.so.6")
-    pointer = ctypes.POINTER
-    xlib.XOpenDisplay.restype = ctypes.c_void_p
-    xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
-    display = xlib.XOpenDisplay(None)
-    if not display:
-        return
-    try:
-        xlib.XDefaultScreen.argtypes = [ctypes.c_void_p]
-        xlib.XDisplayWidth.argtypes = xlib.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        xlib.XRootWindow.restype = ctypes.c_ulong
-        xlib.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        xlib.XQueryPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong, pointer(ctypes.c_ulong),
-                                       pointer(ctypes.c_ulong), pointer(ctypes.c_int), pointer(ctypes.c_int),
-                                       pointer(ctypes.c_int), pointer(ctypes.c_int), pointer(ctypes.c_uint)]
-        xlib.XWarpPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
-                                      ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int]
-        xlib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        screen = xlib.XDefaultScreen(display)
-        root = xlib.XRootWindow(display, screen)
-        width, height = xlib.XDisplayWidth(display, screen), xlib.XDisplayHeight(display, screen)
-        reply = [ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int(),
-                 ctypes.c_int(), ctypes.c_int(), ctypes.c_uint()]
-        xlib.XQueryPointer(display, root, *(ctypes.byref(value) for value in reply))
-        if (reply[2].value, reply[3].value) == (width - 1, height - 1):
-            xlib.XWarpPointer(display, 0, root, 0, 0, 0, 0, width // 2, height // 2)
-            xlib.XSync(display, 0)
-    finally:
-        xlib.XCloseDisplay.argtypes = [ctypes.c_void_p]
-        xlib.XCloseDisplay(display)
+    with suppress(OSError), closing(XServer()) as server:
+        reply = server.ask([(38, struct.pack("<I", server.root))])[0]  # QueryPointer
+        width, height = server.size
+        if reply and struct.unpack_from("<hh", reply, 16) == (width - 1, height - 1):
+            # WarpPointer, and a question after it, whose answer says that the server has done it.
+            server.send(struct.pack("<BxHIIhhHHhh", 41, 6, 0, server.root, 0, 0, 0, 0, width // 2, height // 2))
+            server.ask([(43, b"")])  # GetInputFocus
 
 
 def installed(binary: Path) -> bool:
@@ -932,6 +1023,7 @@ def session_environment(home: Path) -> dict[str, str]:
 WEB_HELPER = b"steamwebhelper"  # how the name of every one of them begins
 STEAM_APP = 769  # the id by which Gamescope knows Steam's own windows
 SOUND_UNITS = frozenset({b"pipewire.service", b"pipewire-pulse.service", b"wireplumber.service"})
+SOUND_NAMES = frozenset({b"pipewire\n", b"pipewire-pulse\n", b"wireplumber\n"})  # their `comm`
 # Processes are gone over again until no thread needs a change, so that one begun during a pass is found, but
 # no more often than this.
 BINDING_PASSES = 3
@@ -969,19 +1061,22 @@ def proc_file(path: str) -> bytes:
         return b""
 
 
-def scan(proc: Path = Path("/proc")) -> tuple[set[tuple[int, int]], set[int]]:
-    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time), and the web helpers.
+def scan(proc: Path = Path("/proc")) -> tuple[set[tuple[int, int]], set[int], set[int]]:
+    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time), the web helpers, and
+    the processes that have a name of the sound's.
 
     One name is read for each process: this is what a wake costs while nothing changes.
     """
     found = set()
-    webs = set()
+    webs, sounds = set(), set()
     for name in os.listdir(proc):
         if not name.isdigit():
             continue
         comm = proc_file(f"{proc}/{name}/comm")
         if comm.startswith(WEB_HELPER):
             webs.add(int(name))
+        if comm in SOUND_NAMES:
+            sounds.add(int(name))
         if comm != b"reaper\n":
             continue
         words = proc_file(f"{proc}/{name}/cmdline").split(b"\0")
@@ -991,7 +1086,7 @@ def scan(proc: Path = Path("/proc")) -> tuple[set[tuple[int, int]], set[int]]:
         with suppress(OSError, ValueError, IndexError):
             if os.stat(f"{proc}/{name}").st_uid == os.getuid():
                 found.add((int(name), process_stat(int(name), proc)[2]))
-    return found, webs
+    return found, webs, sounds
 
 
 def session_tree(reapers: list[int], proc: Path = Path("/proc")) -> tuple[set[int], list[int], list[int], list[int]]:
@@ -1038,13 +1133,17 @@ def place(
     changed = False
     for pid in pids:
         # A process or a thread that has ended meanwhile is left out.
-        with suppress(OSError):
+        with suppress(FileNotFoundError, ProcessLookupError):
             for task in os.listdir(f"{proc}/{pid}/task"):
-                with suppress(OSError):
+                try:
                     mask = os.sched_getaffinity(int(task))
                     if mask != cpus and (only is None or mask in only):
                         os.sched_setaffinity(int(task), cpus)
                         changed = True
+                except (ProcessLookupError, PermissionError):
+                    pass  # ended, or another user's
+                except OSError:
+                    changed = True  # it is there and stays as it was: the passes are not done
     return changed
 
 
@@ -1052,118 +1151,41 @@ class GameScreen:
     """What Gamescope says is in front, asked of the X server over one connection."""
 
     def __init__(self) -> None:
-        self.xlib = self.display = None
-        self.root = 0
-        self.atoms: dict[str, int] = {}
-        self.handlers: tuple = ()
-        self.lost = False
-
-    def connect(self) -> bool:
-        if self.display:
-            return not self.lost
-        import ctypes
-
-        try:
-            xlib = ctypes.CDLL("libX11.so.6")
-        except OSError:
-            return False
-        pointer = ctypes.POINTER
-        void, number, long = ctypes.c_void_p, ctypes.c_int, ctypes.c_long
-        ulong = window = atom = ctypes.c_ulong
-        xlib.XOpenDisplay.restype = void
-        xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
-        xlib.XDefaultRootWindow.restype = window
-        xlib.XDefaultRootWindow.argtypes = [void]
-        xlib.XInternAtom.restype = atom
-        xlib.XInternAtom.argtypes = [void, ctypes.c_char_p, number]
-        xlib.XGetWindowProperty.argtypes = [void, window, atom, long, long, number, atom, pointer(atom),
-                                            pointer(number), pointer(ulong), pointer(ulong), pointer(void)]
-        xlib.XQueryTree.argtypes = [void, window, pointer(window), pointer(window), pointer(pointer(window)),
-                                    pointer(ctypes.c_uint)]
-        xlib.XFree.argtypes = [void]
-        xlib.XPending.argtypes = [void]
-        xlib.XNextEvent.argtypes = [void, void]
-
-        def lost(_display, _data) -> None:
-            self.lost = True
-
-        # A window may close between two questions, and the server may end before this process does.
-        # Xlib's own handlers end the process for either, which would leave the programs bound; for a
-        # lost connection it does so even after a handler that returns, unless the exit handler returns too.
-        ignore = ctypes.CFUNCTYPE(number, void, void)(lambda _display, _error: 0)
-        returns = ctypes.CFUNCTYPE(number, void)(lambda _display: 0)
-        leave = ctypes.CFUNCTYPE(None, void, void)(lost)
-        self.handlers = (ignore, returns, leave)  # Xlib keeps only their addresses
-        xlib.XSetErrorHandler(ignore)
-        xlib.XSetIOErrorHandler(returns)
-        display = xlib.XOpenDisplay(None)
-        if not display:
-            return False
-        if hasattr(xlib, "XSetIOErrorExitHandler"):
-            xlib.XSetIOErrorExitHandler.argtypes = [void, type(leave), void]
-            xlib.XSetIOErrorExitHandler(display, leave, None)
-        self.xlib, self.display, self.root = xlib, display, xlib.XDefaultRootWindow(display)
-        return True
-
-    def drain(self) -> None:
-        """Take the events the server sends unasked, which would otherwise pile up."""
-        import ctypes
-
-        event = (ctypes.c_long * 24)()  # an XEvent is at most 24 longs
-        while not self.lost and self.xlib.XPending(self.display):
-            self.xlib.XNextEvent(self.display, event)
-
-    def value(self, window: int, name: str) -> int | None:
-        """The first value of a window's 32-bit property, None without one. Only whether it is zero or
-        Steam's id is read, so the sign that Xlib gives the top bit does not matter."""
-        import ctypes
-
-        if name not in self.atoms:
-            self.atoms[name] = self.xlib.XInternAtom(self.display, name.encode(), False)
-        kind, form, data = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_void_p()
-        count, after = ctypes.c_ulong(), ctypes.c_ulong()
-        status = self.xlib.XGetWindowProperty(
-            self.display, window, self.atoms[name], 0, 1, False, 0,
-            ctypes.byref(kind), ctypes.byref(form), ctypes.byref(count), ctypes.byref(after), ctypes.byref(data))
-        if not data:
-            return None
-        try:
-            if status or form.value != 32 or not count.value:
-                return None
-            return ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0]
-        finally:
-            self.xlib.XFree(data)
-
-    def windows(self) -> list[int]:
-        """The windows just below the root."""
-        import ctypes
-
-        root, parent, count = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_uint()
-        children = ctypes.POINTER(ctypes.c_ulong)()
-        if not self.xlib.XQueryTree(self.display, self.root, ctypes.byref(root), ctypes.byref(parent),
-                                    ctypes.byref(children), ctypes.byref(count)):
-            return []
-        if not children:
-            return []
-        try:
-            return children[: count.value]
-        finally:
-            self.xlib.XFree(children)
+        self.server: XServer | None = None
+        self.again = 0.0  # a server that did not answer is not asked before this
+        self.pause = X_AGAIN_SECONDS
 
     def game_in_front(self) -> bool:
         """Whether a window of an app other than Steam is in front and no overlay takes its input.
 
         Asked while a game runs. The id in front need not be the one that the game's `reaper` names: a
-        game added by hand is focused under another one."""
-        if not self.connect():
+        game added by hand is focused under another one. OSError when the server does not answer within
+        `X_ANSWER_SECONDS`, and until it is asked again."""
+        if time.monotonic() < self.again:
+            raise TimeoutError("the X server is not asked again yet")
+        try:
+            if self.server is None:
+                self.server = XServer()
+            else:
+                self.server.deadline = time.monotonic() + X_ANSWER_SECONDS
+            front = self.look(self.server)
+        except OSError:
+            if self.server is not None:
+                self.server.close()
+                self.server = None
+            self.again = time.monotonic() + self.pause
+            self.pause = min(2 * self.pause, X_AGAIN_MOST_SECONDS)
+            raise
+        self.pause = X_AGAIN_SECONDS
+        return front
+
+    @staticmethod
+    def look(server: XServer) -> bool:
+        if server.values([server.root], "GAMESCOPE_FOCUSED_APP")[0] in (None, 0, STEAM_APP):
             return False
-        self.drain()
-        if self.value(self.root, "GAMESCOPE_FOCUSED_APP") in (None, 0, STEAM_APP):
-            return False
-        return not any(
-            self.value(window, "STEAM_OVERLAY") and self.value(window, "STEAM_INPUT_FOCUS")
-            for window in self.windows()
-        )
+        windows = server.windows()
+        overlays = [window for window, value in zip(windows, server.values(windows, "STEAM_OVERLAY")) if value]
+        return not any(server.values(overlays, "STEAM_INPUT_FOCUS"))
 
 
 class Affinity:
@@ -1177,6 +1199,9 @@ class Affinity:
     where it is. All else has every vCPU while the game starts. The sound and the rest are bound when the
     game comes to the front. While Steam or its overlay is in front the rest, which then has the most to do,
     has every vCPU again.
+
+    What the passes of one wake do not finish is taken up at the next: a game's processes, and the giving
+    back of vCPUs, which is `owed` until it is complete.
     """
 
     def __init__(
@@ -1195,44 +1220,76 @@ class Affinity:
         self.screen = screen
         self.proc = proc
         self.reapers: set[tuple[int, int]] = set()
+        self.unplaced: set[int] = set()  # reapers whose processes are not all on the game's vCPUs yet
         self.apart = False
+        self.sounds: set[int] | None = None  # the sound's processes, while it has a vCPU of its own
         self.stands = False  # the client's first page
+        self.held = False  # no grouping until the client's launcher ends
         self.webs: set[int] | None = None  # the web helpers of the grouping in force, None without one
+        self.owed = False
+        self.failed = False
 
     def page_stands(self) -> None:
         self.stands = True
 
+    def setup_done(self) -> None:
+        """The client's first-start pages are complete: it now restarts within its launcher, and that client
+        starts with every vCPU, as the first one did."""
+        self.held = True
+        self.free()
+
     def tick(self) -> None:
         if self.layout is None:
+            return
+        if self.owed:
+            self.free()
+        if self.owed or self.failed:
             return
         try:
             self.look()
         except Exception as error:  # noqa: BLE001 - no session ends for this
             print(f"Kernarium: programs are no longer kept on vCPUs of their own: {error!r}", flush=True)
+            self.failed = True
             self.release()
-            self.layout = None
 
     def look(self) -> None:
-        reapers, webs = scan(self.proc)
+        reapers, webs, sounds = scan(self.proc)
         if not reapers:
             if self.reapers:
                 self.free()
             self.group(webs)
             return
-        game = self.layout[0]
-        if new := [pid for pid, _ in reapers - self.reapers]:
-            if self.webs is not None:
-                self.free()  # a game starts with all else on every vCPU
-            self.settle(lambda: place(sorted(session_tree(new, self.proc)[0]), game, proc=self.proc))
-        self.reapers = reapers
-        front = self.screen.game_in_front()
+        try:
+            front = self.screen.game_in_front()
+        except OSError as error:
+            # No answer in time: nothing stays bound that only a later answer could put right.
+            if self.reapers or self.webs is not None:
+                print(f"Kernarium: no answer from the X server, so programs have every vCPU: {error}", flush=True)
+                self.free()
+            return
+        new = {pid for pid, _ in reapers - self.reapers}
+        if new and self.webs is not None:
+            self.free()  # a game starts with all else on every vCPU
+        late = self.unplaced & {pid for pid, _ in reapers} - new
+        self.reapers, self.unplaced = reapers, set()
+        # Every thread of a new game. Of one that the passes did not finish, only a thread that still has
+        # what it began with, so that one that has placed itself since stays.
+        for pids, only in ((new, None), (late, (self.every, self.layout[2]))):
+            if pids and not self.settle(
+                lambda: place(sorted(session_tree(list(pids), self.proc)[0]), self.layout[0], only, self.proc)
+            ):
+                self.unplaced |= pids
         if front != self.apart:
             self.apart = front
             self.settle(self.move)
+        if front or self.sounds is not None:
+            if sounds - (self.sounds or set()):  # one that has just begun, in the menu too
+                self.settle(lambda: place(session_tree([], self.proc)[1], self.layout[1], proc=self.proc))
+            self.sounds = sounds
 
     def group(self, webs: set[int]) -> None:
         """While no game runs: the web helpers on their vCPUs, all else of the person's on the others."""
-        if self.groups is None:
+        if self.groups is None or self.held:
             return
         if self.webs is None:
             if not (webs if self.early else self.stands):
@@ -1263,7 +1320,7 @@ class Affinity:
     def release(self) -> None:
         """As `free`, and forget the client: the next one has yet to show its page."""
         self.free()
-        self.stands = False
+        self.stands = self.held = False
 
     def free(self) -> None:
         """Give every vCPU back to each thread of this user that has one of the masks set here.
@@ -1278,17 +1335,21 @@ class Affinity:
         def back() -> bool:
             return place(session_tree([], self.proc)[3], self.every, given, self.proc)
 
+        self.reapers, self.unplaced, self.apart, self.sounds, self.webs = set(), set(), False, None, None
         try:
-            self.settle(back)
+            self.owed = not self.settle(back)
         except Exception as error:  # noqa: BLE001 - the end of a session goes on
-            print(f"Kernarium: programs keep their vCPUs: {error!r}", flush=True)
-        self.reapers, self.apart, self.webs = set(), False, None
+            if not self.owed:
+                print(f"Kernarium: programs keep their vCPUs for now: {error!r}", flush=True)
+            self.owed = True
 
     @staticmethod
-    def settle(step) -> None:
+    def settle(step) -> bool:
+        """Passes until one finds nothing to do, at most `BINDING_PASSES` of them; whether one did."""
         for _ in range(BINDING_PASSES):
             if not step():
-                return
+                return True
+        return False
 
 
 def session_affinity() -> Affinity | None:
@@ -1398,6 +1459,8 @@ def run_session() -> int:
                 if pages is not None and not pages_complete and any(OOBE_COMPLETE in line for line in pages.lines(final)):
                     pages_complete = True
                     pages_end = time.monotonic() + PAGES_END_SECONDS
+                    if affinity is not None:
+                        affinity.setup_done()
                 if pages_complete and not pages_saved and time.monotonic() >= save_at:
                     # Written before the client restarts itself, so the pages are not shown again.
                     try:
