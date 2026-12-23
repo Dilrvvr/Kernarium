@@ -39,11 +39,15 @@ final class StartPreconditionsUITests: XCTestCase {
         let app = launch("home-no-system")
         let alert = app.alerts["Andarium is incomplete"]
         XCTAssertTrue(alert.waitForExistence(timeout: 20), "the launch's alert")
-        XCTAssertTrue(alert.staticTexts["This copy of Andarium does not carry a system."].exists)
+        // Matched by a predicate: an element is named by a string of at most 128 characters.
+        let message =
+            "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label == %@", message)).firstMatch.exists)
         alert.buttons["OK"].tap()
         let start = app.buttons["Start"]
         XCTAssertTrue(start.waitForExistence(timeout: 20))
         XCTAssertFalse(start.isEnabled, "Start would only act out a boot")
+        XCTAssertTrue(app.staticTexts["home-start-blocked"].exists, "the words under Start that say why")
     }
 
     /// Erase is the one row of the guest's own on Home that a copy with no system has nothing behind: it is off

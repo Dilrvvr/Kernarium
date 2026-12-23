@@ -35,10 +35,12 @@ struct EntitlementNoticeScreenTests {
     private static let iPhoneWithoutEitherKey = MemoryEntitlements(
         increasedMemoryLimit: .missing, extendedVirtualAddressing: .notApplicable)
 
-    private func model(_ entitlements: MemoryEntitlements, guest: Bool = true) -> AppModel {
+    private func model(
+        _ entitlements: MemoryEntitlements, guest: Bool = true, installation: Installation = .standalone
+    ) -> AppModel {
         let host = HostDevice(
             name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
-            freeStorageBytes: 40_000_000_000, memoryEntitlements: entitlements)
+            freeStorageBytes: 40_000_000_000, memoryEntitlements: entitlements, installation: installation)
         let model = AppModel(
             guest: guest ? Guest.fresh(on: host) : nil, host: host,
             system: SystemInfo(
@@ -177,6 +179,28 @@ struct EntitlementNoticeScreenTests {
         #expect(button(labelled: "Dismiss", in: controller.view) == nil, "the card has no close button")
         #expect(found.activateHowToFix())
         #expect(opened == [EntitlementNotice.guideURL(in: InfoSheet.projectURL)], "How to fix reaches the model and the page")
+        let start = try #require(button(labelled: "Start", in: controller.view), "Start is on Home")
+        #expect(!start.accessibilityTraits.contains(.notEnabled), "Start stays possible")
+    }
+
+    /// Inside another application the card says to install Andarium on its own or sign the host app, with How
+    /// to fix; from AltStore PAL it says to update from AltStore PAL and offers no button.
+    @Test(arguments: [
+        (Installation.hosted, "The app running Andarium lacks this capability, so Android gets less memory.", true),
+        (
+            .altStorePAL,
+            "Android may get less memory or fail to start. Update Andarium in AltStore PAL.", false
+        ),
+    ])
+    func homesCardFollowsTheInstallation(installation: Installation, words: String, offers: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = model(Self.missingMemory, installation: installation)
+        let controller = home(model, in: lease)
+        let shown = await eventually { element(containing: words, in: controller.view) }
+        try #require(shown != nil, "Home shows the card's words: \(showed(controller.view))")
+        #expect(element(containing: "Installed without Increased Memory Limit", in: controller.view) != nil)
+        #expect(offersHowToFix(in: controller.view) == offers)
         let start = try #require(button(labelled: "Start", in: controller.view), "Start is on Home")
         #expect(!start.accessibilityTraits.contains(.notEnabled), "Start stays possible")
     }

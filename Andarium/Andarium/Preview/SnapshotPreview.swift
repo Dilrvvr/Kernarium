@@ -47,7 +47,7 @@ enum SnapshotPreview {
         var seed = PreviewSnapshotSeed.sample()
         switch screen {
         case "welcome", "welcome-entitlements", "create", "create-low-space", "home-new", "boot-first",
-             "snapshots-home-none", "snapshots-none", "profiles-none":
+            "snapshots-home-none", "snapshots-none", "profiles-none", "home-storage-refused-none":
             seed.items = []
             seed.total = nil
         case "snapshots-unavailable-first-start":
