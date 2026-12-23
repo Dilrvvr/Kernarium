@@ -550,16 +550,23 @@ final class EdgesBootStartTests {
     }
 
     /// A start the runtime could not prepare ran nothing: it leaves no mark against the screen's shape, and it puts
-    /// back the root choices the person's action changed. A guest that ran keeps both.
+    /// back the root choices the person's action changed. A root image that cannot be used runs nothing either, and
+    /// what the run decides about root stands. A guest that ran keeps both, also where the restart in place that
+    /// followed it could not be prepared.
     @Test(arguments: [
-        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), true),
-        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE), true),
-        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY), true),
-        (Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED), true),
-        (Int32(126), true),
-        (Int32(1), false),
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED), false, true, true),
+        (Int32(126), false, true, true),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE), false, true, false),
+        (Int32(1), false, false, false),
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), true, false, false),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE), true, false, false),
     ])
-    func aStartThatCouldNotBePreparedLeavesNoMarkAndPutsRootBack(result: Int32, neverRan: Bool) async throws {
+    func aStartThatCouldNotBePreparedLeavesNoMarkAndPutsRootBack(
+        result: Int32, restarted: Bool, markCleared: Bool, rootPutBack: Bool
+    ) async throws {
         let rig = try runtimeRig(gate: RunGate(result: result))
         defer { try? FileManager.default.removeItem(at: rig.directory) }
         rig.model.guest?.root.attention = .failedStart
@@ -568,12 +575,16 @@ final class EdgesBootStartTests {
         layOut(rig, width: rig.size.width, height: rig.size.height)
         try #require(await eventually(15) { rig.gate.hasBegun }, "the guest's run never began")
         #expect(armed(rig))
+        if restarted {
+            rig.runtime.guestRestarted(.began(restart: 1))
+            try #require(rig.model.edgesBootToldAtStart && armed(rig), "the restart is told the shape as the start was")
+        }
         rig.gate.release()
         #expect(await eventually(15) { rig.model.phase == .failed })
-        #expect(armed(rig) != neverRan, "\(result)")
+        #expect(armed(rig) != markCleared, "\(result), restarted \(restarted)")
         #expect(
-            (rig.model.guest?.root == asTheCardFoundIt) == neverRan,
-            "\(result): \(String(describing: rig.model.guest?.root))")
+            (rig.model.guest?.root == asTheCardFoundIt) == rootPutBack,
+            "\(result), restarted \(restarted): \(String(describing: rig.model.guest?.root))")
     }
 
     /// The space watch begins with the boot: where the disk fills while Android is not up, the first reading

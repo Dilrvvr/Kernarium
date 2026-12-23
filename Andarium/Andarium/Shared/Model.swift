@@ -3416,11 +3416,16 @@ final class AppModel {
         endClipboardNotice()
         // Whether the runtime could not prepare what the guest runs from, at the first boot of this run: the guest
         // never ran. A restart in place that cannot be prepared follows a boot that did.
+        let firstBoot = (bootRecord?.restarts ?? 0) == 0
         let cannotPrepare =
             switch end.cause {
-            case .noSpace?, .unpreparedFiles?, .cameraMemory?, .damagedApp?: (bootRecord?.restarts ?? 0) == 0
-            case .rootImage?, .outOfMemory?, .setupFailed?, .unsupportedSetup?, .screenNotReady?, .unexplained?, nil: false
+            case .noSpace?, .unpreparedFiles?, .cameraMemory?, .damagedApp?: firstBoot
+            case .rootImage?, .outOfMemory?, .setupFailed?, .unsupportedSetup?, .screenNotReady?, .unexplained?, nil:
+                false
             }
+        // A root image that cannot be used stops the first boot before the guest runs too. What the run decides
+        // about root for it stands (`rootRunEnded`), so it is not among the causes above.
+        let guestNeverRan = cannotPrepare || (firstBoot && end.cause == .rootImage)
         // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
         // next start (`edgesBootMarker`), unless the guest never ran it: the host would not give its memory, or the
         // start could not be prepared. A start that failed before the runtime armed nothing, and leaves what an
@@ -3428,7 +3433,7 @@ final class AppModel {
         if edgesBootToldAtStart {
             edgesBootToldAtStart = false
             edgesLink = EdgesLink()
-            if end.memoryRefusedMiB != nil || cannotPrepare { edgesBootMarker?.disarm() }
+            if end.memoryRefusedMiB != nil || guestNeverRan { edgesBootMarker?.disarm() }
         }
         runEnd = end
         runUptimeSeconds = uptimeSeconds
