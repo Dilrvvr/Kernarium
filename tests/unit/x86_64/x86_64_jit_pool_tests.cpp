@@ -529,6 +529,32 @@ void spaces_rest_while_another_vcpu_registers_code()
 	expect(theirs_failed.load() == 0, "the other vCPU's runs failed");
 }
 
+/* A space whose whole code changed while it rested keeps no lookup entry,
+ * also when the pool turns before it wakes. */
+void a_space_loses_its_code_while_it_rests()
+{
+	auto options = pool(64 * 1024);
+	options.awake_spaces = 1;
+	Guest resting;
+	Guest running{0x20000};
+	write_loop(resting, 1);
+	write_chain(running, 1000, true);
+	Machine machine{options};
+	auto result = machine.run(resting.memory, 1);
+	expect(result.finished && result.eax == 100, "before the space rests");
+	result = machine.run(running.memory, 2);
+	expect(result.finished && result.eax == 1000, "while it rests");
+	Code{resting.far, far_base}.add_eax(2).ret();
+	machine.engine.apply_changes(1, x86_64::ExecutionMode::long64,
+		{.mapping_sequence = 1, .code_sequence = ++machine.code_sequence,
+			.all_code = true}, false);
+	result = machine.run(running.memory, 2);
+	expect(result.finished && result.eax == 1000, "after all of its code went");
+	result = machine.run(resting.memory, 1);
+	expect(result.finished && result.eax == 200,
+		"the space that lost its code: " + std::to_string(result.eax));
+}
+
 /* One instruction at a time: a unit of one instruction is run once and then
  * abandoned, and no branch is linked into it. */
 void a_step_at_a_time_runs_the_same_program()
@@ -731,6 +757,7 @@ int main()
 	a_return_into_rewritten_code_runs_the_new_code();
 	what_goes_from_the_pool_leaves_no_trace();
 	spaces_rest_while_another_vcpu_registers_code();
+	a_space_loses_its_code_while_it_rests();
 	a_step_at_a_time_runs_the_same_program();
 	a_unit_at_the_top_of_the_compat32_space_goes_with_its_page();
 	a_unit_the_pool_gave_up_comes_back_from_the_files();

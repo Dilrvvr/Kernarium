@@ -24,7 +24,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  .../Interface/Core/JIT/EmbedderMemory.cpp     |  25 +-
  FEXCore/Source/Interface/Core/JIT/JIT.cpp     |  59 +-
  FEXCore/Source/Interface/Core/JIT/JITClass.h  |  10 +-
- FEXCore/Source/Interface/Core/LookupCache.cpp |  21 +
+ FEXCore/Source/Interface/Core/LookupCache.cpp |  26 +-
  FEXCore/Source/Interface/Core/LookupCache.h   |  54 +-
  .../Interface/Core/OpcodeDispatcher.cpp       |   7 +-
  .../Source/Interface/Core/OpcodeDispatcher.h  |   9 +-
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  FEXCore/Source/Interface/IR/IR.json           |   5 +-
  FEXCore/include/FEXCore/Core/Context.h        |  22 +
  .../include/FEXCore/Core/EmbedderCodePool.h   |  55 ++
- 20 files changed, 1837 insertions(+), 21 deletions(-)
+ 20 files changed, 1841 insertions(+), 22 deletions(-)
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.h
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
@@ -1924,10 +1924,20 @@ index 8627bb346efda0240627097f42eb8f863bf08d34..4af570ecfa07f9310b4321ad419cf18d
      PendingJumpThunks.push_back({GetCursorAddress<uint64_t>(), GuestRIP, {}, PatchSiteAddress, PatchSiteSize});
      auto& Thunk = PendingJumpThunks.back();
 diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
-index 2ec16aad7ce936a36d701b06a8886f74968c0690..fee68a64d3489a16d833542ae934a0ad09b4ba7b 100644
+index 2ec16aad7ce936a36d701b06a8886f74968c0690..107b6c07d3077bf2fe3920f72a8b2810fdbdf4f2 100644
 --- a/FEXCore/Source/Interface/Core/LookupCache.cpp
 +++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
-@@ -116,6 +116,27 @@ void LookupCache::ClearThreadLocalCaches(const LookupCacheWriteLockToken&) {
+@@ -110,12 +110,36 @@ void LookupCache::ClearThreadLocalCaches(const LookupCacheWriteLockToken&) {
+   // TODO: Preserve code cache entries?
+   // Clear L1 and L2 by clearing the full cache.
+   FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(Base), TotalCacheSize, false);
+-  ResetFirstL1Entry();
++  // A resting thread gets its first entry back when it wakes, and keeps no page until then.
++  if (!Resting) {
++    ResetFirstL1Entry();
++  }
+ 
+   // TODO: Rename this member to avoid confusion with code caching
    CachedCodePages.clear();
  }
  
