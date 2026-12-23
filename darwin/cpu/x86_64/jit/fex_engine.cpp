@@ -2821,6 +2821,10 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 		 * store publishes, and the dispatch goes on from freshly fetched
 		 * code. */
 		if (frame->Embedder.ExitReason == Core::EMBEDDER_EXIT_CODE_WRITE) {
+			/* The unit that left may have spent the whole budget: its
+			 * instruction, which has not retired, gets its own back. */
+			++frame->Embedder.Budget;
+			--frame->Embedder.Unretired;
 			run_one(0);
 			continue;
 		}

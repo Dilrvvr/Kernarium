@@ -204,7 +204,8 @@ void expect(bool condition, std::string_view test, const char *what)
  * last, here the function's page once the flag has been read. Returns EAX at
  * the system call, and in `runs` how many runs that took. */
 std::uint64_t run_to_system_call(Memory &memory, unsigned long generation,
-	unsigned &runs, bool &finished, x86_64::CpuState *at_end = nullptr)
+	unsigned &runs, bool &finished, x86_64::CpuState *at_end = nullptr,
+	std::size_t budget = 1000)
 {
 	x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities()};
 	const x86_64::jit::GuestRange function{function_page, page_size};
@@ -229,7 +230,7 @@ std::uint64_t run_to_system_call(Memory &memory, unsigned long generation,
 		}
 		const auto result = engine.run(cpu, memory, {
 			.generation = generation,
-			.instruction_budget = 1000,
+			.instruction_budget = budget,
 			.execution_context = nullptr,
 			.interrupt = &interrupt,
 			.orders_stores = false,
@@ -289,7 +290,7 @@ void test_store(std::string_view name, unsigned long generation,
  * last way into the host was the caller's: the store has to name its own unit
  * there. */
 void test_own_store(std::string_view name, unsigned long generation,
-	std::initializer_list<std::uint8_t> function)
+	std::initializer_list<std::uint8_t> function, std::size_t budget = 1000)
 {
 	/* mov $0x11000, %esi; call *%rsi; syscall */
 	Memory memory{{0xbe, 0x00, 0x10, 0x01, 0x00, 0xff, 0xd6, 0x0f, 0x05}};
@@ -297,7 +298,7 @@ void test_own_store(std::string_view name, unsigned long generation,
 	unsigned runs = 0;
 	bool finished = false;
 	x86_64::CpuState at_end{};
-	(void)run_to_system_call(memory, generation, runs, finished, &at_end);
+	(void)run_to_system_call(memory, generation, runs, finished, &at_end, budget);
 	const auto edx = at_end.gpr(x86_64::Register::rdx);
 	expect(finished, name, "the program did not reach its system call");
 	expect(edx == 2, name, "the instruction after the store ran the old bytes");
@@ -692,6 +693,11 @@ int main()
 	/* movb $2, 1f+1(%rip); 1: mov $1, %edx; ret */
 	test_own_store("own-store", 8, {0xc6, 0x05, 0x01, 0x00, 0x00, 0x00, 0x02,
 		0xba, 0x01, 0x00, 0x00, 0x00, 0xc3});
+	/* The first with the three instructions of the unit as the whole
+	 * budget: the unit that found its own store has spent it, and the
+	 * retry gets its instruction back. */
+	test_own_store("own-store-budget", 11, {0xc6, 0x05, 0x01, 0x00, 0x00,
+		0x00, 0x02, 0xba, 0x01, 0x00, 0x00, 0x00, 0xc3}, 3);
 	/* The same with lock xorb $3. */
 	test_own_store("own-locked", 9, {0xf0, 0x80, 0x35, 0x01, 0x00, 0x00, 0x00,
 		0x03, 0xba, 0x01, 0x00, 0x00, 0x00, 0xc3});
