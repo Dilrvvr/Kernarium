@@ -76,7 +76,7 @@ def plan(language: str, guest: str, out: Path) -> list[Step]:
             "--env",
             "ANDARIUM_ERASE=1",
             "--env",
-            "ANDARIUM_START=1",
+            "ANDARIUM_START=normal",
             "--arg=-AppleLanguages",
             f"--arg=({language})",
             bundle=ANDARIUM,

@@ -61,8 +61,8 @@ class PlanTests(unittest.TestCase):
         for argv in (first, again):
             self.assertIn("ANDARIUM_GUEST_INSTANCE=ear-guest", argv)
             self.assertIn("ANDARIUM_ERASE=1", argv)
-        self.assertIn("ANDARIUM_START=1", first)
-        self.assertNotIn("ANDARIUM_START=1", again)
+        self.assertIn("ANDARIUM_START=normal", first)
+        self.assertNotIn("ANDARIUM_START=normal", again)
         self.assertEqual(first[-2:], ("--arg=-AppleLanguages", "--arg=(en)"))
         self.assertNotIn("--ordinary-vm", first + again)
         for cleanup in (s for s in steps if s.cleanup):
