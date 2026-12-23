@@ -573,7 +573,9 @@ def chord_grouping_problems(groups: list[list[tuple[str, str, str]]]) -> list[st
             and any(t == "EV_KEY" and c == "KEY_RECORD" and v == value for t, c, v in g)
             for g in groups
         ):
-            problems.append(f"btn-a-and-record {value} did not arrive in one SYN_REPORT group: {groups}")
+            problems.append(
+                f"btn-a-and-record {value} did not arrive in one SYN_REPORT group: {groups}"
+            )
     return problems
 
 
