@@ -165,6 +165,7 @@ struct AppEntry {
         generations: () -> PairingGenerations? = { PairingGenerations.standard() }
     ) -> Bool {
         GuestSms.SenderMemory(defaults: defaults, owner: id).forget()
+        GamepadGuideButtonNotice.forget(scope: id.rawValue, defaults: defaults)
         // No tag the machine made is made again, whoever restores its files.
         // A store that cannot be opened retires nothing: the delete stays pending and is tried again.
         let generation = generations()?.retire(PairingMachine.key(id)) ?? false

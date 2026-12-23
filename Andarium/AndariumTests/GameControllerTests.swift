@@ -315,6 +315,29 @@ struct GameControllersTests {
         #expect(menu.preferredSystemGestureState == .enabled)
     }
 
+    /// The Guide button notice is told which controllers there are, when it asks
+    /// and whenever that changes.
+    @Test func theConnectedControllersAreSaidByKind() async {
+        let said = Said()
+        let software = GCController.withExtendedGamepad()
+        let controllers = make(Relay(), center: NotificationCenter(), controllers: { [software] in [software] })
+        controllers.onControllerKindsChanged { kinds in said.add(kinds) }
+        #expect(await eventually { said.last == [] })
+        controllers.update(running: true, booted: false, foreground: false)
+        let kind = GamepadControllerKind(
+            name: software.vendorName ?? "", category: software.productCategory)
+        #expect(await eventually { said.last == [kind] })
+        controllers.update(running: false, booted: false, foreground: false)
+        #expect(await eventually { said.last == [] })
+    }
+
+    private nonisolated final class Said: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [[GamepadControllerKind]] = []
+        func add(_ kinds: [GamepadControllerKind]) { lock.withLock { all.append(kinds) } }
+        var last: [GamepadControllerKind]? { lock.withLock { all.last } }
+    }
+
     @Test func aControllerThatIsAlreadyConnectedIsMadeWhenTheRelayAnswers() async throws {
         let relay = Relay()
         let software = GCController.withExtendedGamepad()

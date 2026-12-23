@@ -350,6 +350,7 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
     private var homeClaim = GamepadHomeClaim()
     private var homePressed: (@Sendable () -> Void)?
     private var controllersChanged: (@Sendable (Bool) -> Void)?
+    private var kindsChanged: (@Sendable ([GamepadControllerKind]) -> Void)?
     private var observers: [NSObjectProtocol] = []
     private var batteryTimer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "guest-game-controllers", qos: .userInteractive)
@@ -452,10 +453,26 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
 
     var hasControllers: Bool { !table.isEmpty }
 
+    /// Which controllers are connected, said on the main queue now and whenever that changes.
+    func onControllerKindsChanged(_ handler: (@Sendable ([GamepadControllerKind]) -> Void)?) {
+        lock.withLock { kindsChanged = handler }
+        announceControllers()
+    }
+
+    private var controllerKinds: [GamepadControllerKind] {
+        table.all.map {
+            GamepadControllerKind(name: $0.controller.vendorName ?? "", category: $0.controller.productCategory)
+        }
+    }
+
     private func announceControllers() {
-        let handler = lock.withLock { controllersChanged }
+        let (handler, kindsHandler) = lock.withLock { (controllersChanged, kindsChanged) }
         let present = hasControllers
         if let handler { DispatchQueue.main.async { handler(present) } }
+        if let kindsHandler {
+            let kinds = controllerKinds
+            DispatchQueue.main.async { kindsHandler(kinds) }
+        }
     }
 
     // MARK: Looking

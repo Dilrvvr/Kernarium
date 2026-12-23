@@ -100,6 +100,7 @@ struct SessionNoticesOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: denial)
         .animation(.easeInOut(duration: 0.2), value: model.graphicsNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.edgesNoticeShowing)
+        .animation(.easeInOut(duration: 0.2), value: model.guideButtonNoticeShowing)
         .animation(.easeInOut(duration: 0.2), value: model.thermalNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.cameraNoticeKind)
         .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
@@ -165,6 +166,13 @@ struct SessionNoticesOverlay: View {
             if let kind = model.edgesNoticeKind {
                 EdgesNoticeBanner(kind: kind) { model.dismissEdgesNotice() }
                     .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if let notice = model.guideButtonNotice, notice.isShowing {
+                GuideButtonNoticeBanner(
+                    openSettings: { notice.openSettings() }, dismiss: { notice.dismiss() }
+                )
+                .onAppear { notice.shown() }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
             if model.thermalNotice.isShowing {
                 ThermalNoticeBanner(

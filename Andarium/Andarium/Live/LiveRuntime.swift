@@ -262,7 +262,7 @@ final class LiveRuntime: RuntimeDriver {
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
     /// not the device has a Taptic Engine.
-    private lazy var gameControllers = GameControllers(player: hapticPlayer, engines: controllerEngines)
+    private lazy var gameControllers = makeGameControllers()
     /// Tells the guest's thermal HAL how hot the device is; Android lowers
     /// its frame rate for it, and the session says so once. Settings' "When
     /// hot" decides whether Android is told (`setHeatLimit`); the session
@@ -2356,12 +2356,32 @@ final class LiveRuntime: RuntimeDriver {
 
     // MARK: Game controllers
 
+    private func makeGameControllers() -> GameControllers {
+        let controllers = GameControllers(player: hapticPlayer, engines: controllerEngines)
+        controllers.onControllerKindsChanged { [weak self] kinds in
+            MainActor.assumeIsolated { self?.guideButtonControllersChanged(kinds) }
+        }
+        return controllers
+    }
+
+    /// The Guide button notice, made when a controller first shows, which is after this launch's virtual machine
+    /// is chosen: each is told on its own.
+    private func guideButtonControllersChanged(_ kinds: [GamepadControllerKind]) {
+        guard let model else { return }
+        if model.guideButtonNotice == nil, !kinds.isEmpty {
+            model.guideButtonNotice = .system(scope: model.machines?.inUse?.id.rawValue)
+        }
+        model.guideButtonNotice?.controllersChanged(kinds)
+    }
+
     /// The game controllers are the guest's while a normal run is in front and
     /// holds the guest running, and are looked for from the run's start to its
     /// end. The guest's relay starts early, so the connection is made at once.
     private func updateGameControllers() {
         gameControllers.update(
             running: normalRun, booted: reachedBootCompleted, foreground: active && !holdsGuestStill)
+        // The person may have been to Settings.
+        if active { model?.guideButtonNotice?.refresh() }
     }
 
     // MARK: Location
