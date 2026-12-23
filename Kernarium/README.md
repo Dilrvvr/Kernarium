@@ -232,7 +232,9 @@ automation variants instead:
   `KERNARIUM_ANDROID_ADB_AUTH=0`, and only when `KERNARIUM_HOST_FORWARD` is
   unset or loopback-only (because disabling auth grants an unauthenticated
   shell; the user network gives the guest no path to host loopback,
-  [`darwin/README.md`](../darwin/README.md#user-network)).
+  [`darwin/README.md`](../darwin/README.md#user-network)). Only this variant
+  also reads `KERNARIUM_LOCAL_DISCOVERY`, a comma-separated list of DNS
+  service types for which the guest's local discovery is on.
 
 Every Simulator runtime (and never a device runtime, enforced by packaging and
 Andarium's archive check) reads `KERNARIUM_AUDIO_OUTPUT=null|host` so Simulator
