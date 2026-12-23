@@ -460,6 +460,9 @@ final class AudioActivityBridge {
     private let tell: @MainActor (AudioEvent) -> Void
     private var stream = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED)
     private var silence = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND)
+    /// A sound was told from the state before its start's hint ran: that hint
+    /// is then no news of its own.
+    private var startTold = false
     private let query: @MainActor () -> (stream: Int32, silence: Int32)?
 
     /// `query` is the runtime's `get_audio_activity` unless a test says
@@ -491,6 +494,7 @@ final class AudioActivityBridge {
     func reset() {
         stream = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED)
         silence = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND)
+        startTold = false
     }
 
     /// Reads the output's state and tells the policy what changed. The stream
@@ -507,13 +511,18 @@ final class AudioActivityBridge {
         guard let state = query() else { return }
         let started = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED)
         let wasRunning = stream == started
-        let endedUnseen = hint == started && !wasRunning && state.stream != started
+        let startNews = hint == started && !startTold
+        if hint == started { startTold = false }
+        let endedUnseen = startNews && !wasRunning && state.stream != started
         if state.stream != stream || endedUnseen {
             stream = state.stream
             switch state.stream {
             case started: tell(.outputStarted)
             case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED):
-                if !wasRunning { tell(.outputStarted) }
+                if !wasRunning {
+                    tell(.outputStarted)
+                    startTold = !startNews
+                }
                 tell(.outputStopped)
             default:
                 if endedUnseen { tell(.outputStarted) }

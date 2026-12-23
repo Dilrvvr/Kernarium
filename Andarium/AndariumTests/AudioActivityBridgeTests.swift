@@ -134,6 +134,34 @@ struct AudioActivityBridgeTests {
         #expect(rig.told == [.outputStarted, .outputStopped, .outputStarted, .outputReleased])
     }
 
+    @Test func aSoundToldAheadOfItsStartHintIsNotToldAgain() {
+        // The sound is read from the state by a late release of the stream
+        // before it, or by a look at an edge with no hint: its own start's
+        // hint runs after that.
+        for ahead in [Self.released, nil] {
+            let rig = Rig()
+            rig.state = (Self.stopped, Self.sound)
+            rig.bridge.sync(hint: ahead)
+            rig.bridge.sync(hint: Self.started)
+            rig.bridge.sync(hint: Self.stopped)
+            #expect(rig.told == [.outputStarted, .outputStopped])
+            // The next sound is told as ever.
+            rig.bridge.sync(hint: Self.started)
+            #expect(rig.told == [.outputStarted, .outputStopped, .outputStarted, .outputStopped])
+        }
+    }
+
+    @Test func aSoundToldAheadOfItsStartHintAndReleasedIsToldOnce() {
+        let rig = Rig()
+        rig.state = (Self.stopped, Self.sound)
+        rig.bridge.sync()
+        rig.state = (Self.released, Self.sound)
+        rig.bridge.sync(hint: Self.started)
+        rig.bridge.sync(hint: Self.stopped)
+        rig.bridge.sync(hint: Self.released)
+        #expect(rig.told == [.outputStarted, .outputStopped, .outputReleased])
+    }
+
     @Test func silenceFollowsTheStreamSoASoundIsOfARunningStream() {
         let rig = Rig()
         rig.state = (Self.started, Self.silent)
