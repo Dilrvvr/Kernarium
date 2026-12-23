@@ -15,6 +15,9 @@ PAMName=login
 # process it starts from holds capabilities without being setuid. The gaming
 # session requires none, so the bounding set is emptied.
 CapabilityBoundingSet=
+# The image keeps no crash dumps: a crash of Steam's helpers left a file of tens of megabytes on the data
+# disk each time. Soft and hard limit are both zero, so no program of the session can raise it.
+LimitCORE=0
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 RuntimeDirectory=kernarium-steam-progress
 RuntimeDirectoryMode=0700

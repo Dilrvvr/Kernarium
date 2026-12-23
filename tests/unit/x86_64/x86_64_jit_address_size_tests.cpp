@@ -1086,6 +1086,118 @@ void near_branches_take_ip()
 
 } // namespace
 
+/* A compatibility-mode access that runs past 4 GiB goes on at 0. Without
+ * that page it faults there, and no part of a store has landed. */
+void accesses_across_4_gib()
+{
+	constexpr std::uint64_t top = 0xfffff000;
+	{
+		/* mov dword [0xfffffffe], 0x11223344; lock add [0xfffffffe], ecx;
+		 * mov eax, [0xfffffffe] */
+		Machine machine{{0xc7, 0x05, 0xfe, 0xff, 0xff, 0xff, 0x44, 0x33, 0x22, 0x11,
+			0xf0, 0x01, 0x0d, 0xfe, 0xff, 0xff, 0xff,
+			0xa1, 0xfe, 0xff, 0xff, 0xff}, 0x1000,
+			x86_64::ExecutionMode::compat32, top};
+		const auto *low = machine.memory.add_region(0, 0x1000, false);
+		auto cpu = state_of({0, 1, 0, 0});
+		const auto result = machine.run(cpu);
+		const std::string label = "store, lock add and load across 4 GiB";
+		expect(result.reason == ExitReason::system_call, label, "reason");
+		expect(cpu.gpr(Register::rax) == 0x11223345, label, "loaded",
+			cpu.gpr(Register::rax), 0x11223345);
+		expect(machine.get32(0xffc) == 0x33450000 && low[0] == std::byte{0x22} &&
+				low[1] == std::byte{0x11},
+			label, "both parts", machine.get32(0xffc), 0x33450000);
+	}
+	{
+		/* rep stosd at 0xfffffffe, then rep movsd from there to 0x100 */
+		Machine machine{{0xf3, 0xab, 0xbe, 0xfe, 0xff, 0xff, 0xff,
+			0xbf, 0x00, 0x01, 0x00, 0x00, 0xb9, 0x01, 0, 0, 0, 0xf3, 0xa5}, 0x1000,
+			x86_64::ExecutionMode::compat32, top};
+		const auto *low = machine.memory.add_region(0, 0x1000, false);
+		auto cpu = state_of({0xcafef00d, 1, 0, 0xfffffffe});
+		const auto result = machine.run(cpu);
+		const std::string label = "string elements across 4 GiB";
+		expect(result.reason == ExitReason::system_call, label, "reason");
+		std::uint32_t copied{};
+		std::memcpy(&copied, low + 0x100, sizeof copied);
+		expect(copied == 0xcafef00d, label, "copied", copied, 0xcafef00d);
+		expect(machine.get32(0xffc) == 0xf00d0000 && low[0] == std::byte{0xfe} &&
+				low[1] == std::byte{0xca},
+			label, "both parts", machine.get32(0xffc), 0xf00d0000);
+	}
+	const auto refused = [&](std::initializer_list<std::uint8_t> program,
+		uml::memory::MemoryAccess access, const std::string &label,
+		bool read_only = false) {
+		Machine machine{program, 0x1000, x86_64::ExecutionMode::compat32, top};
+		machine.memory.records_faults = true;
+		const std::byte *low = nullptr;
+		if (read_only) {
+			low = machine.memory.add_region(0, 0x1000, false);
+			machine.memory.refuse_stores(0);
+		}
+		auto cpu = state_of({0x55555555, 1, 0xfffffffe, 0xfffffffe});
+		const auto result = machine.run(cpu);
+		expect(result.reason == ExitReason::memory_fault, label, "reason");
+		expect(result.fault.address == 0, label, "fault address", result.fault.address, 0);
+		expect(result.fault.access == access, label, "access type");
+		expect(cpu.rip == code_base, label, "RIP", cpu.rip, code_base);
+		expect_registers(cpu, {0x55555555, 1, 0xfffffffe, 0xfffffffe}, label);
+		expect(machine.get32(0xffc) == 0, label, "nothing stored", machine.get32(0xffc), 0);
+		expect(low == nullptr || (low[0] == std::byte{} && low[1] == std::byte{}), label,
+			"page 0 kept");
+	};
+	using uml::memory::MemoryAccess;
+	refused({0x89, 0x05, 0xfe, 0xff, 0xff, 0xff}, MemoryAccess::write, "store into nothing");
+	refused({0xf0, 0x01, 0x05, 0xfe, 0xff, 0xff, 0xff}, MemoryAccess::write, "lock add into nothing");
+	refused({0x01, 0x05, 0xfe, 0xff, 0xff, 0xff}, MemoryAccess::write, "add into nothing");
+	refused({0xf3, 0xab}, MemoryAccess::write, "rep stosd into nothing");
+	refused({0xa1, 0xfe, 0xff, 0xff, 0xff}, MemoryAccess::read, "load from nothing");
+	refused({0x89, 0x05, 0xfe, 0xff, 0xff, 0xff}, MemoryAccess::write, "store into read-only", true);
+	refused({0xf0, 0x01, 0x05, 0xfe, 0xff, 0xff, 0xff}, MemoryAccess::write,
+		"lock add into read-only", true);
+	refused({0x01, 0x05, 0xfe, 0xff, 0xff, 0xff}, MemoryAccess::write, "add into read-only", true);
+	refused({0xf3, 0xab}, MemoryAccess::write, "rep stosd into read-only", true);
+
+	/* vpgatherdd xmm0, [ebx + xmm1], xmm2 from 0xfffffff0: a gather that
+	 * faults has its earlier elements read again, across 4 GiB too. */
+	const auto gather = [&](const std::array<std::uint32_t, 4> &index, bool page_zero,
+		std::uint64_t fault, const std::array<std::uint32_t, 2> &loaded, unsigned complete,
+		const std::string &label) {
+		Machine machine{{0xc4, 0xe2, 0x69, 0x90, 0x04, 0x0b}, 0x1000,
+			x86_64::ExecutionMode::compat32, top};
+		machine.memory.records_faults = true;
+		machine.put(0xff0, {1, 2, 3, 4});
+		machine.put(0xffe, {5, 6});
+		if (page_zero) {
+			auto *low = machine.memory.add_region(0, 0x1000, false);
+			low[0] = std::byte{7};
+			low[1] = std::byte{8};
+		}
+		auto cpu = state_of({0, 0, 0, 0});
+		cpu.gpr(Register::rbx) = 0xfffffff0;
+		std::memcpy(cpu.vectors[1].data(), index.data(), sizeof index);
+		std::memset(cpu.vectors[2].data(), 0xff, 16);
+		const auto result = machine.run(cpu);
+		expect(result.reason == ExitReason::memory_fault, label, "reason");
+		expect(result.fault.address == fault, label, "fault address", result.fault.address, fault);
+		expect(cpu.rip == code_base, label, "RIP", cpu.rip, code_base);
+		std::array<std::uint32_t, 2> read{};
+		std::memcpy(read.data(), cpu.vectors[0].data(), sizeof read);
+		for (unsigned element = 0; element < complete; ++element)
+			expect(read[element] == loaded[element], label, "element", read[element],
+				loaded[element]);
+		for (unsigned element = 0; element < 4; ++element)
+			expect(static_cast<unsigned>(cpu.vectors[2][4 * element]) ==
+					(element < complete ? 0U : 0xffU),
+				label, "mask");
+	};
+	gather({0x0e, 0x00, 0x100000, 0x00}, true, 0x000ffff0, {0x08070605, 0x04030201}, 2,
+		"gather across 4 GiB, a later element faults");
+	gather({0x00, 0x0e, 0x00, 0x00}, false, 0, {0x04030201, 0}, 1,
+		"gather across 4 GiB into nothing");
+}
+
 int main()
 {
 	repeated_move();
@@ -1109,6 +1221,7 @@ int main()
 	gather_fault_through_a_high_fs();
 	stack_forms();
 	near_branches_take_ip();
+	accesses_across_4_gib();
 	std::printf("x86-64 JIT address size: %d checks, %d failed\n", cases, failures);
 	return failures == 0 ? 0 : 1;
 }

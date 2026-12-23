@@ -1271,6 +1271,17 @@ UML_X86_DECLARE_LOCKED_BIT(bts)
 UML_X86_DECLARE_LOCKED_BIT(btr)
 UML_X86_DECLARE_LOCKED_BIT(btc)
 
+/* Compatibility mode's 16-bit stack forms, which wrap ESP at 4 GiB. */
+void uml_x86_64_gadget_push_16_r_compat();
+void uml_x86_64_gadget_push_16_i_compat();
+void uml_x86_64_gadget_pop_16_r_compat();
+void uml_x86_64_gadget_push_flags_16_compat();
+void uml_x86_64_gadget_pop_flags_16_compat();
+void uml_x86_64_gadget_leave_16_compat();
+void uml_x86_64_gadget_push_16_m_compat();
+void uml_x86_64_gadget_pop_16_m_compat();
+void uml_x86_64_gadget_enter_16_compat();
+
 /* The 16-bit near branches of compatibility mode. */
 void uml_x86_64_gadget_call_16_positioned();
 void uml_x86_64_gadget_call_16_positioned_linked();

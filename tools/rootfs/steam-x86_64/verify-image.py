@@ -568,24 +568,47 @@ def check_zones(root: Path) -> None:
 
 
 def check_layer_settings(root: Path) -> None:
-    """Each layer that the image's Vulkan Loader settings turn off is named by its manifest in the image.
+    """Each layer that the image's Vulkan Loader settings turn off is named by its manifest in the image,
+    and no entry of the settings leaves it on.
 
     The loader matches a layer by its name: one that a package has renamed is loaded again, and nothing
-    says so.
+    says so. It also passes over a manifest without a file format version, a layer whose type is not
+    GLOBAL or INSTANCE and one of the other word size, so such a manifest names nothing.
     """
     settings = json.loads((root / VULKAN_LOADER_SETTINGS).read_text())
-    turned_off = [layer for entry in settings["settings_array"] for layer in entry["layers"]
-                  if layer.get("control") == "off"]
+    # An entry may set only the logging and list no layer.
+    listed = [layer for entry in settings["settings_array"] for layer in entry.get("layers", ())]
+    turned_off = [layer for layer in listed if layer.get("control") == "off"]
     if not turned_off:
         raise RuntimeError("the image's Vulkan Loader settings turn no layer off")
+    names_off = [layer.get("name") for layer in turned_off]
+    for layer in listed:
+        if layer.get("control") in ("on", "auto") and layer.get("name") in names_off:
+            raise RuntimeError(f"the image's Vulkan Loader settings also leave on a layer they turn off: "
+                               f"{layer['name']}")
     for layer in turned_off:
-        relative = layer["path"].lstrip("/")
-        manifest = (root / relative).resolve()
-        if not manifest.is_relative_to(root.resolve()) or not manifest.is_file():
-            raise RuntimeError(f"the image has no manifest of a layer its settings turn off: /{relative}")
+        path = layer.get("path")
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise RuntimeError("the image's Vulkan Loader settings give no absolute manifest path for a layer "
+                               f"they turn off: {layer.get('name')}")
+        relative = path.lstrip("/")
+        missing = f"the image has no manifest of a layer its settings turn off: /{relative}"
+        try:
+            # Links are followed as the guest follows them, inside the image.
+            manifest = licences.confined(root, relative, relative)
+        except ValueError as error:
+            raise RuntimeError(missing) from error
+        if not manifest.is_file():
+            raise RuntimeError(missing)
         try:
             content = json.loads(manifest.read_text())
-            names = [item["name"] for item in content.get("layers") or [content["layer"]]]
+            # Anything but text is a TypeError here.
+            if not re.fullmatch(r"1\.[0-9]+\.[0-9]+", content["file_format_version"]):
+                raise ValueError("not a file format version 1")
+            # The loader reads "layer" only when there is no "layers" at all.
+            entries = content["layers"] if "layers" in content else [content["layer"]]
+            names = [item["name"] for item in entries
+                     if item.get("type") in ("GLOBAL", "INSTANCE") and item.get("library_arch", "64") == "64"]
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise RuntimeError(f"the image's /{relative} is not a layer manifest") from error
         if layer["name"] not in names:
@@ -779,8 +802,12 @@ def required_lib32(path: Path | None = None) -> list[str]:
 
 
 def leads_to(root: Path, relative: str) -> str:
-    """The path below `root` that `relative` leads to, its links followed inside the image."""
-    return licences.confined(root, relative, relative).relative_to(root).as_posix()
+    """The path below `root` that `relative` leads to, its links followed inside the image; "" when the
+    system would resolve it to nothing."""
+    try:
+        return licences.confined(root, relative, relative).relative_to(root).as_posix()
+    except licences.LeadsNowhere:
+        return ""
 
 
 def check_lib32(root: Path, observed: dict[str, str], recorded: dict) -> None:

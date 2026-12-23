@@ -655,15 +655,14 @@ UML_X86_DEFINE_LOCKED_BIT_OPERATION_SELECTOR(btc)
 
 /* Where a register bit offset's operand unit has to join the address inside
  * address generation, which only the `_unit` forms do (bits.inc): under a
- * narrower address size than the mode's, and through FS or GS in
- * compatibility mode, whose limit that generation checks. The forms without
- * either prefix add the unit after it. */
+ * narrower address size than the mode's, and in compatibility mode, whose
+ * linear addresses wrap at 4 GiB and whose FS and GS limits that generation
+ * checks. The long mode forms add the unit after it. */
 [[nodiscard]] bool bit_unit_joins_address(
 	const StreamWords &stream, const MemoryOperand &memory) noexcept
 {
 	return narrowed_address(stream, memory) ||
-		(stream.mode() == ExecutionMode::compat32 &&
-			memory.segment != Segment::none);
+		stream.mode() == ExecutionMode::compat32;
 }
 
 [[nodiscard]] std::uintptr_t unit_bit_entry(Operation operation,
@@ -4948,6 +4947,14 @@ struct FlagState final {
 	return true;
 }
 
+/* The 16-bit stack forms that long mode shares have twins that wrap the
+ * stack pointer at 4 GiB for compatibility mode. */
+[[nodiscard]] NativeEntry word_stack_entry(
+	ExecutionMode mode, NativeEntry compat, NativeEntry wide) noexcept
+{
+	return mode == ExecutionMode::compat32 ? compat : wide;
+}
+
 /* PUSH of a segment register; a POP to one is the segment model's. */
 [[nodiscard]] bool append_segment_stack(
 	StreamWords &stream, const Gadget &gadget) noexcept
@@ -4960,7 +4967,9 @@ struct FlagState final {
 			width != OperandWidth::qword))
 		return false;
 	const NativeEntry entry = width == OperandWidth::word ?
-		native::uml_x86_64_gadget_push_16_r :
+		(stream.mode() == ExecutionMode::compat32 ?
+			native::uml_x86_64_gadget_push_16_r_compat :
+			native::uml_x86_64_gadget_push_16_r) :
 		width == OperandWidth::dword ?
 			native::uml_x86_64_gadget_push_segment_32 :
 			native::uml_x86_64_gadget_push_segment_64;
@@ -4976,7 +4985,9 @@ struct FlagState final {
 	const auto &instruction = gadget.instruction;
 	NativeEntry entry{};
 	if (instruction.destination.width == OperandWidth::word)
-		entry = native::uml_x86_64_gadget_enter_16;
+		entry = stream.mode() == ExecutionMode::compat32 ?
+			native::uml_x86_64_gadget_enter_16_compat :
+			native::uml_x86_64_gadget_enter_16;
 	else if (instruction.destination.width == OperandWidth::dword)
 		entry = native::uml_x86_64_gadget_enter_32;
 	else if (instruction.destination.width == OperandWidth::qword)
@@ -5469,6 +5480,11 @@ struct FlagState final {
  *
  * PUSH and POP of a register have no access word in a block's own stream
  * (`append_baked_stack`).
+ *
+ * A 32-bit program's address is its 32-bit sum, whatever 64-bit code left
+ * above bit 31 of a register. Its fused accesses with a base take the second
+ * entry before the ordinary one, its indexed addresses the `ea32` entries,
+ * and an access with no base puts the 32-bit address in the stream.
  */
 constexpr unsigned baked_position_shift = 32;
 constexpr unsigned baked_position_bits = 10;
@@ -5516,6 +5532,8 @@ struct BakedAddress final {
 	unsigned index{};
 	unsigned scale{};
 	bool indexed{};
+	/* A 32-bit program's address. */
+	bool narrow{};
 	std::uintptr_t displacement{};
 	/* The access word without its displacement and immediate. */
 	std::uintptr_t header{};
@@ -5537,21 +5555,29 @@ struct BakedAddress final {
 	}
 };
 
-/* The plain 64-bit address shapes: no segment override, no narrow address
- * arithmetic, no vector index. A RIP-relative or absolute address is a
- * displacement with no base. An LEA, which cannot fault, has no use for the
- * access word's position and takes `access` false. */
+/* The plain address shapes of the mode: no segment override or base, the
+ * mode's own address size, no vector index. A RIP-relative or absolute address
+ * is a displacement with no base. An LEA, which cannot fault, has no use for
+ * the access word's position and takes `access` false. */
 [[nodiscard]] std::optional<BakedAddress> baked_address(
-	const Gadget &gadget, std::uint64_t program_begin,
-	const Operand &operand, bool access = true) noexcept
+	const StreamWords &stream, const Gadget &gadget,
+	std::uint64_t program_begin, const Operand &operand,
+	bool access = true) noexcept
 {
 	if (operand.kind != OperandKind::memory)
 		return std::nullopt;
 	const auto &memory = operand.memory;
-	if (memory.segment != Segment::none || memory.address_16 ||
-	    memory.address_32 || memory.vector_index)
+	const bool compat = stream.mode() == ExecutionMode::compat32;
+	/* `segment_base` is set for a task with segments that are not flat,
+	 * whose base the ordinary bank adds (`encode_memory`). */
+	if (memory.segment != Segment::none || memory.segment_base ||
+	    memory.address_16 || memory.address_32 != compat ||
+	    memory.vector_index)
 		return std::nullopt;
+	const unsigned registers = compat ? baked::compat32_gpr_slots :
+		baked::gpr_slots;
 	BakedAddress address{};
+	address.narrow = compat;
 	if (access) {
 		const auto header = baked_access_header(gadget, program_begin);
 		if (!header)
@@ -5568,15 +5594,19 @@ struct BakedAddress final {
 	} else {
 		if (memory.base == MemoryOperand::no_register)
 			address.base = baked::no_base_slot;
-		else if (memory.base < 16U)
+		else if (memory.base < registers)
 			address.base = memory.base;
 		else
 			return std::nullopt;
 		address.displacement = static_cast<std::uintptr_t>(
 			static_cast<std::int64_t>(memory.displacement));
 	}
+	/* A base-less entry takes the whole address from the stream. */
+	if (compat && address.base == baked::no_base_slot)
+		address.displacement =
+			static_cast<std::uint32_t>(address.displacement);
 	if (memory.index != MemoryOperand::no_register) {
-		if (memory.index >= 16U || memory.absolute_address ||
+		if (memory.index >= registers || memory.absolute_address ||
 		    memory.rip_relative)
 			return std::nullopt;
 		address.indexed = true;
@@ -5604,10 +5634,27 @@ void append_baked_operands(StreamWords &stream,
 void append_baked_index(StreamWords &stream,
 	const BakedAddress &address, std::uintptr_t immediate = 0)
 {
-	stream.push_back(baked::uml_x86_64_baked_ea[
-		(address.base * baked::gpr_slots + address.index) *
-			baked::scale_slots + address.scale]);
+	if (address.narrow) {
+		const unsigned base = address.base == baked::no_base_slot ?
+			baked::compat32_no_base_slot : address.base;
+		stream.push_back(baked::uml_x86_64_baked_ea32[
+			(base * baked::compat32_gpr_slots + address.index) *
+				baked::scale_slots + address.scale]);
+	} else {
+		stream.push_back(baked::uml_x86_64_baked_ea[
+			(address.base * baked::gpr_slots + address.index) *
+				baked::scale_slots + address.scale]);
+	}
 	stream.push_back(address.word(immediate));
+}
+
+/* The entry a fused access takes for its address: for a 32-bit one with a
+ * base, the second entry before the table's, which computes it in 32 bits. */
+[[nodiscard]] std::uintptr_t baked_fused_entry(
+	std::uintptr_t entry, const BakedAddress &address) noexcept
+{
+	return address.narrow && address.base != baked::no_base_slot ?
+		entry - baked::compat32_entry_bytes : entry;
 }
 
 /* Emit a memory access: the fused entry for [base + displacement], or the
@@ -5618,7 +5665,8 @@ void append_baked_access(StreamWords &stream,
 	const std::uintptr_t *split, unsigned slot)
 {
 	if (!address.indexed) {
-		stream.push_back(fused[slot * baked::base_slots + address.base]);
+		stream.push_back(baked_fused_entry(
+			fused[slot * baked::base_slots + address.base], address));
 		append_baked_operands(stream, address);
 		return;
 	}
@@ -5748,7 +5796,8 @@ struct BakedArithTables final {
 		}
 		if (source.kind != OperandKind::memory || source.width != width)
 			return false;
-		const auto address = baked_address(gadget, program_begin, source);
+		const auto address = baked_address(
+			stream, gadget, program_begin, source);
 		if (!address)
 			return false;
 		append_baked_access(stream, *address, tables.rm, tables.xrm, *d);
@@ -5756,7 +5805,8 @@ struct BakedArithTables final {
 	}
 	if (destination.kind != OperandKind::memory)
 		return false;
-	const auto address = baked_address(gadget, program_begin, destination);
+	const auto address = baked_address(
+		stream, gadget, program_begin, destination);
 	if (!address)
 		return false;
 	produced = writes_memory ? FlagState{} :
@@ -5786,7 +5836,8 @@ struct BakedArithTables final {
 	if (!immediate)
 		return false;
 	if (!address->indexed) {
-		stream.push_back(tables.mi[address->base]);
+		stream.push_back(baked_fused_entry(
+			tables.mi[address->base], *address));
 		append_baked_operands(stream, *address, *immediate);
 		return true;
 	}
@@ -5845,7 +5896,7 @@ struct BakedExtendTables final {
 	}
 	if (tables->rm == nullptr)
 		return false;
-	const auto address = baked_address(gadget, program_begin, source);
+	const auto address = baked_address(stream, gadget, program_begin, source);
 	if (!address)
 		return false;
 	append_baked_access(stream, *address, tables->rm, tables->xm, *d);
@@ -5962,7 +6013,7 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 {
 	const auto &instruction = gadget.instruction;
 	const auto d = baked_register_slot(instruction.destination);
-	const auto address = baked_address(gadget, program_begin,
+	const auto address = baked_address(stream, gadget, program_begin,
 		instruction.source, false);
 	if (!d || !address)
 		return false;
@@ -6002,13 +6053,19 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	const auto &instruction = gadget.instruction;
 	const bool push = instruction.operation == Operation::push;
 	const auto &operand = push ? instruction.source : instruction.destination;
-	if (!stream.block() || operand.width != OperandWidth::qword)
+	const bool compat = stream.mode() == ExecutionMode::compat32;
+	if (!stream.block() || operand.width !=
+		(compat ? OperandWidth::dword : OperandWidth::qword))
 		return false;
 	const auto slot = baked_register_slot(operand);
-	if (!slot)
+	if (!slot || (compat && *slot >= baked::compat32_gpr_slots))
 		return false;
-	stream.push_back((push ? baked::uml_x86_64_baked_push_64_r :
-		baked::uml_x86_64_baked_pop_64_r)[*slot]);
+	const auto *table = compat ?
+		(push ? baked::uml_x86_64_baked_push_32_r :
+			baked::uml_x86_64_baked_pop_32_r) :
+		(push ? baked::uml_x86_64_baked_push_64_r :
+			baked::uml_x86_64_baked_pop_64_r);
+	stream.push_back(table[*slot]);
 	return true;
 }
 
@@ -6096,17 +6153,33 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	return true;
 }
 
+/* Whether an operand is one a 32-bit program has: no 64-bit width, and a
+ * register below R8D, or among bytes below SPL or a high byte. Second entries
+ * are enumerated for these alone. */
+[[nodiscard]] bool compat32_operand(const Operand &operand) noexcept
+{
+	if (operand.kind != OperandKind::reg &&
+		operand.kind != OperandKind::memory)
+		return true;
+	if (operand.width == OperandWidth::qword)
+		return false;
+	return operand.kind != OperandKind::reg || operand.reg.index <
+		(operand.width == OperandWidth::byte && !operand.reg.high_byte ?
+			4U : baked::compat32_gpr_slots);
+}
+
 /* The bank's entry point: true when the instruction was emitted as baked
- * entries, false to take the ordinary family. Only 64-bit mode is enumerated;
- * the stack forms in particular assume a 64-bit stack pointer. */
+ * entries, false to take the ordinary family. */
 [[nodiscard]] bool append_baked(StreamWords &stream,
 	const Gadget &gadget, ExecutionMode mode, std::uint64_t program_begin,
 	const FlagState &state, FlagState &produced, std::span<const Gadget> rest)
 {
 	produced = {};
-	if (mode != ExecutionMode::long64)
-		return false;
 	const auto &instruction = gadget.instruction;
+	if (mode == ExecutionMode::compat32 &&
+		(!compat32_operand(instruction.destination) ||
+		 !compat32_operand(instruction.source)))
+		return false;
 	switch (instruction.operation) {
 	case Operation::move: {
 		const auto tables = baked_move_tables(instruction.destination.width);
@@ -6181,8 +6254,7 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	std::span<const Gadget> rest, FlagState &produced)
 {
 	const auto &instruction = gadget.instruction;
-	if (mode != ExecutionMode::long64 ||
-		rest.size() < 2U || links.resolve == nullptr)
+	if (rest.size() < 2U || links.resolve == nullptr)
 		return false;
 	const bool compare = instruction.operation == Operation::compare;
 	const auto &source = instruction.source;
@@ -6798,7 +6870,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		if (instruction.source.kind == OperandKind::memory) {
 			const auto encoded = encode_memory(gadget, instruction.source, 0);
 			const auto entry = instruction.source.width == OperandWidth::word ?
-				entry_address(native::uml_x86_64_gadget_push_16_m) :
+				entry_address(word_stack_entry(mode,
+					native::uml_x86_64_gadget_push_16_m_compat,
+					native::uml_x86_64_gadget_push_16_m)) :
 				instruction.source.width == OperandWidth::dword ?
 				entry_address(native::uml_x86_64_gadget_push_32_m) :
 				instruction.source.width == OperandWidth::qword ?
@@ -6815,8 +6889,12 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		std::uintptr_t entry{};
 		if (instruction.source.width == OperandWidth::word)
 			entry = entry_address(immediate ?
-				native::uml_x86_64_gadget_push_16_i :
-				native::uml_x86_64_gadget_push_16_r);
+				word_stack_entry(mode,
+					native::uml_x86_64_gadget_push_16_i_compat,
+					native::uml_x86_64_gadget_push_16_i) :
+				word_stack_entry(mode,
+					native::uml_x86_64_gadget_push_16_r_compat,
+					native::uml_x86_64_gadget_push_16_r));
 		else if (instruction.source.width == OperandWidth::dword)
 			entry = entry_address(immediate ?
 				native::uml_x86_64_gadget_push_32_i :
@@ -6840,7 +6918,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 			const auto encoded = encode_memory(
 				gadget, instruction.destination, 0);
 			const auto entry = instruction.destination.width == OperandWidth::word ?
-				entry_address(native::uml_x86_64_gadget_pop_16_m) :
+				entry_address(word_stack_entry(mode,
+					native::uml_x86_64_gadget_pop_16_m_compat,
+					native::uml_x86_64_gadget_pop_16_m)) :
 				instruction.destination.width == OperandWidth::dword ?
 				entry_address(native::uml_x86_64_gadget_pop_32_m) :
 				instruction.destination.width == OperandWidth::qword ?
@@ -6855,7 +6935,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 			return false;
 		std::uintptr_t entry{};
 		if (instruction.destination.width == OperandWidth::word)
-			entry = entry_address(native::uml_x86_64_gadget_pop_16_r);
+			entry = entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_pop_16_r_compat,
+				native::uml_x86_64_gadget_pop_16_r));
 		else if (instruction.destination.width == OperandWidth::dword)
 			entry = entry_address(native::uml_x86_64_gadget_pop_32_r);
 		else if (instruction.destination.width == OperandWidth::qword)
@@ -6891,7 +6973,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	}
 	case Operation::push_flags: {
 		const auto entry = instruction.source.width == OperandWidth::word ?
-			entry_address(native::uml_x86_64_gadget_push_flags_16) :
+			entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_push_flags_16_compat,
+				native::uml_x86_64_gadget_push_flags_16)) :
 			instruction.source.width == OperandWidth::dword ?
 			entry_address(native::uml_x86_64_gadget_push_flags_32) :
 			instruction.source.width == OperandWidth::qword ?
@@ -6904,7 +6988,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	}
 	case Operation::pop_flags: {
 		const auto entry = instruction.destination.width == OperandWidth::word ?
-			entry_address(native::uml_x86_64_gadget_pop_flags_16) :
+			entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_pop_flags_16_compat,
+				native::uml_x86_64_gadget_pop_flags_16)) :
 			instruction.destination.width == OperandWidth::dword ?
 			entry_address(native::uml_x86_64_gadget_pop_flags_32) :
 			instruction.destination.width == OperandWidth::qword ?
@@ -6918,7 +7004,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	}
 	case Operation::leave: {
 		const auto entry = instruction.destination.width == OperandWidth::word ?
-			entry_address(native::uml_x86_64_gadget_leave_16) :
+			entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_leave_16_compat,
+				native::uml_x86_64_gadget_leave_16)) :
 			instruction.destination.width == OperandWidth::dword ?
 			entry_address(native::uml_x86_64_gadget_leave_32) :
 			instruction.destination.width == OperandWidth::qword ?

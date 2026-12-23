@@ -122,6 +122,27 @@ struct SnapshotFaultTests {
         #expect(!FileManager.default.fileExists(atPath: destination.appendingPathExtension("tmp").path))
     }
 
+    /// A full volume at the rename keeps its number, as at the clone, so that the screen says there is no room.
+    @Test(arguments: [ENOSPC, EDQUOT])
+    func theUpdatesOwnRenameOnAFullVolumeSaysThereIsNoRoom(code: Int32) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("andarium-clone-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source")
+        let destination = directory.appendingPathComponent("destination")
+        try Data("new".utf8).write(to: source)
+        try Data("old".utf8).write(to: destination)
+        let faults = SnapshotFaults(guestDirectory: directory)
+        faults.fail(when: { $0.name == "rename" }, with: POSIXError(try #require(POSIXErrorCode(rawValue: code))))
+        #expect {
+            try InstanceFiles.clone(source, to: destination, using: faults.operations)
+        } throws: {
+            isOutOfSpace($0)
+        }
+        #expect(try String(contentsOf: destination, encoding: .utf8) == "old")
+        #expect(!FileManager.default.fileExists(atPath: destination.appendingPathExtension("tmp").path))
+    }
+
     // MARK: Create
 
     @Test func aCreateThatFailsAtAnyCallLeavesNothingOrTheWholeSnapshot() async throws {

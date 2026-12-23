@@ -26,21 +26,25 @@ enum PreviewData {
     /// graphics memory of a made-up limit; a device reads all of them from the
     /// runtime's budget formula. The iPad has ten cores and offers eight vCPUs,
     /// the most the budget is measured for.
-    static func host(lowSpace: Bool, device: String? = nil, entitlements: String? = nil) -> HostDevice {
+    static func host(
+        lowSpace: Bool, device: String? = nil, entitlements: String? = nil, installation: String? = nil
+    ) -> HostDevice {
         let signing = memoryEntitlements(named: entitlements)
+        let installed = Self.installation(named: installation)
         switch device {
         case "iphone-18-pro-max":
             return HostDevice(
                 name: "iPhone", processorCount: 6, memory: iPhone18ProMaxMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
                 idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
-                memoryEntitlements: signing, supportsPictureInPicture: true
+                memoryEntitlements: signing, installation: installed, supportsPictureInPicture: true
             )
         case "ipad-mini-6":
             return HostDevice(
                 name: "iPad", processorCount: 6, memory: iPadMini6Memory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true, memoryEntitlements: signing, supportsPictureInPicture: true
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing, installation: installed,
+                supportsPictureInPicture: true
             )
         case "mac-64-gib", "mac-64-gib-picture":
             // What the system says of Picture in Picture on a Mac is the system's
@@ -50,7 +54,7 @@ enum PreviewData {
                 name: "Mac", processorCount: 8, memory: mac64GiBMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 412.6), idiom: .mac, hasHaptics: false,
                 hasCompass: false, hasCamera: false,
-                memoryEntitlements: .notApplicable,
+                memoryEntitlements: .notApplicable, installation: installed,
                 supportsPictureInPicture: device == "mac-64-gib-picture"
             )
         default:
@@ -64,7 +68,8 @@ enum PreviewData {
                     graphicsMiB: { memory, count in budget(limitMiB: 6144, memoryMiB: memory, vCPUs: count) }
                 ),
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true, memoryEntitlements: signing, supportsPictureInPicture: true
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing, installation: installed,
+                supportsPictureInPicture: true
             )
         }
         return HostDevice(
@@ -75,21 +80,33 @@ enum PreviewData {
             ),
             freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
             idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
-            memoryEntitlements: signing, supportsPictureInPicture: true
+            memoryEntitlements: signing, installation: installed, supportsPictureInPicture: true
         )
+    }
+
+    /// What a launch's `-installation` says the mock was installed as: "hosted"
+    /// (inside another application) or "pal" (the AltStore PAL build); an
+    /// application of its own otherwise.
+    static func installation(named name: String?) -> Installation {
+        switch name {
+        case "hosted": .hosted
+        case "pal": .altStorePAL
+        default: .standalone
+        }
     }
 
     /// What a launch's `-entitlements` says this installation was signed
     /// without: "iml" (Increased Memory Limit; the loader reads Extended
     /// Virtual Addressing as not applicable on such a device, whose address
     /// space still holds a guest) or "eva" (Extended Virtual Addressing, whose
-    /// address space holds no guest); the Simulator's own answer (nothing to
-    /// lack) otherwise. The Simulator has no signing to read, so the preview
+    /// address space holds no guest), or "unknown" (the signature could not be
+    /// read); the Simulator's own answer (nothing to lack) otherwise. The Simulator has no signing to read, so the preview
     /// states it, as it states the device.
     static func memoryEntitlements(named name: String?) -> MemoryEntitlements {
         switch name {
         case "iml": MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .notApplicable)
         case "eva": MemoryEntitlements(increasedMemoryLimit: .present, extendedVirtualAddressing: .missing)
+        case "unknown": MemoryEntitlements(increasedMemoryLimit: .unknown, extendedVirtualAddressing: .unknown)
         default: .notApplicable
         }
     }

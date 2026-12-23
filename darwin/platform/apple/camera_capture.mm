@@ -1083,6 +1083,10 @@ public:
             std::lock_guard lock(state->mutex);
             if (state->session) state->session->requestRecovery();
         };
+        const auto interruptStarts = [state] {
+            std::lock_guard lock(state->mutex);
+            if (state->session) state->session->interruptStarts();
+        };
 #if TARGET_OS_IOS
         // The system interrupts a session that starts while the application is in the background with the same reason
         // as one that was running when the application left, and keeps its start request for the return. Only the
@@ -1111,6 +1115,7 @@ public:
 #else
                                            (void)note;
 #endif
+                                           interruptStarts();
                                            post({allCameras, kind});
                                        }];
         resumed_ = [center addObserverForName:AVCaptureSessionInterruptionEndedNotification
@@ -1137,6 +1142,7 @@ public:
                                           post({allCameras, CameraEventKind::failed});
                                           return;
                                       }
+                                      interruptStarts();
                                       post({allCameras, CameraEventKind::interrupted});
                                       dispatch_async(queue, ^{
                                           @try {
@@ -1218,6 +1224,13 @@ public:
     // Called under the state's mutex while the session lives, like
     // deliverStill's release: the block runs before the session can end.
     void requestRecovery() { dispatch_async(queue_, ^{ recoverAfterInterruption(); }); }
+
+    // Called under the state's mutex while the session lives, from what says the capture is interrupted: a video that
+    // has shown no frame does not end its start on one that comes before the recovery.
+    void interruptStarts()
+    {
+        for (const Entry& entry : entries_) entry.exposureTracker->videoInterrupted();
+    }
 
     bool startVideo(std::size_t camera, std::uint32_t width, std::uint32_t height, std::uint32_t frameRate) override
     {

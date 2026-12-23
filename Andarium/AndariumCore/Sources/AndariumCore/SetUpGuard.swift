@@ -13,13 +13,16 @@ public enum SetUpRefusal: Equatable, Sendable {
     /// The folder holds the disk of the first release, which this version
     /// cannot start: Erase is the only way on.
     case firstReleaseDisk
+    /// The settings are there and cannot be read, which the launch found
+    /// before any Set Up.
+    case unreadableSettings
 
     /// What the person is offered over this refusal, in the order the screen
     /// shows it. Every case ends in a way out that changes nothing: an alert
     /// that only offered Try Again would loop over a folder that stays unreadable.
     public var actions: [SetUpAction] {
         switch self {
-        case .incompleteStorage: [.repair, .erase, .notNow]
+        case .incompleteStorage, .unreadableSettings: [.repair, .erase, .notNow]
         case .unreadableFolder: [.tryAgain, .notNow]
         case .firstReleaseDisk: [.erase, .notNow]
         }

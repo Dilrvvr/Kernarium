@@ -108,6 +108,11 @@ extension AppModel {
         endKeyBarAskTimerIfOver()
     }
 
+    /// The bar's focus state names the Settings key (`SideKeysBar`): a landing from here on answers the request.
+    func settingsKeyAsked() {
+        session.reader.focusReturn.named()
+    }
+
     /// VoiceOver's own notice of where its focus landed (`UIAccessibility.elementFocusedNotification`, from
     /// the bar): the display is where the system's focus goes as the sheet goes, and any other landing is
     /// the person's, the Settings key's included. The system also posts the notice with no element, as VoiceOver
