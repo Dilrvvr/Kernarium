@@ -51,17 +51,123 @@ struct StandardStreamsTests {
         #expect(!StandardStreams.discardIfPipe(-1))
     }
 
-    @Test func aHarnessTestHostedOrMacLaunchKeepsItsOutput() {
-        func discards(_ environment: [String: String] = [:], hosted: Bool = false, onMac: Bool = false) -> Bool {
-            StandardStreams.discardsPipedOutput(environment: environment, isHosted: hosted, isiOSAppOnMac: onMac)
-        }
-        #expect(discards())
-        #expect(discards(["HOME": "/var/mobile"]))
-        #expect(!discards(["XCTestConfigurationFilePath": "/tmp/x"]))
-        #expect(!discards(["DEVICECTL_CHILD_FOO": "1"]))
-        #expect(!discards(["ANDARIUM_STATS": "1"]))
-        #expect(!discards(["KERNARIUM_VCPU_COUNT": "2"]))
-        #expect(!discards(hosted: true))
-        #expect(!discards(onMac: true))
+    /// What the launch hook does with two private pipes: whether each still
+    /// reaches its reader afterwards.
+    private func launch(
+        _ environment: [String: String] = [:], hosted: Bool = false, onMac: Bool = false, developer: Bool = false
+    ) throws -> [Bool] {
+        let pipes = [try privatePipe(), try privatePipe()]
+        defer { for pipe in pipes { close(pipe.read); close(pipe.write) } }
+        StandardStreams.discardPipedOutput(
+            environment: environment, isHosted: hosted, isiOSAppOnMac: onMac, isDeveloperBuild: developer,
+            descriptors: pipes.map(\.write))
+        return pipes.map { reaches($0) }
+    }
+
+    private func reaches(_ pipe: (read: Int32, write: Int32)) -> Bool {
+        #expect(Foundation.write(pipe.write, "kept", 4) == 4)
+        #expect(fcntl(pipe.read, F_SETFL, O_NONBLOCK) == 0)
+        var bytes = [UInt8](repeating: 0, count: 4)
+        return Foundation.read(pipe.read, &bytes, 4) == 4 && bytes == Array("kept".utf8)
+    }
+
+    @Test(arguments: [[:], ["HOME": "/var/mobile"], ["DEVICECTL_CHILD_FOO": "1"], ["MESA_GLSL": "1"]])
+    func aLaunchOfItsOwnDiscardsBothPipes(environment: [String: String]) throws {
+        #expect(try launch(environment) == [false, false])
+    }
+
+    @Test(arguments: [
+        "XCTestConfigurationFilePath", "ANDARIUM_STATS", "KERNARIUM_VCPU_COUNT", "UML_GPU_FRAME_STATS",
+        "DARWIN_UML_LOG",
+    ])
+    func aHarnessOrDiagnosticLaunchKeepsBothPipes(variable: String) throws {
+        #expect(try launch([variable: "1"]) == [true, true])
+    }
+
+    @Test func aHostedOrMacLaunchKeepsBothPipes() throws {
+        #expect(try launch(hosted: true) == [true, true])
+        #expect(try launch(onMac: true) == [true, true])
+    }
+
+    @Test func aDevelopersBuildKeepsBothPipes() throws {
+        #expect(try launch(developer: true) == [true, true])
+    }
+
+    /// The descriptor of `/dev/null` is not for a child process to inherit.
+    @Test func devNullIsOpenedForWritingAndClosedOnExec() throws {
+        let pipe = try privatePipe()
+        defer { close(pipe.read); close(pipe.write) }
+        var flags: [Int32] = []
+        let redirected = StandardStreams.discardIfPipe(
+            pipe.write,
+            openNull: {
+                flags.append($0)
+                return open("/dev/null", $0)
+            })
+        #expect(redirected)
+        #expect(flags == [O_WRONLY | O_CLOEXEC])
+        // The stream itself is inherited as it was.
+        #expect(fcntl(pipe.write, F_GETFD) & FD_CLOEXEC == 0)
+    }
+
+    @Test func anInterruptedCallIsMadeAgain() throws {
+        let pipe = try privatePipe()
+        defer { close(pipe.read); close(pipe.write) }
+        var opens = 0
+        var duplicates = 0
+        let redirected = StandardStreams.discardIfPipe(
+            pipe.write,
+            openNull: {
+                opens += 1
+                guard opens > 1 else {
+                    errno = EINTR
+                    return -1
+                }
+                return open("/dev/null", $0)
+            },
+            duplicate: {
+                duplicates += 1
+                guard duplicates > 1 else {
+                    errno = EINTR
+                    return -1
+                }
+                return dup2($0, $1)
+            })
+        #expect(redirected && opens == 2 && duplicates == 2)
+        expectDiscarded(read: pipe.read, write: pipe.write)
+    }
+
+    @Test func anotherFailureEndsItAndLeavesThePipe() throws {
+        let pipe = try privatePipe()
+        defer { close(pipe.read); close(pipe.write) }
+        var opens = 0
+        let redirected = StandardStreams.discardIfPipe(
+            pipe.write,
+            openNull: { _ in
+                opens += 1
+                errno = EMFILE
+                return -1
+            })
+        #expect(!redirected && opens == 1)
+        #expect(reaches(pipe))
+    }
+
+    /// `/dev/null` can open on the very descriptor, when another thread closed
+    /// it: it is left open, and inherited like a stream.
+    @Test func devNullOpenedOnTheDescriptorItselfStaysOpen() throws {
+        let pipe = try privatePipe()
+        defer { close(pipe.read); close(pipe.write) }
+        let redirected = StandardStreams.discardIfPipe(
+            pipe.write,
+            openNull: { flags in
+                let null = open("/dev/null", flags)
+                #expect(dup2(null, pipe.write) == pipe.write)
+                #expect(close(null) == 0)
+                #expect(fcntl(pipe.write, F_SETFD, FD_CLOEXEC) == 0)
+                return pipe.write
+            })
+        #expect(redirected)
+        #expect(fcntl(pipe.write, F_GETFD) & FD_CLOEXEC == 0)
+        expectDiscarded(read: pipe.read, write: pipe.write)
     }
 }

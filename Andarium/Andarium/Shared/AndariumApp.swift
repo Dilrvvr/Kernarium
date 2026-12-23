@@ -14,11 +14,11 @@ final class AndariumApp: UIResponder, UIApplicationDelegate {
         // conformance runs left large is removed here, before anything can
         // open it.
         MetalShaderCache.removeIfBloatedBeforeFirstUse()
+        Self.discardPipedOutputAtLaunch()
         // Mesa reads its disk cache's location and limit from the process
         // environment when the runtime thread creates the guest's screen.
         // Set them here, before any scene or runtime exists.
         MesaShaderCache.configureBeforeFirstUse()
-        Self.discardPipedOutputAtLaunch()
         return true
     }
 
@@ -28,15 +28,16 @@ final class AndariumApp: UIResponder, UIApplicationDelegate {
     /// from here on, by Swift, C or C++, is discarded. A launch whose output is
     /// read keeps it (`StandardStreams.discardsPipedOutput`), and so do the
     /// preview and AltStore builds, which no debugger launches for JIT.
-    static func discardPipedOutputAtLaunch(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    private static func discardPipedOutputAtLaunch() {
         #if !ANDARIUM_PREVIEW && !NO_JIT
-        guard
-            StandardStreams.discardsPipedOutput(
-                environment: environment, isHosted: HostedRun.current,
-                isiOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac)
-        else { return }
-        StandardStreams.discardIfPipe(STDOUT_FILENO)
-        StandardStreams.discardIfPipe(STDERR_FILENO)
+        #if DEBUG || targetEnvironment(simulator)
+        let isDeveloperBuild = true
+        #else
+        let isDeveloperBuild = false
+        #endif
+        StandardStreams.discardPipedOutput(
+            environment: ProcessInfo.processInfo.environment, isHosted: HostedRun.current,
+            isiOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac, isDeveloperBuild: isDeveloperBuild)
         #endif
     }
 
