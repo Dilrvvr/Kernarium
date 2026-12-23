@@ -23,7 +23,7 @@ enum AutomationPolicy {
 
     /// Makes every application of `type` say that it handles no interruptions,
     /// so that XCTest answers no alert and no card. False when `type` has no
-    /// such property: nothing that synthesizes an event is run then.
+    /// such private property: nothing that synthesizes an event is run then.
     static func refuseInterruptionHandling(
         by type: AnyClass, property: String = "doesNotHandleUIInterruptions"
     ) -> Bool {
