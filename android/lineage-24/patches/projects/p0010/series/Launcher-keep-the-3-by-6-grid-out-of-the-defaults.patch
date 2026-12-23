@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:41:21 +0900
+Subject: [PATCH] Launcher keep the 3 by 6 grid out of the defaults
+
+The 3 by 6 grid stays a choice. A new workspace no longer starts with it.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ res/xml/device_profiles.xml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/res/xml/device_profiles.xml b/res/xml/device_profiles.xml
+index 311d4bb337c04deb53d6d4c45f894580c15de0d3..29d2a287ab32fb6aa9655708b6791bd6613e76fe 100644
+--- a/res/xml/device_profiles.xml
++++ b/res/xml/device_profiles.xml
+@@ -115,7 +115,7 @@
+             launcher:allAppsIconTextSize="13.0"
+             launcher:allAppsBorderSpace="12"
+             launcher:allAppsCellHeight="96"
+-            launcher:canBeDefault="true" />
++            launcher:canBeDefault="false" />
+ 
+     </grid-option>
+ 
