@@ -7,7 +7,8 @@ Subject: [PATCH] Embedding: one pool of translated code per thread, given up
 A host may give the contexts of one thread one pool of code instead of
 code buffers of their own. Units are written one after another into a
 segment; when no segment is free one is given up and only its units are
-lost. Calls push the guest's return address with a linked branch, and a
+lost: the oldest, or any other while the units given up come straight
+back. Calls push the guest's return address with a linked branch, and a
 return takes the pushed entry. The first lookup level and the software
 TLB of a resting thread go back to the host.
 
@@ -17,8 +18,8 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  FEXCore/Source/Interface/Context/Context.h    |   3 +
  FEXCore/Source/Interface/Core/CPUBackend.h    |   5 +-
  FEXCore/Source/Interface/Core/Core.cpp        |  45 +-
- .../Interface/Core/EmbedderCodePool.cpp       | 815 ++++++++++++++++++
- .../Source/Interface/Core/EmbedderCodePool.h  | 318 +++++++
+ .../Interface/Core/EmbedderCodePool.cpp       | 869 ++++++++++++++++++
+ .../Source/Interface/Core/EmbedderCodePool.h  | 336 +++++++
  .../Interface/Core/EmbedderCodePoolCheck.cpp  | 310 +++++++
  .../Source/Interface/Core/JIT/BranchOps.cpp   |  45 +-
  .../Interface/Core/JIT/EmbedderMemory.cpp     |  25 +-
@@ -33,7 +34,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  FEXCore/Source/Interface/IR/IR.json           |   5 +-
  FEXCore/include/FEXCore/Core/Context.h        |  22 +
  .../include/FEXCore/Core/EmbedderCodePool.h   |  55 ++
- 20 files changed, 1841 insertions(+), 22 deletions(-)
+ 20 files changed, 1913 insertions(+), 22 deletions(-)
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePool.h
  create mode 100644 FEXCore/Source/Interface/Core/EmbedderCodePoolCheck.cpp
@@ -183,10 +184,10 @@ index 3bb67cd7c6def8252bc76e5e13cdaded3c990ce5..97d5741d987d4be870ef87622df4ba8c
    Thread->CPUBackend->ClearRelocations();
 diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f758f5f57e
+index 0000000000000000000000000000000000000000..b148c0a96de2d4d5788b7714b88b9fa8939b6191
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.cpp
-@@ -0,0 +1,815 @@
+@@ -0,0 +1,869 @@
 +// SPDX-License-Identifier: MIT
 +#include "Interface/Core/EmbedderCodePool.h"
 +
@@ -214,7 +215,7 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +  const size_t Units = CodeBytes / 256 + 1;
 +  const size_t Buckets = std::bit_ceil(Units);
 +  return FEXCore::AlignUp(Units * 40, 16384) + FEXCore::AlignUp(Units, 16384) + FEXCore::AlignUp(Buckets * 4, 16384) +
-+         FEXCore::AlignUp(Buckets * 2, 16384);
++         FEXCore::AlignUp(Buckets * 2, 16384) + 2 * FEXCore::AlignUp(CPU::CodePool::GhostBytes(CodeBytes), 16384);
 +}
 +
 +fextl::shared_ptr<EmbedderCodePool> EmbedderCodePool::Create(const Options& Requested) {
@@ -271,6 +272,9 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +}
 +
 +constexpr size_t HostPage = 16384;
++// The share of the new units that were just given up, of 65536, above which the oldest segment is no longer
++// the one to give up.
++constexpr uint32_t UnitsComeBack = 65536 * 5 / 8;
 +} // namespace
 +
 +CodePool::CodePool(const Options& Shape)
@@ -296,7 +300,11 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +  LinkCounts = {static_cast<uint8_t*>(Map(UnitCount)), UnitCount};
 +  Buckets = {Table(Map(BucketCount * 4)), BucketCount};
 +  Pages = {Table(Map(BucketCount * 2)), BucketCount / 2};
-+  if (!Ptr || !Units.data() || !LinkCounts.data() || !Buckets.data() || !Pages.data()) {
++  for (auto& Set : Ghosts) {
++    Set = {static_cast<uint64_t*>(Map(GhostBytes(Bytes))), GhostBytes(Bytes) / 8};
++  }
++  GhostShift = 64 - std::countr_zero(GhostBytes(Bytes) * 8);
++  if (!Ptr || !Units.data() || !LinkCounts.data() || !Buckets.data() || !Pages.data() || !Ghosts[0].data() || !Ghosts[1].data()) {
 +    Units = {};
 +    return;
 +  }
@@ -331,6 +339,9 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +  Free(LinkCounts, UnitCount);
 +  Free(Buckets, BucketCount * 4);
 +  Free(Pages, BucketCount * 2);
++  for (auto& Set : Ghosts) {
++    Free(Set, GhostBytes(Bytes));
++  }
 +}
 +
 +void CodePool::ReserveStubs(size_t Stubs, const uint8_t* IndirectLinkStub) {
@@ -525,7 +536,11 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +  Mark = Now;
 +}
 +
-+size_t CodePool::Choose() const {
++size_t CodePool::GhostBit(uint32_t Owner, uint64_t RIP) const {
++  return Hash(RIP ^ (uint64_t {Owner} << 48)) >> GhostShift;
++}
++
++size_t CodePool::Choose() {
 +  if (Used < LimitSegments) {
 +    for (size_t Index = 0; Index < Segments.size(); ++Index) {
 +      if (Segments[Index].Serial == 0) {
@@ -554,7 +569,32 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +      Dead = Index;
 +    }
 +  }
-+  return Dead != Segments.size() ? Dead : Oldest;
++  return Dead != Segments.size() ? Dead : Displaced(Oldest);
++}
++
++// A loop that the pool does not hold would meet the oldest segment just before it runs it again.
++size_t CodePool::Displaced(size_t Oldest) {
++  if (GhostShare <= UnitsComeBack) {
++    return Oldest;
++  }
++  const auto Takes = [this](size_t Index) { return Index != Open && Segments[Index].UnitCount != 0; };
++  size_t Count = 0;
++  for (size_t Index = 0; Index < Segments.size(); ++Index) {
++    Count += Takes(Index);
++  }
++  if (Count == 0) {
++    return Oldest;
++  }
++  RandomState ^= RandomState << 13;
++  RandomState ^= RandomState >> 7;
++  RandomState ^= RandomState << 17;
++  size_t Skip = RandomState % Count;
++  for (size_t Index = 0; Index < Segments.size(); ++Index) {
++    if (Takes(Index) && Skip-- == 0) {
++      return Index;
++    }
++  }
++  return Oldest;
 +}
 +
 +void CodePool::Use(size_t Index) {
@@ -599,7 +639,7 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +#endif
 +}
 +
-+// What a full pool gives up is decided here and in Choose, and nowhere else.
++// What a full pool gives up is decided here, in Choose and in Displaced, and nowhere else.
 +void CodePool::MakeRoom(uint32_t Running) {
 +  if (HasUnit()) {
 +    Grow();
@@ -617,6 +657,8 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +  if (Victim == Segments.size()) {
 +    // Every unit is in the open segment. It goes, so that no table entry outlives the loop that fills it.
 +    Victim = Open;
++  } else {
++    Victim = Displaced(Victim);
 +  }
 +  Turn(Running, Victim);
 +}
@@ -698,6 +740,11 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +    Units[Units[Index].PageNext].PagePrevious = Index;
 +  }
 +  ++Segment.UnitCount;
++  const auto Bit = GhostBit(Owner, RIP);
++  GhostShare -= GhostShare / 256;
++  if ((Ghosts[0][Bit / 64] | Ghosts[1][Bit / 64]) >> (Bit % 64) & 1) {
++    GhostShare += 256;
++  }
 +  auto Tenant = std::find_if(Segment.Tenants.begin(), Segment.Tenants.end(), [Owner](const auto& T) { return T.Owner == Owner; });
 +  if (Tenant == Segment.Tenants.end()) {
 +    Segment.Tenants.push_back({Owner, 1});
@@ -923,6 +970,8 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +          Holder->Thread->LookupCache->DropL1(Unit.RIP);
 +        }
 +        NoteEmptied(*Holder, Unit);
++        const auto Bit = GhostBit(Owner, Unit.RIP);
++        Ghosts[0][Bit / 64] |= 1ULL << (Bit % 64);
 +      }
 +    }
 +    Unit.Next = std::exchange(FreeUnits, Number);
@@ -942,6 +991,12 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +    }
 +  }
 +  ++TotalGivenUp;
++  // A turn of the whole pool later, the older set is forgotten.
++  if (++GivenUpThisTurn >= Used) {
++    GivenUpThisTurn = 0;
++    std::swap(Ghosts[0], Ghosts[1]);
++    std::fill(Ghosts[0].begin(), Ghosts[0].end(), 0);
++  }
 +}
 +
 +void CodePool::Wipe() {
@@ -1004,16 +1059,17 @@ index 0000000000000000000000000000000000000000..1a0482e894d69abafb8b361069c3a9f7
 +} // namespace FEXCore::CPU
 diff --git a/FEXCore/Source/Interface/Core/EmbedderCodePool.h b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7f03f1ec77dcf15e990976945b18b827877a41a
+index 0000000000000000000000000000000000000000..c7579a18b9e204cc0b4e7c51a4ea6d3f28119aac
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/EmbedderCodePool.h
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,336 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
 +
 +#include <FEXCore/Core/EmbedderCodePool.h>
 +#include <FEXCore/fextl/vector.h>
 +
++#include <bit>
 +#include <cstddef>
 +#include <cstdint>
 +#include <mutex>
@@ -1053,6 +1109,10 @@ index 0000000000000000000000000000000000000000..e7f03f1ec77dcf15e990976945b18b82
 +  // Records of a unit, and guest pages of a unit after its first.
 +  static constexpr uint32_t MaximumRecords = 255;
 +  static constexpr uint32_t MaximumMorePages = 255;
++  // One set of the units given up: a bit for every 64 bytes of code.
++  static constexpr size_t GhostBytes(size_t CodeBytes) {
++    return std::bit_ceil(CodeBytes / 64) / 8;
++  }
 +
 +  enum class LinkResult {
 +    // The branch now reaches the unit.
@@ -1234,8 +1294,13 @@ index 0000000000000000000000000000000000000000..e7f03f1ec77dcf15e990976945b18b82
 +  void NoteEmptied(OwnerEntry& Owner, const Unit& Unit);
 +  void GiveUp(size_t Index);
 +  // The segment to use next: an unused one while the pool takes more, else the oldest that nearly nobody can
-+  // use any more, else the oldest.
-+  size_t Choose() const;
++  // use any more, else Displaced of the oldest.
++  size_t Choose();
++  // The segment to give up in place of Oldest: while the units given up come straight back, any other in use
++  // that has units and is not the open one.
++  size_t Displaced(size_t Oldest);
++  // The bit of a unit in a set of the units given up.
++  size_t GhostBit(uint32_t Owner, uint64_t RIP) const;
 +  // Gives the segment up if it holds code, and opens it. Running is the owner that compiles.
 +  void Turn(uint32_t Running, size_t Index);
 +  void Use(size_t Index);
@@ -1265,6 +1330,14 @@ index 0000000000000000000000000000000000000000..e7f03f1ec77dcf15e990976945b18b82
 +  uint64_t Mark {};
 +  uint64_t LastSerial {};
 +  uint64_t TotalGivenUp {};
++
++  // The units that the turns of the whole pool gave up, a set for the last turn and one for the turn under
++  // way, and the share of the new units that are in them, of 65536.
++  std::span<uint64_t> Ghosts[2];
++  uint32_t GhostShift {};
++  uint32_t GhostShare {};
++  size_t GivenUpThisTurn {};
++  uint64_t RandomState {0x9E3779B97F4A7C15ULL};
 +
 +  // The last allocation that no Add has taken.
 +  const uint8_t* Pending {};

@@ -384,6 +384,45 @@ void a_program_longer_than_the_pool_runs_as_a_whole_one(std::uint32_t bytes, boo
 		"the chain did not fill the pool");
 }
 
+/* A loop of more units than the pool holds, run again and again: the oldest
+ * segment would always hold what it runs next, so while the units given up come
+ * straight back other segments go, and part of the loop stays. */
+void a_loop_longer_than_the_pool_keeps_part_of_itself()
+{
+	/* Sixteen segments, whose unit table holds two thirds of the loop. */
+	constexpr unsigned blocks = 12000;
+	Guest guest{0x20000};
+	write_chain(guest, blocks, false);
+	Machine machine{pool(2 * 1024 * 1024)};
+	const auto translations = [] {
+		const auto figures = uml::platform::x86JitReading().figures;
+		return figures.made + figures.placed;
+	};
+	std::uint64_t whole = 0;
+	std::uint64_t settled = 0;
+	constexpr unsigned passes = 12;
+	constexpr unsigned first_counted = 4;
+	for (unsigned pass = 0; pass != passes; ++pass) {
+		const auto before = translations();
+		const auto result = machine.run(guest.memory, 1);
+		expect(result.finished && result.eax == blocks,
+			"the loop, pass " + std::to_string(pass) + ": " +
+				std::to_string(result.eax));
+		const auto again = translations() - before;
+		if (pass == 0)
+			whole = again;
+		else if (pass >= first_counted)
+			settled += again;
+	}
+	expect(machine.engine.code_buffer_wraps() != 0,
+		"the loop did not fill the pool");
+	/* Four fifths of the whole loop a pass, at the most. */
+	expect(settled * 5 < whole * 4 * (passes - first_counted),
+		std::to_string(passes - first_counted) + " passes translated " +
+			std::to_string(settled) + " units, one " +
+			std::to_string(whole));
+}
+
 /* Two thousand functions, each calling the next: the pool gives up the
  * segments of the callers before their calls return. */
 void a_return_to_a_unit_that_went_translates_it_again()
@@ -753,6 +792,7 @@ int main()
 	/* Units of about a hundred bytes fill the table of a small pool before
 	 * its code. */
 	a_program_longer_than_the_pool_runs_as_a_whole_one(128 * 1024, false);
+	a_loop_longer_than_the_pool_keeps_part_of_itself();
 	a_return_to_a_unit_that_went_translates_it_again();
 	a_return_into_rewritten_code_runs_the_new_code();
 	what_goes_from_the_pool_leaves_no_trace();
