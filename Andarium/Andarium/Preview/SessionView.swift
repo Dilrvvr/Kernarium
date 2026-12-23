@@ -322,7 +322,7 @@ private extension View {
     @ViewBuilder
     func guestScreenAccessibility(_ model: AppModel) -> some View {
         let reader = model.session.reader
-        let offered = model.offersScreenReader
+        let offered = model.offersScreenReader && !reader.displayQuiet
         let action = reader.isOn ? nil : model.screenReaderAction
         let hint =
             offered

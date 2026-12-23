@@ -1628,6 +1628,9 @@ final class AppModel {
     /// How long a change waits for the end of those words, all of them together, before it goes on without it: they
     /// take about eight seconds at VoiceOver's default rate.
     @ObservationIgnored var handOverBound: Duration = .seconds(15)
+    /// How long the display says no more than its name to VoiceOver after a reader was turned on, once the way back
+    /// has been spoken: Android's reader speaks its first words three to five seconds after the change.
+    @ObservationIgnored var handOverQuiet: Duration = .seconds(10)
     /// How long VoiceOver waits, once a reader is off, to say so: the reader's own last words are being spoken.
     @ObservationIgnored var handBackPause: Duration = .seconds(2)
     /// The preview's mock guest screen reader, where no runtime is behind the

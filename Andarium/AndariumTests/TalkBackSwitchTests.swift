@@ -1976,6 +1976,8 @@ struct TalkBackSwitchTests {
         #expect(driver.screenReaderChanges.map(\.on) == [true, false])
         #expect(said.lines == [ScreenReaderWords.announcement(on: false, edge: model.session.keysEdge)])
         #expect(spoken.lines.count == 3)
+        // Off again so soon, the display says so.
+        #expect(GuestLayer.accessibility(of: model)?.value == ScreenReaderWords.displayValue(model.session.reader))
     }
 
     /// Android's reader says that it is off as it goes: VoiceOver says so after it, unless the reader is on again.
@@ -1998,6 +2000,43 @@ struct TalkBackSwitchTests {
         model.setScreenReader(true)
         try await Task.sleep(for: .milliseconds(500))
         #expect(!said.lines.contains(off))
+    }
+
+    /// As the reader comes on VoiceOver lands on the display: it says the display's name alone there, for as long as
+    /// Android's reader takes to begin, where it has just spoken the state and the way back.
+    @Test func afterTheNoticeTheDisplaySaysItsNameAloneForAWhile() async throws {
+        let (model, _) = started(voiceOver: true)
+        let spoken = handOver(of: model)
+        model.handOverQuiet = .milliseconds(400)
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { !spoken.lines.isEmpty }
+        spoken.finish?(true)
+        try await settle { model.session.reader.isOn }
+        let landing = try #require(GuestLayer.accessibility(of: model))
+        #expect(landing.directTouch && landing.takesFocus)
+        #expect(landing.label == ScreenReaderWords.displayLabel)
+        #expect(landing.value == nil)
+        #expect(landing.hint == nil)
+        try await settle { GuestLayer.accessibility(of: model)?.value != nil }
+        #expect(GuestLayer.accessibility(of: model)?.value == ScreenReaderWords.displayValue(model.session.reader))
+        #expect(
+            GuestLayer.accessibility(of: model)?.hint?.hasSuffix(ScreenReaderWords.wayBack(model.session.keysEdge))
+                == true)
+    }
+
+    /// A notice that was cut off, or whose end never came, may not have been heard: the display says it all.
+    @Test func whereTheNoticeWasNotSpokenToItsEndTheDisplayCarriesTheWayBackAtOnce() async throws {
+        let (model, _) = started(voiceOver: true)
+        let spoken = handOver(of: model)
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { !spoken.lines.isEmpty }
+        spoken.finish?(false)
+        try await settle { model.session.reader.isOn }
+        let landing = try #require(GuestLayer.accessibility(of: model))
+        #expect(landing.value == ScreenReaderWords.displayValue(model.session.reader))
+        #expect(landing.hint?.hasSuffix(ScreenReaderWords.wayBack(model.session.keysEdge)) == true)
     }
 
     // MARK: A start where the screen reader is on already

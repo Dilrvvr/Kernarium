@@ -308,6 +308,8 @@ extension AppModel {
                         reason: didntStart ? ScreenReaderWords.didntStart : ScreenReaderWords.notReady)
                     return
                 }
+                // Before the display becomes a direct-touch element, where VoiceOver lands.
+                if on, told == .heard { reader.keepDisplayQuiet(for: handOverQuiet) }
                 reader.finishChange(after)
                 // What a turn-on made is the reader in use, or TalkBack; a turn-off
                 // leaves nothing to learn that a later reading would not.

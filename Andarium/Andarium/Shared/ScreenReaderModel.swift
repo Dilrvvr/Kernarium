@@ -132,6 +132,12 @@ final class ScreenReaderSession {
     /// composed now and spoken after the sentence, so a value that says
     /// "checking" would be stale by then. The display carries none yet.
     var displayWaitsForRead: Bool { runStartAnnouncing && state == nil }
+    /// VoiceOver has just spoken that the screen reader is on and how to come
+    /// back, and Android's reader is about to speak: the display, where
+    /// VoiceOver lands now, says its name alone.
+    var displayQuiet: Bool { keepsDisplayQuiet && isOn }
+    private var keepsDisplayQuiet = false
+    @ObservationIgnored private var displayQuietTask: Task<Void, Never>?
     /// Lets the change that waits for VoiceOver's words go on without their end.
     @ObservationIgnored var speechEnded: (@MainActor () -> Void)?
     /// Which announcement of the run's start `runStartAnnouncing` is for: the
@@ -162,6 +168,17 @@ final class ScreenReaderSession {
         watcher = nil
     }
 
+    /// The display says its name alone for `time`, while the screen reader is on.
+    func keepDisplayQuiet(for time: Duration) {
+        displayQuietTask?.cancel()
+        keepsDisplayQuiet = true
+        displayQuietTask = Task { [weak self] in
+            try? await Task.sleep(for: time)
+            guard !Task.isCancelled else { return }
+            self?.keepsDisplayQuiet = false
+        }
+    }
+
     /// How many operations are outstanding.
     var outstandingOperations: Int { operations.count }
 
@@ -183,6 +200,7 @@ final class ScreenReaderSession {
     func end() {
         ended = true
         stop()
+        displayQuietTask?.cancel()
         let outstanding = operations.values
         operations = [:]
         for task in outstanding { task.cancel() }
