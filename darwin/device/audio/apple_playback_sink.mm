@@ -2878,7 +2878,6 @@ private:
 #endif
     }
 
-    // The periods the sink holds are a clock's, not the player's.
     [[nodiscard]] std::size_t stream() const noexcept
     {
         return output_ == PlaybackOutput::first ? 0 : 1;
@@ -2916,6 +2915,7 @@ private:
         }
     };
 
+    // The periods the sink holds are a clock's, not the player's.
     [[nodiscard]] bool mutedNow() const noexcept
     {
 #if TARGET_OS_IPHONE
