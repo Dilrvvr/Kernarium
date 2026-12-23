@@ -220,7 +220,9 @@ resource or destroys a context, so no context's queue reads memory that has
 gone and no Vulkan device is destroyed with work the guest was owed. Work a context had queued before the hold still reaches the GPU from its
 driver thread; iOS rejects each such commit, which the driver reports and
 replaces the queue for, as it does for a guest that is backgrounded with no
-hold at all.
+hold at all. A reclaim of cached GPU memory, as at a memory warning, does not
+run while the guest is held: the hold waits for one under way, and the release
+waits for none.
 
 The gate asks the device (`holdBegun`) once for each hold on a served
 connection and the hold waits for the answer, which is given only when the

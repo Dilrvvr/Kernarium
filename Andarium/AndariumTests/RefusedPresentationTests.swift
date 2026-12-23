@@ -196,6 +196,28 @@ struct RefusedPresentationTests {
         }
     }
 
+    // MARK: A run that ends or restarts
+
+    /// The run's screen takes Settings with it and SwiftUI writes nothing back to its flag, so the model puts the flag
+    /// back: Settings opens in the next run.
+    @Test(arguments: [false, true])
+    func settingsOpenAsTheRunEndsOrRestartsOpensInTheNext(restarting: Bool) async throws {
+        try await onScreen { rig in
+            rig.model.sessionSettingsOpen = true
+            #expect(await settled(rig) != nil, "Settings did not open")
+            if restarting {
+                rig.model.restart()
+            } else {
+                rig.model.runEnded(RunEnd(result: 0), uptimeSeconds: 10)
+            }
+            #expect(!rig.model.sessionSettingsOpen)
+            #expect(await eventually { rig.shown.isEmpty }, "Settings stayed up")
+            rig.model.phase = .running(.normal)
+            try await Task.sleep(for: .milliseconds(700))
+            await expectSettingsStillWorks(rig)
+        }
+    }
+
     // MARK: Home's and the feedback sheets
 
     @Test(arguments: [false, true])
