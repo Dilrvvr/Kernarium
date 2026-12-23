@@ -277,11 +277,13 @@ struct ExpiryAction final {
  * first look in front pays: the output waits again, with a full limit of its
  * own, through the poll that declines while another app plays, and with the
  * guards that an attempt the system did not advise has (guardsActivation): the
- * retry never takes the sound from another app. That wait owes nothing: an
- * output that cannot come back is asked once for each wait that was behind the
- * screen at some time, and for each start that failed there, never in a loop.
- * A wait that was in front throughout, and every other failure, asks again
- * only by a change of the route or a new start. */
+ * retry does not take the sound from another app, except under the sink's
+ * claim in front (frontClaim: the system ended an interruption, and the output
+ * has not played since), which takes the session whatever plays. That wait
+ * owes nothing: an output that cannot come back is asked once for each wait
+ * that was behind the screen at some time, and for each start that failed
+ * there, never in a loop. A wait that was in front throughout, and every other
+ * failure, asks again only by a change of the route or a new start. */
 class FrontRetry final {
 public:
     /* The output failed by the expiry of a wait that awaited `cause`; the
@@ -374,7 +376,8 @@ struct PollInputs final {
 /* Whether the poll's attempts, and the hand-back of what they started, check
  * that no other app plays: those of a stream with the cushion's sound, and
  * those of the wait that pays a debt (FrontRetry), whatever the stream: the
- * app comes back to a session that another app may have taken meanwhile. */
+ * app comes back to a session that another app may have taken meanwhile. An
+ * attempt under the sink's claim in front does not check. */
 [[nodiscard]] constexpr bool guardsActivation(bool cushionStream, bool retryWait) noexcept {
     return cushionStream || retryWait;
 }

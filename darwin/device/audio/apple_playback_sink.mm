@@ -2568,8 +2568,8 @@ private:
     /* The output that a wait behind the screen gave up on, or that would not
      * start there, is asked for again, once, in front (FrontRetry): the stream
      * waits for it afresh, with a full limit and the first ask at once, and
-     * the poll that asks declines while another app plays, so the sound is
-     * never taken from one. */
+     * the poll that asks declines while another app plays, so the sound is not
+     * taken from one, unless the claim in front holds (frontClaim). */
     void askAgainInFront()
     {
         if (!frontRetry_.due(effective_ == BackgroundMode::front, running_,
