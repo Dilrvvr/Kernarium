@@ -337,13 +337,18 @@ void Bridge::handle_question(const dns::Endpoints& from, std::span<const std::ui
         if (!have)
             to.push_back(std::move(answer));
     };
+    const auto now = surroundings_.now();
     for (const auto& [name, type, klass] : asked) {
         const auto key = key_of(name);
         if (type == type_ptr) {
             for (auto& [instance_key, instance] : instances_) {
                 if (types_[instance.type].key != key || !usable(instance))
                     continue;
-                if (known.contains({key, instance_key})) {
+                /* A querier may claim more time on a record than is left of it
+                 * (Android's does) and then let it expire: only a pointer that
+                 * was sent less than half a life ago is held back. */
+                if (known.contains({key, instance_key}) && instance.pointer_sent &&
+                    now - *instance.pointer_sent < record_life / 2) {
                     ++counted_.suppressed;
                     told(instance);
                     continue;
@@ -351,6 +356,9 @@ void Bridge::handle_question(const dns::Endpoints& from, std::span<const std::ui
                 add(answers, {types_[instance.type].wire, type_ptr, instance.wire, ttl_seconds});
                 collect(instance, extra);
                 told(instance);
+                /* A legacy resolver's short cache is another one. */
+                if (!legacy)
+                    instance.pointer_sent = now;
             }
         } else if (type == dns::type_a) {
             for (const auto& [instance_key, instance] : instances_) {
@@ -818,8 +826,10 @@ void Bridge::announce_changed() {
         const std::size_t sent =
             announce({{types_[instance.type].wire, type_ptr, instance.wire, ttl_seconds}}, extra,
                 nullptr, false, 0, {});
-        if (sent > 0)
+        if (sent > 0) {
             told(instance);
+            instance.pointer_sent = surroundings_.now();
+        }
         if (sent <= extra.size()) {
             /* The budget is spent: the rest waits for the next second. */
             wake_at(window_ + std::chrono::seconds{1});
