@@ -4209,6 +4209,14 @@ int runtimeGetAudioActivity(int* stream, int* silence)
     return 0;
 }
 
+int runtimeGetAudioHeard(uint32_t milliseconds)
+{
+    return audioBackground()->heardWithin(
+               std::chrono::steady_clock::now(), std::chrono::milliseconds(milliseconds))
+        ? 1
+        : 0;
+}
+
 int runtimeSetAudioBackground(int mode)
 {
     if (!uml::audio::validBackgroundMode(mode))
@@ -4504,6 +4512,7 @@ const kernarium_runtime_api runtimeApi {
     .capture_guest_frame = runtimeCaptureGuestFrame,
     .settle_for_termination = runtimeSettleForTermination,
     .set_local_discovery = runtimeSetLocalDiscovery,
+    .get_audio_heard = runtimeGetAudioHeard,
 };
 
 } // namespace

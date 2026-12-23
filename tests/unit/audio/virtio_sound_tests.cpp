@@ -1712,6 +1712,68 @@ void silenceOnTheNextStreamAfterAReportSaysNothingMore()
     require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
 }
 
+/* The question the application asks before it sends a volume key: whether the
+ * guest gave a running stream anything audible just now, which the time since
+ * the last such period answers. */
+void saysWhetherASoundWasHeardJustNow()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Fixture fixture(background);
+    const auto selected = parameters();
+    const std::uint32_t periodBytes = selected.periodBytes;
+    const auto heard = [&] {
+        return background->heardWithin(fixture.clock->time, 500ms);
+    };
+    require(!heard());
+    prepareStream(fixture, selected);
+    command(fixture, protocol::Request::pcmStart);
+    require(!heard());
+    // Digital silence is not heard.
+    play(fixture, periodBytes, 0);
+    require(!heard());
+    play(fixture, periodBytes, 0x01);
+    require(heard());
+    fixture.clock->time += 499ms;
+    require(heard());
+    fixture.clock->time += 1ms;
+    require(!heard());
+    // Silence after a sound does not extend it.
+    play(fixture, periodBytes, 0x01);
+    fixture.clock->time += 300ms;
+    play(fixture, periodBytes, 0);
+    fixture.clock->time += 200ms;
+    require(!heard());
+    // A stream that stops keeps the half second, and a device reset forgets
+    // it.
+    play(fixture, periodBytes, 0x01);
+    command(fixture, protocol::Request::pcmStop);
+    command(fixture, protocol::Request::pcmRelease);
+    require(heard());
+    fixture.device->reset();
+    require(!heard());
+}
+
+/* A sound handed in while the stream only prepared is heard when the stream
+ * starts, not before. */
+void hearsAPreparedSoundFromTheStart()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Fixture fixture(background);
+    const auto selected = parameters();
+    const std::uint32_t periodBytes = selected.periodBytes;
+    const auto heard = [&] {
+        return background->heardWithin(fixture.clock->time, 500ms);
+    };
+    prepareStream(fixture, selected);
+    handIn(fixture, periodBytes, 0x01);
+    require(!heard());
+    fixture.clock->time += 2s;
+    command(fixture, protocol::Request::pcmStart);
+    require(heard());
+    fixture.clock->time += 500ms;
+    require(!heard());
+}
+
 /* The pair the output published, as one value. */
 std::pair<ActivityEvent, ActivityEvent> published(
     const uml::audio::AudioBackground& background)
@@ -4043,6 +4105,8 @@ int main()
     RUN(aSinkThatDiscardsCannotBeFloodedWithPeriods);
     RUN(periodsHandedBackBeforeTheStartWaitForIt);
     RUN(theQueryOnlyEverReadsAPairTheDevicePublished);
+    RUN(saysWhetherASoundWasHeardJustNow);
+    RUN(hearsAPreparedSoundFromTheStart);
     RUN(theBackgroundWakesTheDeviceWhileItLives);
     RUN(aDeviceWithoutABackgroundReportsAndWakesNothing);
     RUN(aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute);

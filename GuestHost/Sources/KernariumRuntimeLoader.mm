@@ -485,7 +485,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->check_port_forwards == nullptr ||
         api->capture_guest_frame == nullptr ||
         api->settle_for_termination == nullptr ||
-        api->set_local_discovery == nullptr) {
+        api->set_local_discovery == nullptr ||
+        api->get_audio_heard == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -1277,6 +1278,12 @@ extern "C" int kernarium_runtime_loader_audio_activity(int* _Nullable stream, in
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -ENODEV : runtime->get_audio_activity(stream, silence);
+}
+
+extern "C" int kernarium_runtime_loader_audio_heard(uint32_t milliseconds)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->get_audio_heard(milliseconds);
 }
 
 extern "C" int kernarium_runtime_loader_set_audio_background(int mode)

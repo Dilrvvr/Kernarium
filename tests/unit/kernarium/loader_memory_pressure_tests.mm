@@ -626,6 +626,35 @@ void localDiscoveryTests()
     selectedApi.store(nullptr);
 }
 
+/* The loader asks the runtime whether something was heard just now and hands
+ * its answer back; with no runtime loaded it answers -ENODEV and asks
+ * nothing. */
+void audioHeardTests()
+{
+    static uint32_t asked;
+    static unsigned calls;
+    static int answer;
+    calls = 0;
+    answer = 1;
+    asked = 0;
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.get_audio_heard = [](uint32_t milliseconds) {
+        asked = milliseconds;
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_audio_heard(500) == -ENODEV && calls == 0,
+        "an unloaded runtime was asked what was heard");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_audio_heard(500) == 1 && calls == 1 && asked == 500,
+        "the window did not reach the runtime as given");
+    answer = 0;
+    check(kernarium_runtime_loader_audio_heard(100) == 0 && calls == 2 && asked == 100,
+        "the runtime's answer was not reported");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 and 59 are
@@ -808,6 +837,16 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without a device search entry was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, get_audio_heard);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the heard question was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.get_audio_heard = nullptr;
+    check(api.struct_size == sizeof(api),
+        "the table with no heard question is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without the heard question was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
@@ -821,6 +860,7 @@ void tableTests()
     forwardCheckTests();
     captureTests();
     localDiscoveryTests();
+    audioHeardTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);

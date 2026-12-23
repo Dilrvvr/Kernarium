@@ -555,6 +555,10 @@ void kernarium_runtime_loader_set_audio_activity_handler(
 int kernarium_runtime_loader_audio_activity(
     int* _Nullable stream,
     int* _Nullable silence);
+/* Whether the guest gave its sound output something audible within the last
+ * `milliseconds` (see kernarium_runtime_get_audio_heard_function, runtime API
+ * 74): 1 or 0, or -ENODEV when no runtime is loaded. */
+int kernarium_runtime_loader_audio_heard(uint32_t milliseconds);
 /* Sets how the guest's sound behaves while the application is not in front (a
  * KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value; see
  * kernarium_runtime_set_audio_background_function). Returns 0, or a negated
