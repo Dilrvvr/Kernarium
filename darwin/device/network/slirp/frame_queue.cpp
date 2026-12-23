@@ -290,9 +290,17 @@ int SlirpProvider::read(std::span<std::byte> buffer)
 				const auto taken = ::read(receive_pipe_[0].get(),
 					values.data(), std::min(values.size(),
 						receive_signals_ - kept));
-				if (taken <= 0)
-					break;
-				receive_signals_ -= static_cast<std::size_t>(taken);
+				if (taken > 0) {
+					receive_signals_ -=
+						static_cast<std::size_t>(taken);
+					continue;
+				}
+				if (taken < 0 && errno == EINTR)
+					continue;
+				/* An empty pipe holds none of the counted bytes. */
+				if (taken == 0 || errno == EAGAIN)
+					receive_signals_ = 0;
+				break;
 			}
 		}
 	}

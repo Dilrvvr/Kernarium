@@ -183,19 +183,66 @@ bool receive_readiness_follows_the_ring(void *network, SlirpProvider &provider)
 		return fail("the drained ring left the interrupt raised");
 
 	/* A burst can arrive between two reads, leaving more bytes in the
-	 * pipe than one batch takes. */
+	 * pipe than one batch takes. A read that finds more than the ring's
+	 * worth takes all but one of them, however many batches that needs. */
 	if (!deliver())
 		return fail("a received frame was refused");
+	int long_drains = 0;
 	for (int round = 0; round < 8; ++round) {
 		for (int index = 0; index < 200; ++index)
 			if (!deliver())
 				return fail("a burst frame was refused");
-		for (int index = 0; index < 200; ++index)
-			if (!take() || ::poll(&irq, 1, 0) != 1)
+		for (int index = 0; index < 200; ++index) {
+			int before = 0;
+			int after = 0;
+			if (::ioctl(descriptor, FIONREAD, &before) != 0 ||
+			    !take() ||
+			    ::ioctl(descriptor, FIONREAD, &after) != 0 ||
+			    after < 1)
 				return fail("a burst left the interrupt quiet");
+			if (before > static_cast<int>(uml::network::ring_size)) {
+				++long_drains;
+				if (after != 1)
+					return fail("a long drain left bytes");
+			}
+		}
 	}
+	if (long_drains == 0)
+		return fail("no burst outran one batch");
 	if (!take() || ::poll(&irq, 1, 0) != 0)
 		return fail("a drained burst left the interrupt raised");
+	return true;
+}
+
+/* stop() discards the frames nobody read, and with them the count of their
+ * bytes. A count left over would make the next session empty its pipe while
+ * frames still wait. The network is stopped on entry and on return. */
+bool a_reopened_network_counts_from_zero(void *network, SlirpProvider &provider)
+{
+	const std::array<std::byte, 64> received{};
+	std::array<std::byte, 64> buffer{};
+	unsigned char mac[6];
+	unsigned int mtu;
+	for (const int frames :
+	     {200, static_cast<int>(uml::network::ring_size) - 1}) {
+		if (uml_slirp_net_open(network, mac, &mtu) != 0)
+			return fail("network reopen failed");
+		for (int index = 0; index < frames; ++index)
+			if (provider.enqueue_received_for_testing(received) !=
+			    static_cast<slirp_ssize_t>(received.size()))
+				return fail("a frame was refused after reopen");
+		if (frames != 200) {
+			int pending = 0;
+			if (uml_slirp_net_read(network, buffer.data(),
+					       buffer.size()) !=
+				    static_cast<int>(received.size()) ||
+			    ::ioctl(uml_slirp_net_irq_fd(network), FIONREAD,
+				    &pending) != 0 ||
+			    pending < 1)
+				return fail("frames of a new session wait unseen");
+		}
+		uml_slirp_net_stop(network);
+	}
 	return true;
 }
 
@@ -241,7 +288,7 @@ bool run(void *network, SlirpProvider &provider)
 		return fail("a writer did not wait before stop");
 	if (result.load() != -EINVAL)
 		return fail("stop did not release a waiting writer");
-	return true;
+	return a_reopened_network_counts_from_zero(network, provider);
 }
 
 } // namespace
