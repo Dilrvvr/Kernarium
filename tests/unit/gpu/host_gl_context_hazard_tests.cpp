@@ -15,7 +15,10 @@
 //    known;
 //  - an unbind changes the object's bind counts and barrier state;
 //  - a buffer's storage is replaced under the bindings of the other context,
-//    also while that one replaces storage of its own; and
+//    also while that one replaces storage of its own;
+//  - what a shared object records as bound is bound by some context, so a
+//    replacement, a clear, a blit and an overwrite of one context have to go
+//    by its own bindings; and
 //  - a context that is destroyed lets go of everything it had bound.
 //
 // The contract under test is what each context reads, and that the process
@@ -160,6 +163,7 @@ struct World {
     std::unique_ptr<SlowDraw> slow{};
     GLuint firstArray{};
     GLuint firstTarget{};
+    GLuint firstRead{};
     GLuint secondArray{};
     GLuint secondTarget{};
     GLuint secondRead{};
@@ -197,12 +201,20 @@ void attach(GLenum target, GLuint framebuffer, GLuint texture) {
     glFramebufferTexture2D(target, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 }
 
-/* The colour every pixel of the texture has, or 0xdeadbeef. */
-[[nodiscard]] std::uint32_t pixel(GLuint framebuffer, GLuint texture) {
-    std::array<std::uint32_t, extent * extent> pixels{};
+using Picture = std::array<std::uint32_t, std::size_t{extent} * extent>;
+
+/* The texture's pixels, the lowest row first. */
+[[nodiscard]] Picture picture(GLuint framebuffer, GLuint texture) {
+    Picture pixels{};
     pixels.fill(0x5a5a5a5aU);
     attach(GL_READ_FRAMEBUFFER, framebuffer, texture);
     glReadPixels(0, 0, extent, extent, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    return pixels;
+}
+
+/* The colour every pixel of the texture has, or 0xdeadbeef. */
+[[nodiscard]] std::uint32_t pixel(GLuint framebuffer, GLuint texture) {
+    const Picture pixels = picture(framebuffer, texture);
     for (const auto value : pixels) {
         if (value != pixels[0])
             return 0xdeadbeefU;
@@ -215,6 +227,14 @@ void expect(std::uint32_t got, std::uint32_t wanted, const char* what) {
         return;
     std::fprintf(stderr, "got %08x, wanted %08x\n", got, wanted);
     require(false, what);
+}
+
+/* For a row that runs twice, first with the second context doing nothing: that
+ * pass shows the row's own expectation right. */
+void expectIn(bool other, std::uint32_t got, std::uint32_t wanted, const char* what) {
+    if (got != wanted && !other)
+        std::fprintf(stderr, "with the other context doing nothing\n");
+    expect(got, wanted, what);
 }
 
 /* A texture of the colour `rgba`; one with no content at all if `empty`. */
@@ -634,20 +654,22 @@ void replacedBuffers(World& world, Slot kind, Write how, bool rebind) {
     glDeleteProgram(use);
 }
 
+/* The current context gives the buffer a new content while the buffer has work
+ * outstanding, which is new storage. */
+void replaceStorage(GLuint buffer, const Colour& colour) {
+    const std::uint32_t zero = 0;
+    glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
+    glClearBufferSubData(
+        GL_COPY_WRITE_BUFFER, GL_R32UI, 0, 16, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+    put(buffer, colour, Write::data);
+}
+
 /* The second context replaces the storage of a buffer that the first has bound.
  * With `both`, the first then replaces storage that only the second has bound,
  * and its own step of the count of replacements must not stand for the
  * second's when it draws. */
 void replacedBeforeADraw(World& world, bool both) {
     const GLuint use = bufferProgram(Slot::uniform, 1);
-    /* New contents mean new storage while the buffer has work outstanding. */
-    const auto replace = [](GLuint buffer, const Colour& colour) {
-        const std::uint32_t zero = 0;
-        glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
-        glClearBufferSubData(
-            GL_COPY_WRITE_BUFFER, GL_R32UI, 0, 16, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
-        put(buffer, colour, Write::data);
-    };
     world.second();
     Buffers buffers{blueColour};
     const GLuint kept = buffers.names[0];
@@ -667,11 +689,11 @@ void replacedBeforeADraw(World& world, bool both) {
     glUseProgram(use);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, elsewhere);
     draw();
-    replace(kept, greenColour);
+    replaceStorage(kept, greenColour);
     glFinish();
     world.first();
     if (both)
-        replace(elsewhere, greenColour);
+        replaceStorage(elsewhere, greenColour);
     glFinish();
     world.second();
     /* What would be read at the old address if the draw still used it. */
@@ -907,6 +929,233 @@ void spread(World& world, Spread what) {
     glDeleteProgram(use);
 }
 
+/* Each context has the buffer in a slot of two, the second context in the
+ * other one, or in the same one and then not at all. The first replaces the
+ * storage and draws again. */
+void replacedInASlot(World& world, Slot kind, bool sameSlot) {
+    const GLuint use = bufferProgram(kind, 2);
+    for (const bool other : {false, true}) {
+        for (unsigned mineAt = sameSlot ? 1U : 0U; mineAt < 2; ++mineAt) {
+            const unsigned theirsAt = sameSlot ? mineAt : 1 - mineAt;
+            world.second();
+            Buffers buffers{blueColour};
+            const GLuint kept = buffers.names[0];
+            const GLuint black = buffers.names[1];
+            put(black, {}, Write::data);
+            const GLuint mine = texture(0);
+            const GLuint theirs = texture(0);
+            if (other) {
+                attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+                glUseProgram(use);
+                bindSlot(kind, theirsAt, kept, buffers.secondViews[0]);
+                bindSlot(kind, 1 - theirsAt, black, buffers.secondViews[1]);
+                draw();
+                glFinish();
+            }
+            world.first();
+            attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+            glUseProgram(use);
+            bindSlot(kind, mineAt, kept, buffers.firstViews[0]);
+            bindSlot(kind, 1 - mineAt, black, buffers.firstViews[1]);
+            draw();
+            glFinish();
+            if (other && sameSlot) {
+                world.second();
+                bindSlot(kind, theirsAt, black, buffers.secondViews[1]);
+                draw();
+                glFinish();
+                world.first();
+            }
+            replaceStorage(kept, greenColour);
+            draw();
+            expectIn(other, pixel(world.firstTarget, mine), green,
+                "a draw after a replacement read the old storage");
+            for (unsigned slot = 0; slot < 2; ++slot)
+                bindSlot(kind, slot, 0, 0);
+            world.second();
+            for (unsigned slot = 0; slot < 2; ++slot)
+                bindSlot(kind, slot, 0, 0);
+            drop(mine);
+            drop(theirs);
+        }
+    }
+    glDeleteProgram(use);
+}
+
+/* The second context has a buffer bound and the first replaces its storage.
+ * The second then draws and, before the draws have run, overwrites the buffer:
+ * it has to know that the new storage is in use. */
+void overwrittenAfterAReplacement(World& world) {
+    constexpr unsigned queued = 60;
+    const GLuint use = bufferProgram(Slot::uniform, 1);
+    for (const bool other : {false, true}) {
+        world.second();
+        Buffers buffers{blueColour};
+        const GLuint kept = buffers.names[0];
+        const GLuint theirs = texture(0);
+        attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+        glUseProgram(use);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, kept);
+        draw();
+        glFinish();
+        if (other)
+            world.first();
+        replaceStorage(kept, greenColour);
+        glFinish();
+        world.second();
+        glFinish();
+        for (unsigned at = 0; at < queued; ++at)
+            draw();
+        put(kept, redColour, Write::subData);
+        expectIn(other, pixel(world.secondRead, theirs), green,
+            "an overwrite reached the draws that were queued before it");
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, 0);
+        drop(theirs);
+    }
+    glDeleteProgram(use);
+}
+
+/* The second context keeps a buffer bound as an image, the first replaces the
+ * buffer's storage, and the second binds the same image again. Only an address
+ * sanitizer sees what it takes if that is the view of the old storage. */
+void bufferImageBoundAgain(World& world) {
+    const GLuint fill = linkProgram({compileShader(GL_COMPUTE_SHADER,
+        "#version 460 core\n"
+        "layout(local_size_x = 64) in;\n"
+        "layout(rgba32f, binding = 0) uniform imageBuffer content;\n"
+        "void main() {\n"
+        "   imageStore(content, int(gl_GlobalInvocationID.x), vec4(0, 1, 0, 1));\n"
+        "}\n")});
+    const GLuint use = bufferProgram(Slot::uniform, 1);
+    for (const bool other : {false, true}) {
+        world.second();
+        Buffers buffers{blueColour};
+        const GLuint kept = buffers.names[0];
+        const GLuint view = buffers.secondViews[0];
+        const GLuint theirs = texture(0);
+        bindSlot(Slot::texel, 0, kept, view);
+        bindSlot(Slot::texel, 0, 0, 0);
+        const auto write = [&] {
+            glUseProgram(fill);
+            glBindImageTexture(0, view, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+            glDispatchCompute(1, 1, 1);
+            glMemoryBarrier(GL_ALL_BARRIER_BITS);
+        };
+        write();
+        recycle(world, world.secondTarget);
+        world.first();
+        if (other)
+            replaceStorage(kept, blueColour);
+        recycle(world, world.firstTarget);
+        world.second();
+        write();
+        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+        attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+        glUseProgram(use);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, kept);
+        draw();
+        expectIn(other, pixel(world.secondRead, theirs), green,
+            "a write through a buffer image bound again did not reach the buffer");
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, 0);
+        drop(theirs);
+    }
+    glDeleteProgram(use);
+    glDeleteProgram(fill);
+}
+
+/* The first context clears a texture it has attached while the second attaches
+ * it too: at the first place while the first context has it at the second one
+ * (`beside`), or at the same place and then leaves it. */
+void clearedWhileAttached(World& world, bool beside) {
+    const GLuint both = program(fullScreen,
+        "#version 460 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "layout(location = 1) out vec4 p;\n"
+        "uniform vec4 colour;\n"
+        "void main() { o = colour; p = colour; }\n");
+    const GLint colour = glGetUniformLocation(both, "colour");
+    constexpr std::array<GLenum, 2> places{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    for (const bool other : {false, true}) {
+        world.second();
+        const GLuint cleared = texture(blue);
+        const GLuint kept = texture(blue);
+        const GLuint elsewhere = texture(blue);
+        world.first();
+        attach(GL_FRAMEBUFFER, world.firstTarget, beside ? kept : cleared);
+        if (beside) {
+            glFramebufferTexture2D(GL_FRAMEBUFFER, places[1], GL_TEXTURE_2D, cleared, 0);
+            glDrawBuffers(2, places.data());
+        }
+        glUseProgram(both);
+        glUniform4fv(colour, 1, redColour.data());
+        draw();
+        if (other) {
+            world.second();
+            attach(GL_FRAMEBUFFER, world.secondTarget, cleared);
+            glUseProgram(both);
+            draw();
+            if (!beside) {
+                attach(GL_FRAMEBUFFER, world.secondTarget, elsewhere);
+                draw();
+            }
+            world.first();
+        }
+        draw();
+        glClearTexImage(cleared, 0, GL_RGBA, GL_UNSIGNED_BYTE, &green);
+        expectIn(other, pixel(world.firstRead, cleared), green,
+            "a clear of an attached texture cleared something else");
+        if (beside) {
+            expectIn(other, pixel(world.firstRead, kept), red,
+                "a clear of a texture changed another attachment");
+            glBindFramebuffer(GL_FRAMEBUFFER, world.firstTarget);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, places[1], GL_TEXTURE_2D, 0, 0);
+            glDrawBuffers(1, places.data());
+        }
+        drop(cleared);
+        drop(kept);
+        drop(elsewhere);
+    }
+    glDeleteProgram(both);
+}
+
+/* The first context clears its target and then blits into a half of it, after
+ * the second context has attached the texture and left it. */
+void clearedBeforeABlit(World& world) {
+    for (const bool other : {false, true}) {
+        world.second();
+        const GLuint target = texture(blue);
+        const GLuint source = texture(green);
+        const GLuint elsewhere = texture(blue);
+        world.first();
+        attach(GL_FRAMEBUFFER, world.firstTarget, target);
+        drawColour(world, redColour);
+        if (other) {
+            world.second();
+            attach(GL_FRAMEBUFFER, world.secondTarget, target);
+            drawColour(world, redColour);
+            attach(GL_FRAMEBUFFER, world.secondTarget, elsewhere);
+            drawColour(world, redColour);
+            world.first();
+        }
+        glFinish();
+        attach(GL_READ_FRAMEBUFFER, world.firstRead, source);
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, extent, extent / 2);
+        glBlitFramebuffer(
+            0, 0, extent, extent, 0, 0, extent, extent, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glDisable(GL_SCISSOR_TEST);
+        const Picture pixels = picture(world.firstRead, target);
+        expectIn(
+            other, pixels.front(), green, "a clear was applied after the blit that followed it");
+        expectIn(other, pixels.back(), blue, "a clear before a blit was lost");
+        drop(target);
+        drop(source);
+        drop(elsewhere);
+    }
+}
+
 struct Row {
     const char* name;
     void (*run)(World&);
@@ -928,6 +1177,21 @@ constexpr Row rows[]{
         [](World& world) { replacedBeforeADraw(world, false); }},
     {"uniform buffers replaced by both contexts before a draw",
         [](World& world) { replacedBeforeADraw(world, true); }},
+    {"a uniform buffer in another slot in each context, replaced",
+        [](World& world) { replacedInASlot(world, Slot::uniform, false); }},
+    {"a storage buffer in another slot in each context, replaced",
+        [](World& world) { replacedInASlot(world, Slot::storage, false); }},
+    {"a texel buffer in another slot in each context, replaced",
+        [](World& world) { replacedInASlot(world, Slot::texel, false); }},
+    {"a uniform buffer replaced after another context left its slot",
+        [](World& world) { replacedInASlot(world, Slot::uniform, true); }},
+    {"a buffer overwritten after another context replaced it", overwrittenAfterAReplacement},
+    {"a buffer image bound again after another context replaced the buffer", bufferImageBoundAgain},
+    {"a clear of a texture that another context attaches elsewhere",
+        [](World& world) { clearedWhileAttached(world, true); }},
+    {"a clear of a texture that another context attached and left",
+        [](World& world) { clearedWhileAttached(world, false); }},
+    {"a clear before a blit into a texture another context left", clearedBeforeABlit},
     {"an export of what another context wrote as an image", exported},
     {"attachments taken off while another context writes them", attachmentsTakenOff},
     {"vertex buffers replaced under another context",
@@ -972,6 +1236,7 @@ void prepare(World& world) {
     glGenVertexArrays(1, &world.firstArray);
     glBindVertexArray(world.firstArray);
     glGenFramebuffers(1, &world.firstTarget);
+    glGenFramebuffers(1, &world.firstRead);
     world.slow = std::make_unique<SlowDraw>(extent);
     (void)warmedCompile(*world.slow);
     world.fill = linkProgram({compileShader(GL_COMPUTE_SHADER,
