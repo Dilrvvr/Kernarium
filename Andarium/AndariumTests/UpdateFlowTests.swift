@@ -128,6 +128,8 @@ final class StubDriver: RuntimeDriver {
     var guestShell: (any GuestShell)?
     /// The runtime's port forwarding, as a test with it plays it (`PortForwardingModelTests`).
     var portForwarding: (any PortForwardingSource)?
+    /// The runtime's device search, as a test with it plays it (`LocalDiscoveryModelTests`).
+    var localDiscovery: (any LocalDiscoverySource)?
     /// The runtime's record of the run that was begun, as the test plays it.
     var sessionRecord: SessionRecord?
     /// The runtime's own record files, for a test that plays a relaunch

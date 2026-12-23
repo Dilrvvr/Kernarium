@@ -364,6 +364,9 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// The runtime's port forwarding; nil where the driver carries none, and
     /// Settings then offers none.
     var portForwarding: (any PortForwardingSource)? { get }
+    /// The runtime's device search on the local network; nil where the driver
+    /// carries none, and Settings then offers none.
+    var localDiscovery: (any LocalDiscoverySource)? { get }
     /// Asks Recovery to reboot to Android or back into Recovery.
     func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome
     /// Asks Recovery to power off via ADB shell.
@@ -407,6 +410,7 @@ extension RuntimeDriver {
     func installRootApp() async throws { throw CancellationError() }
     var guestShell: (any GuestShell)? { nil }
     var portForwarding: (any PortForwardingSource)? { nil }
+    var localDiscovery: (any LocalDiscoverySource)? { nil }
     func currentSessionRecord() -> SessionRecord? { nil }
     func retireRunRecord() {}
     func bootScreenClosed() {}

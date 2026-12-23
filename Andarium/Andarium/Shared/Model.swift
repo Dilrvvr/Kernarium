@@ -94,6 +94,9 @@ final class SessionState {
     let oldApps = OldAppsState()
     /// What the session knows of port forwarding (`PortForwarding.swift`).
     let portForwarding = PortForwardingState()
+    /// iOS refuses Andarium the local network, as the device search's switch
+    /// last heard (`LocalDiscovery.swift`).
+    var localNetworkRefused = false
     var showStats = false
     var readout = Readout()
     /// The side keys are open. The session owns it because a touch on the
@@ -1647,6 +1650,7 @@ final class AppModel {
                     reopenAdbListenerIfLost()
                     androidAppsApplicationBecameActive()
                     portForwardingBecameActive()
+                    localDiscoveryBecameActive()
                 }
             }
         }
@@ -3129,7 +3133,13 @@ final class AppModel {
     /// place of the runtime's (`ScriptedPortForwarding`); not in a Release app.
     @ObservationIgnored
     var scriptedPortForwarding: ScriptedPortForwarding?
+    /// The device search a preview or a test plays in place of the runtime's.
+    @ObservationIgnored
+    var scriptedLocalDiscovery: ScriptedLocalDiscovery?
     #endif
+    /// The device search's row shows, so its permission is watched.
+    @ObservationIgnored
+    var localDiscoveryRowShown = false
     /// The runtime's check at the latest return to the front, which a test waits for.
     @ObservationIgnored
     var portForwardingCheck: Task<Void, Never>?
@@ -3415,6 +3425,7 @@ final class AppModel {
             // The runtime holds the stored forwards from the start, so they are
             // installed with the network (`PortForwardingSource`).
             handPortForwardsToRuntime()
+            handLocalDiscoveryToRuntime()
             if let driver, var begun = guest {
                 // The choices are written before the runtime is handed the
                 // start. A start with root whose write failed begins without

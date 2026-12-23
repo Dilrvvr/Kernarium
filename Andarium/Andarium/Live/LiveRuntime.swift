@@ -115,6 +115,7 @@ final class LiveRuntime: RuntimeDriver {
     /// Port forwarding on this runtime: the runtime's calls and state reads,
     /// with the return check on the pause's own queue.
     let livePortForwarding: LivePortForwarding
+    let liveLocalDiscovery = LiveLocalDiscovery()
     /// What the policy reads of the run and of the person's choice, which it
     /// is made before this exists.
     private let mediaSettings: LiveMediaSettings
@@ -1051,8 +1052,9 @@ final class LiveRuntime: RuntimeDriver {
         let clock = clock
         timeline?.reach(.runtimeLoaded, at: clock.seconds)
         // The runtime is loaded and has no network yet: it holds the forwards
-        // the start handed over before the network is made.
+        // and the device search the start handed over before the network is made.
         livePortForwarding.runtimeLoaded()
+        liveLocalDiscovery.runtimeLoaded()
         // The runtime refuses a size this host does not admit, and the
         // settings never offer one, so this is a safety net: say why rather
         // than end on the runtime's bare result.
@@ -1579,6 +1581,7 @@ final class LiveRuntime: RuntimeDriver {
     var guestShell: (any GuestShell)? { AdbGuestShell(operations: operations) }
 
     var portForwarding: (any PortForwardingSource)? { livePortForwarding }
+    var localDiscovery: (any LocalDiscoverySource)? { liveLocalDiscovery }
 
     /// The records of this process's runs, where the runtime writes them.
     private lazy var runRecord: RunRecord? = {
