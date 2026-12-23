@@ -30,6 +30,7 @@
 #include "frame_accounting.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "platform/apple/host_features.hpp"
+#include "platform/x86_jit_figures.hpp"
 #include "require.hpp"
 #include "runtime/x86_jit_sync.hpp"
 #include "scratch_backing.hpp"
@@ -1174,6 +1175,9 @@ void test_translated_code_store()
 			"shifted call and return did not reach the expected exit");
 		require(cpu.gpr(x86_64::Register::rax) == pc + displacement, "shifted RIP-relative address is wrong");
 	};
+	/* The counts the session record reads, as the run goes. */
+	const auto counts = [] { return uml::platform::x86JitReading().figures; };
+	const auto start = counts();
 	jit::TranslatedCodeStore store;
 	{
 		Space producer{9501, true, &store};
@@ -1181,6 +1185,9 @@ void test_translated_code_store()
 		producer.map(stack, stack_frame, 0, rw, 0);
 		run(producer, source, 32);
 	}
+	const auto produced = counts();
+	require(produced.made > start.made && produced.placed == start.placed,
+		"the producer's units were not counted as made");
 	Space reader{9502, true, &store};
 	reader.map(destination, target, 0, rx, 1);
 	reader.map(stack, stack_frame, 0, rw, 0);
@@ -1190,6 +1197,12 @@ void test_translated_code_store()
 	run(reader, destination, 32);
 	require(reader.engine().diagnostics().translated_code_placements != 0,
 		"the shifted destination executed without placing stored code");
+	/* The reader needs the producer's units, each placed or made. */
+	require(counts().placed - produced.placed ==
+				reader.engine().diagnostics().translated_code_placements &&
+			counts().placed - produced.placed + counts().made - produced.made ==
+				produced.made - start.made,
+		"the reader's units were not counted as placed or made");
 #if UML_X86_TRANSLATED_CODE_REFERENCE
 	require(UmlX86CodeStoreChecked() > before, "shifted copy never reached the oracle");
 #endif
@@ -1234,15 +1247,25 @@ void test_translated_code_store()
 	stepping.map(source, original, 0, rx, 1);
 	auto cpu = Space::cpu_at(source);
 	cpu.rflags |= 0x100;
+	const auto before_step = counts();
 	const auto step = stepping.run(cpu).execution;
 	require(step.reason == ExitReason::single_step && step.retired_instructions == 1,
 		"an uncapped template ran with TF");
+	require(counts().made - before_step.made == 1 &&
+			counts().placed == before_step.placed,
+		"a single step was not counted as one unit made");
 	require(stepping.engine().diagnostics().translated_code_placements == 0,
 		"trap flag admitted a stored block");
 	Space capped{9506, true, &store};
 	capped.map(source, original, 0, rx, 1);
 	auto cap_cpu = Space::cpu_at(source);
+	const auto before_cap = counts();
 	const auto cap = capped.run(cap_cpu, true).execution;
+	/* The instruction, and the block after it, which is compiled before
+	 * the budget ends the run. */
+	require(counts().made - before_cap.made == 2 &&
+			counts().placed == before_cap.placed,
+		"a single instruction run was not counted as a unit made");
 	require(cap.reason == ExitReason::instruction_budget && cap.retired_instructions == 1 &&
 			cap_cpu.rip == source + 1 && capped.engine().diagnostics().translated_code_placements == 0,
 		"an uncapped template ran in a one-instruction compile without TF");

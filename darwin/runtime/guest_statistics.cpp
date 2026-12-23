@@ -11,6 +11,7 @@
 #include "platform/gpu_memory_figures.hpp"
 #include "platform/host_state_figures.hpp"
 #include "platform/jit_link_figures.hpp"
+#include "platform/x86_jit_figures.hpp"
 #include "vcpu_carrier_name.hpp"
 
 #include <algorithm>
@@ -210,6 +211,25 @@ RunFigures run_figures(bool session_begins) noexcept
 	figures.sources |= RunFigures::jit_links;
 	figures.jit_unlinked_hits = jit.unlinkedHits;
 	figures.jit_link_recycles = jit.recycles;
+	/* The totals are read with or without a run, so that the first reading
+	 * of a run differences from what was already there. */
+	const auto x86 = ::uml::platform::x86JitReading();
+	if (x86.running) {
+		figures.sources |= RunFigures::x86_jit;
+		if (x86.timed)
+			figures.sources |= RunFigures::x86_jit_time;
+		figures.jit_vcpus = x86.plan.vcpus;
+		figures.jit_spaces = x86.plan.spaces;
+		figures.jit_buffer_kib = x86.plan.bufferKib;
+		figures.jit_store_kib = x86.plan.storeKib;
+		figures.jit_region_mib = x86.plan.regionMib;
+	}
+	figures.jit_made = x86.figures.made;
+	figures.jit_placed = x86.figures.placed;
+	figures.jit_evicted = x86.figures.evicted;
+	figures.jit_wrapped = x86.figures.wrapped;
+	figures.jit_lost = x86.figures.lost;
+	figures.jit_timed_ns = x86.figures.timedNs;
 	return figures;
 }
 
