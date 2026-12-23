@@ -1,0 +1,272 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:18:20 +0900
+Subject: [PATCH] zink: keep a waiting clear of another level or layer
+
+A clear of an attachment waits until a render pass begins. A copy, blit,
+upload or map of the same texture compared the texture alone, so a write
+of one level dropped the clear that waited for another, and dropping the
+clear of one attached layer dropped it for every attachment of that
+texture.
+
+Compare the level as well, and reset only the attachment that was looked
+at.
+
+A depth clear can also still wait after the renderpass record it was
+made in has ended. The next record does not know it, so a pass already
+open without depth was not started again and the clear was lost. Say in
+the record that depth is partly cleared, before the two records are
+compared.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_blit.c     | 14 ++++-----
+ src/gallium/drivers/zink/zink_clear.c    | 38 +++++++-----------------
+ src/gallium/drivers/zink/zink_clear.h    |  7 ++---
+ src/gallium/drivers/zink/zink_context.c  | 21 ++++++++-----
+ src/gallium/drivers/zink/zink_resource.c |  6 ++--
+ 5 files changed, 37 insertions(+), 49 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
+index 1dddb2ea1c83e1c64bfc0e12aebcd33cf0ef4412..5071dce013424d5c87eb969de90eccf662aa93f1 100644
+--- a/src/gallium/drivers/zink/zink_blit.c
++++ b/src/gallium/drivers/zink/zink_blit.c
+@@ -20,13 +20,13 @@ apply_dst_clears(struct zink_context *ctx, const struct pipe_blit_info *info, bo
+ {
+    if (util_format_get_mask(info->dst.format) != info->mask) {
+       /* need to flush z/s clears before doing single-aspect blit to avoid data loss */
+-      zink_fb_clears_apply_region(ctx, info->dst.resource, zink_rect_from_box(&info->dst.box), info->dst.box.z, info->dst.box.depth);
++      zink_fb_clears_apply_region(ctx, info->dst.resource, info->dst.level, zink_rect_from_box(&info->dst.box), info->dst.box.z, info->dst.box.depth);
+    } else if (info->scissor_enable) {
+       struct u_rect rect = { info->scissor.minx, info->scissor.maxx,
+                              info->scissor.miny, info->scissor.maxy };
+-      zink_fb_clears_apply_or_discard(ctx, info->dst.resource, rect, info->dst.box.z, info->dst.box.depth, discard_only);
++      zink_fb_clears_apply_or_discard(ctx, info->dst.resource, info->dst.level, rect, info->dst.box.z, info->dst.box.depth, discard_only);
+    } else
+-      zink_fb_clears_apply_or_discard(ctx, info->dst.resource, zink_rect_from_box(&info->dst.box), info->dst.box.z, info->dst.box.depth, discard_only);
++      zink_fb_clears_apply_or_discard(ctx, info->dst.resource, info->dst.level, zink_rect_from_box(&info->dst.box), info->dst.box.z, info->dst.box.depth, discard_only);
+ }
+ 
+ static bool
+@@ -70,7 +70,7 @@ blit_resolve(struct zink_context *ctx, const struct pipe_blit_info *info, bool n
+ 
+ 
+    apply_dst_clears(ctx, info, false);
+-   zink_fb_clears_apply_region(ctx, info->src.resource, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
++   zink_fb_clears_apply_region(ctx, info->src.resource, info->src.level, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
+ 
+    if (zink_screen(ctx->base.screen)->driver_workarounds.general_layout) {
+       zink_resource_image_transfer_dst_barrier(ctx, dst, info->dst.level, &info->dst.box, false);
+@@ -303,7 +303,7 @@ blit_native(struct zink_context *ctx, const struct pipe_blit_info *info, bool ne
+    assert(region.dstOffsets[0].z != region.dstOffsets[1].z);
+ 
+    apply_dst_clears(ctx, info, false);
+-   zink_fb_clears_apply_region(ctx, info->src.resource, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
++   zink_fb_clears_apply_region(ctx, info->src.resource, info->src.level, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
+ 
+    if (zink_screen(ctx->base.screen)->driver_workarounds.general_layout) {
+       zink_resource_image_transfer_dst_barrier(ctx, dst, info->dst.level, &info->dst.box, false);
+@@ -408,7 +408,7 @@ zink_blit(struct pipe_context *pctx,
+    /* every path below reads a swapchain source from the image the readback picks */
+    struct pipe_blit_info src_info = *info;
+    if (src->obj->dt) {
+-      zink_fb_clears_apply_region(ctx, info->src.resource, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
++      zink_fb_clears_apply_region(ctx, info->src.resource, info->src.level, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
+       needs_present_readback = zink_kopper_acquire_readback(ctx, src, &use_src);
+       /* no image to read from */
+       if (zink_is_swapchain(use_src) && !zink_kopper_acquire(ctx, use_src, UINT64_MAX))
+@@ -463,7 +463,7 @@ zink_blit(struct pipe_context *pctx,
+     * flush all pending clears anyway
+     */
+    apply_dst_clears(ctx, info, true);
+-   zink_fb_clears_apply_region(ctx, info->src.resource, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
++   zink_fb_clears_apply_region(ctx, info->src.resource, info->src.level, zink_rect_from_box(&info->src.box), info->src.box.z, info->src.box.depth);
+    unsigned rp_clears_enabled = ctx->rp_clears_enabled;
+    unsigned clears_enabled = ctx->clears_enabled;
+ 
+diff --git a/src/gallium/drivers/zink/zink_clear.c b/src/gallium/drivers/zink/zink_clear.c
+index c8a24cedfd2e58d276a674dae904abfc723a48eb..80ddab02c307744c48911b67fa4d8a5e8166c303 100644
+--- a/src/gallium/drivers/zink/zink_clear.c
++++ b/src/gallium/drivers/zink/zink_clear.c
+@@ -756,25 +756,6 @@ zink_fb_clears_apply(struct zink_context *ctx, struct pipe_resource *pres, int z
+    }
+ }
+ 
+-void
+-zink_fb_clears_discard(struct zink_context *ctx, struct pipe_resource *pres)
+-{
+-   if (zink_resource(pres)->aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+-      for (int i = 0; i < ctx->fb_state.nr_cbufs; i++) {
+-         if (ctx->fb_state.cbufs[i].texture == pres) {
+-            if (zink_fb_clear_enabled(ctx, i)) {
+-               zink_fb_clear_reset(ctx, i);
+-            }
+-         }
+-      }
+-   } else {
+-      if (zink_fb_clear_enabled(ctx, PIPE_MAX_COLOR_BUFS) && ctx->fb_state.zsbuf.texture == pres) {
+-         int i = PIPE_MAX_COLOR_BUFS;
+-         zink_fb_clear_reset(ctx, i);
+-      }
+-   }
+-}
+-
+ void
+ zink_clear_apply_conditionals(struct zink_context *ctx)
+ {
+@@ -810,7 +791,7 @@ fb_clears_apply_or_discard_internal(struct zink_context *ctx, struct pipe_resour
+             fb_clears_apply_internal(ctx, pres, i);
+          else
+             /* we know we can skip these */
+-            zink_fb_clears_discard(ctx, pres);
++            zink_fb_clear_reset(ctx, i);
+          return;
+       }
+       for (int j = 0; j < zink_fb_clear_count(fb_clear); j++) {
+@@ -826,7 +807,7 @@ fb_clears_apply_or_discard_internal(struct zink_context *ctx, struct pipe_resour
+       }
+       if (!invert)
+          /* if we haven't already returned, then we know we can discard */
+-         zink_fb_clears_discard(ctx, pres);
++         zink_fb_clear_reset(ctx, i);
+    }
+ }
+ 
+@@ -836,18 +817,21 @@ fb_depth_fills(const struct pipe_surface *psurf, int z, int depth)
+    return z == psurf->first_layer && z + depth - 1 >= psurf->last_layer;
+ }
+ 
++/* A waiting clear belongs to one level of a texture: a write of another one
++ * leaves it.
++ */
+ void
+-zink_fb_clears_apply_or_discard(struct zink_context *ctx, struct pipe_resource *pres, struct u_rect region, int z, int depth, bool discard_only)
++zink_fb_clears_apply_or_discard(struct zink_context *ctx, struct pipe_resource *pres, unsigned level, struct u_rect region, int z, int depth, bool discard_only)
+ {
+    if (zink_resource(pres)->aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+       for (int i = 0; i < ctx->fb_state.nr_cbufs; i++) {
+-         if (ctx->fb_state.cbufs[i].texture == pres &&
++         if (ctx->fb_state.cbufs[i].texture == pres && ctx->fb_state.cbufs[i].level == level &&
+              fb_depth_intersects(&ctx->fb_state.cbufs[i], z, depth)) {
+             fb_clears_apply_or_discard_internal(ctx, pres, region, discard_only, false, fb_depth_fills(&ctx->fb_state.cbufs[i], z, depth), i);
+          }
+       }
+    }  else {
+-      if (zink_fb_clear_enabled(ctx, PIPE_MAX_COLOR_BUFS) && ctx->fb_state.zsbuf.texture == pres &&
++      if (zink_fb_clear_enabled(ctx, PIPE_MAX_COLOR_BUFS) && ctx->fb_state.zsbuf.texture == pres && ctx->fb_state.zsbuf.level == level &&
+           fb_depth_intersects(&ctx->fb_state.zsbuf, z, depth)) {
+          fb_clears_apply_or_discard_internal(ctx, pres, region, discard_only, false, fb_depth_fills(&ctx->fb_state.zsbuf, z, depth), PIPE_MAX_COLOR_BUFS);
+       }
+@@ -855,16 +839,16 @@ zink_fb_clears_apply_or_discard(struct zink_context *ctx, struct pipe_resource *
+ }
+ 
+ void
+-zink_fb_clears_apply_region(struct zink_context *ctx, struct pipe_resource *pres, struct u_rect region, int z, int depth)
++zink_fb_clears_apply_region(struct zink_context *ctx, struct pipe_resource *pres, unsigned level, struct u_rect region, int z, int depth)
+ {
+    if (zink_resource(pres)->aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+       for (int i = 0; i < ctx->fb_state.nr_cbufs; i++) {
+-         if (ctx->fb_state.cbufs[i].texture == pres && fb_depth_intersects(&ctx->fb_state.cbufs[i], z, depth)) {
++         if (ctx->fb_state.cbufs[i].texture == pres && ctx->fb_state.cbufs[i].level == level && fb_depth_intersects(&ctx->fb_state.cbufs[i], z, depth)) {
+             fb_clears_apply_or_discard_internal(ctx, pres, region, false, true, fb_depth_fills(&ctx->fb_state.cbufs[i], z, depth), i);
+          }
+       }
+    }  else {
+-      if (ctx->fb_state.zsbuf.texture == pres && fb_depth_intersects(&ctx->fb_state.zsbuf, z, depth)) {
++      if (ctx->fb_state.zsbuf.texture == pres && ctx->fb_state.zsbuf.level == level && fb_depth_intersects(&ctx->fb_state.zsbuf, z, depth)) {
+          fb_clears_apply_or_discard_internal(ctx, pres, region, false, true, fb_depth_fills(&ctx->fb_state.zsbuf, z, depth), PIPE_MAX_COLOR_BUFS);
+       }
+    }
+diff --git a/src/gallium/drivers/zink/zink_clear.h b/src/gallium/drivers/zink/zink_clear.h
+index f122dc302717a5cab48a4a61a0f7bb961c65fe7e..2fd9b24103e9ab496dcee95ebd8da87ee9755f93 100644
+--- a/src/gallium/drivers/zink/zink_clear.h
++++ b/src/gallium/drivers/zink/zink_clear.h
+@@ -107,13 +107,10 @@ void
+ zink_fb_clears_apply(struct zink_context *ctx, struct pipe_resource *pres, int z, int depth);
+ 
+ void
+-zink_fb_clears_discard(struct zink_context *ctx, struct pipe_resource *pres);
++zink_fb_clears_apply_or_discard(struct zink_context *ctx, struct pipe_resource *pres, unsigned level, struct u_rect region, int z, int depth, bool discard_only);
+ 
+ void
+-zink_fb_clears_apply_or_discard(struct zink_context *ctx, struct pipe_resource *pres, struct u_rect region, int z, int depth, bool discard_only);
+-
+-void
+-zink_fb_clears_apply_region(struct zink_context *ctx, struct pipe_resource *pres, struct u_rect region, int z, int depth);
++zink_fb_clears_apply_region(struct zink_context *ctx, struct pipe_resource *pres, unsigned level, struct u_rect region, int z, int depth);
+ 
+ void
+ zink_fb_clear_rewrite(struct zink_context *ctx, unsigned idx, enum pipe_format before, enum pipe_format after);
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index 30b532af8c89829bd6aff4e5a27a021993e840fa..30b184ed3c717b35d0427842c8a4055b8e253c78 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -69,9 +69,16 @@ static void
+ update_tc_info(struct zink_context *ctx)
+ {
+    if (ctx->track_renderpasses) {
+-      const struct tc_renderpass_info *info = threaded_context_get_renderpass_info(ctx->tc);
+-      ctx->rp_changed |= ctx->dynamic_fb.tc_info.data != info->data;
+-      ctx->dynamic_fb.tc_info = *info;
++      struct tc_renderpass_info info = *threaded_context_get_renderpass_info(ctx->tc);
++      /* A depth clear still waits where the record it was made in ended before
++       * a render pass did, as at a copy into an attachment. The next record
++       * does not know it, so say so before the comparison: a pass that is open
++       * without depth has to be started again with it.
++       */
++      if ((ctx->clears_enabled & PIPE_CLEAR_DEPTHSTENCIL) && !info.zsbuf_clear)
++         info.zsbuf_clear_partial = true;
++      ctx->rp_changed |= ctx->dynamic_fb.tc_info.data != info.data;
++      ctx->dynamic_fb.tc_info = info;
+       ctx->awaiting_resolve = ctx->dynamic_fb.tc_info.has_resolve;
+    } else {
+       struct tc_renderpass_info info = ctx->dynamic_fb.tc_info;
+@@ -5703,9 +5710,9 @@ zink_image_copy_buffer(struct pipe_context *pctx,
+     */
+    struct zink_context *ctx = zink_context(pctx);
+    if (img == pdst)
+-      zink_fb_clears_apply_or_discard(ctx, img, zink_rect_from_box(box), box->z, box->depth, false);
++      zink_fb_clears_apply_or_discard(ctx, img, level, zink_rect_from_box(box), box->z, box->depth, false);
+    else
+-      zink_fb_clears_apply_region(ctx, img, zink_rect_from_box(box), box->z, box->depth);
++      zink_fb_clears_apply_region(ctx, img, level, zink_rect_from_box(box), box->z, box->depth);
+    zink_copy_image_buffer(ctx, zink_resource(pdst), zink_resource(psrc),
+                           buffer_offset, stride, layer_stride, level, box, 0);
+    if (zink_resource(img)->fb_bind_count)
+@@ -5816,8 +5823,8 @@ zink_resource_copy_region(struct pipe_context *pctx,
+           !memcmp(&region.dstSubresource, &region.srcSubresource, sizeof(region.srcSubresource)))
+          return;
+ 
+-      zink_fb_clears_apply_or_discard(ctx, pdst, (struct u_rect){dstx, dstx + src_box->width, dsty, dsty + src_box->height}, dstz, src_box->depth, false);
+-      zink_fb_clears_apply_region(ctx, psrc, zink_rect_from_box(src_box), src_box->z, src_box->depth);
++      zink_fb_clears_apply_or_discard(ctx, pdst, dst_level, (struct u_rect){dstx, dstx + src_box->width, dsty, dsty + src_box->height}, dstz, src_box->depth, false);
++      zink_fb_clears_apply_region(ctx, psrc, src_level, zink_rect_from_box(src_box), src_box->z, src_box->depth);
+ 
+       struct zink_screen *screen = zink_screen(ctx->base.screen);
+       if (screen->driver_workarounds.general_layout) {
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 57eba897f2b7568e42d06e9be0e93766df15344e..b32f5c5abeb3a551ef37583218e00d3b39ea9e57 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -3127,10 +3127,10 @@ zink_image_map(struct pipe_context *pctx,
+    if (!(usage & PIPE_MAP_UNSYNCHRONIZED)) {
+       if (usage & PIPE_MAP_WRITE && !(usage & PIPE_MAP_READ))
+          /* this is like a blit, so we can potentially dump some clears or maybe we have to  */
+-         zink_fb_clears_apply_or_discard(ctx, pres, zink_rect_from_box(box), box->z, box->depth, false);
++         zink_fb_clears_apply_or_discard(ctx, pres, level, zink_rect_from_box(box), box->z, box->depth, false);
+       else if (usage & PIPE_MAP_READ)
+          /* if the map region intersects with any clears then we have to apply them */
+-         zink_fb_clears_apply_region(ctx, pres, zink_rect_from_box(box),box->z, box->depth);
++         zink_fb_clears_apply_region(ctx, pres, level, zink_rect_from_box(box),box->z, box->depth);
+    }
+    if (!res->linear || !res->obj->host_visible) {
+       enum pipe_format format = pres->format;
+@@ -3251,7 +3251,7 @@ zink_image_subdata(struct pipe_context *pctx,
+    /* flush clears to avoid subdata conflict */
+    if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC) &&
+        (res->obj->vkusage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT))
+-      zink_fb_clears_apply_or_discard(ctx, pres, zink_rect_from_box(box), box->z, box->depth, false);
++      zink_fb_clears_apply_or_discard(ctx, pres, level, zink_rect_from_box(box), box->z, box->depth, false);
+    /* only use HIC if supported on image and no pending usage */
+    while (res->obj->vkusage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT &&
+           zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_RW)) {

@@ -52,7 +52,7 @@ index e739abecd8660dd46bafa5d3d5cf27c335e64e99..9e885a931fc121eb391373b4c2ea0af0
        }
  
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index fdc85ea536b78b9f6bf106c16190b9fb6e2c696c..124e2534f8fdd611f1a7d89f73efb6f51c9f1b06 100644
+index 976b8d4bb62afcf76360951eb7366bdb83fcb86e..be5a7dd296112a7de0e0acd35e6d7bf145a9185b 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -1498,7 +1498,7 @@ update_buf_bind_count(struct zink_context *ctx, struct zink_resource *res, bool
@@ -244,7 +244,7 @@ index fdc85ea536b78b9f6bf106c16190b9fb6e2c696c..124e2534f8fdd611f1a7d89f73efb6f5
     bool has_work = ctx->bs->has_work | ctx->bs->has_reordered_work | ctx->bs->has_unsync;
     if (!has_work) {
        if (pfence) {
-@@ -6643,6 +6758,8 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6641,6 +6756,8 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
        }
        if (res->bind_count[is_compute]) {
           VkPipelineStageFlagBits pipeline = is_compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : res->gfx_barrier;

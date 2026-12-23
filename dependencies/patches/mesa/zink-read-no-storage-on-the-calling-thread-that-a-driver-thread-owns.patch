@@ -25,7 +25,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  3 files changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 8993211f6d790d9787e22e33d30b4e3340bff59f..fdc85ea536b78b9f6bf106c16190b9fb6e2c696c 100644
+index 153cea63a8278ad535897b3054b772f97ac242d2..976b8d4bb62afcf76360951eb7366bdb83fcb86e 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -1259,7 +1259,6 @@ zink_create_sampler_view(struct pipe_context *pctx, struct pipe_resource *pres,
@@ -62,7 +62,7 @@ index 8993211f6d790d9787e22e33d30b4e3340bff59f..fdc85ea536b78b9f6bf106c16190b9fb
              update_buf_bind_count(ctx, so, false, false);
           }
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index a699c62dbf37595145bcc9686693cbcef01a9905..4db347a24e8b1be34286d5909375c612ddb2380d 100644
+index eb78d789524ea46b61bc33a0bab39d4a4f09d299..3b0b392ad7c697e4ef0962d658133268c226ad80 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -2254,6 +2254,7 @@ zink_resource_get_param(struct pipe_screen *pscreen, struct pipe_context *pctx,

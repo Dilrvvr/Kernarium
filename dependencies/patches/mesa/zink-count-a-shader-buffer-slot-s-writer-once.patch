@@ -16,7 +16,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index f477408c85967e92dd81e1b75739537fa7e6dfd0..843253a43b1e99a0e2be71a83385de18497ff193 100644
+index d5dab543decf4f02ddbce627f2b34f0c5be788d9..30b532af8c89829bd6aff4e5a27a021993e840fa 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -2037,6 +2037,7 @@ zink_set_shader_buffers_internal(struct pipe_context *pctx,
