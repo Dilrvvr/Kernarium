@@ -22,7 +22,9 @@ public enum TurnedHudPlacement {
     /// ones turned clockwise. Upright and upside down the prompt is at no side and a card stays in the middle: nil.
     /// `area` is the person's safe area, the card starts `ClosedKeysPlacement.neighbourInset` from its side, and
     /// nil also where that leaves no room. The thirds are Android's picture's, `picture` where that is not the safe
-    /// area. The sides are the person's own, in every text direction, as the prompt's are.
+    /// area. Where the picture's third is too narrow for a card and the safe area's is not, the card keeps the least
+    /// width and covers the prompt's edge. The sides are the person's own, in every text direction, as the prompt's
+    /// are.
     public static func besidePrompt(turn: AndroidTurn, area: CGSize, picture: PictureSpan? = nil) -> BesidePrompt? {
         let side: BesidePrompt.Side
         switch turn {
@@ -30,7 +32,12 @@ public enum TurnedHudPlacement {
         case .right: side = .right
         case .upright, .upsideDown: return nil
         }
-        let width = (picture?.length ?? area.width) / 3 - (picture?.past ?? 0) - ClosedKeysPlacement.neighbourInset
+        let ofSafeArea = area.width / 3 - ClosedKeysPlacement.neighbourInset
+        var width = ofSafeArea
+        if let picture {
+            let ofPicture = picture.length / 3 - picture.past - ClosedKeysPlacement.neighbourInset
+            width = max(ofPicture, min(ofSafeArea, leastBesidePrompt))
+        }
         return width >= leastBesidePrompt ? BesidePrompt(width: width, side: side) : nil
     }
 

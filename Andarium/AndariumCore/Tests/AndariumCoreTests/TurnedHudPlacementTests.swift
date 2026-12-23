@@ -100,6 +100,51 @@ struct TurnedHudPlacementTests {
                 == TurnedHudPlacement.besidePrompt(turn: turn, area: area))
     }
 
+    /// The key bar shortens Android's picture on the whole screen, whose third is then too narrow for a card: the
+    /// card keeps the least width and covers the prompt's edge, where in the middle it would cover the prompt.
+    @Test(arguments: [AndroidTurn.left, .right])
+    func besideAShortPictureACardKeepsTheLeastWidth(turn: AndroidTurn) {
+        let place = TurnedHudPlacement.besidePrompt(
+            turn: turn, area: CGSize(width: 778, height: 402), picture: PictureSpan(length: 768, past: 62))
+        #expect(place?.width == TurnedHudPlacement.leastBesidePrompt)
+    }
+
+    /// An iPhone's height and what its safe area leaves out at the top and at the foot.
+    private static let iPhones: [(CGFloat, CGFloat, CGFloat)] = [
+        (667, 20, 0), (736, 20, 0), (812, 50, 34), (844, 47, 34), (852, 59, 34), (874, 62, 34), (896, 48, 34),
+        (912, 68, 34), (926, 47, 34), (932, 59, 34), (956, 62, 34),
+    ]
+
+    /// Every picture Android has on an iPhone (the safe area, down to the bottom edge and the whole screen, each with
+    /// and without the key bar): a card stands beside the prompt wherever the safe area's third holds one, and covers
+    /// no more of the prompt than a card as wide as that third would.
+    @Test(arguments: iPhones)
+    func noPictureMakesTheCardCoverMoreOfThePrompt(height: CGFloat, top: CGFloat, foot: CGFloat) throws {
+        let safe = CGRect(x: 0, y: top, width: 402, height: height - top - foot)
+        let room = CGSize(width: safe.height, height: safe.width)
+        let inSafeArea = TurnedHudPlacement.besidePrompt(turn: .left, area: room)
+        let areas = [
+            safe, CGRect(x: 0, y: top, width: 402, height: height - top),
+            CGRect(x: 0, y: 0, width: 402, height: height),
+        ]
+        for area in areas {
+            for guest in [area, KeyBar.guest(area, safeArea: safe, pad: false)] {
+                let picture = PictureSpan(length: guest.height, past: safe.minY - guest.minY)
+                let place = TurnedHudPlacement.besidePrompt(turn: .left, area: room, picture: picture)
+                guard let inSafeArea else {
+                    #expect(place == nil)
+                    continue
+                }
+                let width = try #require(place, "no place beside \(guest)").width
+                /// How far a card `width` wide reaches over the prompt, which begins at the picture's third.
+                func covered(_ width: CGFloat) -> CGFloat {
+                    max(0, ClosedKeysPlacement.neighbourInset + width - (picture.length / 3 - picture.past))
+                }
+                #expect(covered(width) <= covered(inSafeArea.width) + 0.001, "over the prompt beside \(guest)")
+            }
+        }
+    }
+
     /// Android's prompt is at the foot, or in the middle, of a display Android shows upright or upside down.
     @Test(arguments: [AndroidTurn.upright, .upsideDown])
     func uprightThereIsNoPlaceBesideIt(turn: AndroidTurn) {

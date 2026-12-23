@@ -639,7 +639,7 @@ wait).
   unshown until the person presses Power, and what it asks after a touch on
   its picture is shown. While Android is turned sideways the control stands
   in the third of Android's picture its prompt leaves free, at the person's left turned
-  counter-clockwise and right turned clockwise
+  counter-clockwise and right turned clockwise, and no narrower than a card can be
   (`TurnedHudPlacement.besidePrompt`). The pairing secret is an item of
   this device's Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
