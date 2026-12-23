@@ -10,6 +10,7 @@
 #include "host_gpu_memory.hpp"
 #include "platform/graphics_wait_figures.hpp"
 #include "protocol.hpp"
+#include "reclaim_gate.hpp"
 
 #include <algorithm>
 #include <array>
@@ -111,9 +112,17 @@ FreedMemoryWatch guestFrees;
 // from any thread must not meet a renderer that is going.
 std::mutex deviceMemoryReadMutex;
 bool deviceMemoryReadable;
-/* The gate of the guest's requests is closed (setBackgroundHeld); guarded
- * by deviceMemoryReadMutex. */
-bool deviceMemoryBackgroundHeld;
+/* Held while the gate of the guest's requests is closed (setBackgroundHeld);
+ * a change of deviceMemoryReadable is made between its reclaims too. */
+ReclaimGate deviceMemoryReclaimGate;
+
+void setDeviceMemoryReadable(bool readable) noexcept
+{
+    deviceMemoryReclaimGate.between([readable] {
+        std::lock_guard lock(deviceMemoryReadMutex);
+        deviceMemoryReadable = readable;
+    });
+}
 
 #if !UML_GPU_SOFTWARE_RENDERER
 std::uint64_t deviceMemoryPoolUsage(void* data) noexcept
@@ -475,10 +484,8 @@ VirglRenderer::VirglRenderer()
         initialized = true;
         uml::platform::graphicsWaitFigures().setRingFiguresSource(
             &VirglRenderer::readVenusRingFigures);
-        if (deviceMemoryPool) {
-            std::lock_guard lock(deviceMemoryReadMutex);
-            deviceMemoryReadable = true;
-        }
+        if (deviceMemoryPool)
+            setDeviceMemoryReadable(true);
         try {
             /* The renderer's own context is where a resource is made and
              * transferred when the guest names no context of its own. */
@@ -525,10 +532,7 @@ VirglRenderer::VirglRenderer()
             reportCapset(venusCapsetId, capset(venusCapsetId));
         }
     } catch (...) {
-        {
-            std::lock_guard lock(deviceMemoryReadMutex);
-            deviceMemoryReadable = false;
-        }
+        setDeviceMemoryReadable(false);
         if (deviceMemoryPool) {
             deviceMemoryPool->setReclaim({});
             uml::platform::publishGpuCacheReclaimer(nullptr);
@@ -593,22 +597,21 @@ std::optional<VirglRenderer::DeviceMemory> VirglRenderer::deviceMemory() noexcep
 
 void VirglRenderer::setBackgroundHeld(bool held) noexcept
 {
-    std::lock_guard lock(deviceMemoryReadMutex);
-    deviceMemoryBackgroundHeld = held;
+    deviceMemoryReclaimGate.setHeld(held);
 }
 
 bool VirglRenderer::backgroundHeld() noexcept
 {
-    std::lock_guard lock(deviceMemoryReadMutex);
-    return deviceMemoryBackgroundHeld;
+    return deviceMemoryReclaimGate.held();
 }
 
 std::uint64_t VirglRenderer::reclaimCachedMemory() noexcept
 {
-    std::lock_guard lock(deviceMemoryReadMutex);
-    if (!deviceMemoryReadable || !deviceMemoryPool || deviceMemoryBackgroundHeld)
-        return 0;
-    return deviceMemoryPool->reclaim();
+    return deviceMemoryReclaimGate.run([]() -> std::uint64_t {
+        if (!deviceMemoryReadable || !deviceMemoryPool)
+            return 0;
+        return deviceMemoryPool->reclaim();
+    });
 }
 
 std::size_t VirglRenderer::readVenusRingFigures(
@@ -639,12 +642,9 @@ VirglRenderer::~VirglRenderer()
     setMemoryRefusalObserver(nullptr, nullptr);
     setMemoryAccountObserver(nullptr, nullptr);
     setMemoryWaitObserver(nullptr, nullptr, nullptr);
-    {
-        // A reader of the pool's figures that is inside the pool finishes
-        // first, and none starts after this.
-        std::lock_guard lock(deviceMemoryReadMutex);
-        deviceMemoryReadable = false;
-    }
+    // A reader of the pool's figures or a reclaim that is inside the pool
+    // finishes first, and none starts after this.
+    setDeviceMemoryReadable(false);
     if (deviceMemoryPool)
         deviceMemoryPool->setReclaim({});
     uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);

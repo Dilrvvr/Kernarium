@@ -1160,6 +1160,24 @@ void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
     big.captureFormats = {{4032, 3024, {{1, 30}}, {{4032, 3024}, {8064, 6048}}, true, false}};
     big.videoFormats.push_back({4032, 3024, 1, 30, false});
     big.stillSizes = {{8064, 6048}, {4032, 3024}};
+    // The session's reservation holds a smaller still still: no larger one is offered, where the platform lists capture
+    // formats and where it does not.
+    ArrangementOptions reserved = optionsOf(CameraTier::small);
+    reserved.largestStillPixels = 2016 * 1512;
+    for (const bool anchored : {true, false}) {
+        CameraInfo attached = tabletCamera();
+        attached.position = CameraPosition::back;
+        if (!anchored) {
+            attached.captureFormats.clear();
+            attached.stillSizes = {{4032, 3024}, {2016, 1512}};
+        }
+        const auto held = arrangeCameras(std::vector<CameraInfo> {attached}, {}, "tablet", CalibrationStore(), reserved);
+        require(held.size() == 1 && held[0].anchor.has_value() == anchored && !held[0].jpegSizes.empty(), "a camera with stills");
+        for (const auto& size : held[0].jpegSizes)
+            require(std::uint64_t(size.width) * size.height <= reserved.largestStillPixels, "none larger than the reservation");
+        for (const auto& size : held[0].info.stillSizes)
+            require(!anchored || std::uint64_t(size.width) * size.height <= reserved.largestStillPixels, "nor in what it states");
+    }
     const auto capped = arrangeCameras(std::vector<CameraInfo> {big}, {}, "tablet", CalibrationStore(), optionsOf(CameraTier::small));
     require(capped.size() == 1 && capped[0].jpegSizes == std::vector<CameraStillSize>({{4032, 3024}}) &&
                 capped[0].wire.pixel_array_width == 4032 && capped[0].wire.pixel_array_height == 3024,

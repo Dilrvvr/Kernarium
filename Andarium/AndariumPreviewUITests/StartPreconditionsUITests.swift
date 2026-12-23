@@ -84,6 +84,7 @@ final class StartPreconditionsUITests: XCTestCase {
         let setUp = app.buttons["Set up virtual machine"]
         XCTAssertTrue(setUp.waitForExistence(timeout: 20))
         XCTAssertFalse(setUp.isEnabled)
+        XCTAssertTrue(app.staticTexts["welcome-setup-blocked"].exists, "the words under Set up that say why")
     }
 
     @MainActor

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check that the privacy manifest check finds each problem it lists, and
-that Andarium's own sources name no API its manifest leaves undeclared.
+that the applications' own sources name no API their manifests leave
+undeclared.
 
 Each case builds a small iOS framework with a real binary, so the check reads
-the symbols and the Objective-C selectors a build produces. Andarium's
-manifest declares no system boot time, so the sources that go into its
-executable name neither `systemUptime` nor `mach_absolute_time`, comments
-aside.
+the symbols and the Objective-C selectors a build produces. Neither
+application declares system boot time (Kernarium ships no manifest of its
+own), so the sources that go into their executables name neither
+`systemUptime` nor `mach_absolute_time`, comments aside.
 """
 
 from __future__ import annotations
@@ -28,13 +29,14 @@ TIMEOUT_SECONDS = 120
 
 ROOT = Path(__file__).resolve().parents[3]
 
-# The directories of the code that goes into Andarium's executable.
-ANDARIUM_SOURCES = (
+# The directories of the code that goes into an application's executable.
+APPLICATION_SOURCES = (
     "Andarium/Andarium",
     "Andarium/AndariumCore/Sources",
     "GuestHost/Core/Sources",
     "GuestHost/Sources",
     "GuestHost/UI",
+    "Kernarium/Kernarium",
 )
 SOURCE_SUFFIXES = {".swift", ".h", ".hpp", ".c", ".cpp", ".m", ".mm"}
 # Files the audit must still be reading: the ones that measure intervals.
@@ -42,6 +44,7 @@ AUDITED = (
     "Andarium/Andarium/Live/LiveRuntime.swift",
     "Andarium/AndariumCore/Sources/AndariumCore/Adb/InteractiveShell.swift",
     "GuestHost/Core/Sources/GuestHostCore/MonotonicClock.swift",
+    "Kernarium/Kernarium/ContentView.swift",
 )
 BOOT_TIME_NAME = re.compile(r"\b(?:systemUptime|mach_absolute_time)\b")
 # A comment is not code. A string is kept, as Swift interpolates code into one,
@@ -153,18 +156,18 @@ def boot_time_names(sources: dict[str, str]) -> list[str]:
         return text if text.startswith('"') else "\n" * text.count("\n")
 
     return [
-        f"{path}:{number}: {name} needs a declared reason that Andarium's "
-        "PrivacyInfo.xcprivacy does not give; time intervals with MonotonicClock"
+        f"{path}:{number}: {name} needs a declared reason that no application's "
+        "privacy manifest gives; time intervals with MonotonicClock"
         for path, text in sorted(sources.items())
         for number, line in enumerate(COMMENT_OR_STRING.sub(blank, text).splitlines(), 1)
         for name in BOOT_TIME_NAME.findall(line)
     ]
 
 
-def andarium_sources(root: Path) -> dict[str, str]:
+def application_sources(root: Path) -> dict[str, str]:
     return {
         path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
-        for directory in ANDARIUM_SOURCES
+        for directory in APPLICATION_SOURCES
         for path in sorted((root / directory).rglob("*"))
         if path.suffix in SOURCE_SUFFIXES
         and path.is_file()
@@ -196,7 +199,7 @@ def source_audit_failures(root: Path) -> list[str]:
     if len(found) != 1 or not found[0].startswith("A.swift:3: systemUptime"):
         failures.append(f"the source audit names the wrong line: {found}")
 
-    sources = andarium_sources(root)
+    sources = application_sources(root)
     failures.extend(
         f"the source audit no longer reads {name}" for name in AUDITED if name not in sources
     )

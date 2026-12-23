@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -83,6 +84,9 @@ struct ArrangementOptions {
     /* The application's statement of a camera's SENSOR_ORIENTATION; the
      * platform's own is used where it states none. */
     std::function<std::uint32_t(const uml::platform::CameraInfo&)> sensorOrientation;
+    /* The largest still the device can hold (`CameraUse::largestStillPixels`):
+     * no larger JPEG size is offered, as its capture would be refused. */
+    std::uint64_t largestStillPixels {std::numeric_limits<std::uint64_t>::max()};
 };
 
 /* The zoom of a camera whose array the device fitted (a camera with no Bayer
