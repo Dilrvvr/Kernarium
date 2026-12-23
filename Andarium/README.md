@@ -925,6 +925,13 @@ authorized via `android_adb_public_key`.
   list the guest's forwards. The Simulator preview and Debug tests play
   `ScriptedPortForwarding` instead. Forwards, TCP and UDP, need no Local
   Network permission.
+- **Find devices on Wi-Fi.** Settings > Developer keeps the choice per guest,
+  off by default, and it applies at once. While it is on, Android's multicast
+  DNS questions about the types in the application's `NSBonjourServices` (the
+  one list, which iOS also requires) are answered from iOS's service discovery
+  ([user network](../darwin/README.md#user-network)), and iOS's Local Network
+  permission is needed; off, nothing is searched for and the app never asks
+  for it.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 
