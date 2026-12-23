@@ -54,6 +54,7 @@ enum Cmd : std::uint32_t {
     allocateMemory = 21, freeMemory = 22, bindBufferMemory = 28, bindImageMemory = 29,
     getBufferMemoryRequirements = 30, getImageMemoryRequirements = 31,
     getQueryPoolResults = 49,
+    createFence = 35, waitForFences = 39,
     createSemaphore = 40, createQueryPool = 47, createBuffer = 50, destroyBuffer = 51,
     createImage = 54, destroyImage = 55, createImageView = 57,
     destroyImageView = 58, createShaderModule = 59, createPipelineCache = 61,
