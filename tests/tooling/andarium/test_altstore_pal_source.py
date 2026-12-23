@@ -394,7 +394,7 @@ class PalSourceTest(unittest.TestCase):
 
     def test_a_missing_or_malformed_field_is_refused(self) -> None:
         for key in ("name", "iconURL", "website"):
-            self.refused(lambda s: s.pop(key), f"the source has no {key}")
+            self.refused(lambda s, key=key: s.pop(key), f"the source has no {key}")
         for key in (
             "name",
             "bundleIdentifier",
@@ -403,11 +403,11 @@ class PalSourceTest(unittest.TestCase):
             "localizedDescription",
             "iconURL",
         ):
-            self.refused(lambda s: s["apps"][0].pop(key), f"the app has no {key}")
+            self.refused(lambda s, key=key: s["apps"][0].pop(key), f"the app has no {key}")
         self.refused(lambda s: s["apps"][0].update(bundleIdentifier="org.example"), "is not com.")
         self.refused(lambda s: s["apps"][0].pop("appPermissions"), "no appPermissions")
         for key in ("version", "buildVersion", "date", "downloadURL", "minOSVersion"):
-            self.refused(self.entry(lambda e: e.pop(key)), f"entry 0 has no {key}")
+            self.refused(self.entry(lambda e, key=key: e.pop(key)), f"entry 0 has no {key}")
         self.refused(self.entry(lambda e: e.pop("size")), "size is not a whole number")
         self.refused(self.entry(lambda e: e.pop("assetURLs")), "entry 0 has no assetURLs")
         self.refused(self.entry(lambda e: e["assetURLs"].pop("signature")), "has no signature")
@@ -428,12 +428,19 @@ class PalSourceTest(unittest.TestCase):
             link.replace("https:", "http:"),
             link.replace("github.com", "example.com"),
         ):
-            self.refused(self.entry(lambda e: e.update(downloadURL=wrong)), f"downloadURL {outside}")
             self.refused(
-                self.entry(lambda e: e["assetURLs"].update(manifest=wrong)), f"manifest {outside}"
+                self.entry(lambda e, wrong=wrong: e.update(downloadURL=wrong)),
+                f"downloadURL {outside}",
+            )
+            self.refused(
+                self.entry(lambda e, wrong=wrong: e["assetURLs"].update(manifest=wrong)),
+                f"manifest {outside}",
             )
         for wrong in (link + "?x=1", link.replace("manifest.json", of_a_release)):
-            self.refused(self.entry(lambda e: e.update(downloadURL=wrong)), "own file manifest.json")
+            self.refused(
+                self.entry(lambda e, wrong=wrong: e.update(downloadURL=wrong)),
+                "own file manifest.json",
+            )
 
         def release_file(entry: dict) -> None:
             key = next(key for key in entry["assetURLs"] if PACKAGE_KEY.fullmatch(key))
@@ -447,7 +454,9 @@ class PalSourceTest(unittest.TestCase):
             {"version": f"{first['version']}.1"},
             {"buildVersion": str(int(first["buildVersion"]) + 1)},
         ):
-            self.refused(self.entry(lambda e: e.update(wrong)), "the version and build say")
+            self.refused(
+                self.entry(lambda e, wrong=wrong: e.update(wrong)), "the version and build say"
+            )
         link = first["downloadURL"]
         other = re.sub(r"(andarium-[0-9.]+)-[0-9]+/", r"\1-1/", link)
         self.refused(
