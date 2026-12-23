@@ -15,7 +15,9 @@ namespace uml::platform {
  * checkpoint (runtime/session_record.hpp) writes how many underruns the host
  * output, either of the guest's playback streams, had since the checkpoint
  * before, and the last of what the output and the audio session did
- * (SoundFigures). An underrun is the output running out of the guest's sound
+ * (SoundFigures). A change of the latter is told to one observer
+ * (setSoundObserver), so that the record can write it at once. An underrun is
+ * the output running out of the guest's sound
  * while the guest played: the output had played
  * everything the guest had handed it, and the next period reached it later
  * than the output's own cycle, so the output played silence in between. The
@@ -29,8 +31,10 @@ struct AudioFigures final {
 
 /* What one of the guest's playback streams does at the host's output: its
  * stream is stopped, the output is paused by the application's mode or holds
- * the media for the host, it is muted (an interruption or a wait for the
- * output), it failed, or it plays. `none` is a stream that has no output. */
+ * the media for the host, it is interrupted (the system gave the session to
+ * another), it is muted while it waits for the output (a route, a session or a
+ * restart), it is muted for neither, it failed, or it plays. `none` is a
+ * stream that has no output. */
 enum class SoundOutput : std::uint8_t {
     none,
     stopped,
@@ -39,6 +43,8 @@ enum class SoundOutput : std::uint8_t {
     muted,
     failed,
     playing,
+    interrupted,
+    waiting,
 };
 
 /* The call of the audio session that the system refused. */
@@ -117,6 +123,16 @@ inline std::array<std::atomic<std::uint64_t>, soundOutputs> soundOutput {};
 inline std::atomic<std::uint64_t> soundRefused {0};
 inline std::atomic<std::uint64_t> soundRefusedCall {0};
 
+/* Told of every change of the words above, by the thread that made it: it may
+ * not wait, allocate or call into the system's audio. */
+inline std::atomic<void (*)() noexcept> soundObserver {nullptr};
+
+inline void soundChanged() noexcept
+{
+    if (const auto observer = soundObserver.load(std::memory_order_acquire))
+        observer();
+}
+
 [[nodiscard]] inline std::uint64_t soundClockMs() noexcept
 {
     return static_cast<std::uint64_t>(
@@ -125,10 +141,17 @@ inline std::atomic<std::uint64_t> soundRefusedCall {0};
             .count());
 }
 
-inline void noteSound(
+inline void storeSound(
     std::atomic<std::uint64_t>& word, std::uint8_t value) noexcept
 {
     word.store(soundClockMs() << 8 | value, std::memory_order_relaxed);
+}
+
+inline void noteSound(
+    std::atomic<std::uint64_t>& word, std::uint8_t value) noexcept
+{
+    storeSound(word, value);
+    soundChanged();
 }
 
 [[nodiscard]] inline std::int32_t soundAge(
@@ -152,10 +175,22 @@ inline void noteAudioUnderrun() noexcept
     return {detail::audioUnderruns.load(std::memory_order_relaxed)};
 }
 
+/* The observer of every change, null for none. */
+inline void setSoundObserver(void (*observer)() noexcept) noexcept
+{
+    detail::soundObserver.store(observer, std::memory_order_release);
+}
+
 inline void noteOtherAudio(bool holds, bool heard) noexcept
 {
-    detail::noteSound(detail::soundAsked,
-        static_cast<std::uint8_t>((holds ? 1 : 0) | (heard ? 2 : 0)));
+    const auto value =
+        static_cast<std::uint8_t>((holds ? 1 : 0) | (heard ? 2 : 0));
+    const auto before = detail::soundAsked.load(std::memory_order_relaxed);
+    // The host asks at every poll: only a new answer is a change.
+    if (before != 0 && (before & 0xff) == value)
+        detail::storeSound(detail::soundAsked, value);
+    else
+        detail::noteSound(detail::soundAsked, value);
 }
 
 inline void noteInterruptionBegan() noexcept

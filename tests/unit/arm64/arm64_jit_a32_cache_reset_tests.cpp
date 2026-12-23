@@ -8,6 +8,10 @@
  * single-stepping ends, with the same registers, memory and fault, in A32 and
  * in T32.
  *
+ * The same executor then runs the chain a second time, which looks up again
+ * the blocks and the links that the clears dropped and ends as the first pass
+ * did.
+ *
  * The arena is the smallest in which the blocks are still translated whole,
  * and that is found, not written down: the first bytes of any arena of the
  * executor are the thunk of v2's units, which the blocks do not use, and its
@@ -32,6 +36,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -205,44 +210,67 @@ struct Result final {
   std::vector<Dispatch> after_reset;
 };
 
+/* One pass of the chain, and with `again` a second one from the same registers
+ * and memory, on the translations and links the first left behind. */
 [[nodiscard]] Result run_chain(Region &region, bool thumb, bool single_step,
-                               std::size_t arena_bytes) {
+                               std::size_t arena_bytes,
+                               Result *again = nullptr) {
   JitExecutor executor{
       arm64::JitExecutorOptions{},
       JitExecutorDiagnosticsOptions{.code_arena_size = arena_bytes}};
   ::uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
-  cpu.a32 = 1;
-  cpu.pc = thumb ? key::t32_key(base) : key::a32_key(base);
-  cpu.registers[1] = base + (data_page + 1U) * static_cast<std::uint32_t>(page) - 2U;
-  cpu.registers[2] = base + (data_page + 2U) * static_cast<std::uint32_t>(page);
-  cpu.registers[3] = unmapped;
-  for (unsigned r = 6; r < 15; ++r)
-    cpu.registers[r] = 0x100U + r;
-  cpu.registers[13] = base + (data_page + 2U) * static_cast<std::uint32_t>(page) + 0x800U;
+  const auto start = [&] {
+    cpu = {};
+    cpu.a32 = 1;
+    cpu.pc = thumb ? key::t32_key(base) : key::a32_key(base);
+    cpu.registers[1] =
+        base + (data_page + 1U) * static_cast<std::uint32_t>(page) - 2U;
+    cpu.registers[2] =
+        base + (data_page + 2U) * static_cast<std::uint32_t>(page);
+    cpu.registers[3] = unmapped;
+    for (unsigned r = 6; r < 15; ++r)
+      cpu.registers[r] = 0x100U + r;
+    cpu.registers[13] =
+        base + (data_page + 2U) * static_cast<std::uint32_t>(page) + 0x800U;
+  };
+  const auto pass = [&] {
+    Result result;
+    result.event = EngineEvent::continued;
+    for (unsigned dispatch = 0;
+         dispatch < 100000U && result.event == EngineEvent::continued;
+         ++dispatch) {
+      std::size_t executed = 0;
+      const std::uint32_t from = key::key_pc(cpu.pc);
+      result.event = executor.run_a32_block(cpu, memory, region.generation(),
+                                            executed);
+      result.retired += executed;
+      result.arena_resets =
+          executor.cache_validation_diagnostics().arena_resets;
+      if (result.arena_resets != 0) {
+        result.after_reset.push_back({from, executed});
+        if (executed > 1)
+          ++result.multiword_dispatches_after_reset;
+      }
+    }
+    result.cpu = cpu;
+    result.fault_address = executor.fault_address();
+    result.fault_alignment = executor.fault_alignment();
+    result.fault_access = executor.fault_access();
+    result.data = region.get(data_page * page, 3U * page);
+    return result;
+  };
+  start();
   require(executor.begin_execution(region.generation(), cpu.pc));
   executor.set_single_step(single_step);
-  Result result;
-  result.event = EngineEvent::continued;
-  for (unsigned dispatch = 0;
-       dispatch < 100000U && result.event == EngineEvent::continued; ++dispatch) {
-    std::size_t executed = 0;
-    const std::uint32_t from = key::key_pc(cpu.pc);
-    result.event = executor.run_a32_block(cpu, memory, region.generation(), executed);
-    result.retired += executed;
-    result.arena_resets = executor.cache_validation_diagnostics().arena_resets;
-    if (result.arena_resets != 0) {
-      result.after_reset.push_back({from, executed});
-      if (executed > 1)
-        ++result.multiword_dispatches_after_reset;
-    }
+  const auto initial = region.get(data_page * page, 3U * page);
+  auto result = pass();
+  if (again != nullptr) {
+    region.put(data_page * page, initial);
+    start();
+    *again = pass();
   }
-  result.cpu = cpu;
-  result.fault_address = executor.fault_address();
-  result.fault_alignment = executor.fault_alignment();
-  result.fault_access = executor.fault_access();
   executor.end_execution();
-  result.data = region.get(data_page * page, 3U * page);
   return result;
 }
 
@@ -345,13 +373,14 @@ void cache_clear_moves_the_tails(unsigned long generation) {
                   memory.data() + page - 2U, 4U);
     for (const auto arena : arenas_from(least)) {
       region.put(data_page * page, memory);
-      const auto native = run_chain(region, thumb, false, arena);
+      Result again;
+      const auto native = run_chain(region, thumb, false, arena, &again);
       if (native.arena_resets == 0)
         fail(name, thumb, "the small arena did not reset");
       if (!resumes_multiword(native, blocks))
         fail(name, thumb,
              "the arena did not resume multi-instruction dispatches after reset");
-      for (const auto *run : {&native, &whole}) {
+      for (const auto *run : {&native, &std::as_const(again), &whole}) {
         if (run->event != EngineEvent::memory_fault ||
             control.event != EngineEvent::memory_fault)
           fail(name, thumb, "the chain did not end in the fault");
@@ -397,25 +426,29 @@ void side_exits_survive_a_cache_clear(unsigned long generation) {
     const auto control = run_chain(region, thumb, true, 0U);
     for (const auto arena : arenas_from(least)) {
       region.put(data_page * page, memory);
-      const auto native = run_chain(region, thumb, false, arena);
+      Result again;
+      const auto native = run_chain(region, thumb, false, arena, &again);
       if (native.arena_resets == 0)
         fail(name, thumb, "the small arena did not reset");
-      if (native.event != EngineEvent::memory_fault ||
-          control.event != EngineEvent::memory_fault)
-        fail(name, thumb, "the chain did not end in the fault");
-      if (native.fault_address != unmapped ||
-          native.fault_address != control.fault_address ||
-          native.fault_access != control.fault_access)
-        fail(name, thumb, "the fault differs from the control");
-      if (native.retired != control.retired)
-        fail(name, thumb, "the instructions retired differ");
-      if (native.cpu.registers != control.cpu.registers ||
-          native.cpu.pc != control.cpu.pc || native.cpu.nzcv != control.cpu.nzcv)
-        fail(name, thumb, "the registers differ from the control");
-      if (native.cpu.registers[5] != blocks)
-        fail(name, thumb, "the faulting block did not run to the fault");
-      if (native.data != control.data)
-        fail(name, thumb, "the memory differs from the control");
+      for (const auto *run : {&native, &std::as_const(again)}) {
+        if (run->event != EngineEvent::memory_fault ||
+            control.event != EngineEvent::memory_fault)
+          fail(name, thumb, "the chain did not end in the fault");
+        if (run->fault_address != unmapped ||
+            run->fault_address != control.fault_address ||
+            run->fault_access != control.fault_access)
+          fail(name, thumb, "the fault differs from the control");
+        if (run->retired != control.retired)
+          fail(name, thumb, "the instructions retired differ");
+        if (run->cpu.registers != control.cpu.registers ||
+            run->cpu.pc != control.cpu.pc ||
+            run->cpu.nzcv != control.cpu.nzcv)
+          fail(name, thumb, "the registers differ from the control");
+        if (run->cpu.registers[5] != blocks)
+          fail(name, thumb, "the faulting block did not run to the fault");
+        if (run->data != control.data)
+          fail(name, thumb, "the memory differs from the control");
+      }
       if (!runs_past_the_bne(native, thumb, blocks))
         fail(name, thumb, "no dispatch after a reset ran on past the BNE");
     }

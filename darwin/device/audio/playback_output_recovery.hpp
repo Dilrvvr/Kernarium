@@ -383,12 +383,12 @@ struct PollInputs final {
 }
 
 /* Whether a change of the engine's configuration prepares the engine that
- * is kept. Preparing may activate the session of its own accord, before the
- * poll has asked whether another app plays, so the wait that pays a debt
- * and holds no session does not prepare: its attempt starts a new engine. */
+ * is kept. Preparing may activate the session of its own accord: with no
+ * session held, nothing would give it back, and a wait that pays a debt has
+ * not yet asked whether another app plays. The next start prepares. */
 [[nodiscard]] constexpr bool mayPrepareEngine(
-    bool stale, bool retryWait, bool sessionHeld) noexcept {
-    return !stale && (!retryWait || sessionHeld);
+    bool stale, bool sessionHeld) noexcept {
+    return !stale && sessionHeld;
 }
 
 /* How an attempt to take the session and the engine back, made on another
