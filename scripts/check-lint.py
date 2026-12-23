@@ -624,6 +624,7 @@ def sweep_transitions(root, tools, language, before_rev, after_rev):
         return rekey_transitions(root, tools, language, before_rev, after_rev)
     try:
         current = code_identity()
+        xcode = FORMAT["verify_swift"](root) if language == "swift" else ""
         digest = hashlib.sha256()
         for part in (
             CACHE_SCHEMA,
@@ -631,7 +632,7 @@ def sweep_transitions(root, tools, language, before_rev, after_rev):
             before_rev,
             after_rev,
             (tools.parent / "receipt.env").read_bytes().decode(),
-            FORMAT["SWIFT_VERSION"].decode(),
+            xcode,
             CODE_AT_START,
         ):
             digest.update(part.encode() + b"\0")
@@ -647,8 +648,6 @@ def sweep_transitions(root, tools, language, before_rev, after_rev):
     except (OSError, ValueError, KeyError, TypeError):
         transitions = None
     if transitions is not None:
-        if language == "swift":
-            FORMAT["verify_swift"](root)
         return transitions
     transitions = rekey_transitions(root, tools, language, before_rev, after_rev)
     try:
