@@ -759,8 +759,8 @@ class CheckTests(unittest.TestCase):
                 self.assertFinds("has no es translation")
 
     def test_a_catalog_of_another_application_keeps_its_own_languages(self) -> None:
-        """Deckarium's catalog has ja, zh-Hans and zh-Hant; asking it for es or ar would fail it, and an es or ar
-        it carried would be a language its application does not have."""
+        """A catalog with the default languages alone: asking it for es or ar would fail it, and an es or ar it
+        carried would be a language its application does not have."""
         path = self.tree.root / "Other/Localizable.xcstrings"
         self.tree.put(
             "Other/Localizable.xcstrings",

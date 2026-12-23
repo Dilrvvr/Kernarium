@@ -485,13 +485,26 @@ class Acknowledgements(ReleaseCase):
                 ):
                     self.tool.read_inventory(ROOT, image_release.load_manifest(release), release)
 
-    def test_a_release_that_lists_pending_licences_is_not_read(self) -> None:
+    def test_a_release_that_lists_pending_licences_reads_with_them_pending(self) -> None:
         self.fixture.candidate = self.fixture.make_candidate(pending=("zlib",))
         release = self.fixture.publish()
         manifest = image_release.load_manifest(release)
         self.assertEqual(manifest["pending_licences"], ["zlib"])
-        with self.assertRaisesRegex(self.tool.ack.Problem, "pending licences differ"):
-            self.tool.read_inventory(ROOT, manifest, release)
+        inventory = self.tool.read_inventory(ROOT, manifest, release)
+        self.assertEqual(inventory.problems, [])
+        self.assertEqual(
+            [line.partition(":")[0] for line in inventory.producer_pending], ["zlib 5.2 (x86_64)"]
+        )
+
+    def test_a_pending_list_other_than_the_rows_without_terms_is_refused(self) -> None:
+        for pending, listed in ((("zlib",), []), ((), ["bash"])):
+            with self.subTest(pending=pending, listed=listed):
+                self.fixture.candidate = self.fixture.make_candidate(pending=pending)
+                release = self.fixture.publish(release_id=f"listed-{len(listed)}")
+                manifest = image_release.load_manifest(release)
+                manifest["pending_licences"] = listed
+                with self.assertRaisesRegex(self.tool.ack.Problem, "pending licences differ"):
+                    self.tool.read_inventory(ROOT, manifest, release)
 
     def test_a_package_name_may_carry_what_the_repositories_allow(self) -> None:
         for name in (
