@@ -30,6 +30,7 @@
 #include "playback_sink.hpp"
 #include "protocol.hpp"
 #include "release_deferral.hpp"
+#include "silent_output.hpp"
 #include "virtio_sound_device.hpp"
 
 #import <AVFAudio/AVFAudio.h>
@@ -179,6 +180,7 @@ const char queuedKey = 0;
 std::atomic<int> startDelayMilliseconds {};
 std::atomic<std::uint64_t> engineStarts {};
 std::atomic<std::uint64_t> engineStartsOnDeviceThread {};
+std::atomic<std::uint64_t> enginePrepares {};
 // How many periods the player held, since it last stopped, when last played.
 std::atomic<std::uint64_t> queuedAtLastPlay {};
 // The periods each player holds and has not consumed, each with its buffer,
@@ -502,6 +504,16 @@ void installRouteHooks()
 
     // The output node is AVAudioNode's method; the override is the output
     // node's own.
+    Method prepare =
+        class_getInstanceMethod([AVAudioEngine class], @selector(prepare));
+    using Prepare = void (*)(id, SEL);
+    static const auto prepareOriginal =
+        reinterpret_cast<Prepare>(method_getImplementation(prepare));
+    method_setImplementation(prepare, imp_implementationWithBlock(^(id engine) {
+        ++enginePrepares;
+        prepareOriginal(engine, @selector(prepare));
+    }));
+
     Method format = class_getInstanceMethod(
         [AVAudioNode class], @selector(outputFormatForBus:));
     using Format = AVAudioFormat* (*)(id, SEL, AVAudioNodeBus);
@@ -613,6 +625,7 @@ void installObserverHooks()
 
 void installHooks()
 {
+    silenceAudioOutput();
     installRouteHooks();
     installObserverHooks();
     installPlayerHooks();
@@ -1958,11 +1971,12 @@ void theSoundFiguresSayWhatHappened()
     auto seen = stream.window(1500ms, 500ms);
     check(seen.muted(), "the other app mutes the output", seen.text());
     figures = platform::soundFigures();
-    check(figures.outputs[0].state == platform::SoundOutput::muted &&
+    check(figures.outputs[0].state == platform::SoundOutput::interrupted &&
             figures.beganSeconds >= 0 && figures.endedSeconds == -1 &&
             figures.askedSeconds >= 0 && figures.askedSeconds <= 2 &&
             figures.otherHolds,
-        "the figures say the mute, the interruption and the answer");
+        "the figures say the stream is interrupted, since when and the answer",
+        std::to_string(static_cast<int>(figures.outputs[0].state)));
 
     activationsToFail = 1;
     otherAudioPlaying = false;
@@ -1985,6 +1999,20 @@ void theSoundFiguresSayWhatHappened()
     figures = platform::soundFigures();
     check(figures.outputs[0].state == platform::SoundOutput::playing,
         "and that it plays");
+
+    routeGoesDown();
+    postEngineChanges();
+    (void)stream.window(300ms, 600ms);
+    figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::waiting,
+        "a stream that waits for its route says that it waits",
+        std::to_string(static_cast<int>(figures.outputs[0].state)));
+    routeComesBack();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:AVAudioSessionRouteChangeNotification
+                      object:[AVAudioSession sharedInstance]];
+    check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit,
+        "the route comes back and the output plays");
     stream.close();
     check(platform::soundFigures().outputs[0].state ==
             platform::SoundOutput::stopped,
@@ -5847,7 +5875,7 @@ void silenceBehindAPausedCardRestsNoQueueAway()
 
 // An interruption that arrives while a restart from the rest is under way
 // mutes it, and the figures say so: only the restart itself says nothing.
-void theFiguresSayMutedWhenARestartIsInterrupted()
+void theFiguresSayInterruptedWhenARestartIsInterrupted()
 {
     namespace platform = uml::platform;
     heldPauseSetUp();
@@ -5876,16 +5904,112 @@ void theFiguresSayMutedWhenARestartIsInterrupted()
     postInterruptionBegan();
     stream.pump(200ms);
     check(platform::soundFigures().outputs[0].state ==
-            platform::SoundOutput::muted,
-        "an interruption during it is said as a mute");
+            platform::SoundOutput::interrupted,
+        "an interruption during it is said");
     letHeldActivationGo = true;
     stream.pump(600ms);
     check(platform::soundFigures().outputs[0].state ==
-            platform::SoundOutput::muted,
+            platform::SoundOutput::interrupted,
         "and it stays said after the restart gave up");
     stream.close();
     otherAudioPlaying = false;
     heldPauseEnd();
+}
+
+// A route change that comes while the output holds no session, as the one the
+// session's own category change posts once a recording has ended, prepares
+// nothing: preparing may activate the session, which nothing would then give
+// back.
+void aRouteChangeWithoutTheSessionPreparesNothing()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the stream opens");
+    (void)stream.window(300ms, 600ms);
+    const auto gone = deactivations.load();
+    stream.close();
+    stream.settleRelease();
+    check(deactivations.load() == gone + 1, "the session is given back");
+
+    const auto prepared = enginePrepares.load();
+    const auto taken = activations.load();
+    const auto starts = engineStarts.load();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:AVAudioSessionRouteChangeNotification
+                      object:[AVAudioSession sharedInstance]];
+    stream.idle(500ms);
+    check(enginePrepares.load() == prepared && activations.load() == taken &&
+            engineStarts.load() == starts,
+        "a route change with no session held prepares and starts nothing",
+        std::to_string(enginePrepares.load() - prepared) + " prepares, " +
+            std::to_string(activations.load() - taken) + " activations, " +
+            std::to_string(engineStarts.load() - starts) + " starts");
+    check(stream.recover(), "the guest starts its stream again");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "and it plays", seen.text());
+    stream.close();
+}
+
+// Nothing these programs play is heard, and the render path runs all the same:
+// the player renders what the hook left of the guest's periods, which is
+// silence, into a mixer whose output gain is zero (silent_output.hpp).
+void theOutputRendersAndSendsOutSilence()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the output opens");
+    (void)stream.window(300ms, 300ms);
+    AVAudioEngine* engine = nil;
+    {
+        const std::lock_guard guard(enginesLock);
+        for (AVAudioEngine* each in engines.allObjects) {
+            if (each.isRunning)
+                engine = each;
+        }
+    }
+    AVAudioPlayerNode* player = nil;
+    for (AVAudioNode* node in engine.attachedNodes) {
+        if ([node isKindOfClass:[AVAudioPlayerNode class]])
+            player = static_cast<AVAudioPlayerNode*>(node);
+    }
+    check(player != nil, "the running engine has the stream's player");
+    if (player == nil) {
+        stream.close();
+        return;
+    }
+    static std::atomic<std::uint64_t> rendered {};
+    static std::atomic<bool> soundSeen {};
+    rendered = 0;
+    soundSeen = false;
+    // iOS 27 deprecates this call; the floor has no other.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [player installTapOnBus:0
+                 bufferSize:1024
+                     format:nil
+                      block:^(AVAudioPCMBuffer* buffer, AVAudioTime*) {
+                        rendered += buffer.frameLength;
+                        const AudioBufferList* const list = buffer.audioBufferList;
+                        for (UInt32 index = 0; index < list->mNumberBuffers;
+                             ++index) {
+                            const auto* const bytes = static_cast<const std::uint8_t*>(
+                                list->mBuffers[index].mData);
+                            if (std::any_of(bytes,
+                                    bytes + list->mBuffers[index].mDataByteSize,
+                                    [](std::uint8_t byte) { return byte != 0; }))
+                                soundSeen = true;
+                        }
+                      }];
+#pragma clang diagnostic pop
+    (void)stream.window(600ms, 300ms);
+    [player removeTapOnBus:0];
+    check(rendered.load() > 0, "the player renders",
+        std::to_string(rendered.load()) + " frames");
+    check(!soundSeen.load() && engine.mainMixerNode.outputVolume == 0.0F,
+        "and nothing audible leaves it: silent periods into a silent mixer");
+    stream.close();
 }
 
 // The device's stream over the sink: the host's buffer is kept through the
@@ -6592,7 +6716,9 @@ int main(int argc, char** argv)
         {"aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften", aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften},
         {"anAppThatLeftBeforeTheActivationTakesNothing", anAppThatLeftBeforeTheActivationTakesNothing},
         {"anAppThatLeftIsAskedNothingBeforeTheActivation", anAppThatLeftIsAskedNothingBeforeTheActivation},
-        {"theFiguresSayMutedWhenARestartIsInterrupted", theFiguresSayMutedWhenARestartIsInterrupted},
+        {"theFiguresSayInterruptedWhenARestartIsInterrupted", theFiguresSayInterruptedWhenARestartIsInterrupted},
+        {"aRouteChangeWithoutTheSessionPreparesNothing", aRouteChangeWithoutTheSessionPreparesNothing},
+        {"theOutputRendersAndSendsOutSilence", theOutputRendersAndSendsOutSilence},
         {"theSoundFiguresSayWhatHappened", theSoundFiguresSayWhatHappened},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
         {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},

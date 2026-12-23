@@ -1265,7 +1265,13 @@ public:
                 // replaced when the output starts, not prepared again.
                 health_.configurationChanged(
                     engineChanged, claim_.good(), outputRouteUp(engine_));
-                if (mayPrepareEngine(health_.stale(), retryWaiting(), claim_.good()))
+#if TARGET_OS_IPHONE
+                const bool sessionHeld = claim_.good();
+#else
+                // There is no session for preparing to activate.
+                constexpr bool sessionHeld = true;
+#endif
+                if (mayPrepareEngine(health_.stale(), sessionHeld))
                     [engine_ prepare];
                 // A stream that stopped for good after a failure stays
                 // failed, so that no period is held for a player that does
@@ -2919,15 +2925,6 @@ private:
         }
     }
 
-    // The wait that pays a debt (FrontRetry) is under way.
-    [[nodiscard]] bool retryWaiting() const noexcept {
-#if TARGET_OS_IPHONE
-        return routeWait_.retrying();
-#else
-        return false;
-#endif
-    }
-
     [[nodiscard]] std::size_t stream() const noexcept
     {
         return output_ == PlaybackOutput::first ? 0 : 1;
@@ -2943,12 +2940,20 @@ private:
         // that gave up, or that an interruption overtook, does.
         if (muted_ &&
             !(restMute_ && resumption_ != nullptr && !interrupted_))
-            return platform::SoundOutput::muted;
+            return interrupted_ ? platform::SoundOutput::interrupted
+                : routeWait_.waiting() ? platform::SoundOutput::waiting
+                                       : platform::SoundOutput::muted;
 #endif
         if (faulted_)
             return platform::SoundOutput::failed;
         if (effective_ == BackgroundMode::paused)
             return platform::SoundOutput::paused;
+#if TARGET_OS_IPHONE
+        // An interruption that nothing has muted for yet: a thread is starting
+        // the engine.
+        if (interrupted_)
+            return platform::SoundOutput::interrupted;
+#endif
         return held_ ? platform::SoundOutput::held
                      : platform::SoundOutput::playing;
     }

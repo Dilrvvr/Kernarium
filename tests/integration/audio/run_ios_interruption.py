@@ -227,6 +227,7 @@ def main() -> int:
     tests = {
         "interruption_tests": [
             here / "ios_interruption_tests.mm",
+            here / "silent_output.mm",
             sink / "apple_playback_sink.mm",
             sink / "period_clock.cpp",
             sink / "virtio_sound_device.cpp",
