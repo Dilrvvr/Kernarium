@@ -24,15 +24,18 @@ buffer's, which comparing its resource's object with itself never found.
 The old object takes a reference in the batch that replaces it, for an
 image with no contents to copy from it.
 
+A view taken again of an image that was replaced without contents to copy
+queues a barrier, which gives the image its layout.
+
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_context.c  | 17 ++++++------
+ src/gallium/drivers/zink/zink_context.c  | 22 ++++++++-------
  src/gallium/drivers/zink/zink_draw.cpp   | 34 +++++++++++++++---------
  src/gallium/drivers/zink/zink_resource.c |  7 +++++
- 3 files changed, 38 insertions(+), 20 deletions(-)
+ 3 files changed, 42 insertions(+), 21 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 8f60ebb42c1884ec8ad3e63255d877ef71a1e882..ac2c01621c2679e5e49fe1e2fc9b7beaa1dcf12b 100644
+index bebd8457ee95d04888c36a5c9d1fe43dc7b3618c..46e171381109a31740fe829809c9c41866b9ce31 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -2374,7 +2374,8 @@ zink_set_shader_images(struct pipe_context *pctx,
@@ -88,7 +91,7 @@ index 8f60ebb42c1884ec8ad3e63255d877ef71a1e882..ac2c01621c2679e5e49fe1e2fc9b7bea
                 ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW, j, 1);
                 update_descriptor_state_sampler(ctx, i, j, res);
              }
-@@ -5920,8 +5920,7 @@ zink_rebind_all_images(struct zink_context *ctx)
+@@ -5920,10 +5920,12 @@ zink_rebind_all_images(struct zink_context *ctx)
           struct zink_resource *res = zink_resource(sv->base.texture);
           if (res->rebind_count != sv->rebind_count) {
              sv->rebind_count = res->rebind_count;
@@ -97,8 +100,19 @@ index 8f60ebb42c1884ec8ad3e63255d877ef71a1e882..ac2c01621c2679e5e49fe1e2fc9b7bea
 +            init_sampler_view(ctx, sv);
              ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW, j, 1);
              update_descriptor_state_sampler(ctx, i, j, res);
++            /* a replacement without contents leaves the image with no layout */
++            if (res->layout == VK_IMAGE_LAYOUT_UNDEFINED || !general_layout)
++               zink_queue_barrier(ctx, i == MESA_SHADER_COMPUTE, res);
           }
-@@ -5943,6 +5942,8 @@ zink_rebind_all_images(struct zink_context *ctx)
+       }
+       for (unsigned j = 0; j < ctx->di.num_images[i]; j++) {
+@@ -5938,11 +5940,13 @@ zink_rebind_all_images(struct zink_context *ctx)
+             image_view->rebind_count = res->rebind_count;
+             ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_IMAGE, j, 1);
+             update_descriptor_state_image(ctx, i, j, res);
+-            if (!general_layout)
++            if (res->layout == VK_IMAGE_LAYOUT_UNDEFINED || !general_layout)
+                zink_queue_barrier(ctx, i == MESA_SHADER_COMPUTE, res);
           }
        }
     }
