@@ -629,6 +629,32 @@ struct GuestHardwareInputTests {
         #expect(keys == plain)
     }
 
+    /// A character the guest's map cannot type may be part of a password.
+    @Test func aCharacterThatCannotBeTypedReachesNeitherTheGuestNorTheLog() throws {
+        var keys: [UInt16] = []
+        let (view, _) = try keyboardDisplay { keys.append($0) }
+        view.insertText("a")
+        let plain = keys
+        keys.removeAll()
+        let log = try standardOutput { view.insertText("\u{0436}a\u{00DF}") }
+        #expect(keys == plain)
+        #expect(!log.contains("\u{0436}") && !log.contains("\u{00DF}"))
+    }
+
+    /// What `body` writes to the process's standard output.
+    private func standardOutput(_ body: () -> Void) throws -> String {
+        let pipe = Pipe()
+        let saved = dup(STDOUT_FILENO)
+        fflush(stdout)
+        dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+        body()
+        fflush(stdout)
+        dup2(saved, STDOUT_FILENO)
+        close(saved)
+        try pipe.fileHandleForWriting.close()
+        return String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)
+    }
+
     @Test func aPencilsStrokesOverATextDisplayAreNotHandwriting() throws {
         let view = TextGuestMetalView(frame: .zero, device: nil)
         let scribble = try #require(view.interactions.compactMap { $0 as? UIScribbleInteraction }.first)

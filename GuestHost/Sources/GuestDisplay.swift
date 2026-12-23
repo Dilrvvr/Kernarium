@@ -1205,6 +1205,8 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     var spellCheckingType: UITextSpellCheckingType = .no
     var inlinePredictionType: UITextInlinePredictionType = .no
 
+    /// A character the guest's map cannot type is dropped with nothing logged:
+    /// it may be part of a password.
     func insertText(_ text: String) {
         guard wantsCharacters else { return }
         inputDelegate?.textWillChange(self)
@@ -1213,10 +1215,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
         keyboardText.marked = ""
         keyboardText.selection = nil
         for character in LinuxKeyboard.asciiForm(of: text) {
-            guard let stroke = LinuxKeyboard.stroke(for: character) else {
-                print("Kernarium: unsupported keyboard character \(character)")
-                continue
-            }
+            guard let stroke = LinuxKeyboard.stroke(for: character) else { continue }
             if stroke.shifted {
                 sendKey(LinuxKeyboard.leftShift, true)
             }
