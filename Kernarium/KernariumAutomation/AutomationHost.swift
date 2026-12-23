@@ -404,7 +404,11 @@ private struct Executor {
         return AutomationPolicy.obstacle(
             appSecureField: { app.secureTextFields.firstMatch.exists },
             systemAlert: { system.alerts.firstMatch.exists },
-            systemSheet: { system.sheets.firstMatch.exists },
+            systemSheet: {
+                // the system's share sheet is shown in the application's own tree
+                system.sheets.firstMatch.exists
+                    || app.otherElements["ShareSheet.RemoteContainerView"].firstMatch.exists
+            },
             systemSecureField: { system.secureTextFields.firstMatch.exists })
     }
 
