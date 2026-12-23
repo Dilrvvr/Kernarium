@@ -84,9 +84,7 @@ class ChangedCopy(unittest.TestCase):
             notices.boot_base_inventory(self.repo)
 
     def test_the_copy_is_accepted(self) -> None:
-        self.assertEqual(
-            notices.boot_base_inventory(self.repo), notices.boot_base_inventory(ROOT)
-        )
+        self.assertEqual(notices.boot_base_inventory(self.repo), notices.boot_base_inventory(ROOT))
 
     def test_without_an_inventory_the_base_has_no_notices(self) -> None:
         self.inventory.unlink()
@@ -183,9 +181,7 @@ class Acknowledgements(unittest.TestCase):
             **document,
             "projects": [p for p in document["projects"] if p["id"] not in IDS],
         }
-        self.assertEqual(
-            notices.host_notice_digest(document), notices.host_notice_digest(without)
-        )
+        self.assertEqual(notices.host_notice_digest(document), notices.host_notice_digest(without))
 
 
 if __name__ == "__main__":
