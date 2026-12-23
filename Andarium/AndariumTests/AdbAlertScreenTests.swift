@@ -35,9 +35,19 @@ struct AdbAlertScreenTests {
         }
     }
 
-    /// The session's screen as Android comes up with Start with Android set,
-    /// with Settings open at the end of the boot when `settingsOpen`.
-    private func onScreen(settingsOpen: Bool = false, _ body: (Rig) async throws -> Void) async throws {
+    /// What stands in the alert's way when it comes.
+    enum Way: CaseIterable {
+        /// Only the side keys' tip, at the end of the boot.
+        case bootEnd
+        /// Settings, open while Android's setting is still being read: the
+        /// sheet goes for the alert, which UIKit refuses meanwhile.
+        case settings
+        /// Another alert, answered first.
+        case anotherAlert
+    }
+
+    /// The session's screen as Android comes up with Start with Android set.
+    private func onScreen(way: Way = .bootEnd, _ body: (Rig) async throws -> Void) async throws {
         var guest = Guest.fresh(on: host)
         guest.keepAdbOverNetwork = true
         let model = AppModel(
@@ -47,9 +57,9 @@ struct AdbAlertScreenTests {
             capabilities: .device, createRequirementBytes: 1)
         model.launchApplied = true
         let driver = StubDriver(plan: .normal)
-        driver.debugging = true
+        driver.debugging = way == .settings ? nil : true
         model.driver = driver
-        model.adbKeepStep = .milliseconds(20)
+        model.adbKeepStep = .milliseconds(way == .settings ? 500 : 20)
         model.refreshPlan()
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -58,9 +68,28 @@ struct AdbAlertScreenTests {
         lease.window.rootViewController = controller
         model.start(.normal)
         try await Task.sleep(for: .milliseconds(500))
-        model.sessionSettingsOpen = settingsOpen
+        let rig = Rig(model: model, lease: lease, root: controller)
+        if way == .anotherAlert {
+            model.alert = AppAlert(title: "Another", message: "Something else.")
+            try #require(await eventually { rig.alert?.title == "Another" && rig.alert?.isBeingPresented == false })
+        }
         model.finishBoot(.normal)
-        try await body(Rig(model: model, lease: lease, root: controller))
+        switch way {
+        case .bootEnd: break
+        case .settings:
+            // The run's screen has to be up to take the sheet.
+            try await Task.sleep(for: .seconds(1))
+            model.sessionSettingsOpen = true
+            try #require(await eventually { rig.sheet?.isBeingPresented == false }, "no Settings: \(rig.presented)")
+            driver.debugging = true
+        case .anotherAlert:
+            try #require(await eventually { driver.listening })
+            try #require(await eventually { rig.alert?.title == "Another" && rig.alert?.isBeingPresented == false })
+            let first = try #require(rig.alert)
+            let ok = try #require(ScreenTree.control(labelled: "OK", in: first.view))
+            #expect(ScreenTree.activate(ok, over: first))
+        }
+        try await body(rig)
         model.alert = nil
         model.sessionSettingsOpen = false
         controller.dismiss(animated: false)
@@ -123,13 +152,12 @@ struct AdbAlertScreenTests {
         }
     }
 
-    /// The port closes with the alert unanswered, here by a restart: the alert
-    /// leaves the screen, and the next run's own alert opens Settings. With
-    /// Settings open at the end of the boot the alert is offered again, and
-    /// SwiftUI does not take down such an alert by itself.
-    @Test(arguments: [false, true])
-    func theAlertGoesWithThePortAndTheNextRunsAlertOpensSettings(settingsOpen: Bool) async throws {
-        try await onScreen(settingsOpen: settingsOpen) { rig in
+    /// The port closes with the alert unanswered, here by a restart: however
+    /// the alert came, it leaves the screen, and the next run's own alert opens
+    /// Settings.
+    @Test(arguments: Way.allCases)
+    func theAlertGoesWithThePortAndTheNextRunsAlertOpensSettings(way: Way) async throws {
+        try await onScreen(way: way) { rig in
             _ = try await shownAlert(rig)
             rig.model.restart()
             #expect(await eventually { rig.alert == nil }, "the alert stays on screen: \(rig.presented)")
