@@ -23,6 +23,13 @@ int uml_slirp_net_open(void *context, unsigned char mac[6], unsigned int *mtu);
  * and servers of the user network answer from. A caller that never calls it
  * keeps the default. */
 int uml_slirp_net_set_mac(void *context, const unsigned char mac[6]);
+/* Sets the service types, such as "_ipp._tcp,_scanner._tcp", whose multicast
+ * DNS questions the guest gets answered from the host's DNS service discovery.
+ * A null or empty list, the default, answers none: the guest's multicast stays
+ * on the virtual link. A change takes effect at once, also while the link is
+ * open, and lasts across stop and open. Returns 0, or -EINVAL for a list with a
+ * malformed entry or more than 64 types. */
+int uml_slirp_net_set_discovery(void *context, const char *types);
 int uml_slirp_net_irq_fd(void *context);
 int uml_slirp_net_read(void *context, void *buffer, size_t capacity);
 int uml_slirp_net_write(void *context, const void *buffer, size_t length);

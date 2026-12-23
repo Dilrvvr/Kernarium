@@ -168,6 +168,14 @@ bool SlirpProvider::answer_locally(std::span<const std::byte> frame) noexcept
 	const auto bytes = std::span<const std::uint8_t>{
 		reinterpret_cast<const std::uint8_t *>(frame.data()),
 		frame.size()};
+	/* With local discovery on, the guest's multicast DNS questions are its
+	 * own; with it off they are multicast and dropped like the rest. */
+	if (discovery_.active()) {
+		if (const auto question = dns::multicast_dns_question(bytes)) {
+			discovery_.submit(question->endpoints, question->payload);
+			return true;
+		}
+	}
 	const dns::Servers servers{nameserver_ipv4, host_alias_ipv4,
 				   name_server_stream_, gateway_stream_};
 	auto classified = dns::classify_guest_frame(bytes, servers);

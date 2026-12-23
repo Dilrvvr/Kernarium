@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -72,6 +73,16 @@ struct Servers final {
 
 [[nodiscard]] Classified classify_guest_frame(
 	std::span<const std::uint8_t> frame, const Servers &servers);
+
+/*
+ * A multicast DNS datagram of the guest's: unfragmented UDP from its IPv4
+ * address to port 5353 of 224.0.0.251, with sound IPv4 and UDP checksums.
+ * `endpoints` names the guest's end and `payload` the DNS message; nothing for
+ * any other frame. classify_guest_frame drops these like all multicast; only
+ * the provider's local discovery, when on, reads them first.
+ */
+[[nodiscard]] std::optional<Classified> multicast_dns_question(
+	std::span<const std::uint8_t> frame);
 
 /*
  * A guest flow addressed to one of the host's own addresses is refused, for

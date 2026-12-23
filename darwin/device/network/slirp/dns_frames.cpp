@@ -14,6 +14,8 @@ constexpr std::uint8_t protocol_udp = 17;
 constexpr std::uint8_t icmp_destination_unreachable = 3;
 constexpr std::uint8_t icmp_port_unreachable = 3;
 constexpr std::uint16_t dns_port = 53;
+constexpr std::uint16_t multicast_dns_port = 5353;
+constexpr Ipv4Address multicast_dns_group{224, 0, 0, 251};
 /* The BOOTP server port, which SLiRP serves at the gateway's address. */
 constexpr std::uint16_t dhcp_server_port = 67;
 constexpr std::uint8_t tcp_fin = 0x01;
@@ -252,6 +254,45 @@ Classified classify_guest_frame(std::span<const std::uint8_t> frame,
 	if ((result.tcp_flags & tcp_fin) != 0)
 		++result.segment_length;
 	result.action = FrameAction::reset;
+	return result;
+}
+
+std::optional<Classified> multicast_dns_question(
+	std::span<const std::uint8_t> frame)
+{
+	if (frame.size() < ethernet_header + 20 ||
+	    read16(frame, 12) != ethertype_ipv4)
+		return std::nullopt;
+	const auto ip = frame.subspan(ethernet_header);
+	if ((ip[0] >> 4) != 4)
+		return std::nullopt;
+	const std::size_t header = (ip[0] & 0x0f) * 4U;
+	const Ipv4Address destination{ip[16], ip[17], ip[18], ip[19]};
+	const std::size_t total = read16(ip, 2);
+	if (destination != multicast_dns_group || ip[9] != protocol_udp ||
+	    header < 20 || total < header + 8 || total > ip.size() ||
+	    (read16(ip, 6) & 0x3fff) != 0 || fold(sum16(ip.first(header), 0)) != 0)
+		return std::nullopt;
+	const auto transport = ip.subspan(header, total - header);
+	const std::uint16_t length = read16(transport, 4);
+	if (length < 8 || length > transport.size() ||
+	    read16(transport, 2) != multicast_dns_port)
+		return std::nullopt;
+	Classified result;
+	auto &endpoints = result.endpoints;
+	std::copy_n(frame.begin() + 6, 6, endpoints.guest_mac.begin());
+	std::copy_n(frame.begin(), 6, endpoints.server_mac.begin());
+	std::copy_n(ip.begin() + 12, 4, endpoints.guest_address.begin());
+	endpoints.server_address = destination;
+	const auto datagram = transport.first(length);
+	if (read16(transport, 6) != 0 &&
+	    transport_checksum(endpoints.guest_address, destination,
+			       protocol_udp, datagram) != 0)
+		return std::nullopt;
+	endpoints.guest_port = read16(transport, 0);
+	endpoints.server_port = multicast_dns_port;
+	result.payload = datagram.subspan(8);
+	result.action = FrameAction::query;
 	return result;
 }
 

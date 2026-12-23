@@ -5,6 +5,7 @@
 #include "address_reset.hpp"
 #include "dns_resolver.hpp"
 #include "host_addresses.hpp"
+#include "mdns_relay.hpp"
 #include "network_counters.hpp"
 #include "platform/descriptor.hpp"
 #include "platform/host_network_path.hpp"
@@ -144,6 +145,11 @@ public:
 	 * Returns 0, -EINVAL for a zero port, or -EBUSY while the provider is
 	 * open. A host port that cannot be claimed is reported at open(). */
 	int add_forward(const HostForward &forward);
+	/* The service types whose multicast DNS questions the guest gets answered
+	 * from the host's discovery, as "_ipp._tcp,_scanner._tcp"; empty, the
+	 * default, answers none. Takes effect at once, also while open, and lasts
+	 * across stop and open. -EINVAL for a malformed list. Any thread. */
+	int set_discovery(std::string_view types);
 	int change_port_forward(const uml_port_forward *before,
 		const uml_port_forward *after, uml_port_forward_state *detail);
 	int enable_port_forwards(bool enabled);
@@ -273,6 +279,16 @@ public:
 	void set_dns_interface_for_testing(std::uint32_t index) noexcept
 	{
 		dns_interface_for_testing_ = index;
+	}
+	/* The discovery interface, as set_dns_interface_for_testing. Applies to
+	 * the next discovery thread. */
+	void set_discovery_interface_for_testing(std::uint32_t index) noexcept
+	{
+		discovery_.set_interface_for_testing(index);
+	}
+	[[nodiscard]] bool discovery_running_for_testing() noexcept
+	{
+		return discovery_.running_for_testing();
 	}
 	/* The resolver's wiring checks (dns_resolver.hpp). */
 	void inject_dns_submit_error_for_testing(std::int32_t error) noexcept
@@ -587,6 +603,8 @@ private:
 	std::uint64_t path_reports_seen_{};
 	std::uint64_t path_outages_seen_{};
 	HostResolver resolver_;
+	/* Off unless set_discovery() lists types. */
+	mdns::Relay discovery_;
 	std::uint16_t next_identification_{1};
 	/* Where SLiRP's guest forward carries DNS over TCP to the resolver;
 	 * set by open() before the worker exists. */
