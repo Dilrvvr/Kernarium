@@ -14,7 +14,11 @@ extern "C" {
  * place and hands the image's range back to it when the kernel returns.
  * Without one, the image is placed by an address hint that must be honoured.
  */
-/* `entering`, when not null, is called with `context` once the image is
+/* An image the loader refuses ends with 126. A host that would not give what
+ * the load needs (the address range, a mapping or its protection, memory) ends
+ * with -UML_EMULATOR_RUNTIME_ERROR.
+ *
+ * `entering`, when not null, is called with `context` once the image is
  * mapped, relocated and protected and the kernel's entry is the next thing
  * to run: no refusal of the loader comes after it, and every one comes before
  * it, so a caller that must tell a start the loader refused from a guest that
