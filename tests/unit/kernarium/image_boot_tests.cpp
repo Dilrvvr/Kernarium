@@ -114,6 +114,12 @@ bool contains(const std::string& text, const char* part)
     return text.find(part) != std::string::npos;
 }
 
+void aRuntimeWithNoKernelIsADamagedSystem()
+{
+    require(kernelRefusal(0) == KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED);
+    require(kernelRefusal(1) == 0);
+}
+
 void aRequestIsOfTheShapeItsPathsFillIn()
 {
     require(shapesOf(empty()) == 0U);
@@ -987,6 +993,7 @@ extern "C" int fclonefileat(int, int, const char*, uint32_t)
 int main()
 {
     static constexpr uml::testing::NamedTest tests[] = {
+        {"a-runtime-with-no-kernel-is-a-damaged-system", aRuntimeWithNoKernelIsADamagedSystem},
         {"a-gadget-run-charges-pending-preparation-without-waiting-for-it",
          aGadgetRunChargesPendingPreparationWithoutWaitingForIt},
         {"a-request-is-of-the-shape-its-paths-fill-in",

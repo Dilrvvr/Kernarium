@@ -16,7 +16,7 @@ struct LongWordLayoutTests {
     private func model(entitlements: MemoryEntitlements = .notApplicable, guest: Bool = true) -> AppModel {
         let host = HostDevice(
             name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
-            freeStorageBytes: 40_000_000_000, memoryEntitlements: entitlements)
+            freeStorageBytes: 40_000_000_000, memoryEntitlements: entitlements, installation: .standalone)
         let model = AppModel(
             guest: guest ? Guest.fresh(on: host) : nil, host: host,
             system: SystemInfo(
