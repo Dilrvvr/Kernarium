@@ -449,8 +449,8 @@ takes, and no entry of the settings leaves it on.
 - **vCPUs.** With four vCPUs or more the supervisor keeps apart programs that
   would push each other's translated code out of a vCPU. While no game runs,
   Steam's web helpers have about two thirds of the vCPUs and the person's other
-  programs the rest, from the client's first page on, and a web helper that
-  starts later joins them. A game, which is everything below Steam's
+  programs the rest, from the client's first web helper on, except in a start
+  that shows the first-start pages. A game, which is everything below Steam's
   `reaper SteamLaunch AppId=`, is placed away from the last vCPU or two. While a
   window of an app other than Steam is in front and no overlay takes its input,
   the sound and the rest of the session are bound to those last vCPUs, a sound
@@ -461,9 +461,8 @@ takes, and no entry of the settings leaves it on.
   the supervisor gave it or what it inherited of that and, every half minute,
   one that has gone back to an earlier such mask short of all vCPUs, so a thread
   that chooses other vCPUs keeps them. `kernarium.affinity=0` on the kernel
-  command line turns all of this off, `kernarium.webgroup=0` only the grouping
-  without a game, and `kernarium.webgroup.early=1` begins that grouping with the
-  first web helper.
+  command line turns all of this off, and `kernarium.webgroup=0` only the
+  grouping without a game.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
   that has not left 4 seconds after it, before systemd powers the machine off.

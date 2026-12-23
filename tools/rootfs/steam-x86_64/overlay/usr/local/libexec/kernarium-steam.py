@@ -46,15 +46,12 @@ PLAIN_OPTIONS = ("-gamepadui",)
 # Words of the kernel command line, which the app never passes, let one image be timed both ways:
 # `kernarium.deck=0` starts the client without the handheld's options, `kernarium.oobe=1` or `=0` shows
 # or leaves out the first-start pages whatever the data disk says, and `kernarium.affinity=0` leaves every
-# program on every vCPU. `kernarium.webgroup=0` does so only while no game runs, and
-# `kernarium.webgroup.early=1` groups Steam's programs from its first web helper on rather than from its
-# first page. Any other value is no switch.
+# program on every vCPU. `kernarium.webgroup=0` does so only while no game runs. Any other value is no switch.
 CMDLINE = Path("/proc/cmdline")
 DECK_SWITCH = "kernarium.deck"
 OOBE_SWITCH = "kernarium.oobe"
 AFFINITY_SWITCH = "kernarium.affinity"
 WEB_GROUP_SWITCH = "kernarium.webgroup"
-WEB_EARLY_SWITCH = "kernarium.webgroup.early"
 # The client shows its first-start pages only in its test mode, and in that mode it does not remember
 # having shown them. The supervisor does: it passes this option until FIRST_START_RECORD exists, and writes
 # the record when the client says in its web helper log that the pages are complete.
@@ -1194,17 +1191,17 @@ class GameScreen:
 class Affinity:
     """Keeps programs on vCPUs of their own: one `tick` at each wake.
 
-    Each look works out from what is known (the games, what is in front, the sound, the client's pages) which
+    Each look works out from what is known (the games, what is in front, the sound, the web helpers) which
     vCPUs each program should have, and gives them to the threads that do not have them yet. A thread whose
     mask is neither what it was last given nor what it inherited chose its own, and keeps it. A program may
     also take back a mask it had here: every half minute all threads are looked at, and one with a mask given
     here, to any thread and short of all vCPUs, is placed again.
 
     While no game runs, Steam's web helpers have about two thirds of the vCPUs and everything else of the
-    person's the others, once the client's first page stands (or from its first web helper). While Steam runs
-    a game, the game has vCPUs of its own, and the sound and the rest are parted from it once it is in front.
-    While Steam or its overlay is in front the rest has every vCPU again and the sound keeps its own. While
-    the X server is silent everything is free, and its answer puts everything back.
+    person's the others, from the client's first web helper on. While Steam runs a game, the game has vCPUs
+    of its own, and the sound and the rest are parted from it once it is in front. While Steam or its
+    overlay is in front the rest has every vCPU again and the sound keeps its own. While the X server is
+    silent everything is free, and its answer puts everything back.
     """
 
     def __init__(
@@ -1214,21 +1211,18 @@ class Affinity:
         proc: Path = Path("/proc"),
         *,
         groups: bool = True,
-        early: bool = False,
     ) -> None:
         self.every = frozenset(cpus)
         self.layout = cpu_layout(cpus)
         self.groups = cpu_groups(cpus) if groups else None
         # The masks given here: a thread not met yet that has one of them inherited it.
         self.ours = (self.every, *(self.layout or ()), *(cpu_groups(cpus) or ()))
-        self.early = early
         self.screen = screen
         self.proc = proc
         # What is known.
         self.front = False  # a game's window is in front, as the server last said
         self.reserved = False  # the sound has a vCPU of its own until the games end
         self.grouped = False  # the web helpers are apart, no game running
-        self.stands = False  # the client's first page
         self.held = False  # no grouping until the client's launcher ends
         self.told = self.failed = False
         # What has been done.
@@ -1239,18 +1233,15 @@ class Affinity:
         self.had: set[frozenset[int]] = set()  # the masks any thread was given, all vCPUs apart
         self.due = 0.0  # when all threads are looked at again
 
-    def page_stands(self) -> None:
-        self.stands = True
-
-    def setup_done(self) -> None:
-        """The client's first-start pages are complete: it now restarts within its launcher, and that client
-        starts with every vCPU, as the first one did."""
+    def hold(self) -> None:
+        """No grouping until `release`: the launcher run that shows the first-start pages, and the client
+        that it restarts when they are complete."""
         self.held, self.grouped = True, False
         self.free()
 
     def release(self) -> None:
-        """Free everything and forget the client: the next one has yet to show its page."""
-        self.front = self.reserved = self.grouped = self.stands = self.held = False
+        """Free everything and forget the client."""
+        self.front = self.reserved = self.grouped = self.held = False
         self.free()
 
     def tick(self) -> None:
@@ -1272,8 +1263,7 @@ class Affinity:
             self.grouped = False
         else:
             self.front = self.reserved = False
-            wanted = (webs or self.grouped) if self.early else self.stands
-            self.grouped = bool(self.groups and not self.held and wanted)
+            self.grouped = bool(self.groups and not self.held and (webs or self.grouped))
         # A silent server is asked until it answers, game or no game.
         if reapers or self.screen.silent():
             try:
@@ -1399,7 +1389,6 @@ def session_affinity() -> Affinity | None:
         cpus,
         GameScreen(),
         groups=kernel_switch(WEB_GROUP_SWITCH) is not False,
-        early=kernel_switch(WEB_EARLY_SWITCH) is True,
     )
     # A supervisor that was killed leaves the sound, which outlives its session, where it had put it.
     affinity.release()
@@ -1466,6 +1455,8 @@ def run_session() -> int:
             install_vulkan_loader_settings(home)
             first_start = TEST_OOBE in options
             pages = LogReader(steam / OOBE_LOG) if first_start else None
+            if first_start and affinity is not None:
+                affinity.hold()
             try:
                 client = start([STEAM_COMMAND, *options], env=session_environment(home))
             except OSError:
@@ -1494,8 +1485,6 @@ def run_session() -> int:
                 if pages is not None and not pages_complete and any(OOBE_COMPLETE in line for line in pages.lines(final)):
                     pages_complete = True
                     pages_end = time.monotonic() + PAGES_END_SECONDS
-                    if affinity is not None:
-                        affinity.setup_done()
                 if pages_complete and not pages_saved and time.monotonic() >= save_at:
                     # Written before the client restarts itself, so the pages are not shown again.
                     try:
@@ -1532,8 +1521,6 @@ def run_session() -> int:
                     first_visible = not ready_reported
                     ready_reported = True
                     mark_client(True)
-                    if affinity is not None:
-                        affinity.page_stands()
                     if first_visible:
                         reporter.close()
                         stages.queue("steam-ready")
