@@ -139,8 +139,8 @@ if(NOT UML_TARGET_MACOS)
 endif()
 add_dependencies(uml_gpu_pipeline_prewarm uml_dependency_prefix_verify)
 
-# Checks a release's recording on this host: tools/android/pipeline_recording.py
-# builds and runs it.
+# Checks a release's recording on this host: tools/graphics-recording/record.py
+# accepts one only when this replays all of it.
 if(UML_TARGET_MACOS)
     add_executable(uml-pipeline-replay EXCLUDE_FROM_ALL pipeline_replay_main.cpp)
     uml_configure_gpu_component(uml-pipeline-replay)

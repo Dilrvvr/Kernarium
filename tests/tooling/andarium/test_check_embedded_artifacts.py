@@ -37,9 +37,11 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[3]
 SCRIPT = REPOSITORY / "scripts/check-embedded-artifacts.py"
 sys.path.insert(0, str(REPOSITORY / "android/lineage-24/tools"))
+sys.path.insert(0, str(REPOSITORY / "tools/graphics-recording"))
 sys.path.append(str(REPOSITORY / "tests/tooling/kernarium"))
 import automation_shards  # noqa: E402
 import magisk_image  # noqa: E402
+import recording_contract  # noqa: E402
 import release_inputs  # noqa: E402
 
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
@@ -2275,6 +2277,73 @@ class AotTests(unittest.TestCase):
         self.acknowledge()
         write(self.repo, ACKNOWLEDGEMENTS, "{}\n")
         self.fails(self.run_acknowledgements(), "uncommitted changes", ACKNOWLEDGEMENTS)
+
+
+class RecordingTests(unittest.TestCase):
+    """The recording of the release's graphics programs is the one the tracked
+    descriptor accepts, in the staged and the packaged system."""
+
+    RECORDING = b"recording\n"
+    MISSING = "does not hold the accepted recording"
+    UNACCEPTED = "holds a recording of graphics programs that is not accepted"
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fixture = Fixture(self.root)
+        self.repo = self.fixture.repo
+        self.staged = self.repo / ".build/andarium-system" / recording_contract.STAGED_NAME
+
+    def accept(self, release_id: str = RELEASE_ID, data: bytes = RECORDING) -> None:
+        write(
+            self.repo,
+            recording_contract.DESCRIPTOR,
+            recording_contract.descriptor_text(release_id, recording_contract.sha256_of(data)),
+        )
+        commit(self.repo, f"accept the recording of {release_id}")
+
+    def passes(self, result) -> None:
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def fails(self, result, *needles: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for needle in needles:
+            self.assertIn(needle, result.stderr)
+
+    def test_the_accepted_recording_is_in_the_staged_and_the_packaged_system(self) -> None:
+        self.accept()
+        self.fails(self.fixture.run(app=False), "the staged system", self.MISSING)
+        self.staged.write_bytes(self.RECORDING)
+        self.passes(self.fixture.run(app=False))
+        self.fails(self.fixture.run(), "the packaged system", self.MISSING)
+        self.fixture.app = self.fixture.package()
+        self.passes(self.fixture.run())
+
+    def test_another_file_in_its_place_fails_and_no_decision_covers_it(self) -> None:
+        self.accept()
+        self.staged.write_bytes(b"another\n")
+        self.fails(self.fixture.run(app=False, decision=RELEASE_ID), self.MISSING)
+        self.staged.unlink()
+        target = self.root / "recording"
+        target.write_bytes(self.RECORDING)
+        self.staged.symlink_to(target)
+        self.fails(self.fixture.run(app=False), self.MISSING)
+
+    def test_a_release_without_an_accepted_recording_carries_none(self) -> None:
+        result = self.fixture.run(app=False)
+        self.passes(result)
+        self.assertIn("no recording of its graphics programs", result.stdout)
+        self.accept(release_id="20260101-los24-r1")
+        result = self.fixture.run(app=False)
+        self.passes(result)
+        self.assertIn("the accepted one is of 20260101-los24-r1", result.stdout)
+        self.staged.write_bytes(self.RECORDING)
+        self.fails(self.fixture.run(app=False), self.UNACCEPTED)
+
+    def test_the_descriptor_is_read_whole_and_committed(self) -> None:
+        write(self.repo, recording_contract.DESCRIPTOR, "LINEAGE24_ACCEPTED_PREWARM_SCHEMA=1\n")
+        self.fails(self.fixture.run(app=False), "uncommitted", recording_contract.DESCRIPTOR)
+        commit(self.repo, "half a descriptor")
+        self.fails(self.fixture.run(app=False), "the recording's descriptor is unreadable")
 
 
 class ConfigParityTests(unittest.TestCase):

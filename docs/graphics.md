@@ -604,6 +604,13 @@ vertex-input pipeline variants in the same cache, validating entries on load
 and falling back to recompilation on any mismatch; `MESA_KK_VARIANT_CACHE=0`
 disables it and `MESA_KK_VARIANT_LOG=1` logs lookups.
 
+## Prepared graphics programs
+
+Andarium fills these caches at launch for the graphics programs that Android's
+own apps draw, from a recording made once per Android release:
+[replay](../darwin/device/gpu/README.md#prepared-graphics-programs),
+[recording](../tools/graphics-recording/README.md).
+
 ## Validation
 
 Use `check-gpu` and `check-gpu-asan-ubsan`; guest conformance, WebGL, Aquarium

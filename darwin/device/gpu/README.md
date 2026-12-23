@@ -433,6 +433,8 @@ background thread, on a GL context of its own on the display the renderer uses,
 and only with a hardware provider. On iOS it submits nothing while the
 application is not in front. Without a recording for the installed release, and
 for any line or pipeline that fails, the guest compiles as it does today.
+[`tools/graphics-recording`](../../../tools/graphics-recording/README.md) makes
+and accepts a release's recording.
 
 ## Build and test
 
