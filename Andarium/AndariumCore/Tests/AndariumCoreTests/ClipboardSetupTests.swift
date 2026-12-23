@@ -230,6 +230,19 @@ struct ClipboardSetupTests {
         #expect(waiting.step == .readyToPaste)
     }
 
+    /// What was to be pasted is gone: the button is then the Copy page's, or there is an end where something that
+    /// is no text took its place.
+    @Test func aTextGoneBeforeThePasteLeavesNoDeadButton() {
+        for (look, step) in [
+            (Self.nothing, ClipboardSetup.Step.readyToCopy), (Self.own, .readyToCopy),
+            (Self.picture, .nothingToPaste), (Self.text, .readyToPaste),
+        ] {
+            var setup = ready()
+            setup.becameActive(look)
+            #expect(setup.step == step, "\(look)")
+        }
+    }
+
     @Test func aCopyMadeWhileNothingWasThereIsFoundOnReturn() {
         var setup = started(Self.picture)
         setup.becameActive(Self.own)

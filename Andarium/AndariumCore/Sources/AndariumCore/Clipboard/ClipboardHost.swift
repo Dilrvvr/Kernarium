@@ -10,11 +10,12 @@ import Foundation
 /// milliseconds, and `nextWake` says when to call `advance` again. A row's id
 /// is in a comment beside its code.
 ///
-/// The pasteboard's content is read in `paste()` (K5), arrives from the Paste
-/// control through `pasteControlLoaded` (C1b) and, in a run that started with
-/// the switch on, is read once for each new copy (A1): nothing else reads it.
-/// The pasteboard is written only in phase Live (H11a). The debug trace carries
-/// row ids, kinds, ids and counts, never content.
+/// The pasteboard's content is asked for in `paste()` (K5), arrives from the
+/// Paste control through `pasteControlLoaded` (C1b) and, in a run that started
+/// with the switch on, is read once for each new copy (A1): nothing else reads
+/// it. The pasteboard is written only in phase Live (H11a), one write or clear
+/// at a time, and none of the calls waits for the pasteboard's service. The
+/// debug trace carries row ids, kinds, ids and counts, never content.
 ///
 /// Every public event first runs the deadlines that are due, then its row,
 /// then the deadlines and the pasteboard coalescer again, so a timer that
@@ -108,11 +109,28 @@ public final class ClipboardHost {
         var origin: Origin
     }
 
-    /// pendingWrite: a report, the count when it was staged and its arrival time (`continuousNow`).
+    /// pendingWrite: a report, the count that the pasteboard must still have when it is written, or nil where none was
+    /// known, and its arrival time (`continuousNow`).
     struct Staged: Equatable {
         var report: Report
-        var count: Int
+        var count: Int?
         var time: Int64
+    }
+
+    /// The write or the clear of the pasteboard that is under way. One at a time.
+    enum Operation: Equatable {
+        case write(Staged)
+        case clear
+    }
+
+    /// The second look at a copy that a read gave nothing of.
+    struct SecondLook: Equatable {
+        var count: Int
+        var due: Int64
+        /// The first read took long enough for iOS to have asked.
+        var afterSlow: Bool
+        /// Its answer came with the application not in front.
+        var leaving: Bool
     }
 
     /// pending: a report and its arrival time (`continuousNow`).
@@ -128,7 +146,16 @@ public final class ClipboardHost {
 
     enum QueueEntry: Equatable {
         case key(KeyEvent, Tag)
+        /// A Cmd-V whose read of the pasteboard is under way.
+        case reading(Int, pressTime: Int64, Tag)
         case gesture(Snapshot, pressTime: Int64, Tag)
+
+        var pressTime: Int64? {
+            switch self {
+            case .key: nil
+            case .reading(_, let pressTime, _), .gesture(_, let pressTime, _): pressTime
+            }
+        }
     }
 
     struct WaitingTap: Equatable {
@@ -191,7 +218,7 @@ public final class ClipboardHost {
     var lastDelivered: Int?
     /// A SET that a lost connection left without an answer.
     var unanswered: (count: Int, session: UInt64?)?
-    var secondLook: (count: Int, due: Int64)?
+    var secondLook: SecondLook?
     /// The copy that the control offers although copies go by themselves.
     var cardFor: Int?
     var seenCount = Int.min
@@ -251,6 +278,11 @@ public final class ClipboardHost {
     var pending: Pending?
     var changedAway = false
     var pendingWrite: Staged?
+    var operation: Operation?
+    /// Android emptied its clipboard: the sensitive text that the host wrote goes (P-clear).
+    var clearDue = false
+    /// The Cmd-V whose read was asked for last.
+    var chordNumber = 0
 
     // Requests.
     var set: SetState?
@@ -311,12 +343,12 @@ public final class ClipboardHost {
 
     var isLive: Bool { phase == .live }
 
-    func count() -> Int { env.pasteboardCount }
+    func count() -> Int? { env.pasteboardCount }
 
-    /// The count the next echo compares with. Only a run that writes Android's copies needs one: a read of the
-    /// pasteboard waits for the system's pasteboard service, however long that takes, so another run makes none.
+    /// The count the next echo compares with, from what the application saw last. Only a run that writes Android's
+    /// copies needs one.
     func takeBaseCount() {
-        if receivesAndroidCopies { baseCount = .count(count()) }
+        if receivesAndroidCopies, let count = count() { baseCount = .count(count) }
     }
 
     func trace(_ row: String, _ values: Int64...) {
@@ -345,13 +377,17 @@ public final class ClipboardHost {
             if !guestPaused { times.append(set.recDeadline) }
             if let gesture = set.gesture { times.append(gesture.deadline) }
         }
-        for case .gesture(_, let pressTime, _) in queue { times.append(pressTime + Limits.gesture) }
+        for entry in queue {
+            if let pressTime = entry.pressTime { times.append(pressTime + Limits.gesture) }
+        }
         if let pending, pending.report.sensitive {
             times.append(env.now + max(0, pending.time + Limits.sensitive - env.continuousNow))
         }
-        if pendingWrite != nil { times.append((lastWriteTime ?? Int64.min / 2) + Limits.writeSpacing) }
+        if pendingWrite != nil, operation == nil {
+            times.append((lastWriteTime ?? Int64.min / 2) + Limits.writeSpacing)
+        }
         if let secondLook, latestLook != nil, phase == .live, link == .open, guestElig == .eligible, !guestPaused,
-            !automaticBusy, set == nil, readStop == nil
+            !automaticBusy, set == nil, readStop == nil, operation == nil
         {
             times.append(secondLook.due)
         }
@@ -429,11 +465,8 @@ public final class ClipboardHost {
             flush()
             return true
         }
-        // H15q: D-gesture of a queued gesture entry.
-        if let index = queue.firstIndex(where: {
-            if case .gesture(_, let pressTime, _) = $0 { return now >= pressTime + Limits.gesture }
-            return false
-        }) {
+        // H15q: D-gesture of a queued gesture entry, its read under way or not.
+        if let index = queue.firstIndex(where: { $0.pressTime.map { now >= $0 + Limits.gesture } ?? false }) {
             trace("H15q")
             queue.remove(at: index)
             failed()
@@ -446,6 +479,7 @@ public final class ClipboardHost {
             self.pending = nil
             return true
         }
+        if clearTick() { return true }
         if coalescerTick() { return true }
         return automaticTick()
     }
@@ -501,10 +535,10 @@ public final class ClipboardHost {
     public func guestWillStart() {
         turn {
             // The run's first count, which no read of its own takes: the copy from before the run is not sent.
-            if automatic, !firstLookOver, !Self.offersACopyFromBeforeTheRun {
+            if automatic, !firstLookOver, !Self.offersACopyFromBeforeTheRun, let count = count() {
                 firstLookOver = true
-                offerBaseline = count()
-                note(offerBaseline ?? 0)
+                offerBaseline = count
+                note(count)
             }
             // S = On and baseCount is not a count.
             guard capability, baseCount.count == nil else { return }
@@ -550,6 +584,7 @@ public final class ClipboardHost {
             held = nil
             pending = nil
             pendingWrite = nil
+            clearDue = false
             changedAway = false
             session = nil
             guestElig = .unknown
@@ -652,11 +687,18 @@ public final class ClipboardHost {
     }
 
     /// The part of H6 and H16 that settles a staged write: it is never made
-    /// away or unconnected, and stays for the echo when the pasteboard has not
-    /// changed since it was staged.
+    /// away or unconnected, and stays for the echo unless the pasteboard is
+    /// known to have changed since it was staged. A write under way, which the
+    /// application drops if it has not begun, stays for the echo too.
     func settleStagedWrite() {
+        if case .write(let written)? = operation, written.report.seq == androidSeq {
+            pending = Pending(report: written.report, time: written.time)
+            changedAway = true
+        }
         guard let staged = pendingWrite else { return }
-        if count() == staged.count || !env.pasteboardHasItems {
+        if let then = staged.count, let now = count(), now != then {
+            // Another copy: the newer one stays.
+        } else {
             pending = Pending(report: staged.report, time: staged.time)
             changedAway = true
         }
@@ -905,18 +947,18 @@ public final class ClipboardHost {
 
     /// H14 for the pasteboard: Android's copy from the time away is staged where the device has no copy of its own.
     private func reconcile() {
-        let c = count()
-        if let base = baseCount.count, c == base || !env.pasteboardHasItems {
+        // The write finds out whether the device's pasteboard is still the one of the count it left with.
+        if let base = baseCount.count {
             if let staged = pending, staged.report.seq == androidSeq,
                 !(staged.report.sensitive && env.continuousNow - staged.time >= Limits.sensitive)
             {
-                pendingWrite = Staged(report: staged.report, count: c, time: staged.time)
-                iosMark = c
+                pendingWrite = Staged(report: staged.report, count: base, time: staged.time)
+                iosMark = base
             } else if changedAway {
-                iosMark = c
+                iosMark = base
             }
         }
-        if androidState == .empty, lastWriteSensitive, let own = ownWriteCount, c == own { clear() }  // P-clear
+        if androidState == .empty { clearDue = true }  // P-clear
     }
 
     // MARK: App lifecycle and focus
@@ -928,7 +970,7 @@ public final class ClipboardHost {
             trace("H16")
             automaticRead?.resigned = true
             if automatic {
-                note(count())
+                if let count = count() { note(count) }
                 latestLook = nil
             }
             if baseCount == .none { takeBaseCount() }

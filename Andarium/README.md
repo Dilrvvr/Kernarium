@@ -535,14 +535,18 @@ wait).
   front, a sensitive one with iOS's local-only and two-minute expiry options
   (the app requests that handling, and what another device of the same account
   receives is iOS's to decide), and a new copy made on the device goes to
-  Android by itself: it is read once while the app is in front, off the main
-  thread, on a queue of its own. No copy is marked as sensitive in Android.
-  iOS may ask about such a read (Paste from Other Apps in the app's page in
-  Settings, a row iOS shows only once it has asked), and only the time a read
-  takes tells that it did; the app keeps that it ever asked, in a file left out
-  of backups. After Allow Paste the reads go on. A refusal ends that run's
-  reads; a setting that denies ends them and shows the switch off, so a later
-  run copies neither way until the person turns it on again
+  Android by itself: it is read once while the app is in front. iOS's
+  pasteboard service answers without a time limit, so every call to the
+  pasteboard (looks, reads, writes and clears, the setup's too) is made off the
+  main thread, one at a time: a silent service holds back the clipboard's own
+  work and nothing else. No copy is marked as sensitive in Android. iOS may ask
+  about such a read (Paste from Other Apps in the app's page in Settings, a row
+  iOS shows only once it has asked), and only the time a read takes tells that
+  it did, so a slow read that gives nothing is looked at again before it counts
+  as a refusal; the app keeps that iOS ever asked, in a file left out of
+  backups. After Allow Paste the reads go on. A refusal ends that run's reads;
+  a setting that denies ends them and shows the switch off, so a later run
+  copies neither way until the person turns it on again
   (`ClipboardAccessPreference`). In the run where they end, Android's copies
   still arrive and a notice says so once. Turning the switch on reads nothing:
   where iOS has never asked, or was last seen to ask or to deny, it shows a
@@ -550,22 +554,21 @@ wait).
   `ClipboardTurnOn`) that leads to the Settings row, which iOS has only after a
   first paste: one read whose text goes nowhere. Where iOS has never asked and
   the pasteboard holds nothing, or only the application's own text, a page with
-  a Copy button in Safari's view (`ClipboardCopyPage`, served on 127.0.0.1 while
-  it is up and the application is in front) gives that paste its text; the
-  page's word is taken out of the pasteboard again, and the application's own
-  text is put back. While iOS asks before each paste, the Clipboard row says so
-  and leads to the Settings step, and a run in which iOS first asks, without the
-  setup having led to Settings, offers them in a notice once.
+  a Copy button in Safari's view (`ClipboardCopyPage`, served on 127.0.0.1
+  while it is up and the application is in front) gives that paste its text.
+  Where the paste read the page's word, and it is still the newest copy, it is
+  taken out of the pasteboard again and the application's own text is put back;
+  anything else stays. While iOS asks before each paste, the Clipboard row says
+  so and leads to the Settings step, and a run in which iOS first asks, without
+  the setup having led to Settings, offers them in a notice once.
   The system Paste control on a card over the session offers each new copy made
   on the device that does not go by itself: every one with the switch off or
   after the reads ended, else one that could not be sent. A copy is found from
   the pasteboard's change count and whether it holds text, never by reading it,
   and a copy made before the run is not offered, unless the run's first look
-  came too late to tell. That look runs off the main thread: iOS's pasteboard
-  service answers it without a time limit, so a silent service holds back only
-  the card. The card goes after 8 seconds (not while VoiceOver or Switch
-  Control runs), on a tap or a close, when the next copy brings its own (not
-  announced again within a second and a half of the last announcement), or
+  came too late to tell. The card goes after 8 seconds (not while VoiceOver or
+  Switch Control runs), on a tap or a close, when the next copy brings its own
+  (not announced again within a second and a half of the last announcement), or
   when the app leaves the front. iOS pastes without a prompt only from an
   opaque, uncovered control, so nothing over or around the card fades, covers
   or scales it, and an offer closes open side keys. A card for whose control

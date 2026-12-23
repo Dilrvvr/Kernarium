@@ -187,7 +187,8 @@ struct ClipboardTurnOnTests {
         await paste(model)
         model.openSettingsFromClipboardSetup()
         #expect(asked.settings == 1 && asked.resumes == 1)
-        #expect(model.clipboardSetup.step == .inSettings && model.clipboardAccess == .unknown && model.clipboardGuideOver)
+        #expect(
+            model.clipboardSetup.step == .inSettings && model.clipboardAccess == .unknown && model.clipboardGuideOver)
         model.clipboardBecameActive()
         await settle(model)
         #expect(model.clipboardSetup.step == .returned)
@@ -502,13 +503,19 @@ struct ClipboardTurnOnTests {
 
     // MARK: The device's side
 
+    /// The setup's other calls to the pasteboard, run at once and told on the main queue, where the fake is read.
+    private static let worker: ClipboardSync.Worker = { work in
+        let then = work()
+        DispatchQueue.main.async { MainActor.assumeIsolated { then() } }
+    }
+
     private struct Kit {
         var pasteboard: FakeDevicePasteboard
         var center: NotificationCenter
         var device: ClipboardTurnOn
     }
 
-    /// The device's side over a fake pasteboard, on the main queue, where the fake is read. The read takes `took`
+    /// The device's side over a fake pasteboard, on the main queue, where the fake is read. A content read takes `took`
     /// milliseconds, and `during` happens to the application or the pasteboard while it runs.
     private func kit(
         took: Int64 = 30,
@@ -518,14 +525,15 @@ struct ClipboardTurnOnTests {
         let pasteboard = FakeDevicePasteboard()
         let center = NotificationCenter()
         let clock = SyncClock()
+        pasteboard.clock = clock
+        pasteboard.readTakes = took
         let reads: ClipboardSync.ReadRunner = { read, done in
-            clock.now += took
             during?(pasteboard, center)
             done(read())
         }
         let device = ClipboardTurnOn(
-            pasteboard: pasteboard, reads: reads, clock: { clock.now }, center: center, active: { true }, queue: .main,
-            pause: pause)
+            pasteboard: pasteboard, reads: reads, worker: Self.worker,
+            clock: { MainActor.assumeIsolated { clock.now } }, center: center, active: { true }, pause: pause)
         return Kit(pasteboard: pasteboard, center: center, device: device)
     }
 
@@ -602,7 +610,103 @@ struct ClipboardTurnOnTests {
         await turnOn(model)
         kit.pasteboard.clear()
         await paste(model)
-        #expect(model.clipboardSetup.step == .readyToPaste && kit.pasteboard.contentReads == 0)
+        // The button is no dead end: it now leads by way of the Copy page.
+        #expect(model.clipboardSetup.step == .readyToCopy && kit.pasteboard.contentReads == 0)
+    }
+
+    @Test func theTextGoneWhileTheApplicationWasAwayIsSeenOnReturn() async {
+        let device = Device()
+        let (model, _, _) = model(device: device)
+        await turnOn(model)
+        #expect(model.clipboardSetup.step == .readyToPaste)
+        device.found = .init(hasStrings: false, ownWrite: false, empty: true)
+        model.clipboardBecameActive()
+        await settle(model)
+        #expect(model.clipboardSetup.step == .readyToCopy)
+    }
+
+    /// The first paste's text is not kept once the read is judged, nor the application's own once no copy was made.
+    @Test func theFirstPastesTextIsNotKept() async throws {
+        let kit = kit()
+        kit.pasteboard.copyOnDevice("the person's secret words")
+        _ = await kit.device.paste()
+        kit.pasteboard.clear()
+        var held = ""
+        dump(kit.device, to: &held)
+        #expect(held.contains("readTheWord") && !held.contains("secret words"))
+
+        kit.pasteboard.copyOnDevice("the application's own words")
+        _ = try page(await kit.device.openCopyPage(keepingOwnText: true))
+        kit.device.closeCopyPage()
+        #expect(await kit.device.awaitCopy() == false)
+        kit.pasteboard.clear()
+        held = ""
+        dump(kit.device, to: &held)
+        #expect(!held.contains("own words"))
+    }
+
+    /// A service that does not answer the first paste: Not now ends the setup at once, and the late answer changes
+    /// nothing of it.
+    @Test func notNowEndsASetupWhosePasteNeverEnds() async {
+        let pasteboard = FakeDevicePasteboard()
+        pasteboard.copyOnDevice("words")
+        var late: (@MainActor () -> Void)?
+        let reads: ClipboardSync.ReadRunner = { read, done in late = { done(read()) } }
+        let device = ClipboardTurnOn(pasteboard: pasteboard, reads: reads, worker: Self.worker, active: { true })
+        let (model, _, _) = model(device: device)
+        await turnOn(model)
+        model.continueClipboardSetup()
+        #expect(await eventually { late != nil })
+        #expect(model.clipboardSetup.busy)
+        model.skipClipboardSetup()
+        #expect(model.clipboardSetup.step == .skipped && model.clipboardSetup.screen == nil && model.clipboardShownOn)
+        // The switch off and on again while the service is still silent.
+        model.setClipboard(false)
+        await turnOn(model)
+        #expect(model.clipboardSetup.step == .readyToPaste)
+        late?()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(model.clipboardSetup.step == .readyToPaste && model.clipboardAccess == .unknown)
+    }
+
+    /// A service that does not answer the look holds back the sheet and nothing else.
+    @Test func aLookThatNeverEndsLeavesTheSwitchToThePerson() async {
+        let device = ClipboardTurnOn(
+            pasteboard: FakeDevicePasteboard(), reads: { _, _ in }, worker: { _ in }, active: { true })
+        let (model, driver, _) = model(device: device)
+        model.setClipboard(true)
+        await Task.yield()
+        model.clipboardBecameActive()
+        #expect(model.clipboardShownOn && model.clipboardSetup.step == .idle && driver.savedGuest?.clipboard == true)
+        model.setClipboard(false)
+        #expect(!model.clipboardShownOn && driver.savedGuest?.clipboard == false)
+    }
+
+    /// Not now and the swipe stay while a step works; the step's own button waits.
+    @Test func theSheetsNotNowStaysWhileAStepWorks() async throws {
+        let device = ClipboardTurnOn(
+            pasteboard: {
+                let pasteboard = FakeDevicePasteboard()
+                pasteboard.copyOnDevice("words")
+                return pasteboard
+            }(), reads: { _, _ in }, worker: Self.worker, active: { true })
+        let (model, _, _) = model(device: device)
+        await turnOn(model)
+        model.continueClipboardSetup()
+        #expect(model.clipboardSetup.busy)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = UIHostingController(rootView: ClipboardSetupSheet().environment(model))
+        lease.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        func button(_ label: String) -> UIAccessibilityTraits? {
+            ScreenTree.distinctNodes(in: controller.view).first { $0.accessibilityLabel == label }?
+                .accessibilityTraits
+        }
+        #expect(await eventually { button(LocationNoticeWords.notNow) != nil })
+        #expect(button(LocationNoticeWords.notNow)?.contains(.notEnabled) == false)
+        #expect(button(ClipboardWords.setupContinue)?.contains(.notEnabled) == true)
     }
 
     @Test func theApplicationInFrontAndItsOwnWritesAreFollowed() async {
@@ -614,7 +718,7 @@ struct ClipboardTurnOnTests {
         let name = UIPasteboard.Name("andarium.test.\(UUID().uuidString)")
         let pasteboard = UIPasteboard(name: name, create: true)!
         defer { UIPasteboard.remove(withName: name) }
-        ClipboardTurnOn.follow(model, pasteboard: pasteboard, center: center)
+        ClipboardTurnOn.follow(model, name: name, center: center)
         pasteboard.string = "a log line"
         center.post(name: UIPasteboard.changedNotification, object: pasteboard)
         #expect(await eventually { model.clipboardOwnWrite == pasteboard.changeCount })
@@ -662,7 +766,7 @@ struct ClipboardTurnOnTests {
             let url = try page(await kit.device.openCopyPage(keepingOwnText: false))
             #expect(url.host == "127.0.0.1")
             let html = try #require(await fetch(url))
-            #expect(html.contains("<h1>\(ClipboardWords.copyPageLine)</h1>"))
+            #expect(html.contains("<h1>\(ClipboardWords.copyPageLine.keepingTogether)</h1>"))
             #expect(html.contains(">\(ClipboardWords.copyPageButton)</button>"))
             #expect(html.contains("writeText('Andarium')"))
             if background {
@@ -720,7 +824,9 @@ struct ClipboardTurnOnTests {
     }
 
     @Test func thePagesWordIsTakenOutOfThePasteboardAgain() async throws {
-        enum Then: CaseIterable { case nothing, newer, other, withheld }
+        // `theirs` is a copy made elsewhere while the page was up, which iOS is told not to give: it is taken for the
+        // page's by its count alone.
+        enum Then: CaseIterable { case nothing, newer, other, withheld, theirs }
         for then in Then.allCases {
             for own in [ClipboardWriteOptions?.none, ClipboardWriteOptions.none, .sensitive] {
                 let script = PageScript()
@@ -730,14 +836,14 @@ struct ClipboardTurnOnTests {
                 script.during = { [pasteboard = kit.pasteboard] in pasteboard.copyOnDevice("Andarium") }
                 #expect(await kit.device.awaitCopy())
                 kit.device.closeCopyPage()
-                if then == .other { kit.pasteboard.copyOnDevice("another application's") }
-                kit.pasteboard.withholds = then == .withheld
+                if then == .other || then == .theirs { kit.pasteboard.copyOnDevice("another application's") }
+                kit.pasteboard.withholds = then == .withheld || then == .theirs
                 _ = await kit.device.paste()
                 if then == .newer { kit.pasteboard.copyOnDevice("newer") }
                 let writes = kit.pasteboard.writes.count
                 await kit.device.takeBackCopy()
                 switch then {
-                case .nothing, .withheld:
+                case .nothing:
                     if let own {
                         #expect(kit.pasteboard.writes.count == writes + 1 && kit.pasteboard.clears == 0)
                         #expect(kit.pasteboard.writes.last?.body == .init(plain: "mine", html: "<b>mine</b>"))
@@ -745,9 +851,10 @@ struct ClipboardTurnOnTests {
                     } else {
                         #expect(kit.pasteboard.clears == 1 && kit.pasteboard.writes.count == writes)
                     }
-                case .newer, .other:
+                case .newer, .other, .withheld, .theirs:
                     #expect(kit.pasteboard.clears == 0 && kit.pasteboard.writes.count == writes, "\(then)")
-                    #expect(kit.pasteboard.text == (then == .newer ? "newer" : "another application's"))
+                    let left = [Then.newer: "newer", .withheld: "Andarium"][then] ?? "another application's"
+                    #expect(kit.pasteboard.text == left, "\(then)")
                 }
                 // Nothing is taken twice.
                 await kit.device.takeBackCopy()

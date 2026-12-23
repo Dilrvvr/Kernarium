@@ -48,16 +48,31 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     public private(set) var item = Item.none
     /// When the item expires, in `continuousNow` time (the pasteboard's expiry runs while the device sleeps).
     public private(set) var expiry: Int64?
-    /// Reads of the count, of whether there are items and of whether they are text.
-    public private(set) var metadataReads = 0
-    /// Content reads: `readPasteboardText` calls.
+    /// While set, the application knows no count: none has answered since it came back to the front.
+    public var noCount = false
+    /// A count that the application saw before the pasteboard moved on, in place of the pasteboard's.
+    public var staleCount: Int?
+    /// While set, what is asked of the pasteboard waits for `answer()`, as for a service that does not answer.
+    public var holds = false
+    /// Reads, writes and clears not yet made, and what tells the host of the ones that were.
+    private var waiting: [(make: () -> Void, drop: (() -> Void)?)] = []
+    private var answers: [() -> Void] = []
+    /// When the last automatic read began.
+    private var readStarted: Int64?
+    /// Content reads: those of the chord and of the automatic reads.
     public private(set) var contentReads = 0
     public private(set) var writes: [Write] = []
     public private(set) var clears = 0
+    /// The most writes and clears that waited at once.
+    public private(set) var mostChangesWaiting = 0
     /// Runs inside every write, for a test that checks what the write is made in.
     public var onWrite: ((ClipboardFrame.Body, ClipboardWriteOptions) -> Void)?
     /// Runs inside every content read.
     public var onContentRead: (() -> Void)?
+    /// Runs as the host asks for a write, which `onWrite` tells of when it is made.
+    public var onWriteAsked: (() -> Void)?
+    /// Runs as the host asks for the Cmd-V chord's read.
+    public var onChordRead: (() -> Void)?
     /// Runs as every automatic read starts.
     public var onAutomaticRead: (() -> Void)?
     /// Runs inside every frame the host sends.
@@ -149,51 +164,109 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
         sent.append(frame)
     }
 
-    public var pasteboardCount: Int {
-        metadataReads += 1
+    public var pasteboardCount: Int? {
         expireIfDue()
-        return changeCount
+        return noCount ? nil : staleCount ?? changeCount
     }
 
-    public var pasteboardHasItems: Bool {
-        metadataReads += 1
-        expireIfDue()
-        return item != .none
+    /// Makes `make` now, or at `answer()` while the pasteboard is held, and tells the host at `deliver()`. `dropped`
+    /// is the answer of one that the application drops before it is made, and nil where it makes it anyway.
+    private func later<Answer>(
+        _ make: @escaping () -> Answer, _ done: @escaping @MainActor (Answer) -> Void, dropped: Answer? = nil
+    ) {
+        let work: () -> Void = { [weak self] in
+            let answer = make()
+            self?.answers.append { done(answer) }
+        }
+        if holds {
+            var drop: (() -> Void)?
+            if let dropped { drop = { [weak self] in self?.answers.append { done(dropped) } } }
+            waiting.append((work, drop))
+            mostChangesWaiting = max(mostChangesWaiting, waiting.count { $0.drop != nil })
+        } else {
+            work()
+        }
     }
 
-    public var pasteboardHasStrings: Bool {
-        metadataReads += 1
-        expireIfDue()
-        if case .text = item { return true }
-        return false
+    /// The application leaves or the run ends: the writes and clears not yet begun are not made.
+    public func dropWaiting() {
+        waiting = waiting.filter { entry in
+            guard let drop = entry.drop else { return true }
+            drop()
+            return false
+        }
     }
 
-    public func readPasteboardText() -> ClipboardFrame.Body? {
-        expireIfDue()
-        contentReads += 1
-        onContentRead?()
-        if case .text(let body) = item { return body }
-        return nil
+    /// Tells the host what has ended, as the main queue does. Returns whether there was anything.
+    @discardableResult
+    public func deliver() -> Bool {
+        guard !answers.isEmpty else { return false }
+        let due = answers
+        answers.removeAll()
+        for answer in due { answer() }
+        return true
     }
 
-    public func writePasteboard(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
-        expireIfDue()
-        onWrite?(body, options)
-        writes.append(Write(body: body, options: options))
-        item = .text(body)
-        expiry = options.expiresAfterMilliseconds.map { continuousNow + $0 }
-        changeCount += 1
+    /// The pasteboard answers: what waited is made, in the order it was asked, and the host is told.
+    public func answer() {
+        repeat {
+            while !waiting.isEmpty { waiting.removeFirst().make() }
+        } while deliver() || !waiting.isEmpty
     }
 
-    public func clearPasteboard() {
-        expireIfDue()
-        clears += 1
-        item = .none
-        expiry = nil
-        changeCount += 1
+    public func readChord(done: @escaping @MainActor (ClipboardChordRead) -> Void) {
+        onChordRead?()
+        later(
+            { [weak self] in
+                guard let self else { return ClipboardChordRead(body: nil, count: nil) }
+                expireIfDue()
+                let before = changeCount
+                var body: ClipboardFrame.Body?
+                if case .text(let text) = item {
+                    contentReads += 1
+                    onContentRead?()
+                    body = text
+                }
+                return ClipboardChordRead(body: body, count: before == changeCount ? before : nil)
+            }, done)
+    }
+
+    public func writePasteboard(
+        _ body: ClipboardFrame.Body, options: ClipboardWriteOptions, expecting: Int?,
+        done: @escaping @MainActor (ClipboardChange?) -> Void
+    ) {
+        onWriteAsked?()
+        later(
+            { [weak self] () -> ClipboardChange? in
+                guard let self else { return nil }
+                expireIfDue()
+                guard expecting == nil || expecting == changeCount || item == .none else { return nil }
+                let before = changeCount
+                onWrite?(body, options)
+                writes.append(Write(body: body, options: options))
+                item = .text(body)
+                expiry = options.expiresAfterMilliseconds.map { continuousNow + $0 }
+                changeCount += 1
+                return ClipboardChange(before: before, after: changeCount)
+            }, done, dropped: .some(nil))
+    }
+
+    public func clearPasteboard(expecting: Int, done: @escaping @MainActor (ClipboardChange?) -> Void) {
+        later(
+            { [weak self] () -> ClipboardChange? in
+                guard let self else { return nil }
+                expireIfDue()
+                guard expecting == changeCount else { return nil }
+                clears += 1
+                item = .none
+                expiry = nil
+                changeCount += 1
+                return ClipboardChange(before: expecting, after: changeCount)
+            }, done, dropped: .some(nil))
     }
 
     public func startAutomaticRead(_ number: Int, count: Int) {
+        readStarted = now
         onAutomaticRead?()
         automaticReads.append((number, count))
     }
@@ -214,14 +287,18 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     }
 
     /// What a read of `count` finds now, as the application's reader reports it: the pasteboard is not read where
-    /// its count is another one, and `gives` says whether iOS gives the text.
-    public func read(count: Int, gives: Bool = true) -> ClipboardRead {
+    /// its count is another one, `gives` says whether iOS gives the text, and `took` how long iOS took, which is the
+    /// time since the read began unless the test says.
+    public func read(count: Int, gives: Bool = true, took: Int64? = nil) -> ClipboardRead {
         let now = look()
-        guard now.count == count else { return ClipboardRead(count: now.count, hasStrings: now.hasStrings, body: nil) }
+        let took = took ?? readStarted.map { self.now - $0 } ?? 0
+        guard now.count == count else {
+            return ClipboardRead(count: now.count, hasStrings: now.hasStrings, body: nil, took: took)
+        }
         var body: ClipboardFrame.Body?
         if gives, case .text(let text) = item { body = text }
         contentReads += 1
-        return ClipboardRead(count: now.count, hasStrings: now.hasStrings, body: body)
+        return ClipboardRead(count: now.count, hasStrings: now.hasStrings, body: body, took: took)
     }
 
     public func deliverKey(usage: UInt32, pressed: Bool) { keys.append(Key(usage: usage, pressed: pressed)) }
@@ -607,12 +684,12 @@ public final class ClipboardRig {
         connect()
     }
 
-    /// Moves frames both ways until neither end has any.
+    /// Moves frames both ways until neither end has any, and tells the host of the pasteboard's answers.
     public func pump() {
         var rounds = 0
         while rounds < 200 {
             rounds += 1
-            var moved = false
+            var moved = env.deliver()
             for frame in env.drainSent() {
                 moved = true
                 if let decoded = roundTrip(frame, direction: .toGuest) { guest.receive(decoded) }

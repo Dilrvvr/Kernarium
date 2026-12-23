@@ -236,10 +236,12 @@ public struct ClipboardSetup: Equatable, Sendable {
         }
     }
 
-    /// The application is active again, with what a look finds now.
+    /// What a look finds now: taken when the application is active again, and after a paste that found the
+    /// pasteboard changed or emptied.
     public mutating func becameActive(_ look: Look) {
         switch step {
         case .inSettings: step = .returned
+        case .readyToPaste where !look.otherText: step = look.replaceable ? .readyToCopy : .nothingToPaste
         case .nothingToPaste where look.otherText, .readyToCopy where look.otherText: step = .readyToPaste
         case .readyToCopy where !look.replaceable: step = .nothingToPaste
         case .idle, .nothingToPaste, .readyToPaste, .readyToCopy, .copyPage, .pasting, .result, .returned, .done,

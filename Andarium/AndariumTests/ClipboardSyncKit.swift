@@ -24,6 +24,9 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
     var withholds = false
     private(set) var writes: [Write] = []
     private(set) var clears = 0
+    /// How long each content read of the first item takes on this clock, as a read iOS asks about does.
+    var clock: SyncClock?
+    var readTakes: Int64 = 0
 
     // The rig's looks run on the main thread (`SyncRig.inline`), so these are always read there.
     nonisolated var changeCount: Int {
@@ -57,9 +60,11 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
         }
     }
 
-    func readText() -> ClipboardFrame.Body? {
-        contentReads += 1
-        return text.map { ClipboardFrame.Body(plain: $0, html: html) }
+    nonisolated func readText() -> ClipboardFrame.Body? {
+        MainActor.assumeIsolated {
+            contentReads += 1
+            return text.map { ClipboardFrame.Body(plain: $0, html: html) }
+        }
     }
 
     /// What happens while iOS holds a content read of the first item.
@@ -68,27 +73,32 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
     nonisolated func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?) {
         MainActor.assumeIsolated {
             contentReads += 1
+            clock?.now += readTakes
             duringRead?()
             guard let text else { return (false, nil) }
             return (true, withholds ? nil : ClipboardFrame.Body(plain: text, html: html))
         }
     }
 
-    func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
-        writes.append(Write(body: body, options: options))
-        text = body.plain
-        html = body.html
-        picture = false
-        count += 1
-        lastWrite = (count, options)
+    nonisolated func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
+        MainActor.assumeIsolated {
+            writes.append(Write(body: body, options: options))
+            text = body.plain
+            html = body.html
+            picture = false
+            count += 1
+            lastWrite = (count, options)
+        }
     }
 
-    func clear() {
-        clears += 1
-        text = nil
-        html = nil
-        picture = false
-        count += 1
+    nonisolated func clear() {
+        MainActor.assumeIsolated {
+            clears += 1
+            text = nil
+            html = nil
+            picture = false
+            count += 1
+        }
     }
 
     /// The person copies on the device.
@@ -188,6 +198,10 @@ final class SyncRig {
     /// Where the automatic reads run: held by the rig unless the test gives another.
     private let readRunner: ClipboardSync.ReadRunner?
     let reads = HeldReads()
+    /// Where the other calls to the pasteboard run: at once, unless the test gives another.
+    private let worker: ClipboardSync.Worker?
+    /// What those calls still have to tell the main thread: `pump` tells it.
+    private var told: [@MainActor () -> Void] = []
     private(set) var codecFailures = 0
     private(set) var failures = 0
     private(set) var confirmations = 0
@@ -206,17 +220,20 @@ final class SyncRig {
     var iOSHasAsked = true
 
     /// Looks at the pasteboard at once, for a test that asks right after.
-    static let inline: ClipboardSync.LookRunner = { look, found in found(look()) }
+    nonisolated static let inline: ClipboardSync.LookRunner = { look, found in found(look()) }
 
     init(
         capability: Bool = true, receivesAndroidCopies: Bool = true, automatic: Bool = false,
         pasteboard: (any ClipboardPasteboard)? = nil,
         looks: @escaping ClipboardSync.LookRunner = SyncRig.inline,
-        reads readRunner: ClipboardSync.ReadRunner? = nil, forward: ((UInt32, Bool) -> Void)? = nil
+        reads readRunner: ClipboardSync.ReadRunner? = nil, worker: ClipboardSync.Worker? = nil,
+        forward: ((UInt32, Bool) -> Void)? = nil
     ) {
         other = pasteboard
         self.looks = looks
         self.readRunner = readRunner
+        self.worker = worker
+        self.pasteboard.clock = clock
         sync = makeSync(
             capability: capability, receivesAndroidCopies: receivesAndroidCopies, automatic: automatic,
             forward: forward)
@@ -231,9 +248,17 @@ final class SyncRig {
         let clock = clock
         let port = port
         let link = link
+        let atOnce: ClipboardSync.Worker = { [weak self] work in
+            let then = work()
+            self?.told.append(then)
+        }
+        // The test's clock is read on the main thread only, where the rig's own reads end.
+        var readClock = PasteboardRead.monotonic
+        if readRunner == nil { readClock = { MainActor.assumeIsolated { clock.now } } }
         let made = ClipboardSync(
             capability: capability, receivesAndroidCopies: receivesAndroidCopies, automatic: automatic,
             pasteboard: other ?? pasteboard, looks: looks, reads: readRunner ?? reads.runner,
+            worker: worker ?? atOnce, readClock: readClock,
             deliver: { [weak self] usage, pressed in
                 self?.delivered.append(DeliveredKey(usage: usage, pressed: pressed))
                 forward?(usage, pressed)
@@ -273,6 +298,10 @@ final class SyncRig {
     func pump() {
         for _ in 0..<200 {
             var moved = false
+            while !told.isEmpty {
+                moved = true
+                told.removeFirst()()
+            }
             for frame in link.take() {
                 moved = true
                 if let decoded = roundTrip(frame, .toGuest) { guest.receive(decoded) }

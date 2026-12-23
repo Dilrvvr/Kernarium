@@ -21,6 +21,8 @@ final class AutomaticPhone {
     private(set) var open: (number: Int, count: Int)?
     private var answered = 0
     private var allowed: Set<Int> = []
+    /// The copies the person refused: iOS answers a later read of one at once, with nothing and no question.
+    private var refused: Set<Int> = []
 
     /// On a device where iOS has asked before, unless the test says otherwise.
     init(_ setting: PasteSetting = .allow, up: Bool = true) {
@@ -63,8 +65,10 @@ final class AutomaticPhone {
     func poll() {
         guard open == nil, let last = env.automaticReads.last, last.number > answered else { return }
         open = last
-        if setting == .ask, !allowed.contains(last.count), inFront {
+        if setting == .ask, !allowed.contains(last.count), !refused.contains(last.count), inFront {
             questionUp = true
+            // The pasteboard is asked one thing at a time: a write waits behind the question's read.
+            env.holds = true
             rig.wait(50)
             if takesFront { leave() }
         }
@@ -76,17 +80,29 @@ final class AutomaticPhone {
         let asked = questionUp
         if asked {
             rig.wait(after)
-            if allow { allowed.insert(read.count) }
+            if allow { allowed.insert(read.count) } else { refused.insert(read.count) }
         }
         questionUp = false
         open = nil
         answered = read.number
-        let result = env.read(count: read.count, gives: asked ? allow : setting != .deny)
+        let result = env.read(
+            count: read.count, gives: asked ? allow : setting != .deny && !refused.contains(read.count))
         if asked, activeFirst { returnToFront() }
         host.automaticReadFinished(number: read.number, read: result)
+        env.holds = false
+        env.answer()
         rig.pump()
         if asked, !activeFirst { returnToFront() }
         look()
+    }
+
+    /// Gives the open read up to a test that answers it itself.
+    func take() -> (number: Int, count: Int)? {
+        let read = open
+        answered = read?.number ?? answered
+        open = nil
+        questionUp = false
+        return read
     }
 
     /// Looks and answers reads at once until nothing more happens.
@@ -337,7 +353,7 @@ struct ClipboardHostAutomaticTests {
             // The run's next copy is the Paste control's.
             p.env.copyElsewhere("p2")
             p.settle()
-            #expect(p.env.automaticReads.count == 1)
+            #expect(p.env.automaticReads.count == 2, "the second look, and no read after the refusal")
             #expect(p.host.pasteOfferDue())
         }
     }
@@ -510,28 +526,151 @@ struct ClipboardHostAutomaticTests {
     }
 
     @Test func anOldCopyThatReadsNilSaysNothingOfTheSetting() {
-        let p = AutomaticPhone(.deny)
-        p.leave()
-        p.env.tick(700_000)
-        p.env.copyElsewhere("p1")
-        p.returnToFront()
-        p.settle()
-        #expect(p.env.stops.isEmpty)
-        #expect(p.env.automaticReads.count == 1)
-        #expect(p.host.pasteOfferDue())
+        // A slow answer of it is looked at once more, and says nothing either.
+        for slow in [false, true] {
+            let p = AutomaticPhone(.deny)
+            p.leave()
+            p.env.tick(700_000)
+            p.env.copyElsewhere("p1")
+            p.returnToFront()
+            if slow {
+                p.poll()
+                p.rig.wait(1_000)
+                p.finish()
+            }
+            p.settle()
+            #expect(p.env.stops.isEmpty, "\(slow)")
+            #expect(p.env.automaticReads.count == (slow ? 2 : 1), "\(slow)")
+            #expect(p.host.pasteOfferDue(), "\(slow)")
+        }
     }
 
-    /// Nothing but its time tells a refused question from a fetch that failed late.
-    @Test func anEmptyAnswerThatTookLongIsTakenForARefusal() {
+    @Test func aSecondLookAtATextThatWentSaysNothing() throws {
         let p = AutomaticPhone(.deny)
         p.copyHere("p1")
         p.poll()
         p.rig.wait(1_000)
         p.finish()
+        p.rig.wait(ClipboardHost.AutomaticLimits.secondLook)
+        p.look()
+        p.poll()
+        let again = try #require(p.take())
+        p.host.automaticReadFinished(
+            number: again.number, read: ClipboardRead(count: again.count, hasStrings: false, body: nil, took: 10))
+        #expect(p.env.stops.isEmpty && p.env.refusedReports == 0)
+    }
+
+    /// While the pasteboard is being written no text read before is sent: the write may take its copy's place.
+    @Test func aTextReadWaitsForTheWriteUnderWay() throws {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        let open = try #require(p.take())
+        p.env.holds = true
+        p.guest.copy("a1")
+        p.rig.pump()
+        p.rig.wait(600)
+        p.host.automaticReadFinished(number: open.number, read: p.env.read(count: open.count))
+        p.rig.pump()
+        #expect(p.guest.setIDs.isEmpty, "the text waits")
+        p.env.holds = false
+        p.env.answer()
         p.settle()
-        #expect(p.env.stops == [.refused])
-        #expect(p.env.automaticReads.count == 1)
-        #expect(!p.host.pasteOfferDue())
+        #expect(p.guest.setIDs.isEmpty && p.env.text == "a1")
+    }
+
+    @Test func noCopyIsReadWhileAWriteIsUnderWay() {
+        let p = AutomaticPhone()
+        p.env.holds = true
+        p.guest.copy("a1")
+        p.rig.pump()
+        p.rig.wait(600)
+        p.env.copyElsewhere("p1")
+        p.rig.look()
+        p.rig.wait(10)
+        #expect(p.env.automaticReads.isEmpty)
+        p.env.holds = false
+        p.env.answer()
+        p.settle()
+        #expect(p.sent == ["p1"])
+    }
+
+    /// The time of one answer does not tell a refused question from a fetch that failed late: the second look does.
+    @Test func anEmptyAnswerThatTookLongIsLookedAtAgain() {
+        for then in ["at once", "late", "text"] {
+            let p = AutomaticPhone(.deny)
+            p.copyHere("p1")
+            p.poll()
+            p.rig.wait(1_000)
+            p.finish()
+            #expect(p.env.stops.isEmpty && p.env.askedReports == 0, "\(then)")
+            #expect(!p.host.pasteOfferDue(), "\(then)")
+            if then == "text" { p.setting = .allow }
+            p.rig.wait(ClipboardHost.AutomaticLimits.secondLook)
+            p.look()
+            p.poll()
+            if then == "late" { p.rig.wait(1_000) }
+            p.finish()
+            p.settle()
+            #expect(p.env.automaticReads.count == 2, "\(then)")
+            switch then {
+            case "at once":
+                #expect(p.env.stops == [.refused] && p.env.refusedReports == 1)
+                #expect(!p.host.pasteOfferDue())
+            case "late":
+                #expect(p.env.stops.isEmpty && p.env.askedReports == 0)
+                #expect(p.host.pasteOfferDue())
+            default:
+                #expect(p.env.stops.isEmpty && p.env.askedReports == 0 && p.sent == ["p1"])
+                #expect(p.env.allowedReports == 0 && !p.host.pasteOfferDue())
+            }
+        }
+    }
+
+    /// Home during iOS's question ends it with no answer of the person's: that copy is read afresh on return.
+    @Test func anEmptyAnswerAroundLeavingIsNoRefusal() throws {
+        for answerFirst in [true, false] {
+            let p = AutomaticPhone(.ask)
+            p.copyHere("p1")
+            p.poll()
+            p.rig.wait(2_000)
+            let open = try #require(p.take())
+            let read = p.env.read(count: open.count, gives: false)
+            if answerFirst {
+                p.host.automaticReadFinished(number: open.number, read: read)
+                p.host.didEnterBackground()
+            } else {
+                p.host.didEnterBackground()
+                p.host.automaticReadFinished(number: open.number, read: read)
+            }
+            p.env.holds = false
+            p.env.answer()
+            p.rig.wait(10_000)
+            p.returnToFront()
+            p.poll()
+            #expect(p.env.automaticReads.count == 2 && p.questionUp, "\(answerFirst)")
+            #expect(p.env.stops.isEmpty && p.env.askedReports == 0, "\(answerFirst)")
+        }
+    }
+
+    /// The copy is read afresh after such a leave: a quick empty answer of that read is no refusal yet.
+    @Test func anEmptyAnswerAroundLeavingLeavesNoSecondLook() throws {
+        let p = AutomaticPhone(.ask)
+        p.copyHere("p1")
+        p.poll()
+        p.rig.wait(2_000)
+        let open = try #require(p.take())
+        p.host.automaticReadFinished(number: open.number, read: p.env.read(count: open.count, gives: false))
+        p.host.didEnterBackground()
+        p.env.holds = false
+        p.env.answer()
+        p.setting = .deny
+        p.rig.wait(10_000)
+        p.returnToFront()
+        p.poll()
+        p.finish()
+        #expect(p.env.automaticReads.count == 2)
+        #expect(p.env.stops.isEmpty && p.env.askedReports == 0)
     }
 
     @Test func aCopyOverTheLimitSaysItFailedAndIsNotSent() {
@@ -769,7 +908,7 @@ struct ClipboardHostAutomaticTests {
         let host = p.host
         let guest = p.guest
         var broken: String?
-        env.onWrite = { [weak host] _, _ in
+        env.onWriteAsked = { [weak host] in
             if let host, host.phase != .live { broken = "a write while \(host.phase)" }
         }
         env.onAutomaticRead = { [weak host, weak p] in

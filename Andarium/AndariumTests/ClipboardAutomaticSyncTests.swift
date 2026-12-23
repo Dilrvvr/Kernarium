@@ -24,15 +24,17 @@ struct ClipboardAutomaticSyncTests {
 
     private func end(_ rig: SyncRig) {
         rig.reads.finish()
+        rig.pasteboard.readTakes = 0
         rig.pump()
     }
 
     private func body(_ text: String) -> ClipboardFrame.Body { ClipboardFrame.Body(plain: text) }
 
-    /// iOS's question takes the front and gives it back when the person answers, `after` milliseconds later.
+    /// iOS's question takes the front and gives it back when the person answers, `after` milliseconds later, and
+    /// the read under way takes that long.
     private func iosAsks(_ rig: SyncRig, after milliseconds: Int64) {
         rig.sync.willResignActive()
-        rig.clock.now += milliseconds
+        rig.pasteboard.readTakes = milliseconds
         rig.sync.didBecomeActive()
     }
 
@@ -129,6 +131,11 @@ struct ClipboardAutomaticSyncTests {
         copy("refused", on: rig)
         iosAsks(rig, after: 2_000)
         end(rig)
+        #expect(rig.stops.isEmpty && rig.askedReports == 0 && rig.offers == 0, "one slow empty answer is no refusal")
+        // The second look: iOS answers at once, with nothing.
+        rig.wait(2_000)
+        #expect(rig.reads.count == 1)
+        end(rig)
         #expect(rig.stops == [true] && rig.stopReasons == [.refused] && rig.askedReports == 1)
         #expect(rig.offers == 0)
         #expect(rig.guest.appliedSets.isEmpty)
@@ -192,15 +199,76 @@ struct ClipboardAutomaticSyncTests {
         #expect(rig.guest.appliedSets == [body("from elsewhere")])
     }
 
+    /// The read is timed where it is made: what keeps the main thread from hearing of it says nothing of iOS.
+    @Test func aBusyMainThreadDoesNotTurnAReadIntoAnAskedOne() {
+        let rig = rig()
+        copy("quick", on: rig)
+        rig.clock.now += 5_000
+        end(rig)
+        #expect(rig.askedReports == 0 && rig.guest.appliedSets == [body("quick")])
+    }
+
+    /// A read that is slow under a setting that allows it, and gives nothing: nothing is said of the setting, and the
+    /// copy is read again.
+    @Test func aSlowReadThatGivesNothingEndsNothing() {
+        let rig = rig()
+        rig.pasteboard.withholds = true
+        copy("slow", on: rig)
+        rig.pasteboard.readTakes = 1_000
+        end(rig)
+        #expect(rig.stops.isEmpty && rig.askedReports == 0 && rig.offers == 0)
+        rig.pasteboard.withholds = false
+        rig.wait(2_000)
+        end(rig)
+        #expect(rig.stops.isEmpty && rig.askedReports == 0)
+        #expect(rig.guest.appliedSets == [body("slow")])
+    }
+
+    // MARK: The writes
+
+    /// A write is made only over what the application saw there, or over nothing, and keeps a sensitive text no
+    /// longer for having waited.
+    @Test func aWriteKeepsWhatCameSinceAndALateOneKeepsItsDeadline() {
+        let pasteboard = FakeDevicePasteboard()
+        pasteboard.copyOnDevice("seen")
+        let seen = pasteboard.count
+        pasteboard.copyOnDevice("newer")
+        let now = ContinuousClock.now
+        func write(
+            _ options: ClipboardWriteOptions, expecting: Int?, asked: ContinuousClock.Instant = .now,
+            wanted: Bool = true
+        ) -> ClipboardChange? {
+            PasteboardCall.write(
+                body("android"), options: options, expecting: expecting, asked: asked, at: pasteboard,
+                wanted: { wanted })
+        }
+        #expect(write(.none, expecting: seen) == nil, "another copy is there")
+        #expect(write(.none, expecting: pasteboard.count, wanted: false) == nil, "the application left")
+        #expect(write(.sensitive, expecting: nil, asked: now - .seconds(121)) == nil, "its time is over")
+        #expect(pasteboard.text == "newer" && pasteboard.writes.isEmpty)
+        let count = pasteboard.count
+        #expect(
+            write(.sensitive, expecting: count, asked: now - .seconds(20)) == .init(before: count, after: count + 1))
+        let lifetime = pasteboard.writes.last?.options.expiresAfterMilliseconds ?? 0
+        #expect(lifetime > 90_000 && lifetime <= 100_000)
+        pasteboard.clear()
+        #expect(write(.none, expecting: seen) != nil, "nothing is there to keep")
+        let cleared = pasteboard.clears
+        #expect(PasteboardCall.clear(expecting: seen, at: pasteboard, wanted: { true }) == nil)
+        #expect(PasteboardCall.clear(expecting: pasteboard.count, at: pasteboard, wanted: { false }) == nil)
+        #expect(pasteboard.clears == cleared)
+        #expect(PasteboardCall.clear(expecting: pasteboard.count, at: pasteboard, wanted: { true }) != nil)
+    }
+
     // MARK: The read
 
     /// The read gives the text of the copy that was counted, or what stood in its place.
     @Test func theReadTakesTheCountedCopyOnly() {
         let pasteboard = FakeDevicePasteboard()
         pasteboard.copyOnDevice("one")
-        let taken = PasteboardRead.take(at: pasteboard, count: pasteboard.count)
+        let taken = PasteboardRead.take(at: pasteboard, count: pasteboard.count, clock: { 0 })
         #expect(taken == ClipboardRead(count: pasteboard.count, hasStrings: true, body: body("one")))
-        let stale = PasteboardRead.take(at: pasteboard, count: pasteboard.count - 1)
+        let stale = PasteboardRead.take(at: pasteboard, count: pasteboard.count - 1, clock: { 0 })
         #expect(stale == ClipboardRead(count: pasteboard.count, hasStrings: true, body: nil))
         #expect(pasteboard.contentReads == 1, "a stale count is not read")
     }

@@ -99,14 +99,27 @@ extension AppModel {
     private func pasteInClipboardSetup() {
         guard let device = clipboardDevice, clipboardSetup.paste(active: device.inFront) else { return }
         clipboardSetupTask = Task { [weak self] in
-            let read = await device.paste()
-            self?.clipboardSetupRead(read)
+            await self?.makeClipboardSetupPaste(on: device)
         }
+    }
+
+    /// The first paste and what it showed. Where it found the pasteboard changed or emptied, a look tells what the
+    /// sheet's button is to do now.
+    private func makeClipboardSetupPaste(on device: any ClipboardSetupDevice) async {
+        let read = await device.paste()
+        clipboardSetupRead(read)
+        guard read.changed, !Task.isCancelled, clipboardSetup.step == .readyToPaste else { return }
+        let look = await device.look(ownWrite: clipboardOwnWrite)
+        guard !Task.isCancelled else { return }
+        clipboardSetup.becameActive(look)
     }
 
     private func clipboardSetupRead(_ read: ClipboardSetup.Read) {
         if ClipboardHost.iOSAsked(took: read.took, background: read.background) { clipboardIOSHasAsked = true }
-        guard let outcome = clipboardSetup.pasted(read, iOSHasAsked: clipboardIOSHasAsked) else { return }
+        // A setup that was left while the read was under way takes nothing of it.
+        guard !Task.isCancelled,
+            let outcome = clipboardSetup.pasted(read, iOSHasAsked: clipboardIOSHasAsked)
+        else { return }
         clipboardAccess = ClipboardAccessPreference.State(outcome)
     }
 
@@ -120,7 +133,7 @@ extension AppModel {
             guard let self, !Task.isCancelled else { return }
             self.clipboardSetup.looked(beforeCopyPage: look)
             guard self.clipboardSetup.step == .copyPage else {
-                if self.clipboardSetup.paste(active: device.inFront) { self.clipboardSetupRead(await device.paste()) }
+                if self.clipboardSetup.paste(active: device.inFront) { await self.makeClipboardSetupPaste(on: device) }
                 return
             }
             let opening = await device.openCopyPage(keepingOwnText: look.hasStrings)
@@ -155,6 +168,7 @@ extension AppModel {
         }
         guard clipboardSetup.copied(active: device.inFront) else { return }
         clipboardSetupRead(await device.paste())
+        // Whether or not the setup was left meanwhile.
         await device.takeBackCopy()
     }
 
@@ -205,11 +219,12 @@ extension AppModel {
     func clipboardBecameActive() {
         guard let device = clipboardDevice,
             clipboardSetup.step == .inSettings || clipboardSetup.step == .nothingToPaste
-                || clipboardSetup.step == .readyToCopy
+                || clipboardSetup.step == .readyToCopy || clipboardSetup.step == .readyToPaste
         else { return }
         let ownWrite = clipboardOwnWrite
         clipboardSetupTask = Task { [weak self] in
             let look = await device.look(ownWrite: ownWrite)
+            guard !Task.isCancelled else { return }
             self?.clipboardSetup.becameActive(look)
         }
     }

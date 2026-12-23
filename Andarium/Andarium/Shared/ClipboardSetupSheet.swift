@@ -24,7 +24,8 @@ private struct ClipboardSetupPresentation: ViewModifier {
 }
 
 /// The sheet of the guided setup, in the shape of the Face ID question. Its first button is the next step and its
-/// second Not now, and closing it loses nothing: the Clipboard switch stays on.
+/// second Not now, and closing it loses nothing: the Clipboard switch stays on. The first button waits while a step
+/// works; Not now and the swipe never do.
 struct ClipboardSetupSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var height
@@ -82,7 +83,6 @@ struct ClipboardSetupSheet: View {
         }
         .presentationDetents([.large])
         .presentationSizing(.form)
-        .interactiveDismissDisabled(busy)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .default, value: screen)
         .onChange(of: model.clipboardSetup.screen) { _, next in
             guard let next else { return }
@@ -203,7 +203,7 @@ struct ClipboardSetupSheet: View {
             }
             .font(.body.weight(.semibold))
             .frame(minHeight: 44)
-            .disabled(busy)
+            // Not now stays while a step works: the pasteboard's service may take any length of time.
             .accessibilityIdentifier("clipboard-setup-second")
         } else {
             Color.clear.frame(height: 44).accessibilityHidden(true)

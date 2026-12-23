@@ -9,8 +9,9 @@ import UIKit
 
 /// A pasteboard whose service can stop answering, for the count and for the kind: a read waits until it answers again,
 /// and gets what is there then, as `UIPasteboard`'s do. It notes the reads, and those the main thread made.
-nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchecked Sendable {
-    enum Read { case count, kind, content }
+nonisolated final class StallingPasteboard: ClipboardPasteboard, @unchecked Sendable {
+    /// What a call asks for; `change` is a write or a clear.
+    enum Read { case count, kind, content, change }
 
     private let state = NSCondition()
     private var stalled: Set<Read> = []
@@ -59,14 +60,14 @@ nonisolated private final class StallingPasteboard: ClipboardPasteboard, @unchec
         }
     }
 
-    @MainActor func readText() -> ClipboardFrame.Body? {
-        state.withLock { contents += 1 }
+    func readText() -> ClipboardFrame.Body? {
+        read(.content) { _ in contents += 1 }
         return nil
     }
-    @MainActor func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
-        state.withLock { contents += 1 }
+    func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
+        read(.change) { _ in contents += 1 }
     }
-    @MainActor func clear() { state.withLock { contents += 1 } }
+    func clear() { read(.change) { _ in contents += 1 } }
     func ownWriteOptions(at count: Int) -> ClipboardWriteOptions { .none }
 }
 
@@ -98,7 +99,9 @@ private final class HeldLooks {
 @Suite(.serialized)
 struct ClipboardLookTests {
     private func rig(_ pasteboard: StallingPasteboard) -> SyncRig {
-        SyncRig(receivesAndroidCopies: false, pasteboard: pasteboard, looks: ClipboardSync.offMainThread)
+        SyncRig(
+            receivesAndroidCopies: false, pasteboard: pasteboard, looks: ClipboardSync.offMainThread,
+            worker: ClipboardSync.workOffMainThread)
     }
 
     /// Polls until there is an offer, and a few times more: how many offers there are then.
@@ -193,13 +196,49 @@ struct ClipboardLookTests {
         rig.sync.stop()
     }
 
+    /// A service that never answers: the run goes through its start, copies of both sides, a paste, a leave, the
+    /// return and its end, and the main thread makes no call to the pasteboard. What is not written by the end of the
+    /// run is never written.
+    @Test func aPasteboardThatNeverAnswersHoldsBackItsOwnWorkAlone() async throws {
+        let pasteboard = StallingPasteboard()
+        pasteboard.stall([.count, .kind, .content, .change])
+        let rig = SyncRig(
+            automatic: true, pasteboard: pasteboard, looks: ClipboardSync.offMainThread,
+            reads: ClipboardSync.readOffMainThread, worker: ClipboardSync.workOffMainThread)
+        let began = ContinuousClock.now
+        rig.bringUp()
+        #expect(try await until { pasteboard.readsWaiting == 1 })
+        rig.guest.copy("from android")
+        rig.pump()
+        rig.wait(600)
+        rig.cmdV()
+        rig.wait(10_000)
+        #expect(rig.failures == 1, "the paste is given up")
+        rig.sync.willResignActive()
+        rig.sync.didEnterBackground()
+        rig.sync.didBecomeActive()
+        rig.pump()
+        rig.guest.copy("again")
+        rig.pump()
+        rig.wait(600)
+        for _ in 0..<5 { rig.sync.checkOffer() }
+        rig.sync.guestDidStop()
+        rig.sync.stop()
+        #expect(ContinuousClock.now - began < .seconds(3), "the main thread waited for the pasteboard")
+        pasteboard.stall([])
+        #expect(try await until { pasteboard.readsWaiting == 0 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pasteboard.readsOnMain == 0)
+        #expect(pasteboard.contentUses == 0, "nothing was written after the run ended")
+    }
+
     /// iOS holds a read until the person answers its question. The read waits off the main thread, and the looks
     /// and the bridge go on.
     @Test func aReadThatIosHoldsKeepsTheMainThreadFreeAndIsSentWhenItEnds() async throws {
         let pasteboard = StallingPasteboard()
         let rig = SyncRig(
             automatic: true, pasteboard: pasteboard, looks: ClipboardSync.offMainThread,
-            reads: ClipboardSync.readOffMainThread)
+            reads: ClipboardSync.readOffMainThread, worker: ClipboardSync.workOffMainThread)
         rig.bringUp()
         #expect(try await until { rig.sync.host.settledCounts != nil })
         pasteboard.copy()
@@ -221,8 +260,7 @@ struct ClipboardLookTests {
                 rig.pump()
                 return rig.guest.appliedSets == [ClipboardFrame.Body(plain: "held")]
             }, "the text read is sent once the read ends")
-        // The machine looks at the count itself as the front is lost and before it sends; only the text waits.
-        #expect(pasteboard.contentReadsOnMain == 0)
+        #expect(pasteboard.readsOnMain == 0)
         rig.sync.stop()
     }
 

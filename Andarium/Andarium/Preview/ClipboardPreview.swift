@@ -74,7 +74,8 @@ extension AppModel {
         let language = Bundle.main.preferredLocalizations.first ?? "en"
         let server = ClipboardCopyServer(
             page: ClipboardCopyPage.html(
-                line: ClipboardWords.copyPageLine, button: ClipboardWords.copyPageButton, language: language))
+                line: ClipboardWords.copyPageLine.keepingTogether, button: ClipboardWords.copyPageButton,
+                language: language))
         Task {
             // The sheet that the page covers is up first.
             try? await Task.sleep(for: .seconds(1))

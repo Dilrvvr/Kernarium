@@ -35,10 +35,11 @@ extension ClipboardHost {
         /// `androidSeq` and the session when the read began: the SET is based on what Android had then.
         var base: UInt64
         var session: UInt64?
-        var started: Int64
         /// The copy is younger than this.
         var age: Int64
         var second: Bool
+        /// The second look at a copy that a slow read gave nothing of.
+        var afterSlow: Bool
         /// The application lost the front during the read.
         var resigned = false
         var background = false
@@ -90,10 +91,12 @@ extension ClipboardHost {
     /// A3, then A1. Returns whether it did anything.
     func automaticTick() -> Bool {
         guard automatic else { return false }
-        if let text = automaticText, phase == .live, link == .open, guestElig == .eligible, set == nil {
+        if let text = automaticText, phase == .live, link == .open, guestElig == .eligible, set == nil,
+            operation == nil, let current = count()
+        {
             // A3: the text goes only while the copy it was read from is still there, in the session it was read in.
             automaticText = nil
-            if text.session == session, count() == text.count {
+            if text.session == session, current == text.count {
                 trace("A3", Int64(text.count))
                 sendSet(text.body, readCount: text.count, gesture: nil, origin: .automatic(base: text.base))
             } else {
@@ -104,24 +107,26 @@ extension ClipboardHost {
         }
         guard let look = latestLook, readStop == nil, !readerBusy, link == .open, guestElig == .eligible,
             phase == .live,
-            !guestPaused, !automaticBusy, set == nil, pendingWrite == nil, waitingTap == nil, loading == nil,
-            !queueActive
+            !guestPaused, !automaticBusy, set == nil, pendingWrite == nil, operation == nil, waitingTap == nil,
+            loading == nil, !queueActive
         else { return false }
         // The copy from before the run, the one read already and the one the host wrote are not read.
         let count = look.count
         guard look.hasStrings, count != offerBaseline, count != lastRead, count != ownWriteCount else { return false }
         var second = false
+        var afterSlow = false
         if let again = secondLook, again.count == count {
             guard env.now >= again.due else { return false }
             second = true
+            afterSlow = again.afterSlow
         }
         // A1.
         secondLook = nil
         lastRead = count
         readNumber += 1
         automaticRead = AutomaticRead(
-            number: readNumber, count: count, base: androidSeq, session: session, started: env.now,
-            age: env.continuousNow - changedAfter, second: second)
+            number: readNumber, count: count, base: androidSeq, session: session,
+            age: env.continuousNow - changedAfter, second: second, afterSlow: afterSlow)
         trace("A1", Int64(count))
         readerBusy = true
         env.startAutomaticRead(readNumber, count: count)
@@ -141,39 +146,53 @@ extension ClipboardHost {
                 note(found.count)
                 latestLook = Look(count: found.count, hasStrings: found.hasStrings)
             }
-            let asked = Self.iOSAsked(took: env.now - read.started, background: read.background)
-            if asked { env.automaticReadAsked(refused: found.count == read.count && found.body == nil) }
+            // Timed where the read was made: a busy main thread says nothing of iOS.
+            let asked = Self.iOSAsked(took: found.took, background: read.background)
+            // A slow read that gave nothing tells nothing yet, so only one that gave text is reported.
+            if asked, found.body != nil { env.automaticReadAsked(refused: false) }
             // A newer copy is A1's to read.
-            if found.count == read.count {
-                if let body = found.body {
-                    if !body.plain.isEmpty {
-                        if body.withinCap {
-                            automaticText = AutomaticText(
-                                body: body, count: read.count, base: read.base, session: read.session)
-                            if !asked, !read.background, read.count == madeElsewhere { env.automaticReadAllowed() }
-                        } else {
-                            failed()
-                        }
-                    }
-                } else if asked {
-                    // The person refused this copy: the card does not offer it either, and the run reads no more.
-                    lastOffered = read.count
-                    stopReads(.refused)
-                } else if read.resigned || read.background {
-                    lastRead = nil
-                } else if env.iOSHasAsked, found.hasStrings, read.age < AutomaticLimits.readableAge {
-                    if read.second {
-                        cardFor = read.count
-                        stopReads(.denied)
-                    } else {
-                        lastRead = nil
-                        secondLook = (read.count, env.now + AutomaticLimits.secondLook)
-                    }
-                } else {
-                    cardFor = read.count
+            guard found.count == read.count else { return }
+            if let body = found.body {
+                guard !body.plain.isEmpty else { return }
+                guard body.withinCap else {
+                    failed()
+                    return
                 }
+                automaticText = AutomaticText(body: body, count: read.count, base: read.base, session: read.session)
+                if !asked, !read.background, read.count == madeElsewhere { env.automaticReadAllowed() }
+            } else if asked {
+                // iOS asked and was refused, or a slow read found nothing, as that of a copy that does not come from
+                // another device does. The second look tells them apart; a second slow one leaves it to the card.
+                if read.second {
+                    cardFor = read.count
+                } else {
+                    lookAgain(at: read.count, afterSlow: true, leaving: read.resigned || phase == .away)
+                }
+            } else if read.resigned || read.background {
+                lastRead = nil
+            } else if read.afterSlow, found.hasStrings, read.age < AutomaticLimits.readableAge {
+                // iOS answers at once now: the question was refused. The card does not offer that copy either, and
+                // the run reads no more.
+                lastOffered = read.count
+                env.automaticReadAsked(refused: true)
+                stopReads(.refused)
+            } else if env.iOSHasAsked, found.hasStrings, read.age < AutomaticLimits.readableAge {
+                if read.second {
+                    cardFor = read.count
+                    stopReads(.denied)
+                } else {
+                    lookAgain(at: read.count, afterSlow: false, leaving: false)
+                }
+            } else {
+                cardFor = read.count
             }
         }
+    }
+
+    private func lookAgain(at count: Int, afterSlow: Bool, leaving: Bool) {
+        lastRead = nil
+        secondLook = SecondLook(
+            count: count, due: env.now + AutomaticLimits.secondLook, afterSlow: afterSlow, leaving: leaving)
     }
 
     /// A4: this run reads no more copies by itself.
@@ -211,6 +230,10 @@ extension ClipboardHost {
         }
     }
 
-    /// The application is in the background: a read that ends there says nothing of the setting.
-    public func didEnterBackground() { automaticRead?.background = true }
+    /// The application is in the background: a read that ends there says nothing of the setting, and an empty answer
+    /// that came as the application left is no refusal, so the copy is read afresh on return.
+    public func didEnterBackground() {
+        automaticRead?.background = true
+        if secondLook?.leaving == true { secondLook = nil }
+    }
 }

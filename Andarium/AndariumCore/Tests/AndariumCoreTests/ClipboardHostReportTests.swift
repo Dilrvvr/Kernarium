@@ -30,7 +30,7 @@ struct ClipboardHostReportTests {
         kit.env.copyElsewhere("typed on the phone")
         _ = kit.keyDown(ClipboardKit.command)
         _ = kit.keyDown(ClipboardKit.v)
-        kit.host.paste()
+        kit.paste()
         #expect(kit.host.set != nil)
         kit.host.received(
             .clip(epoch: epoch, session: session, seq: UInt64.max, body: .init(plain: "last"), flags: []))
@@ -112,11 +112,123 @@ struct ClipboardHostReportTests {
         #expect(kit.env.text == "next")
     }
 
+    /// The device's pasteboard is asked one thing at a time and takes Android's copies in their order, however long
+    /// it keeps each waiting.
+    @Test func twoQuickCopiesReachThePasteboardInOrder() {
+        let kit = ClipboardKit()
+        kit.env.holds = true
+        kit.androidCopies("first")
+        kit.rig.wait(600)
+        kit.androidCopies("second")
+        kit.rig.wait(600)
+        #expect(kit.env.writes.isEmpty)
+        kit.env.holds = false
+        kit.env.answer()
+        kit.rig.pump()
+        kit.rig.wait(600)
+        #expect(kit.env.writes.map(\.body.plain) == ["first", "second"])
+        #expect(kit.env.text == "second")
+    }
+
+    /// A write that has not begun when the front is lost is not made then, and is made on the return.
+    @Test func aWriteThatWaitedAsTheApplicationLeftIsMadeOnReturn() {
+        let kit = ClipboardKit()
+        kit.env.holds = true
+        kit.androidCopies("a")
+        kit.rig.wait(600)
+        kit.env.dropWaiting()
+        kit.host.willResignActive()
+        kit.env.holds = false
+        kit.env.answer()
+        #expect(kit.env.writes.isEmpty)
+        kit.host.didBecomeActive()
+        kit.rig.pump()
+        kit.rig.wait(1_000)
+        #expect(kit.env.text == "a" && kit.env.writes.count == 1)
+    }
+
+    /// A write under way as the application leaves is not made a second time, whichever ends first: the write or the
+    /// return.
+    @Test func aWriteUnderWayAsTheApplicationLeftIsMadeOnce() {
+        for answerFirst in [true, false] {
+            let kit = ClipboardKit()
+            kit.env.holds = true
+            kit.androidCopies("a")
+            kit.settle()
+            kit.host.willResignActive()
+            if answerFirst {
+                kit.env.holds = false
+                kit.env.answer()
+            }
+            kit.host.didBecomeActive()
+            kit.rig.pump()
+            kit.settle(1_000)
+            kit.env.holds = false
+            kit.env.answer()
+            kit.settle(1_000)
+            #expect(kit.env.writes.count == 1 && kit.env.text == "a", "\(answerFirst)")
+        }
+    }
+
+    @Test func oneWriteOrClearIsUnderWayAtATime() {
+        let kit = ClipboardKit()
+        kit.androidCopies("pw", sensitive: true)
+        kit.settle()
+        kit.env.holds = true
+        kit.androidCopies("next")
+        kit.settle()
+        kit.guest.clearClip()
+        kit.rig.pump()
+        #expect(kit.env.mostChangesWaiting == 1)
+    }
+
+    /// A clear under way as the application leaves moves the count the next echo compares with, as a write does.
+    @Test func aClearUnderWayAsTheApplicationLeftMovesTheCountKept() {
+        let kit = ClipboardKit()
+        kit.androidCopies("pw", sensitive: true)
+        kit.settle()
+        kit.env.holds = true
+        kit.guest.clearClip()
+        kit.rig.pump()
+        kit.host.willResignActive()
+        #expect(kit.host.baseCount == .count(kit.env.changeCount))
+        kit.env.holds = false
+        kit.env.answer()
+        #expect(kit.env.clears == 1)
+        #expect(kit.host.baseCount == .count(kit.env.changeCount))
+    }
+
+    /// A clear still due as Android stops is dropped with the rest of what was known of its clipboard.
+    @Test func aRestartOfAndroidKeepsNoClearDue() {
+        let kit = ClipboardKit()
+        kit.env.holds = true
+        kit.androidCopies("pw", sensitive: true)
+        kit.settle()
+        kit.guest.clearClip()
+        kit.rig.pump()
+        kit.host.guestDidStop()
+        kit.env.holds = false
+        kit.env.answer()
+        kit.settle()
+        #expect(kit.env.text == "pw" && kit.env.clears == 0)
+    }
+
+    /// A count that has not been seen since the return keeps no clear back: the clear itself finds out.
+    @Test func aClearIsMadeWhereNoCountHasBeenSeen() {
+        let kit = ClipboardKit()
+        kit.androidCopies("pw", sensitive: true)
+        kit.settle()
+        kit.env.noCount = true
+        kit.guest.clearClip()
+        kit.rig.pump()
+        #expect(kit.env.text == nil && kit.env.clears == 1)
+    }
+
     @Test func noWriteIsMadeInTheBackground() {
         // I1: the pasteboard is written only in phase Live with the link open.
         let kit = ClipboardKit()
         var violations = 0
-        kit.env.onWrite = { _, _ in
+        kit.env.onWriteAsked = {
             if kit.host.phase != .live || kit.host.link != .open { violations += 1 }
         }
         kit.androidCopies("a")
@@ -137,7 +249,8 @@ struct ClipboardHostReportTests {
         // H9a.
         let kit = ClipboardKit()
         kit.androidCopies("a")
-        let report = ClipboardFrame.clip(epoch: kit.guest.epoch, session: kit.guest.session, seq: 1, body: .init(plain: "old"))
+        let report = ClipboardFrame.clip(
+            epoch: kit.guest.epoch, session: kit.guest.session, seq: 1, body: .init(plain: "old"))
         kit.host.received(report)
         kit.rig.wait(600)
         #expect(kit.env.writes.count == 1)
@@ -429,7 +542,9 @@ struct ClipboardHostReportTests {
         twice.rig.pump()
         #expect(twice.env.writes.count == 1)
         twice.host.received(
-            .clip(epoch: twice.guest.epoch, session: twice.guest.session, seq: 1, body: .init(plain: "secret"), flags: [.release]))
+            .clip(
+                epoch: twice.guest.epoch, session: twice.guest.session, seq: 1, body: .init(plain: "secret"),
+                flags: [.release]))
         twice.rig.wait(1_000)
         #expect(twice.env.writes.count == 1, "the second release is a report that is not newer")
     }

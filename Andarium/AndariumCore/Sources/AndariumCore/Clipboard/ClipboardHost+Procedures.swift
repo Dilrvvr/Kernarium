@@ -28,7 +28,7 @@ extension ClipboardHost {
             if live {
                 let c = count()
                 pendingWrite = Staged(report: report, count: c, time: env.continuousNow)
-                iosMark = c
+                if let c { iosMark = c }
             } else {
                 pending = Pending(report: report, time: env.continuousNow)
                 changedAway = true
@@ -44,8 +44,8 @@ extension ClipboardHost {
             // 4.
             pendingWrite = nil
             pending = nil
-            if live, report.clip != .empty { iosMark = count() }
-            if live, report.clip == .empty, lastWriteSensitive, let own = ownWriteCount, count() == own { clear() }
+            if live, report.clip != .empty, let c = count() { iosMark = c }
+            if live, report.clip == .empty { clearDue = true }
             if !live { changedAway = true }
         }
     }
@@ -65,15 +65,37 @@ extension ClipboardHost {
         }
     }
 
-    /// P-clear: the pasteboard's items become none.
-    func clear() {
-        env.clearPasteboard()
+    /// P-clear, once no write is under way: the pasteboard's items become none, if the sensitive text that the host
+    /// wrote is what it holds. Returns whether it did anything.
+    func clearTick() -> Bool {
+        guard clearDue, operation == nil else { return false }
+        clearDue = false
+        guard phase != .away, lastWriteSensitive, let own = ownWriteCount, count().map({ $0 == own }) ?? true else {
+            return true
+        }
+        operation = .clear
         latestLook = nil
-        let c = count()
-        if let own = ownWriteCount, c == own + 1 { ownWriteCount = c } else { ownWriteCount = nil }
-        iosMark = ownWriteCount
-        lastWriteSensitive = false
-        trace("P-clear")
+        env.clearPasteboard(expecting: own) { [weak self] change in self?.cleared(change) }
+        return true
+    }
+
+    private func cleared(_ change: ClipboardChange?) {
+        turn {
+            operation = nil
+            latestLook = nil
+            guard let change else { return }
+            ownWriteCount = change.after == change.before + 1 ? change.after : nil
+            iosMark = ownWriteCount
+            lastWriteSensitive = false
+            rebase(over: change)
+            trace("P-clear")
+        }
+    }
+
+    /// The host's own write or clear moved the count: what waits for the one before waits for the one after.
+    private func rebase(over change: ClipboardChange) {
+        if pendingWrite?.count == change.before { pendingWrite?.count = change.after }
+        if baseCount == .count(change.before) { baseCount = .count(change.after) }
     }
 
     /// P-mark: the host's MARK, and phase Syncing until its echo.
@@ -87,18 +109,17 @@ extension ClipboardHost {
         trace("P-mark", id: markN)
     }
 
-    /// The coalescer of H11: H11a and H11w, or H11b. Returns whether it did anything.
+    /// The coalescer of H11: H11a, or H11b. Returns whether it did anything.
     func coalescerTick() -> Bool {
-        guard let staged = pendingWrite else { return false }
+        guard operation == nil, let staged = pendingWrite else { return false }
         let now = env.now
         guard now >= (lastWriteTime ?? Int64.min / 2) + Limits.writeSpacing else { return false }
         pendingWrite = nil
-        // H11a: the staged report is still the newest, the host is Live and connected, S is On, and the
-        // pasteboard has not changed since it was staged (or holds no items). A sensitive clip is never
-        // written after its two minutes, however the time passed.
-        let cPre = count()
+        // H11a: the staged report is still the newest, the host is Live and connected and S is On; whether the
+        // pasteboard has changed since it was staged is the write's to find out. A sensitive clip is never written
+        // after its two minutes, however the time passed.
         guard staged.report.seq == androidSeq, phase == .live, link == .open, capability,
-            cPre == staged.count || !env.pasteboardHasItems, let body = staged.report.body,
+            let body = staged.report.body,
             !(staged.report.sensitive && env.continuousNow - staged.time >= Limits.sensitive)
         else {
             // H11b: iosMark is unchanged.
@@ -106,18 +127,40 @@ extension ClipboardHost {
             return true
         }
         // H11w: one item; a sensitive clip stays on this device and expires.
-        let sensitive = staged.report.sensitive
-        env.writePasteboard(body, options: sensitive ? .sensitive : .none)
+        operation = .write(staged)
+        clearDue = false
         latestLook = nil
-        let c = count()
-        ownWriteCount = c == cPre + 1 ? c : nil
-        // Another change fell into the write: what is there may be Android's own text, so it is not read back.
-        if ownWriteCount == nil { lastRead = c }
-        iosMark = ownWriteCount
-        lastWriteSensitive = sensitive
         lastWriteTime = env.now
-        trace("H11w", id: staged.report.seq)
+        env.writePasteboard(body, options: staged.report.sensitive ? .sensitive : .none, expecting: staged.count) {
+            [weak self] change in self?.written(staged, change)
+        }
         return true
+    }
+
+    /// The write of `staged` was made, with what it did to the count, or was not.
+    private func written(_ staged: Staged, _ change: ClipboardChange?) {
+        turn {
+            operation = nil
+            latestLook = nil
+            guard let change else {
+                // H11b: another copy was there, or the application had left.
+                trace("H11b")
+                return
+            }
+            ownWriteCount = change.after == change.before + 1 ? change.after : nil
+            // Another change fell into the write: what is there may be Android's own text, so it is not read back.
+            if ownWriteCount == nil { lastRead = change.after }
+            iosMark = ownWriteCount
+            lastWriteSensitive = staged.report.sensitive
+            // The text is on the pasteboard, so nothing waits to write it again.
+            if pending?.report.seq == staged.report.seq {
+                pending = nil
+                changedAway = false
+            }
+            if pendingWrite?.report.seq == staged.report.seq { pendingWrite = nil }
+            rebase(over: change)
+            trace("H11w", id: staged.report.seq)
+        }
     }
 
     // MARK: Keys and the queue
@@ -147,7 +190,7 @@ extension ClipboardHost {
         // 3.
         for entry in queue {
             switch entry {
-            case .gesture:
+            case .gesture, .reading:
                 failed()
             case .key(let event, _):
                 if !event.pressed, androidDown.contains(event.usage) { deliver(event) }
@@ -226,7 +269,7 @@ extension ClipboardHost {
         var keys: [KeyEvent] = []
         for entry in queue {
             switch entry {
-            case .gesture: failed()
+            case .gesture, .reading: failed()
             case .key(let event, _): keys.append(event)
             }
         }

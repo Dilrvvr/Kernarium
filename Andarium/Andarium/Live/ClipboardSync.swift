@@ -6,42 +6,46 @@ import UIKit
 import UniformTypeIdentifiers
 import os
 
-/// The device's pasteboard as the clipboard host uses it. `changeCount`,
-/// `numberOfItems` and `hasStrings` are metadata: they never read content and
-/// never prompt. `readText` and `readFirstText` read content: the host calls
-/// the first only inside `paste(_:)`, and the second only for a copy it sends
-/// by itself. Each request to the system's pasteboard service ends when the
-/// service answers and has no other bound, so the metadata and the second read
-/// run off the main thread.
-@MainActor
-protocol ClipboardPasteboard: AnyObject, Sendable {
-    nonisolated var changeCount: Int { get }
-    nonisolated var numberOfItems: Int { get }
-    nonisolated var hasStrings: Bool { get }
+/// The device's pasteboard as the clipboard host and the setup use it.
+/// `changeCount`, `numberOfItems` and `hasStrings` are metadata: they never read
+/// content and never prompt. `readText` and `readFirstText` read content: the
+/// first only for the key gate's `paste(_:)`, and the second only for a copy
+/// that is sent by itself and in the setup. Each request to the system's
+/// pasteboard service ends when the service answers and has no other bound, so
+/// every call is made on the pasteboard's worker (`PasteboardWorker`), never on
+/// the main thread.
+nonisolated protocol ClipboardPasteboard: AnyObject, Sendable {
+    var changeCount: Int { get }
+    var numberOfItems: Int { get }
+    var hasStrings: Bool { get }
     func readText() -> ClipboardFrame.Body?
     /// The text of the first item that has any, and whether an item has. iOS may ask the person about it, and the
     /// call then ends when the person has answered.
-    nonisolated func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?)
+    func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?)
     func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions)
     func clear()
     /// The options of the write that left the pasteboard at `count`; none where this application did not make it.
-    nonisolated func ownWriteOptions(at count: Int) -> ClipboardWriteOptions
+    func ownWriteOptions(at count: Int) -> ClipboardWriteOptions
 }
 
 /// `UIPasteboard.general`, or the pasteboard a test gives it.
-@MainActor
-final class SystemPasteboard: ClipboardPasteboard {
-    nonisolated private let pasteboard: UIPasteboard
+nonisolated final class SystemPasteboard: ClipboardPasteboard {
+    /// Asked for at each use, on the thread that uses it: the main thread does not touch the system's pasteboard.
+    private let named: @Sendable () -> UIPasteboard
 
-    init(_ pasteboard: UIPasteboard = .general) { self.pasteboard = pasteboard }
+    init() { named = { .general } }
+    init(_ pasteboard: UIPasteboard) { named = { pasteboard } }
 
-    nonisolated var changeCount: Int { pasteboard.changeCount }
-    nonisolated var numberOfItems: Int { pasteboard.numberOfItems }
-    nonisolated var hasStrings: Bool { pasteboard.hasStrings }
+    private var pasteboard: UIPasteboard { named() }
+
+    var changeCount: Int { pasteboard.changeCount }
+    var numberOfItems: Int { pasteboard.numberOfItems }
+    var hasStrings: Bool { pasteboard.hasStrings }
 
     /// Item zero only, for the key gate's paste; the Paste control takes the first item that has text
     /// (`ClipboardPasteLoad`).
     func readText() -> ClipboardFrame.Body? {
+        let pasteboard = pasteboard
         let zero = IndexSet(integer: 0)
         return Self.body(
             types: pasteboard.types(forItemSet: zero)?.first ?? [],
@@ -49,7 +53,8 @@ final class SystemPasteboard: ClipboardPasteboard {
             html: { pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: zero)?.first })
     }
 
-    nonisolated func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?) {
+    func readFirstText() -> (hasText: Bool, body: ClipboardFrame.Body?) {
+        let pasteboard = pasteboard
         let types = pasteboard.types(forItemSet: nil) ?? []
         // No type at all for an item that holds text is iOS withholding them: an unreadable text, as an empty value.
         if types.allSatisfy(\.isEmpty) { return (true, nil) }
@@ -115,6 +120,7 @@ final class SystemPasteboard: ClipboardPasteboard {
         if let milliseconds = options.expiresAfterMilliseconds {
             keyed[.expirationDate] = Date(timeIntervalSinceNow: Double(milliseconds) / 1000)
         }
+        let pasteboard = pasteboard
         pasteboard.setItems([item], options: keyed)
         let written = (count: pasteboard.changeCount, options: options, at: Date())
         Self.lastWrite.withLock { $0 = written }
@@ -124,7 +130,7 @@ final class SystemPasteboard: ClipboardPasteboard {
     nonisolated private static let lastWrite =
         OSAllocatedUnfairLock<(count: Int, options: ClipboardWriteOptions, at: Date)?>(initialState: nil)
 
-    nonisolated func ownWriteOptions(at count: Int) -> ClipboardWriteOptions {
+    func ownWriteOptions(at count: Int) -> ClipboardWriteOptions {
         guard let written = Self.lastWrite.withLock(\.self), written.count == count else { return .none }
         var options = written.options
         if let lifetime = options.expiresAfterMilliseconds {
@@ -171,19 +177,72 @@ nonisolated struct PasteboardLook: Equatable, Sendable {
     }
 }
 
-/// One automatic read, off the main thread: the text of the copy counted `count`, or what stood in its place.
+/// One read of the first text, off the main thread: the text of the copy counted `count`, or what stood in its place.
 nonisolated enum PasteboardRead {
-    static func take(at pasteboard: any ClipboardPasteboard, count: Int) -> ClipboardRead {
+    /// Milliseconds that the time of a read is told by.
+    static let monotonic: @Sendable () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
+
+    static func take(
+        at pasteboard: any ClipboardPasteboard, count: Int, clock: @Sendable () -> Int64 = PasteboardRead.monotonic
+    ) -> ClipboardRead {
         let before = pasteboard.changeCount
         guard before == count else {
             return ClipboardRead(count: before, hasStrings: pasteboard.hasStrings, body: nil)
         }
+        // Timed here: what the main thread is busy with says nothing of iOS.
+        let began = clock()
         let found = pasteboard.readFirstText()
+        let took = clock() - began
         // A copy that came meanwhile may be what the read gave.
         let after = pasteboard.changeCount
         return ClipboardRead(
-            count: after, hasStrings: found.hasText && pasteboard.hasStrings, body: after == count ? found.body : nil)
+            count: after, hasStrings: found.hasText && pasteboard.hasStrings, body: after == count ? found.body : nil,
+            took: took)
     }
+}
+
+/// The other calls of the machine's and the setup's, off the main thread.
+nonisolated enum PasteboardCall {
+    /// The text of the Cmd-V chord, and the count where no other copy came meanwhile.
+    static func chord(at pasteboard: any ClipboardPasteboard) -> ClipboardChordRead {
+        let before = pasteboard.changeCount
+        let body = pasteboard.hasStrings ? pasteboard.readText() : nil
+        return ClipboardChordRead(body: body, count: pasteboard.changeCount == before ? before : nil)
+    }
+
+    /// Writes `body`, if it is still `wanted` and the pasteboard has the count `expecting` or holds no items. A write
+    /// that waited a second or more for the service keeps the copy no longer for it. Nil where nothing was written.
+    static func write(
+        _ body: ClipboardFrame.Body, options: ClipboardWriteOptions, expecting: Int?, asked: ContinuousClock.Instant,
+        at pasteboard: any ClipboardPasteboard, wanted: () -> Bool
+    ) -> ClipboardChange? {
+        let before = pasteboard.changeCount
+        guard expecting == nil || expecting == before || pasteboard.numberOfItems == 0 else { return nil }
+        var options = options
+        let waited = asked.duration(to: .now)
+        if let lifetime = options.expiresAfterMilliseconds, waited >= .seconds(1) {
+            let left = lifetime - Int64(waited / .milliseconds(1))
+            guard left > 0 else { return nil }
+            options.expiresAfterMilliseconds = left
+        }
+        guard wanted() else { return nil }
+        pasteboard.write(body, options: options)
+        return ClipboardChange(before: before, after: pasteboard.changeCount)
+    }
+
+    /// Sets the items to none, if it is still `wanted` and the pasteboard has the count `expecting`.
+    static func clear(expecting: Int, at pasteboard: any ClipboardPasteboard, wanted: () -> Bool) -> ClipboardChange? {
+        let before = pasteboard.changeCount
+        guard before == expecting, wanted() else { return nil }
+        pasteboard.clear()
+        return ClipboardChange(before: before, after: pasteboard.changeCount)
+    }
+}
+
+/// The one queue that talks to the system's pasteboard service. A call may wait on it for any length of time; the
+/// calls are made in the order they are asked, and what they find is told on the main thread in that order.
+nonisolated enum PasteboardWorker {
+    static let queue = DispatchQueue(label: "andarium.pasteboard", qos: .userInitiated)
 }
 
 /// The connection to the guest's clipboard service, which `ClipboardStream` is.
@@ -218,9 +277,10 @@ nonisolated struct ClipboardConnector: GuestStreamOpener {
 /// are slots: they do nothing until something is attached to them. While the
 /// application is in front the pasteboard's change count is looked at once a
 /// second: the count and whether it holds text, never the text. In a run that
-/// sends copies by itself, a new copy is then read once, off the main thread,
-/// on a queue of its own: a read iOS asks the person about holds back that
-/// queue and nothing else.
+/// sends copies by itself, a new copy is then read once. The looks, the reads,
+/// the writes and the clears are made on the pasteboard's worker, so a service
+/// that does not answer, or a question iOS has up, holds back the pasteboard's
+/// work and nothing else; the machine knows the count the application saw last.
 @MainActor
 final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Andarium", category: "clipboard")
@@ -261,6 +321,13 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private var resumesOnReturn = false
     private let looks: LookRunner
     private let reads: ReadRunner
+    private let worker: Worker
+    private let readClock: @Sendable () -> Int64
+    /// The change count seen last while in front: nil before the first answer and from a leave until the next.
+    private var knownCount: Int?
+    private var away = false
+    /// Whether the writes and clears asked for may still be made: not once the application left or the run ended.
+    private var wanted = OSAllocatedUnfairLock(initialState: true)
     /// The look that has not ended, and whether it still counts (`voidLook`).
     private var pendingLook: OSAllocatedUnfairLock<Bool>?
     private var pasteboardChanges: (any NSObjectProtocol)?
@@ -271,9 +338,8 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
             _ look: @escaping @Sendable () -> PasteboardLook?, _ found: @escaping @MainActor (PasteboardLook?) -> Void
         ) -> Void
 
-    nonisolated private static let lookQueue = DispatchQueue(label: "andarium.pasteboard", qos: .userInitiated)
     nonisolated static let offMainThread: LookRunner = { look, found in
-        lookQueue.async {
+        PasteboardWorker.queue.async {
             let result = look()
             DispatchQueue.main.async { MainActor.assumeIsolated { found(result) } }
         }
@@ -286,12 +352,21 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         )
         -> Void
 
-    /// One queue for every run: iOS asks about one read at a time, and a run's read waits for the one before it.
-    nonisolated private static let readQueue = DispatchQueue(label: "andarium.pasteboard.read", qos: .userInitiated)
+    /// iOS asks about one read at a time, and a run's read waits for the one before it.
     nonisolated static let readOffMainThread: ReadRunner = { read, done in
-        readQueue.async {
+        PasteboardWorker.queue.async {
             let result = read()
             DispatchQueue.main.async { MainActor.assumeIsolated { done(result) } }
+        }
+    }
+
+    /// Runs work that may wait for the pasteboard, and then, on the main thread, what the work returns.
+    typealias Worker = @MainActor (_ work: @escaping @Sendable () -> @MainActor @Sendable () -> Void) -> Void
+
+    nonisolated static let workOffMainThread: Worker = { work in
+        PasteboardWorker.queue.async {
+            let then = work()
+            DispatchQueue.main.async { MainActor.assumeIsolated { then() } }
         }
     }
 
@@ -302,6 +377,8 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         capability: Bool, receivesAndroidCopies: Bool, automatic: Bool = false,
         pasteboard: (any ClipboardPasteboard)? = nil, looks: @escaping LookRunner = ClipboardSync.offMainThread,
         reads: @escaping ReadRunner = ClipboardSync.readOffMainThread,
+        worker: @escaping Worker = ClipboardSync.workOffMainThread,
+        readClock: @escaping @Sendable () -> Int64 = PasteboardRead.monotonic,
         deliver: @escaping (UInt32, Bool) -> Void,
         clock: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
         continuousClock: @escaping () -> Int64 = {
@@ -313,6 +390,8 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     ) {
         self.looks = looks
         self.reads = reads
+        self.worker = worker
+        self.readClock = readClock
         bridge = Bridge(
             pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock,
             continuousClock: continuousClock)
@@ -328,7 +407,10 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
             forName: UIPasteboard.changedNotification, object: nil, queue: nil
         ) { [weak self] _ in
             guard Thread.isMainThread else { return }
-            MainActor.assumeIsolated { self?.voidLook() }
+            MainActor.assumeIsolated {
+                self?.voidLook()
+                self?.checkOffer()
+            }
         }
     }
 
@@ -343,6 +425,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     func guestDidBoot() { run { host.guestDidBoot() } }
     /// H5: the run ends, or the guest restarts. Nothing arrives after it.
     func guestDidStop() {
+        dropWrites()
         run { host.guestDidStop() }
         endOffer()
     }
@@ -362,12 +445,16 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     }
     func willResignActive() {
         voidLook()
+        dropWrites()
         stopOfferPoll()
         endOffer()
         run { host.willResignActive() }
+        away = true
+        knownCount = nil
     }
 
     func didBecomeActive() {
+        away = false
         run { host.didBecomeActive() }
         if resumesOnReturn {
             resumesOnReturn = false
@@ -387,6 +474,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     func stop() {
         stopped = true
         voidLook()
+        dropWrites()
         timer?.cancel()
         timer = nil
         stopOfferPoll()
@@ -439,15 +527,15 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     }
 
     /// Looks whether a copy on this device is to be sent or offered now: says so when it is to be offered; ends the
-    /// offer when the control can no longer start a tap. The poll, the application's activation and the link's frames
-    /// call it.
+    /// offer when the control can no longer start a tap. A run that writes Android's copies looks too, for the count.
+    /// The poll, the application's activation, its own copies and the link's frames call it.
     func checkOffer() {
         guard !stopped else { return }
         guard host.controlAvailable else {
             endOffer()
             return
         }
-        guard mayOffer || readsByItself else { return }
+        guard mayOffer || readsByItself || host.receivesAndroidCopies else { return }
         look()
     }
 
@@ -474,14 +562,17 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private func voidLook() { pendingLook?.withLock { $0 = false } }
 
     /// A look ended. It took its time, so what allowed the offer is asked again. A first look that is void or came
-    /// late gives the run no baseline: the copy it found may be the run's own. An answer that is void, or that waited
-    /// too long to be told, is thrown away and the pasteboard looked at again: it may speak of a copy that is gone,
-    /// which would be offered now and the one in its place after it.
+    /// late gives an offer no baseline: the copy it found may be the run's own. A run that sends by itself takes any
+    /// count of it for its baseline, as sending a copy from before the run is the worse mistake there. An answer that
+    /// is void, or that waited too long to be told, is thrown away and the pasteboard looked at again: it may speak of
+    /// a copy that is gone, which would be offered now and the one in its place after it.
     private func found(_ result: PasteboardLook?) {
         let look = pendingLook?.withLock(\.self) == true ? result : nil
         pendingLook = nil
         guard !stopped else { return }
-        run { host.lookedAtPasteboard(count: look?.prompt == true ? look?.count : nil) }
+        if let look, !away { knownCount = look.count }
+        let baseline = host.automatic ? result?.count : look?.prompt == true ? look?.count : nil
+        if baseline != nil || !host.automatic { run { host.lookedAtPasteboard(count: baseline) } }
         if let look { run { host.pasteboardLooked(count: look.count, hasStrings: look.hasStrings) } }
         guard let look, !look.hasStrings || look.isFresh else {
             checkOffer()
@@ -495,11 +586,48 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     /// Reads the copy counted `count` for the machine.
     private func startRead(_ number: Int, count: Int) {
         let pasteboard = bridge.pasteboard
-        reads({ PasteboardRead.take(at: pasteboard, count: count) }) { [weak self] found in
+        let clock = readClock
+        reads({ PasteboardRead.take(at: pasteboard, count: count, clock: clock) }) { [weak self] found in
             guard let self, !self.stopped else { return }
+            if !self.away { self.knownCount = found.count }
             self.run { self.host.automaticReadFinished(number: number, read: found) }
             self.checkOffer()
         }
+    }
+
+    /// One call to the pasteboard on the worker, and what the machine makes of its answer.
+    private func ask<Answer: Sendable>(
+        _ question: @escaping @Sendable (any ClipboardPasteboard) -> Answer,
+        then: @escaping @MainActor (Answer) -> Void
+    ) {
+        let pasteboard = bridge.pasteboard
+        let finish: @MainActor @Sendable (Answer) -> Void = { [weak self] answer in
+            guard let self, !self.stopped else { return }
+            self.run { then(answer) }
+        }
+        worker {
+            let answer = question(pasteboard)
+            return { finish(answer) }
+        }
+    }
+
+    /// A write or a clear: a look under way says nothing after it.
+    private func change(
+        _ make: @escaping @Sendable (any ClipboardPasteboard, () -> Bool) -> ClipboardChange?,
+        then: @escaping @MainActor (ClipboardChange?) -> Void
+    ) {
+        voidLook()
+        let wanted = wanted
+        ask({ make($0) { wanted.withLock(\.self) } }) { [weak self] change in
+            if let self, let change, !self.away { self.knownCount = change.after }
+            then(change)
+        }
+    }
+
+    /// The writes and clears that have not begun are not made.
+    private func dropWrites() {
+        wanted.withLock { $0 = false }
+        wanted = OSAllocatedUnfairLock(initialState: true)
     }
 
     /// The machine ended the run's reads.
@@ -603,15 +731,24 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         func openLink() { link?.open() }
         func closeLink() { link?.close() }
         func send(_ frame: ClipboardFrame) { link?.send(frame) }
-        var pasteboardCount: Int { pasteboard.changeCount }
-        var pasteboardHasItems: Bool { pasteboard.numberOfItems > 0 }
-        var pasteboardHasStrings: Bool { pasteboard.hasStrings }
-        func readPasteboardText() -> ClipboardFrame.Body? { pasteboard.readText() }
-        func writePasteboard(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
-            sync?.voidLook()
-            pasteboard.write(body, options: options)
+        var pasteboardCount: Int? { sync?.knownCount }
+        func readChord(done: @escaping @MainActor (ClipboardChordRead) -> Void) {
+            sync?.ask({ PasteboardCall.chord(at: $0) }, then: done)
         }
-        func clearPasteboard() { pasteboard.clear() }
+        func writePasteboard(
+            _ body: ClipboardFrame.Body, options: ClipboardWriteOptions, expecting: Int?,
+            done: @escaping @MainActor (ClipboardChange?) -> Void
+        ) {
+            let asked = ContinuousClock.now
+            sync?.change(
+                {
+                    PasteboardCall.write(
+                        body, options: options, expecting: expecting, asked: asked, at: $0, wanted: $1)
+                }, then: done)
+        }
+        func clearPasteboard(expecting: Int, done: @escaping @MainActor (ClipboardChange?) -> Void) {
+            sync?.change({ PasteboardCall.clear(expecting: expecting, at: $0, wanted: $1) }, then: done)
+        }
         func startAutomaticRead(_ number: Int, count: Int) { sync?.startRead(number, count: count) }
         func automaticReadsStopped(_ why: ClipboardHost.ReadStop) { sync?.endedReads(why) }
         func automaticReadAllowed() { sync?.readAllowed?() }

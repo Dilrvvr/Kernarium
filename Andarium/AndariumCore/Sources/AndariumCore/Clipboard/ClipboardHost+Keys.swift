@@ -126,23 +126,30 @@ extension ClipboardHost {
                 send(metaEvent(false))
                 metaDown = false
             }
-            // Only other processes' pasteboard changes may occur between c1, the read and c2.
-            let c1 = count()
+            guard queue.count < Limits.queue else {
+                failed()
+                return
+            }
+            // What the person types while the read is under way waits behind it.
+            chordNumber += 1
+            let number = chordNumber
+            queue.append(.reading(number, pressTime: env.now, tag))
+            env.readChord { [weak self] found in self?.chordRead(number, found) }
+        }
+    }
+
+    /// The read of the Cmd-V `number` ended. One that the machine gave up on is not there any more.
+    private func chordRead(_ number: Int, _ found: ClipboardChordRead) {
+        turn {
+            guard
+                let index = queue.firstIndex(where: { entry in
+                    if case .reading(number, _, _) = entry { true } else { false }
+                }), case .reading(_, let pressTime, let entryTag) = queue[index]
+            else { return }
             var text = Snapshot.Text.none
-            if env.pasteboardHasStrings, let body = env.readPasteboardText() {
-                text = body.withinCap ? .text(body) : .tooLarge
-            }
-            let c2 = count()
-            let snapshot = Snapshot(text: text, readCount: c1 == c2 ? c1 : nil)
-            if queueActive || set != nil || phase != .live {
-                if queue.count >= Limits.queue {
-                    failed()
-                } else {
-                    queue.append(.gesture(snapshot, pressTime: env.now, tag))
-                }
-            } else {
-                startPaste(snapshot, pressTime: env.now)
-            }
+            if let body = found.body { text = body.withinCap ? .text(body) : .tooLarge }
+            queue[index] = .gesture(Snapshot(text: text, readCount: found.count), pressTime: pressTime, entryTag)
+            flush()
         }
     }
 
@@ -203,7 +210,9 @@ extension ClipboardHost {
     /// `hasStrings`, never the content. A true answer marks the count as offered.
     public func pasteOfferDue(count c: Int, hasStrings: Bool) -> Bool {
         turn {
-            guard controlAvailable, hasStrings, settledCounts?.contains(c) == false else { return false }
+            guard controlAvailable, hasStrings, operation == nil, settledCounts?.contains(c) == false else {
+                return false
+            }
             // While copies go by themselves the control is for one that could not.
             if automatic, readStop == nil || c == lastDelivered, c != cardFor { return false }
             lastOffered = c
