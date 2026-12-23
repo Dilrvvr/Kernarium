@@ -341,6 +341,33 @@ struct SerialConsoleTests {
         #expect(pixelCount(in: image, red: 0xac, green: 0x41, blue: 0x42) > 100)
     }
 
+    /// The console opens no link, so neither of Ghostty's touch menus offers
+    /// to, over a link either.
+    @Test(.timeLimit(.minutes(1)))
+    func theTouchMenusOfferNoLink() async throws {
+        let controller = SerialConsoleController(input: { _ in })
+        let console = try host(controller)
+        defer { console.remove() }
+        let view = console.view
+        #expect(try await eventually { view.surface != nil })
+        controller.receive(Data("https://example.com/a-link-over-many-columns\r\n".utf8))
+        _ = try await viewportLines(of: controller, once: "example.com")
+
+        // Inside the link: the first row, a few cells from the left edge.
+        let onLink = CGPoint(x: 60, y: 8)
+        let menus: [[UIMenuElement]] = [
+            view.touchMenuItems(for: TerminalTouchMenuContext(sourcePoint: onLink)),
+            view.touchSelectionMenuItems(
+                for: TerminalTouchSelectionMenuContext(sourcePoint: onLink, selectedText: "")
+            ),
+        ]
+        for menu in menus {
+            let identifiers = menu.compactMap { ($0 as? UIAction)?.identifier.rawValue }
+            #expect(identifiers.contains("terminal.selectAll"), "\(identifiers)")
+            #expect(!identifiers.contains("terminal.openLink"), "\(identifiers)")
+        }
+    }
+
     /// The console ends where the keyboard's docked parts begin, in every
     /// keyboard state. Frames are an iPad mini in landscape, in screen
     /// coordinates, as UIKit reported them there; the console fills the safe

@@ -36,6 +36,11 @@ device reset, so single-stream guests allocate only one audio-session client.
   `UnderrunWatch` counts dry-player gaps on the device thread as a process-wide
   platform figure reported in session records
   ([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)).
+- **The shared session's category** is set only when the plan or the session's
+  reported settings changed. In the playback category the movie-playback mode,
+  which the host's Picture in Picture window sets, counts as the standard one
+  the output sets: it alone does not make a stream that opens behind that
+  window set the category again.
 - **Deferred release.** `PCM_RELEASE` returns queued periods immediately but
   defers pausing the engine and releasing the iOS audio session for
   `ReleaseDeferral::bound` (`release_deferral.hpp`) so rapid underrun recovery
@@ -193,8 +198,15 @@ permission prompt can appear.
   the microphone is open, recording or in standby, returning to playback/A2DP
   afterwards (`audio_session_category.hpp`). A capture that is superseded or
   refused after it set the category gives the remaining clients their category
-  back, without activating. Route changes rebuild the input engine and
-  remeasure output latency.
+  back; with none left the session returns from play-and-record to playback,
+  mixing with other audio, and nothing is activated or deactivated. When the
+  last client releases the session, one still in play-and-record returns the
+  same way before it is deactivated, so that a headset is not left in call
+  mode. These returns are best effort: a change the system refuses, as while a
+  call holds the audio, is tried again, with no activation, when an
+  interruption ends or the route changes, unless another category was set
+  meanwhile. Route changes rebuild the input engine and remeasure output
+  latency.
 - Opening and closing the input never wait for the system on the thread that
   serves the guest. `MicrophoneActor` (`microphone_actor.hpp`) makes the engine
   what is wanted on a serial queue of its own: the session, the engine and the

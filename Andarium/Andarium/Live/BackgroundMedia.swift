@@ -477,8 +477,8 @@ final class AudioActivityBridge {
     /// Receives the runtime's events, which the loader delivers on the main
     /// queue in the order they happened.
     func install() {
-        kernarium_runtime_loader_set_audio_activity_handler { @Sendable [weak self] _, _ in
-            MainActor.assumeIsolated { self?.sync() }
+        kernarium_runtime_loader_set_audio_activity_handler { @Sendable [weak self] event, _ in
+            MainActor.assumeIsolated { self?.sync(hint: event) }
         }
         sync()
     }
@@ -499,18 +499,27 @@ final class AudioActivityBridge {
     /// the host looked is told as both: the stop alone, which the policy
     /// ignores from a stream it never saw run, would lose the sound window
     /// that follows every sound, and the host's own time of telling is the time
-    /// of the stop (the runtime's state has none).
-    func sync() {
+    /// of the stop (the runtime's state has none). `hint` is the event this
+    /// look was asked for, if one was: after a stop or a release the policy
+    /// heard, a sound that ended before the look leaves the state as it was,
+    /// and only its start's hint says that there was one. A sound that an
+    /// earlier look already told may then be told again, which keeps its
+    /// window a little longer: better than losing the next sound.
+    func sync(hint: Int32? = nil) {
         guard let state = query() else { return }
-        if state.stream != stream {
-            let wasRunning = stream == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED)
+        let started = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED)
+        let wasRunning = stream == started
+        let endedUnseen = hint == started && !wasRunning && state.stream != started
+        if state.stream != stream || endedUnseen {
             stream = state.stream
             switch state.stream {
-            case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED): tell(.outputStarted)
+            case started: tell(.outputStarted)
             case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED):
                 if !wasRunning { tell(.outputStarted) }
                 tell(.outputStopped)
-            default: tell(.outputReleased)
+            default:
+                if endedUnseen { tell(.outputStarted) }
+                tell(.outputReleased)
             }
         }
         if state.silence != silence {

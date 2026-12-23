@@ -60,7 +60,7 @@ def reseal(source, seal, destination, day):
         raise ValueError("expected a calendar day in YYYYMMDD form")
     datetime.datetime.strptime(day, "%Y%m%d")
     raw = (source / "REQUEST.env").read_bytes()
-    date_fields = re.findall(rb"^RELEASE_ID=([0-9]{8})-los24-r41$", raw, re.M)
+    date_fields = re.findall(rb"^RELEASE_ID=([0-9]{8})-los24-r43$", raw, re.M)
     if len(date_fields) != 1 or day.encode() <= date_fields[0]:
         raise ValueError("expected one release ID and a later calendar day")
     new = raw.replace(b"RELEASE_ID=" + date_fields[0], b"RELEASE_ID=" + day.encode(), 1)
