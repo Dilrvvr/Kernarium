@@ -1625,6 +1625,20 @@ final class AppModel {
     /// takes about seven seconds at VoiceOver's default rate; the bound leaves
     /// room for slower speech and longer languages.
     @ObservationIgnored var runStartBound: Duration = .seconds(15)
+    /// Says at high priority what comes before Android's screen reader is turned on or off, and tells whether it was
+    /// spoken to its end; a test collects the words and reports the end itself.
+    @ObservationIgnored var handOverAnnouncer:
+        @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+            VoiceOver.announce($0, priority: .high, finished: $1)
+        }
+    /// How long a change waits for the end of those words, all of them together, before it goes on without it: they
+    /// take about eight seconds at VoiceOver's default rate.
+    @ObservationIgnored var handOverBound: Duration = .seconds(15)
+    /// How long the display says no more than its name to VoiceOver after a reader was turned on, once the way back
+    /// has been spoken: Android's reader speaks its first words three to five seconds after the change.
+    @ObservationIgnored var handOverQuiet: Duration = .seconds(10)
+    /// How long VoiceOver waits, once a reader is off, to say so: the reader's own last words are being spoken.
+    @ObservationIgnored var handBackPause: Duration = .seconds(2)
     /// The preview's mock guest screen reader, where no runtime is behind the
     /// screens; nil in the application.
     @ObservationIgnored var screenReaderStandIn: (any ScreenReaderStandIn)?
