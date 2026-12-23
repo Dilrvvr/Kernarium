@@ -2067,6 +2067,11 @@ class ImageAudit(unittest.TestCase):
             ("a device layer", {**version, "layer": {**layer, "type": "DEVICE"}}, "does not name"),
             ("no type", {**version, "layer": {"name": WSI_LAYER}}, "does not name"),
             ("32-bit", {**version, "layer": {**layer, "library_arch": "32"}}, "does not name"),
+            ("another width", {**version, "layer": {**layer, "library_arch": "arm64"}}, "does not name"),
+            ("a number", {"file_format_version": 1, "layer": layer}, "not a layer manifest"),
+            ("empty", {"file_format_version": "", "layer": layer}, "not a layer manifest"),
+            ("version 2", {"file_format_version": "2.0.0", "layer": layer}, "not a layer manifest"),
+            ("two numbers", {"file_format_version": "1.0", "layer": layer}, "not a layer manifest"),
         ):
             with self.subTest(name):
                 manifest.write_text(json.dumps(content))
@@ -2080,10 +2085,23 @@ class ImageAudit(unittest.TestCase):
         manifest.unlink()
         manifest.symlink_to("/" + target)
         image.check_layer_settings(self.root)
+        # A folder that is one may be left again.
         manifest.unlink()
-        manifest.symlink_to(manifest.name)
-        with self.assertRaisesRegex(RuntimeError, "no manifest"):
-            image.check_layer_settings(self.root)
+        manifest.symlink_to("/usr/share/gamescope/../gamescope/layer.json")
+        image.check_layer_settings(self.root)
+        for led in (
+            manifest.name,
+            # The system resolves these to nothing, though the names would reach the file.
+            "/no_such_folder/../" + target,
+            f"/{target}/../layer.json",
+            f"/{target}/",
+            f"/{target}/.",
+        ):
+            with self.subTest(led):
+                manifest.unlink()
+                manifest.symlink_to(led)
+                with self.assertRaisesRegex(RuntimeError, "no manifest"):
+                    image.check_layer_settings(self.root)
 
     def test_loader_settings_give_an_absolute_manifest_path_for_each_layer_turned_off(self) -> None:
         settings = self.root / image.VULKAN_LOADER_SETTINGS
@@ -2092,10 +2110,37 @@ class ImageAudit(unittest.TestCase):
         config["settings_array"].append({"app_keys": ["/usr/bin/other"], "stderr_log": ["error"]})
         settings.write_text(json.dumps(config))
         image.check_layer_settings(self.root)
-        config["settings_array"][0]["layers"][0]["path"] = WSI_MANIFEST
+        for path, message in (
+            (WSI_MANIFEST, "no absolute manifest path"),
+            (None, "no absolute manifest path"),
+            (f"/{WSI_MANIFEST}/", "no manifest"),
+        ):
+            with self.subTest(path=path):
+                config["settings_array"][0]["layers"][0]["path"] = path
+                settings.write_text(json.dumps(config))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    image.check_layer_settings(self.root)
+
+    def test_loader_settings_leave_no_layer_on_that_they_turn_off(self) -> None:
+        settings = self.root / image.VULKAN_LOADER_SETTINGS
+        shipped = json.loads(settings.read_text())
+        other = {"name": "VK_LAYER_other", "path": "/usr/share/other.json", "control": "on"}
+        config = json.loads(settings.read_text())
+        config["settings_array"][0]["layers"].append(other)
         settings.write_text(json.dumps(config))
-        with self.assertRaisesRegex(RuntimeError, "no absolute manifest path"):
-            image.check_layer_settings(self.root)
+        image.check_layer_settings(self.root)
+        for control in ("on", "auto"):
+            layer = {**other, "name": WSI_LAYER, "control": control}
+            for place in ("beside it", "in another entry"):
+                with self.subTest(control=control, place=place):
+                    config = json.loads(json.dumps(shipped))
+                    if place == "beside it":
+                        config["settings_array"][0]["layers"].insert(0, layer)
+                    else:
+                        config["settings_array"].append({"layers": [layer]})
+                    settings.write_text(json.dumps(config))
+                    with self.assertRaisesRegex(RuntimeError, "also leave on a layer"):
+                        image.check_layer_settings(self.root)
 
     def test_loader_settings_that_turn_no_layer_off_are_refused(self) -> None:
         settings = self.root / image.VULKAN_LOADER_SETTINGS
@@ -9197,6 +9242,34 @@ class Licences(unittest.TestCase):
         link.symlink_to("LICENSE")
         with self.assertRaisesRegex(ValueError, "linked: link loop"):
             licences.package_files(self.root, self.package("linked"))
+
+    def test_a_licence_link_the_system_resolves_to_nothing_names_no_file(self) -> None:
+        write(self.root / "usr/share/licenses/common/Artistic", "artistic\n")
+        write_package(
+            self.root,
+            "linked",
+            "1-1",
+            ["usr/share/licenses/linked/LICENSE"],
+            licences=("custom:linked",),
+        )
+        link = self.root / "usr/share/licenses/linked/LICENSE"
+        link.parent.mkdir(parents=True)
+        for target in (
+            "/no_such_folder/../usr/share/licenses/common/Artistic",
+            "../common/Artistic/",
+            "../common/Artistic/../Artistic",
+        ):
+            with self.subTest(target=target):
+                link.unlink(missing_ok=True)
+                link.symlink_to(target)
+                self.assertEqual(licences.package_files(self.root, self.package("linked")), [])
+                self.assertEqual(image.leads_to(self.root, "usr/share/licenses/linked/LICENSE"), "")
+        # A search folder of a program may be written with a "/" of its own and need not exist.
+        self.assertEqual(image.leads_to(self.root, "/usr/no_such_folder//libx.so"), "")
+        self.assertEqual(
+            image.leads_to(self.root, "/usr/share//licenses/common/Artistic"),
+            "usr/share/licenses/common/Artistic",
+        )
 
     def test_a_licence_file_is_followed_through_at_most_forty_links(self) -> None:
         write(self.root / "usr/share/licenses/common/Artistic", "artistic\n")
