@@ -7,17 +7,17 @@ that changes it is tested too, and compiled for a CPU without the extension,
 which its inline assembly names itself.
 """
 
-__import__("sys").dont_write_bytecode = True
-
-from pathlib import Path
+import importlib
 import platform
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
+sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "kernel/common/tooling"))
-import kernel_series  # noqa: E402
+kernel_series = importlib.import_module("kernel_series")
 
 HEADER = "lib/crc/um/crc32.h"
 LINES = (
