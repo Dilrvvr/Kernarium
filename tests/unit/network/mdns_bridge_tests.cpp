@@ -1108,6 +1108,24 @@ void goodbyesSpendTheBudget() {
     require(late.size() == 1 && late[0].answers.size() == 1 && late[0].answers[0].ttl == 0);
 }
 
+/* A bridge that is withdrawn ends right after: what it takes back does not
+ * wait for the next second's frames. */
+void aWithdrawnBridgeSaysEveryGoodbye() {
+    Harness guest;
+    guest.ask_type();
+    guest.show_printer();
+    guest.now += 2s;
+    guest.frames.clear();
+    for (std::size_t index = 0; index < mdns::frame_budget; ++index)
+        guest.ask({.questions = {{ipp, type_ptr}}});
+    require(guest.frames.size() == mdns::frame_budget, "the second's frames are gone");
+    guest.frames.clear();
+    guest.bridge->withdraw({});
+    const auto gone = guest.replies();
+    require(gone.size() == 1 && gone[0].answers.size() == 1 && gone[0].answers[0].ttl == 0,
+        "the printer is taken back");
+}
+
 void eachRecordIsSentOnce() {
     Harness guest;
     guest.ask_type();
@@ -1527,6 +1545,7 @@ int main() {
     onlyTheMulticastDnsGroupIsRead();
     onlyNamesOfTheLocalDomainAreLookedUp();
     goodbyesSpendTheBudget();
+    aWithdrawnBridgeSaysEveryGoodbye();
     eachRecordIsSentOnce();
     aLongTextKeepsThePrintKeys();
     aTextThatDoesNotFitBesideTheServiceFollows();

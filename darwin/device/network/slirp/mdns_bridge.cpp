@@ -534,6 +534,9 @@ void Bridge::withdraw(const std::vector<std::string>& kept) noexcept {
             if (instance.announced &&
                 std::ranges::find(kept, types_[instance.type].name) == kept.end())
                 goodbye(instance);
+        /* The bridge ends after this, so its last words get frames of their
+         * own: every instance it may hold fits in them. */
+        window_frames_ = 0;
         flush_goodbyes();
     } catch (...) {
     }
