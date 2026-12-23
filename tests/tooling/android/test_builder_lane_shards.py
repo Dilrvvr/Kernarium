@@ -11,6 +11,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 BUILDER_LANE = runpy.run_path(str(HERE / "test_builder_lane.py"))
+VERIFIER = HERE.parents[2] / "android/lineage-24/tools/verify-target-files.py"
 
 
 class BuilderLaneShardTests(unittest.TestCase):
@@ -118,8 +119,11 @@ class BuilderLaneShardTests(unittest.TestCase):
             union_counts - base_counts, collections.Counter(), "duplicated rejection labels"
         )
 
-    def test_preliminary_parser_checks_are_gated_on_first_shard(self) -> None:
+    def test_the_first_shards_checks_are_chosen_and_listed_together(self) -> None:
         import ast
+        import contextlib
+        import io
+        import sys
 
         source = (HERE / "test_builder_lane.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -128,22 +132,45 @@ class BuilderLaneShardTests(unittest.TestCase):
             for node in tree.body
             if getattr(node, "name", "") == "verify_target_files_fixtures"
         )
-        top_level_ifs = [
-            node
-            for node in fn.body
+        guards = [
+            node.test.args[0].value
+            for node in ast.walk(fn)
             if isinstance(node, ast.If)
-            and ast.unparse(node.test) == "first_shard and (not list_only)"
+            and isinstance(node.test, ast.Call)
+            and ast.unparse(node.test.func) == "first_only"
         ]
-        self.assertTrue(
-            top_level_ifs,
-            "expected preliminary parser checks under `if first_shard and not list_only:`",
+        self.assertEqual(
+            sorted(guards),
+            ["accepted-archives", "accepted-variants", "init-tokens", "resource-tables"],
         )
         guarded_text = "\n".join(
-            ast.unparse(stmt) for block in top_level_ifs for stmt in block.body
+            ast.unparse(stmt)
+            for node in fn.body
+            if isinstance(node, ast.If) and ast.unparse(node.test).startswith("first_only(")
+            for stmt in node.body
         )
         for token in ("init_commands", "manifest_component_class"):
             self.assertIn(token, guarded_text)
         self.assertNotIn("pinner_overlay_entry = tool.PINNER_OVERLAY", guarded_text)
+
+        def listed(shard: tuple[int, int]) -> list[str]:
+            path_before = list(sys.path)
+            output = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(output):
+                    BUILDER_LANE["verify_target_files_fixtures"](VERIFIER, shard, list_only=True)
+            finally:
+                sys.path[:] = path_before
+            return [
+                line.partition(":")[2]
+                for line in output.getvalue().splitlines()
+                if line.startswith("first-shard:")
+            ]
+
+        self.assertEqual(listed((0, 1)), guards)
+        self.assertEqual(listed((0, 5)), guards)
+        for index in range(1, 5):
+            self.assertEqual(listed((index, 5)), [], index)
 
 
 if __name__ == "__main__":

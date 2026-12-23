@@ -2278,12 +2278,20 @@ def verify_target_files_fixtures(
     """
     shard_index, shard_count = shard
     first_shard = shard_index == 0
+
+    def first_only(group: str) -> bool:
+        """Whether this run makes a group of checks that only the first shard makes; a listing
+        names the group there and makes nothing."""
+        if first_shard and list_only:
+            print(f"first-shard:{group}")
+        return first_shard and not list_only
+
     sys.path.insert(0, str(verifier.parent))
     from release_common import BUILD_VARIANTS, configured_build_variant
     import camera_layouts
 
     tool = load_tool(verifier)
-    if first_shard and not list_only:
+    if first_only("init-tokens"):
         # Init's tokens: what the motion-property guard compares, and what it must not mistake for a command.
         for text, commands in (
             (
@@ -2409,7 +2417,7 @@ def verify_target_files_fixtures(
     launcher_grids = tool.LAUNCHER_GRIDS
     launcher_overlay_entry = tool.LAUNCHER_OVERLAY
 
-    if first_shard and not list_only:
+    if first_only("resource-tables"):
         tables = [
             ("config_ntpServers", ["none"]),
             ("config_autoTimeSourcesPriority", ["telephony", "external"]),
@@ -6652,7 +6660,7 @@ def verify_target_files_fixtures(
             if corrupt_member:
                 corrupt_archive_member(path, corrupt_member)
 
-        if first_shard and not list_only:
+        if first_only("accepted-archives"):
             good = root / "good.zip"
             write_fixture(good)
             run_tool(verifier, "--target-files", good, *kernel_options, check=True)
@@ -16646,7 +16654,7 @@ def verify_target_files_fixtures(
         ):
             reject(label, options, reason)
 
-        if first_shard and not list_only:
+        if first_only("accepted-variants"):
             # What the checks accept besides the baseline: the grant to every application domain by its
             # own rule and not through the attribute, and the command's code preoptimized beside a jar
             # that holds none.
