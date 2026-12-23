@@ -3,6 +3,7 @@
 #include "audio_session.hpp"
 
 #include "audio_session_category.hpp"
+#include "platform/audio_figures.hpp"
 
 #import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
@@ -91,6 +92,30 @@ static_assert(option::allowBluetoothA2DP ==
 static_assert(option::bluetoothHighQualityRecording ==
     AVAudioSessionCategoryOptionBluetoothHighQualityRecording);
 
+/* A refused call, for the session record, in the host's own words. */
+void noteRefused(platform::SoundCall call, NSError* error, NSString* category,
+    NSString* mode) noexcept
+{
+    const auto categoryWord =
+        [category isEqualToString:AVAudioSessionCategoryPlayback]
+        ? platform::SoundCategory::playback
+        : [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]
+        ? platform::SoundCategory::record
+        : platform::SoundCategory::other;
+    const auto modeWord = [mode isEqualToString:AVAudioSessionModeDefault]
+        ? platform::SoundMode::standard
+        : [mode isEqualToString:AVAudioSessionModeMoviePlayback]
+        ? platform::SoundMode::movie
+        : [mode isEqualToString:AVAudioSessionModeSpokenAudio]
+        ? platform::SoundMode::spoken
+        : [mode isEqualToString:AVAudioSessionModeVoiceChat] ||
+            [mode isEqualToString:AVAudioSessionModeVideoChat]
+        ? platform::SoundMode::chat
+        : platform::SoundMode::other;
+    platform::noteRefusedSoundCall(
+        call, static_cast<std::int32_t>(error.code), categoryWord, modeWord);
+}
+
 /* The option bits whose loss changes where the audio goes. */
 constexpr std::uint32_t routingOptions = option::allowBluetoothHandsFree |
     option::allowBluetoothA2DP | option::bluetoothHighQualityRecording;
@@ -105,8 +130,11 @@ bool setCategory(AVAudioSession* session, const CategoryPlan& plan,
             setCategory:category
                    mode:AVAudioSessionModeDefault
                 options:static_cast<AVAudioSessionCategoryOptions>(plan.options)
-                  error:error])
+                  error:error]) {
+        noteRefused(platform::SoundCall::category, *error, category,
+            AVAudioSessionModeDefault);
         return false;
+    }
     heldPlan.reset();
     owedCategory = nil;
     // The session lock does not cover the rest of the application, and the
@@ -219,8 +247,11 @@ Applied apply(const Guard& guard, bool activate) noexcept
             return Applied::done;
         if (!guard())
             return Applied::superseded;
-        return [session setActive:YES error:&error] ? Applied::done
-                                                     : Applied::failed;
+        if ([session setActive:YES error:&error])
+            return Applied::done;
+        noteRefused(platform::SoundCall::activate, error, session.category,
+            session.mode);
+        return Applied::failed;
     } @catch (NSException*) {
         return Applied::failed;
     }
@@ -347,7 +378,10 @@ void retryOwedRestore() noexcept
 bool otherAudioPlaying() noexcept
 {
     @try {
-        return [AVAudioSession sharedInstance].secondaryAudioShouldBeSilencedHint;
+        AVAudioSession* const session = [AVAudioSession sharedInstance];
+        const bool holds = session.secondaryAudioShouldBeSilencedHint;
+        platform::noteOtherAudio(holds, session.isOtherAudioPlaying);
+        return holds;
     } @catch (NSException*) {
         return false;
     }
@@ -394,11 +428,15 @@ void release(Client client) noexcept
     // headset's voice link again as soon as something activates it.
     leaveRecordingCategory();
     @try {
+        AVAudioSession* const session = [AVAudioSession sharedInstance];
         NSError* error = nil;
-        [[AVAudioSession sharedInstance]
-            setActive:NO
-          withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                error:&error];
+        if (![session
+                  setActive:NO
+                withOptions:
+                    AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                      error:&error])
+            noteRefused(platform::SoundCall::deactivate, error,
+                session.category, session.mode);
     } @catch (NSException*) {
     }
 }

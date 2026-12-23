@@ -25,6 +25,7 @@
 #include "capture_source.hpp"
 #include "ios_session_notifications.hpp"
 #include "period_clock.hpp"
+#include "platform/audio_figures.hpp"
 #include "playback_output_recovery.hpp"
 #include "playback_sink.hpp"
 #include "protocol.hpp"
@@ -1884,6 +1885,62 @@ void aSecondOutputMadeAfterTheEndPlaysInFront()
         seen.text());
     second.close();
     otherAudioPlaying = false;
+}
+
+// What the session record says of the sound: the interruption, the mute and the
+// system's answer that keeps it, the end, a refused activation and the sound
+// that plays again, in numbers and the host's words.
+void theSoundFiguresSayWhatHappened()
+{
+    namespace platform = uml::platform;
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    background->setMode(uml::audio::BackgroundMode::front);
+    Stream stream(background);
+    check(stream.open(), "the output opens");
+    (void)stream.window(300ms, 300ms);
+    auto figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::playing,
+        "the figures say that the stream plays");
+
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    auto seen = stream.window(1500ms, 500ms);
+    check(seen.muted(), "the other app mutes the output", seen.text());
+    figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::muted &&
+            figures.beganSeconds >= 0 && figures.endedSeconds == -1 &&
+            figures.askedSeconds >= 0 && figures.askedSeconds <= 2 &&
+            figures.otherHolds,
+        "the figures say the mute, the interruption and the answer");
+
+    activationsToFail = 1;
+    otherAudioPlaying = false;
+    postInterruptionEnded(false);
+    check(stream.untilPlayed(recoveryLimit) < recoveryLimit,
+        "the output plays again");
+    figures = platform::soundFigures();
+    check(figures.endedSeconds >= 0 && !figures.resumeAdvised &&
+            !figures.otherHolds,
+        "the figures say the end that gave no advice");
+    check(figures.call == platform::SoundCall::activate &&
+            figures.code == 560557684 &&
+            figures.category == platform::SoundCategory::playback &&
+            figures.mode == platform::SoundMode::standard &&
+            figures.refusedSeconds >= 0,
+        "and the refused activation with its code, category and mode",
+        std::to_string(static_cast<int>(figures.call)) + " " +
+            std::to_string(figures.code));
+    (void)stream.window(300ms, 300ms);
+    figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::playing,
+        "and that it plays");
+    stream.close();
+    check(platform::soundFigures().outputs[0].state ==
+            platform::SoundOutput::stopped,
+        "a released stream is stopped");
+    activationsToFail = 0;
 }
 
 // The stream goes on running while the interruption ends with no advice and an
@@ -6180,6 +6237,7 @@ int main(int argc, char** argv)
         {"aStartInFrontPlaysOnceTheInterruptionIsOver", aStartInFrontPlaysOnceTheInterruptionIsOver},
         {"aMutedRunningStreamPlaysWhenItsAppComesToFront", aMutedRunningStreamPlaysWhenItsAppComesToFront},
         {"aSecondOutputMadeAfterTheEndPlaysInFront", aSecondOutputMadeAfterTheEndPlaysInFront},
+        {"theSoundFiguresSayWhatHappened", theSoundFiguresSayWhatHappened},
         {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
         {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},
         {"aMediaClaimDoesNotOutliveAnOutputThatFailed", aMediaClaimDoesNotOutliveAnOutputThatFailed},

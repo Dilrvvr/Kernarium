@@ -10,6 +10,7 @@
 
 #include "audio_session.hpp"
 #include "ios_session_notifications.hpp"
+#include "platform/audio_figures.hpp"
 
 #import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
@@ -477,6 +478,11 @@ void aMicrophoneThatGetsNoSessionLeavesThePlaybackCategory()
         const std::string how = superseded ? "superseded" : "refused";
         check(result == (superseded ? Acquired::superseded : Acquired::refused),
             "the microphone alone is not given the session", how);
+        const auto figures = uml::platform::soundFigures();
+        check(superseded ||
+                (figures.call == uml::platform::SoundCall::activate &&
+                    figures.category == uml::platform::SoundCategory::record),
+            "and the figures say which activation was refused", how);
         check(idle(), "and leaves playback that mixes", how + ": " + sessionState());
         check(categories.load() == 2 && activations.load() == (superseded ? 0 : 1) &&
                 deactivations.load() == 0,
@@ -617,6 +623,11 @@ void aRefusedIdleCategoryIsSetAtTheInterruptionsEnd()
     uml::audio::session::release(Client::capture);
     check(categoryIs(AVAudioSessionCategoryPlayAndRecord),
         "a refused change leaves play-and-record", sessionState());
+    const auto figures = uml::platform::soundFigures();
+    check(figures.call == uml::platform::SoundCall::category &&
+            figures.category == uml::platform::SoundCategory::playback &&
+            figures.mode == uml::platform::SoundMode::standard,
+        "and the figures say the refused category");
     refuseCategory = false;
     clearCounts();
     postInterruptionEnded(false);

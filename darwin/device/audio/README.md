@@ -35,7 +35,10 @@ device reset, so single-stream guests allocate only one audio-session client.
   cushion ahead; 0 when paced, muted or released) for `snd_pcm_delay()`.
   `UnderrunWatch` counts dry-player gaps on the device thread as a process-wide
   platform figure reported in session records
-  ([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)).
+  ([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)),
+  with what the output and the audio session last did: iOS's answers about
+  other apps' audio, the last interruption, each stream's state and the last
+  refused session call, in numbers and the host's own words.
 - **The shared session's category** is set only when the plan or the session's
   reported settings changed. In the playback category the movie-playback mode,
   which the host's Picture in Picture window sets, counts as the standard one

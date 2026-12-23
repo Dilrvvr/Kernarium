@@ -203,6 +203,9 @@ RunFigures run_figures(bool session_begins) noexcept
 	}
 	figures.sources |= RunFigures::audio;
 	figures.audio_underruns = ::uml::platform::audioFigures().underruns;
+	figures.sound_figures = ::uml::platform::soundFigures();
+	if (figures.sound_figures.any())
+		figures.sources |= RunFigures::sound;
 	const auto background = ::uml::platform::backgroundFigures();
 	figures.sources |= RunFigures::background;
 	figures.throttle_ns = background.throttle_ns;

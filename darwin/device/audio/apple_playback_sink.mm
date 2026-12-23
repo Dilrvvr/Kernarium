@@ -558,11 +558,12 @@ public:
                           const AVAudioSessionDeactivationContext* context =
                               notification.userInfo[
                                   AVAudioSessionDeactivationContextKey];
-                          if (context.interruptionContext != nil)
+                          if (context.interruptionContext != nil) {
+                              platform::noteInterruptionBegan();
                               flags->report({.began = true,
                                   .number = session::interruptions()
                                                 .posted(client)});
-                          else if (context.source ==
+                          } else if (context.source ==
                                    AVAudioSessionDeactivationSourceSystem)
                               flags->invalidateSession();
                         }];
@@ -578,9 +579,10 @@ public:
                           const AVAudioSessionResumptionContext* context =
                               notification.userInfo[
                                   AVAudioSessionResumptionContextKey];
-                          flags->report({.resumeRecommended =
-                                  context.recommendation ==
-                                  AVAudioSessionResumptionRecommendationShouldResume});
+                          const bool advised = context.recommendation ==
+                              AVAudioSessionResumptionRecommendationShouldResume;
+                          platform::noteInterruptionEnded(advised);
+                          flags->report({.resumeRecommended = advised});
                         }];
         } else {
             /* Before iOS 27 the system posts one notification, for an
@@ -603,6 +605,7 @@ public:
                               AVAudioSessionInterruptionTypeKey];
                           if (type.unsignedIntegerValue ==
                               AVAudioSessionInterruptionTypeBegan) {
+                              platform::noteInterruptionBegan();
                               flags->report({.began = true,
                                   .number = session::interruptions()
                                                 .posted(client)});
@@ -610,9 +613,10 @@ public:
                           }
                           const NSNumber* options = notification.userInfo[
                               AVAudioSessionInterruptionOptionKey];
-                          flags->report({.resumeRecommended =
-                                  (options.unsignedIntegerValue &
-                                      AVAudioSessionInterruptionOptionShouldResume) != 0});
+                          const bool advised = (options.unsignedIntegerValue &
+                              AVAudioSessionInterruptionOptionShouldResume) != 0;
+                          platform::noteInterruptionEnded(advised);
+                          flags->report({.resumeRecommended = advised});
                         }];
 #pragma clang diagnostic pop
         }
@@ -624,6 +628,7 @@ public:
         // A resumption in flight holds the engine and its observer until reset
         // has waited for it.
         reset();
+        platform::noteSoundOutput(stream(), platform::SoundOutput::none);
         @try {
             [[NSNotificationCenter defaultCenter]
                 removeObserver:configurationObserver_];
@@ -647,6 +652,7 @@ public:
     [[nodiscard]] bool configure(
         const PlaybackParameters& parameters) override
     {
+        const StateNote note {*this};
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
@@ -780,6 +786,7 @@ public:
      * return means only that the sink was not prepared. */
     [[nodiscard]] bool start() override
     {
+        const StateNote note {*this};
         if (!configured_ || !prepared_)
             return false;
         // An adopted stream keeps its scheduled sound on a healthy output.
@@ -962,6 +969,7 @@ public:
 
     void stop() noexcept override
     {
+        const StateNote note {*this};
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
@@ -990,6 +998,7 @@ public:
 
     void release() noexcept override
     {
+        const StateNote note {*this};
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
@@ -1026,6 +1035,7 @@ public:
 
     void reset() noexcept override
     {
+        const StateNote note {*this};
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
@@ -1073,6 +1083,7 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> pcm) override
     {
+        const StateNote note {*this};
         auto state = state_;
         if (!prepared_ || pcm.size() != state->periodBytes ||
             state->slotCount == 0)
@@ -1182,6 +1193,7 @@ public:
 
     void handleEvents() override
     {
+        const StateNote note {*this};
         @try {
             // The thread that takes the session back is not waited for: the
             // clock keeps serving the guest, and a change that comes meanwhile
@@ -1365,6 +1377,7 @@ public:
 
     void hold(bool held) noexcept override
     {
+        const StateNote note {*this};
 #if TARGET_OS_IPHONE
         // Each Pause gives the Play that ends it the full count of starts.
         if (held && !held_)
@@ -2866,6 +2879,43 @@ private:
     }
 
     // The periods the sink holds are a clock's, not the player's.
+    [[nodiscard]] std::size_t stream() const noexcept
+    {
+        return output_ == PlaybackOutput::first ? 0 : 1;
+    }
+
+    /* What the stream does at the output now, for the session record. */
+    [[nodiscard]] platform::SoundOutput soundState() const noexcept
+    {
+        if (!running_)
+            return platform::SoundOutput::stopped;
+#if TARGET_OS_IPHONE
+        // A restart from the rest is muted for a moment and says nothing.
+        if (muted_ && !restMute_)
+            return platform::SoundOutput::muted;
+#endif
+        if (faulted_)
+            return platform::SoundOutput::failed;
+        if (effective_ == BackgroundMode::paused)
+            return platform::SoundOutput::paused;
+        return held_ ? platform::SoundOutput::held
+                     : platform::SoundOutput::playing;
+    }
+
+    /* Notes a change of that state when an entry of the sink returns. */
+    struct StateNote final {
+        ApplePlaybackSink& sink;
+
+        ~StateNote()
+        {
+            const platform::SoundOutput state = sink.soundState();
+            if (state == sink.noted_)
+                return;
+            sink.noted_ = state;
+            platform::noteSoundOutput(sink.stream(), state);
+        }
+    };
+
     [[nodiscard]] bool mutedNow() const noexcept
     {
 #if TARGET_OS_IPHONE
@@ -3699,6 +3749,8 @@ private:
     bool prepared_ {};
     bool running_ {};
     bool faulted_ {};
+    // The state last noted for the session record.
+    platform::SoundOutput noted_ {};
     // The host holds the guest's media: the player waits with what it holds.
     bool held_ {};
     // The cushion's sound stays in the slots while the output is paused.

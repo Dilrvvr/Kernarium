@@ -5,6 +5,7 @@
  * finds, and the record file through a session's begin, its first end, a
  * kernel crash and an exit() of the process, which runs in a child.
  */
+#include "platform/audio_figures.hpp"
 #include "platform/jit_link_figures.hpp"
 #include "platform/x86_jit_figures.hpp"
 #include "session_record.hpp"
@@ -1790,6 +1791,111 @@ void test_jit_link_line()
 	finish_session(path);
 }
 
+/* The slot's "sound" line says what the host's sound output and audio
+ * session last did, in numbers and the host's words, "-" for what never
+ * happened, and is not there before they did anything. The product's reader
+ * reports what the output noted. */
+void test_sound_line()
+{
+	using F = uml::runtime::RunFigures;
+	using namespace uml::platform;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&scripted_figures);
+	F figures;
+	figures.sources = F::frames;
+	script_set(figures);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	require(!has(slot_of(read_file(path)), "\nsound "),
+		"a reader with nothing to say of the sound wrote its line");
+	const auto line = [&](const F &shown) {
+		script_set(shown);
+		uml::runtime::checkpoint_session_memory();
+		const std::string slot = slot_of(read_file(path));
+		const std::size_t at = slot.find("\nsound ");
+		require(at != std::string::npos, "no sound line");
+		return slot.substr(at + 1, slot.find('\n', at + 1) - at - 1);
+	};
+	F one;
+	one.sources = F::sound;
+	one.sound_figures.outputs[0] = {SoundOutput::playing, 5};
+	require(line(one) == "sound other-holds - other-heard - asked - "
+			"interrupted - ended - advised - first playing for 5 "
+			"second none for - refused -",
+		"what never happened is not a dash: " + line(one));
+	F all = one;
+	all.sound_figures.askedSeconds = 3;
+	all.sound_figures.otherHeard = true;
+	all.sound_figures.beganSeconds = 17;
+	all.sound_figures.endedSeconds = 2;
+	all.sound_figures.outputs[0] = {SoundOutput::muted, 15};
+	all.sound_figures.outputs[1] = {SoundOutput::stopped, 0};
+	all.sound_figures.call = SoundCall::activate;
+	all.sound_figures.code = 561017449;
+	all.sound_figures.category = SoundCategory::playback;
+	all.sound_figures.mode = SoundMode::standard;
+	all.sound_figures.refusedSeconds = 9;
+	require(line(all) == "sound other-holds 0 other-heard 1 asked 3 "
+			"interrupted 17 ended 2 advised 0 first muted for 15 "
+			"second stopped for 0 refused activate 561017449 "
+			"playback default ago 9",
+		"the line does not say what happened: " + line(all));
+	F wide;
+	wide.sources = F::sound;
+	auto &sound = wide.sound_figures;
+	sound.askedSeconds = sound.beganSeconds = sound.endedSeconds =
+		sound.refusedSeconds = INT32_MAX;
+	sound.otherHolds = sound.resumeAdvised = true;
+	sound.outputs[0] = {SoundOutput::playing, INT32_MAX};
+	sound.outputs[1] = {static_cast<SoundOutput>(250), INT32_MAX};
+	sound.call = SoundCall::deactivate;
+	sound.code = INT32_MIN;
+	sound.category = static_cast<SoundCategory>(250);
+	sound.mode = static_cast<SoundMode>(250);
+	require(line(wide) == "sound other-holds 1 other-heard 0 asked 999999 "
+			"interrupted 999999 ended 999999 advised 1 first playing "
+			"for 999999 second other for 999999 refused deactivate "
+			"-2147483648 other other ago 999999",
+		"the widest line is not bounded: " + line(wide));
+
+	/* The product's reader. An end before the last beginning is not that
+	 * interruption's. */
+	const auto pause = [] {
+		std::this_thread::sleep_for(std::chrono::milliseconds{3});
+	};
+	noteInterruptionEnded(true);
+	pause();
+	noteInterruptionBegan();
+	noteOtherAudio(true, false);
+	noteSoundOutput(1, SoundOutput::muted);
+	noteSoundOutput(soundOutputs, SoundOutput::failed);
+	noteRefusedSoundCall(SoundCall::category, -50, SoundCategory::record,
+		SoundMode::chat);
+	auto product = uml::runtime::run_figures(false);
+	require((product.sources & F::sound) != 0 &&
+			product.sound_figures.beganSeconds == 0 &&
+			product.sound_figures.endedSeconds == -1 &&
+			product.sound_figures.otherHolds &&
+			!product.sound_figures.otherHeard &&
+			product.sound_figures.outputs[0].state == SoundOutput::none &&
+			product.sound_figures.outputs[0].seconds == -1 &&
+			product.sound_figures.outputs[1].state == SoundOutput::muted &&
+			product.sound_figures.call == SoundCall::category &&
+			product.sound_figures.code == -50 &&
+			product.sound_figures.category == SoundCategory::record &&
+			product.sound_figures.mode == SoundMode::chat,
+		"the product's reader did not report what was noted");
+	pause();
+	noteInterruptionEnded(true);
+	product = uml::runtime::run_figures(false);
+	require(product.sound_figures.endedSeconds == 0 &&
+			product.sound_figures.resumeAdvised,
+		"the product's reader did not report the end");
+	finish_session(path);
+}
+
 /* A row says what the x86-64 JIT made and lost in its interval, with the
  * units in thousands rounded up, the slot says at what sizes, and both say
  * nothing where the reader has no such JIT. The product's reader reports the
@@ -2023,7 +2129,16 @@ uml::runtime::RunFigures huge_figures(bool) noexcept
 	const std::lock_guard guard{script.lock};
 	const std::uint64_t huge = std::uint64_t{1} << 60;
 	uml::runtime::RunFigures figures;
-	figures.sources = (uml::runtime::RunFigures::x86_jit_time << 1) - 1;
+	figures.sources = (uml::runtime::RunFigures::sound << 1) - 1;
+	auto &sound = figures.sound_figures;
+	sound.askedSeconds = sound.beganSeconds = sound.endedSeconds =
+		sound.refusedSeconds = INT32_MAX;
+	for (auto &output : sound.outputs)
+		output = {uml::platform::SoundOutput::playing, INT32_MAX};
+	sound.call = uml::platform::SoundCall::deactivate;
+	sound.code = INT32_MIN;
+	sound.category = uml::platform::SoundCategory::playback;
+	sound.mode = uml::platform::SoundMode::standard;
 	figures.flushes = huge / 1000 * (script.step + 1);
 	figures.longest_gap_ns = huge;
 	figures.thermal = 3;
@@ -3707,6 +3822,7 @@ int main(int argc, char **argv)
 		test_memory_terms();
 		test_run_figures_in_a_row();
 		test_jit_link_line();
+		test_sound_line();
 		test_x86_jit_figures();
 		test_older_rows_sum_their_window();
 		test_rows_never_overflow_the_slot();

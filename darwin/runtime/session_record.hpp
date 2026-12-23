@@ -92,7 +92,14 @@ namespace uml::runtime {
  * reader also gives the slot's "jit-links unlinked-hits N recycles M" line:
  * since the session began, the AArch32 JIT's warm entries into blocks that a
  * full table of direct links left unlinked, and the caches it recycled for
- * them (platform/jit_link_figures.hpp).
+ * them (platform/jit_link_figures.hpp). Once the host's sound output or audio
+ * session has done something, the reader gives the slot's "sound" line too:
+ * whether another app's audio wanted the session and whether one was heard,
+ * the last interruption and whether its end advised resuming, what each of the
+ * guest's playback streams does at the output and since when, and the last call
+ * the audio session refused with its error code, category and mode; ages in
+ * seconds, "-" for what never happened, and no name of an app or of a device
+ * (platform/audio_figures.hpp).
  *
  * With the x86-64 JIT, a row ends in what it made and lost: the units it
  * translated and the units it placed from its translated code store (memory
