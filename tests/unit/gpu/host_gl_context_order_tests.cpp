@@ -3,11 +3,10 @@
 // Each guest context renders on a driver thread of its own, and the guest
 // orders what one context reads after what another wrote only by submission
 // order: it sends the writer's commands, then the reader's, and the host used
-// to run them one after the other on one thread. A context's fence no longer
-// waits for its work to run, but a switch to another context does, so on the
-// renderer's thread the writer's work has left its driver thread when the
-// reader's commands arrive; a reader on a thread of its own waits, on its own
-// driver thread, until that work has been handed to the GPU.
+// to run them one after the other on one thread. Neither a context's fence nor
+// a switch to another context waits for its work to run, so whatever another
+// context then does with what the writer touched waits, on its own driver
+// thread, until that work has been handed to the GPU.
 //
 // The contract under test: what a context wrote and flushed is what another
 // context reads, whichever way the reader reads it, with the writer's draw
@@ -168,24 +167,13 @@ struct Env {
 }
 
 /* A case that orders one context's work after another's means something only
- * while the writer's work is outstanding when the reader's commands arrive.
- * The poll leaves the writer's context: it returns with the work still queued,
- * or, as a switch waits for the old context's driver thread, it has waited for
- * the compile that kept it queued. */
-[[nodiscard]] bool outstanding(
-    Env& env, std::uint32_t context, std::uint64_t cookie)
-{
-    const auto began = std::chrono::steady_clock::now();
-    const bool busy = fenceBusy(env, context, cookie);
-    return busy ||
-        std::chrono::steady_clock::now() - began >
-        std::chrono::milliseconds {50};
-}
-
+ * while the writer's work is outstanding when the reader's commands arrive:
+ * the poll leaves the writer's context and returns with the work still queued.
+ */
 void requireOutstanding(Env& env, std::uint32_t context, std::uint64_t cookie,
     const char* what)
 {
-    require(outstanding(env, context, cookie), what);
+    require(fenceBusy(env, context, cookie), what);
 }
 
 void awaitFence(Env& env, std::uint32_t context, std::uint64_t cookie)
@@ -697,9 +685,7 @@ void exportsOfOthers(Env& env)
  * has not finished writing. The answer is "not yet", at once: the request
  * comes from the one thread that serves every guest context, so waiting for
  * the GPU would hold up all of them. Once the writer's fence has retired the
- * texture is named. (A request that leaves the writer's context waits for its
- * driver thread, as any switch of context does, so this asks after the
- * switch.) */
+ * texture is named. */
 void aTextureTheGpuHasNotWrittenIsNotReady(Env& env)
 {
     GpuLoad load(env, 64100);
@@ -802,14 +788,15 @@ void awaitReleased(std::uint64_t bytes)
 }
 
 /* What a guest GL application does to map a coherent buffer: creates it, takes
- * it as a blob, and gets the host pages behind it as shared memory. Returns
- * whether the pages were the host's (the buffer was pinned); the buffer is
- * left to the caller to release. */
-[[nodiscard]] bool pinnedBuffer(Env& env, std::uint32_t context,
+ * it as a blob, and gets the host pages behind it as shared memory. Returns the
+ * descriptor of those pages, which the caller closes, or -1 if the pages were
+ * not the host's (the buffer was not pinned); the buffer is left to the caller
+ * to release. */
+[[nodiscard]] int pinnedBufferDescriptor(Env& env, std::uint32_t context,
     std::uint32_t id, std::uint64_t bytes)
 {
     if (createCoherentBuffer(env, context, id, bytes) != 0)
-        return false;
+        return -1;
     if (env.renderer.createResourceBlob(VirglRenderer::ResourceBlob {
             .resourceId = id,
             .contextId = context,
@@ -818,14 +805,25 @@ void awaitReleased(std::uint64_t bytes)
             .blobId = id,
             .size = bytes,
         }) != 0)
-        return false;
+        return -1;
     int fd = -1;
     std::uint32_t type = 0;
     const bool pinned = env.renderer.exportResourceBlob(id, type, fd) == 0 &&
         fd >= 0 && type == VirglRenderer::sharedMemoryBlobDescriptor;
+    if (!pinned && fd >= 0) {
+        ::close(fd);
+        fd = -1;
+    }
+    return fd;
+}
+
+[[nodiscard]] bool pinnedBuffer(Env& env, std::uint32_t context,
+    std::uint32_t id, std::uint64_t bytes)
+{
+    const int fd = pinnedBufferDescriptor(env, context, id, bytes);
     if (fd >= 0)
         ::close(fd);
-    return pinned;
+    return fd >= 0;
 }
 
 /* A coherent buffer is created, taken as a blob and released. */
@@ -840,9 +838,9 @@ void awaitReleased(std::uint64_t bytes)
 /* The host memory of a buffer that is released while a command that reads it
  * is still queued behind another context's compile, in the context that
  * queued it, stays mapped until that command has run, and is released after
- * it: the driver's own count of what it reads, with nothing to wait for.
- * Mutants: the memory is unmapped when the resource is destroyed, or when the
- * driver is told to release it only, or it is never released. */
+ * it: the driver's own count of what it reads, with nothing to wait for. The
+ * copy goes on to an ordinary buffer whose bytes are compared, so that a copy
+ * that never ran cannot pass. */
 void releasedMemoryOutlivesTheReadersQueue(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
@@ -850,29 +848,60 @@ void releasedMemoryOutlivesTheReadersQueue(Env& env)
     constexpr std::uint64_t bytes = 5U * 16384U;
     constexpr std::uint32_t source = 41000;
     constexpr std::uint32_t copy = 41001;
+    constexpr std::uint32_t taken = 41002;
+    constexpr std::uint32_t wide = static_cast<std::uint32_t>(bytes);
+    std::vector<std::uint8_t> pattern(bytes);
+    for (std::size_t at = 0; at < pattern.size(); ++at)
+        pattern[at] = static_cast<std::uint8_t>(at * 7U + at / 251U + 3U);
     awaitReleased(bytes);
-    if (!pinnedBuffer(env, writerContext, source, bytes) ||
-        !pinnedBuffer(env, writerContext, copy, bytes)) {
+    const int sourcePages =
+        pinnedBufferDescriptor(env, writerContext, source, bytes);
+    const int copyPages =
+        pinnedBufferDescriptor(env, writerContext, copy, bytes);
+    if (sourcePages < 0 || copyPages < 0) {
         std::fputs("pinned buffers: this host does not pin coherent buffers\n",
             stderr);
+        if (sourcePages >= 0)
+            ::close(sourcePages);
+        if (copyPages >= 0)
+            ::close(copyPages);
         env.renderer.unrefResource(source);
         env.renderer.unrefResource(copy);
         return;
     }
+    /* The guest writes its buffer through its mapping of the pages. */
+    void* const mapping = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+        MAP_SHARED, sourcePages, 0);
+    require(mapping != MAP_FAILED, "the pinned buffer could not be mapped");
+    std::memcpy(mapping, pattern.data(), bytes);
+    require(::munmap(mapping, bytes) == 0, "the mapping could not be undone");
+    ::close(sourcePages);
+    ::close(copyPages);
+    require(env.renderer.attachResource(writerContext, source) == 0 &&
+            env.renderer.attachResource(writerContext, copy) == 0,
+        "the pinned buffers could not be attached");
     require(segmentsOfSize(bytes) == 2,
         "the two pinned buffers did not each hold a segment");
+    /* One page more than the others, so that it is not counted with them. */
+    Image into(env.renderer, taken, pipeBuffer, virglFormatR8Unorm,
+        virglBindVertexBuffer, wide + 16384U, 1, 0, wide + 16384U,
+        writerContext);
 
     /* No poll until the look: the writer's context stays the current one, so
-     * the copy stays queued behind the compile of the draw. */
+     * the copies stay queued behind the compile of the draw. */
     const auto slow = scene.draw(false);
     Commands commands;
     commands.add(commandResourceCopyRegion, 0,
-        {copy, 0, 0, 0, 0, source, 0, 0, 0, 0, static_cast<std::uint32_t>(bytes),
-            1, 1});
+        {copy, 0, 0, 0, 0, source, 0, 0, 0, 0, wide, 1, 1});
+    commands.add(commandResourceCopyRegion, 0,
+        {taken, 0, 0, 0, 0, copy, 0, 0, 0, 0, wide, 1, 1});
     require(commands.submit(env.renderer, writerContext) == 0,
         "the copy of the pinned buffer failed");
-    env.renderer.unrefResource(source);
-    env.renderer.unrefResource(copy);
+    for (const auto released : {source, copy}) {
+        require(env.renderer.detachResource(writerContext, released) == 0,
+            "a pinned buffer could not be detached");
+        env.renderer.unrefResource(released);
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds {20});
     const unsigned held = segmentsOfSize(bytes);
     requireOutstanding(env, writerContext, slow,
@@ -881,6 +910,15 @@ void releasedMemoryOutlivesTheReadersQueue(Env& env)
         "the host memory of a released resource was freed while a command "
         "that reads it was queued");
     scene.finish(slow);
+    require(into.readBox(wide, 0, 0, wide, 1) == 0, "the copy could not be read");
+    require(std::equal(pattern.begin(), pattern.end(), into.bytes().begin()),
+        "the copy of a buffer that was released did not read its memory");
+    /* The driver drops the pages when it next goes over its finished batches,
+     * which the writer's next work does. */
+    for (unsigned more = 0; more < 8 && segmentsOfSize(bytes) != 0; ++more) {
+        clear(env, env.writer, writerContext, scene.target(), 0, 0, 0);
+        waitFor(env, writerContext);
+    }
     awaitReleased(bytes);
 }
 
@@ -915,17 +953,22 @@ void writerDestroyed(Env& env)
         "a copy of what a destroyed context drew did not read it");
 }
 
-/* A hold whose time runs out while the current context compiles says so. The
- * walk leaves that context first, which waits for its driver thread, as every
- * switch of context does, so the quiesce is back only when the compile is;
- * it then starts no visit, its time being up, and has put no fence anywhere.
- * Once the work is done a quiesce succeeds.
- * (One batch: the writer's draws are three compiles in it.)
- * With nothing to compile the walk is quick, and the time runs out while the
- * fences are polled, behind a load on the GPU.
- * Mutants: a quiesce whose time is over says it succeeded; the poll waits for
- * the GPU (glFinish), or does not look at the time. */
-void quiesceReportsItsTimeAsSpent(Env& env)
+/* The time a hold gives the renderer to settle is the most it waits, also
+ * when the context with the work is the one that is current: the writer's
+ * draws are three compiles in one batch, a timed wait on its fence would last
+ * for all of them, and a quiesce of 50 ms is back in about that, with the work
+ * still there and the renderer's promise that nothing it holds is freed
+ * early. A quiesce whose time is over has put a fence nowhere. Once the work
+ * is done a quiesce succeeds.
+ * (One batch: leaving a context flushes it, and a flush into a queue with no
+ * batch left waits for the driver thread, which every switch of the renderer
+ * does; the case is about the quiesce's own waiting.)
+ * With nothing to compile the time runs out while the fences are polled,
+ * behind a load on the GPU.
+ * Mutants: a quiesce whose time is over says it succeeded; a release or the
+ * poll waits for the driver thread or the GPU (glFinish), or the quiesce does
+ * not look at the time. */
+void quiesceEndsAtItsTime(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
     using Clock = std::chrono::steady_clock;
@@ -946,6 +989,8 @@ void quiesceReportsItsTimeAsSpent(Env& env)
         "the writer's draws were done too soon to order anything");
     require(result == ETIMEDOUT,
         "a quiesce of work that was still compiling did not say it timed out");
+    require(took < std::chrono::milliseconds {200} && took * 2 < total,
+        "a quiesce ran on after its time while the current context compiled");
     require(env.renderer.quiesce(std::chrono::milliseconds {0}) == ETIMEDOUT,
         "a quiesce with no time left did not say so");
     require(env.renderer.quiesce(std::chrono::milliseconds {5000}) == 0,
@@ -1024,8 +1069,7 @@ struct Step {
             result.longest = std::max(result.longest, Clock::now() - began);
         }
     }
-    result.behind = load ? fenceBusy(env, writerContext, last)
-                         : outstanding(env, writerContext, last);
+    result.behind = fenceBusy(env, writerContext, last);
     std::fprintf(stderr, "pinned memory: %u rounds took %lld ms, the writer %s\n", rounds,
         milliseconds(Clock::now() - started),
         result.behind ? "had not finished" : "was done");
@@ -1837,6 +1881,92 @@ void vertexBufferWrittenByAnotherContext(Env& env)
         "the vertices could not be detached from the reader");
 }
 
+/* A draw of the reader over the whole of its multisampled target, then, if
+ * `into`, a resolve of the target into that texture. */
+void drawAndResolve(Env& env, std::uint32_t samples, std::uint32_t surface,
+    std::uint32_t fragment, std::uint32_t into)
+{
+    constexpr std::uint32_t maskRgba = 0xf;
+    Commands commands;
+    commands.add(commandSetFramebufferState, 0, {1, 0, surface});
+    commands.add(commandBindShader, 0, {fragment, shaderFragment});
+    drawStrip(commands, false);
+    commands.add(commandBindShader, 0,
+        {uml::gpu::testing::stream::fragmentShaderHandle, shaderFragment});
+    if (into != 0) {
+        commands.add(commandBlit, 0,
+            {maskRgba, 0, 0, into, 0, virglFormatR8g8b8a8Unorm, 0, 0, 0, size,
+                size, 1, samples, 0, virglFormatR8g8b8a8Unorm, 0, 0, 0, size,
+                size, 1});
+    }
+    require(commands.submit(env.renderer, readerContext) == 0,
+        "the reader's draw and resolve failed");
+}
+
+/* The reader resolves a multisampled draw into a texture the writer has just
+ * written as a shader image, the first use of the texture as one, with the
+ * writer's work behind a compile. The resolve is part of the reader's pass,
+ * which names the texture only when the resolve comes. */
+void resolveIntoAnotherContextsImageWrite(Env& env)
+{
+    constexpr std::uint32_t written = 63000;
+    constexpr std::uint32_t samples = 63001;
+    Scene scene(env, env.writer, writerContext);
+    Image texture(env.renderer, written, pipeTexture2d,
+        virglFormatR8g8b8a8Unorm, renderAndSample, size, size, 0, imageBytes,
+        writerContext);
+    require(env.renderer.attachResource(readerContext, written) == 0,
+        "the texture could not be attached to the reader");
+    require(env.renderer.createResource3d(VirglRenderer::Resource3d {
+                .resourceId = samples,
+                .target = pipeTexture2d,
+                .format = virglFormatR8g8b8a8Unorm,
+                .bind = renderAndSample,
+                .width = size,
+                .height = size,
+                .depth = 1,
+                .arraySize = 1,
+                .sampleCount = 4,
+            }) == 0 &&
+            env.renderer.attachResource(readerContext, samples) == 0,
+        "the multisampled texture could not be created");
+    const auto white = createFragment(
+        env, env.reader, readerContext, whiteFragmentShader);
+    const auto surface = env.reader.newHandle();
+    Commands create;
+    create.add(commandCreateObject, objectSurface,
+        {surface, samples, virglFormatR8g8b8a8Unorm, 0, 0});
+    require(create.submit(env.renderer, readerContext) == 0,
+        "the reader's surface could not be created");
+    /* The reader's own shader is compiled before the writer's turn. */
+    drawAndResolve(env, samples, surface, white, 0);
+    waitFor(env, readerContext);
+    const auto fill = createCompute(env, env.writer, writerContext,
+        fillImageShader(env.variant % 256U));
+
+    (void)scene.draw(false);
+    const auto slot =
+        imageSlot(written, virglFormatR8g8b8a8Unorm, imageWrite);
+    runCompute(env, writerContext, fill,
+        {slot[0], slot[1], slot[2], slot[3], slot[4]});
+    const auto slow = asyncFence(env, writerContext);
+    requireOutstanding(env, writerContext, slow,
+        "the writer's work had run before the reader resolved, so the case "
+        "orders nothing");
+
+    drawAndResolve(env, samples, surface, white, written);
+    waitFor(env, readerContext);
+    scene.finish(slow);
+    requirePicture(readImage(env, written),
+        std::vector<std::uint8_t>(imageBytes, 0xff),
+        "a resolve went into storage that the writer's first image bind "
+        "replaced");
+    require(env.renderer.detachResource(readerContext, samples) == 0 &&
+            env.renderer.detachResource(readerContext, written) == 0,
+        "the textures could not be detached from the reader");
+    env.renderer.unrefResource(samples);
+}
+
 struct Case {
     const char* name;
     void (*run)(Env&);
@@ -1887,8 +2017,7 @@ int main()
             aTextureTheGpuHasNotWrittenIsNotReady},
         {"released memory outliving the reader's queue",
             releasedMemoryOutlivesTheReadersQueue},
-        {"a quiesce that runs out of time says so",
-            quiesceReportsItsTimeAsSpent},
+        {"a quiesce ending at its time", quiesceEndsAtItsTime},
         {"the trim is asked once per excursion above the ceiling",
             theTrimIsAskedOncePerExcursion},
         {"pinned memory not refused behind unfinished work",
@@ -1905,6 +2034,8 @@ int main()
             firstBindsAfterZeroFillsDoNotEndTheProcess},
         {"a vertex buffer another context wrote",
             vertexBufferWrittenByAnotherContext},
+        {"a resolve into what another context wrote as an image",
+            resolveIntoAnotherContextsImageWrite},
         /* Last: it destroys the writer's context. */
         {"a destroyed writer", writerDestroyed},
     };
