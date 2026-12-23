@@ -1816,7 +1816,11 @@ void test_sound_line()
 		const std::string slot = slot_of(read_file(path));
 		const std::size_t at = slot.find("\nsound ");
 		require(at != std::string::npos, "no sound line");
-		return slot.substr(at + 1, slot.find('\n', at + 1) - at - 1);
+		const std::string padded =
+			slot.substr(at + 1, slot.find('\n', at + 1) - at - 1);
+		require(padded.size() + 1 == uml::runtime::session_sound_line_bytes,
+			"the line does not take its bytes: " + padded);
+		return padded.substr(0, padded.find_last_not_of(' ') + 1);
 	};
 	F one;
 	one.sources = F::sound;
@@ -1854,6 +1858,13 @@ void test_sound_line()
 	sound.code = INT32_MIN;
 	sound.category = static_cast<SoundCategory>(250);
 	sound.mode = static_cast<SoundMode>(250);
+	F kinds = one;
+	kinds.sound_figures.outputs[0] = {SoundOutput::interrupted, 4};
+	kinds.sound_figures.outputs[1] = {SoundOutput::waiting, 4};
+	require(line(kinds) == "sound other-holds - other-heard - asked - "
+			"interrupted - ended - advised - first interrupted for 4 "
+			"second waiting for 4 refused -",
+		"a muted stream does not say why: " + line(kinds));
 	require(line(wide) == "sound other-holds 1 other-heard 0 asked 999999 "
 			"interrupted 999999 ended 999999 advised 1 first playing "
 			"for 999999 second other for 999999 refused deactivate "
@@ -1902,6 +1913,41 @@ void test_sound_line()
 		require(soundFigures().endedSeconds == -1,
 			"an end before the last beginning is taken for its end");
 	}
+	finish_session(path);
+}
+
+/* A change of what the sound does is in the record at once: the line is
+ * rewritten in place, and no checkpoint, which would add a history row, is
+ * waited for. */
+void test_sound_line_written_at_the_change()
+{
+	using namespace uml::platform;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&uml::runtime::run_figures);
+	noteSoundOutput(0, SoundOutput::playing);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	const auto says = [&](const char *word) {
+		for (int look = 0; look < 100; ++look) {
+			if (has(slot_of(read_file(path)),
+					std::string(" first ") + word + " for "))
+				return true;
+			std::this_thread::sleep_for(std::chrono::milliseconds{5});
+		}
+		return false;
+	};
+	require(says("playing"), "the session's first slot has no sound line");
+	/* A checkpoint that falls inside a look adds a row: look again. */
+	bool written = false;
+	for (int turn = 0; turn < 3 && !written; ++turn) {
+		const std::size_t rows = history_rows(slot_of(read_file(path))).size();
+		const bool muted = turn % 2 == 0;
+		noteSoundOutput(0, muted ? SoundOutput::muted : SoundOutput::held);
+		written = says(muted ? "muted" : "held") &&
+			history_rows(slot_of(read_file(path))).size() == rows;
+	}
+	require(written, "a change of the sound waited for a checkpoint");
 	finish_session(path);
 }
 
@@ -3832,6 +3878,7 @@ int main(int argc, char **argv)
 		test_run_figures_in_a_row();
 		test_jit_link_line();
 		test_sound_line();
+		test_sound_line_written_at_the_change();
 		test_x86_jit_figures();
 		test_older_rows_sum_their_window();
 		test_rows_never_overflow_the_slot();

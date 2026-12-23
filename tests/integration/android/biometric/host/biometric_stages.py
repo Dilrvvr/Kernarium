@@ -1838,6 +1838,10 @@ def fingerprint_in_settings(guest: guests.Guest) -> bool | None:
 DELETE_WORDS = ("Delete", "Remove")
 FINGERPRINT_ITEMS = (r"delete finger(print)? \d+",)
 FINGERPRINT_SETTINGS = "android.settings.FINGERPRINT_SETTINGS"
+#: Settings' page with the work profile's "Use one lock" switch, and the lock kinds it then offers besides "PIN".
+MORE_SECURITY_SETTINGS = "com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS"
+ONE_LOCK = ("Use one lock",)
+LOCK_KINDS = ("Pattern", "Password")
 #: The seconds a user's stale templates have to be gone after the boot, and the penalty of a timed lock-out (the sensor
 #: re-arms it from each boot, so a scan made within this time of a boot has the lock-out to meet when the PIN did not end
 #: it).
@@ -2486,7 +2490,75 @@ def second_user(session: guests.Session, checks: Checks, created: list[int]) -> 
     )
 
 
+def tap_when_shown(
+    session: guests.Session, words: tuple[str, ...], label: str, seconds: float = 120
+) -> None:
+    """Taps the node of Settings whose whole text is one of `words`, once it shows."""
+    guest = session.g
+    deadline = time.monotonic() + seconds
+    shown: list[str] = []
+    while time.monotonic() < deadline:
+        guest.alive()
+        try:
+            nodes = guest.ui()
+        except parsers.Failure:
+            time.sleep(2)
+            continue
+        found = parsers.find_words(nodes, words, SETTINGS)
+        if found:
+            guest.tap(*found[0].center)
+            return
+        shown = [node.text[:40] for node in nodes if node.text and node.package == SETTINGS][:6]
+        time.sleep(2)
+    raise parsers.Failure(
+        f"{label} did not show in {seconds:.0f} s (texts {' | '.join(shown) or 'none'})"
+    )
+
+
+def give_profile_own_lock(session: guests.Session, profile: int, pin: str) -> None:
+    """Gives the work profile the lock `pin` of its own, which locksettings refuses while its lock is its parent's:
+    turns "Use one lock" off in Settings, which asks for the parent's PIN, then chooses a PIN for the profile and
+    types it twice. It ends when locksettings verifies `pin` for the profile."""
+    guest = session.g
+    # A Settings task that an earlier run left keeps its old page and the intent only resumes it.
+    guest.try_shell("am force-stop com.android.settings")
+    guest.go_home()
+    opened = guest.adb_run("shell", f"am start -a {MORE_SECURITY_SETTINGS}")
+    refusal = parsers.start_refusal(opened.stdout)
+    if opened.returncode != 0 or refusal:
+        raise parsers.Failure(
+            f"the security settings were not started: {refusal or opened.returncode}"
+        )
+    tap_when_shown(session, ONE_LOCK, "the one-lock switch")
+
+    def kinds_shown() -> bool:
+        with contextlib.suppress(parsers.Failure):
+            nodes = guest.ui()
+            return bool(
+                parsers.find_words(nodes, ("PIN",), SETTINGS)
+                and parsers.find_words(nodes, LOCK_KINDS, SETTINGS)
+            )
+        return False
+
+    def verified() -> bool:
+        said = locksettings(guest, "verify", user=profile, old=pin)
+        return parsers.parse_lock_verify(said) is True
+
+    drive_settings(session, kinds_shown, DRIVE_SECONDS, "the work profile's lock kinds", words=())
+    with pin_is(session, pin):
+        drive_settings(
+            session,
+            verified,
+            DRIVE_SECONDS,
+            "the work profile's own PIN",
+            words=("PIN", "Next", "Confirm", "Done", "OK"),
+        )
+    guest.go_home()
+
+
 def work_profile(session: guests.Session, checks: Checks, created: list[int]) -> None:
+    """A work profile under the parent's lock reads the parent's enrolment. Given a lock of its own it reads none, and
+    the parent's scan opens nothing of it."""
     guest, responder = session.g, session.r
     profile = add_user(guest, created, "--profileOf 0 --managed", "workprofile")
     unified = parsers.unified_challenge(locksettings(guest, "verify", user=profile))
@@ -2540,13 +2612,17 @@ def work_profile(session: guests.Session, checks: Checks, created: list[int]) ->
                 "and the host is not asked",
                 f"the profile's prompt gave {prompt_line(outcome)}",
             )
-    said = locksettings(guest, "set-pin", user=profile, new=other_pin(session.options.pin))
-    if parsers.unified_challenge(said) or not parsers.parse_set_pin(said):
-        checks.block(
-            "profile-separate-lock",
-            f"the shell cannot give the work profile a lock of its own: {said.strip()[-120:]}",
-        )
+    pin = other_pin(session.options.pin)
+    if not driven(
+        checks, "profile-separate-lock", lambda: give_profile_own_lock(session, profile, pin)
+    ):
         return
+    checks.expect(
+        "profile-separate-lock",
+        not parsers.unified_challenge(locksettings(guest, "verify", user=profile)),
+        "the work profile has a lock of its own, set in Settings",
+        "locksettings still calls the profile's lock unified",
+    )
     seen = driven_availability(guest, profile)
     checks.expect(
         "profile-own-enrolment",
@@ -2555,9 +2631,13 @@ def work_profile(session: guests.Session, checks: Checks, created: list[int]) ->
         f"the profile's availability: {seen}",
     )
     with guest.as_user(profile):
-        make_keys(guest, checks, [("us-profile-bio-2", "aes", "biometric", 0)], "profile ")
+        # With no fingerprint of its own Keystore may make the profile no scan-bound key; what the parent's scan
+        # must not open is the key if there is one, and else the profile's prompt.
+        made = guest.make_key("us-profile-bio-2", "aes", "biometric", 0)
+        alias = "us-profile-bio-2" if made.get("outcome") in ("created", "exists") else None
+        checks.facts["work_profile_key_with_own_lock"] = parsers.key_outcome(made)
         mark = responder.mark()
-        outcome, how = scan_ended(session, "us-profile-bio-2", "encrypt")
+        outcome, how = scan_ended(session, alias, "encrypt", nocrypto=alias is None)
         checks.expect(
             "profile-own-key-not-opened",
             outcome.outcome != "succeeded" and not responder.events(mark, "request", kind="auth"),
