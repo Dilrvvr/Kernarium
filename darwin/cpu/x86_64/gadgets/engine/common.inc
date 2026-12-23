@@ -27,6 +27,19 @@ CSYM(uml_x86_64_gadget_\name):
 	.set Lx86_simd_status_gadget, 0
 .endm
 
+/* The second entry of a register-baked [base + displacement] gadget, for a
+ * 32-bit program: the address is the base's low 32 bits and the
+ * displacement, summed in 32 bits, and the gadget goes on from `join`, past
+ * its own address arithmetic. It is 16 bytes and lies right before the
+ * gadget, which is how the builder names it (native_builder.cpp). */
+.macro compat32_entry base, join
+	.p2align 4
+	ldr x23, [_stream], #8
+	ldr w10, [_vcpu, #\base]
+	add w7, w10, w23
+	b \join
+.endm
+
 /* A call from the engine to a helper outside it branches to the helper's
  * veneer, one branch in the island gadget_veneers emits, so no other word of
  * the engine encodes a distance to code that moves with the rest of the

@@ -9700,11 +9700,31 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/compat-addresses-wrap-at-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/compat-and-long-mode-run-the-same-bytes.s",
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/compat-bit-offsets-wrap-at-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/compat-cmpxchg8b-across-16-byte-lines.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-read-across-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-stack-wraps-at-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-vector-atomic-addresses-wrap-at-4-gib.s",
       "file": "repository-cases.jsonl"
     },
     {

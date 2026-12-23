@@ -38,6 +38,9 @@ struct NativeExecutionContext final {
 	 * publication. It sits in the padding after `split_lock`; no offset the
 	 * assembly names moves. */
 	std::uint8_t write_reached{};
+	/* The run's program is a 32-bit one, whose linear addresses wrap at
+	 * 4 GiB, which the helpers below see to. It is padding too. */
+	std::uint8_t compat32{};
 	std::size_t instruction_limit{};
 	IndirectLink *indirect_miss{};
 	const TargetLinkEntry *target_links{};
