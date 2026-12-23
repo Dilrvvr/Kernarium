@@ -83,18 +83,22 @@ XCTest failure, its sender giving up, or the command's time. One command takes
 at most 64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s,
 command+space, command+tab, command+h, command+option+d and command+shift+3 or 4
 are not pressed, and a double tap waits at most 60 s for its element.
-`keys` and `key` type into the application named when it is one of ours and in
-front, so that an alert or a card of its own takes the key like anything else on
-it; for any other application they type into the system, which hands a key to
-what is in front. The host lets XCTest answer no alert and no card on the way to
-any event (`tap`, `double-tap`, `drag`, `type`, `key`, `keys`): XCTest would tap
-its cancel or first button. `keys` looks again after each
-press, and a press after which the application is not in front is not counted:
-the run ends there with `stopped after K of N keys` and says that the key on
-its way may have reached the other application. A switch made between a look
-and its press, within about a second, can send that one key elsewhere, or have
-XCTest bring the application back for it: never put anything into `keys`, `type` or `key` that must not appear in another
-application. `key` and `type` send only with the named application in front.
+The host makes every tap, drag and key through the system, at the same place
+of the screen: asked of an application, XCTest waits up to a minute before an
+event and after it for that application to be idle, which one that animates all
+the time never is. `type`, `launch`, `activate`, `terminate` and a tap on an
+element that has to be scrolled into view still ask the application: they are
+answered at their bound, `ping` and `stop` are answered meanwhile, and the
+commands behind them are not run until XCTest returns. The host lets XCTest
+answer no alert and no card on the way to any event (`tap`, `double-tap`,
+`drag`, `type`, `key`, `keys`): XCTest would tap its cancel or first button.
+`keys` looks again after each press, and a press after which the application is
+not in front is not counted: the run ends there with `stopped after K of N
+keys` and says that the key on its way may have reached the other application.
+A switch made between a look and its press, within about a second, can send
+that one key elsewhere: never put anything into `keys`, `type` or `key` that
+must not appear in another application. `key` and `type` send only with the
+named application in front.
 XCTest does not say which of two visible applications has the keyboard, so in
 Split View or Stage Manager name the one that does.
 
