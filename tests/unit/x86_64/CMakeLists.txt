@@ -406,6 +406,15 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_restart_jump_tests
         LABELS cpu;x86-64
     )
+    # The translator's container allocator, from the installed header and
+    # library alone.
+    add_executable(uml_x86_64_jit_container_alloc_tests x86_64_jit_container_alloc_tests.cpp)
+    target_link_libraries(uml_x86_64_jit_container_alloc_tests PRIVATE UML::ThirdPartyFEXCore)
+    uml_add_unit_test(
+        NAME x86-64-jit-container-alloc
+        COMMAND uml_x86_64_jit_container_alloc_tests
+        LABELS cpu;x86-64
+    )
     set(_exclusions "${CMAKE_CURRENT_SOURCE_DIR}/jit_corpus_exclusions.tsv")
     foreach(_route IN ITEMS ordinary region)
         if(_route STREQUAL "region")
@@ -718,6 +727,21 @@ if(TARGET uml_x86_64_jit)
                 )
             endforeach()
         endif()
+        # Guest accesses through the software TLB: across pages that lie apart
+        # in host memory, at constant displacements, after a page's host memory
+        # changes, and a mask one block must not take from another.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_access_tests${_t}
+            x86_64_jit_access_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-access${_n}
+            COMMAND uml_x86_64_jit_access_tests${_t}
+            LABELS cpu;x86-64
+            TIMEOUT 300
+        )
         # The sizes a host sets for the code buffer and the lookup cache are
         # checked in a release build, and a bad one stops the process with a
         # message.

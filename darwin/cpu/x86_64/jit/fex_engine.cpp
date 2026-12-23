@@ -446,7 +446,9 @@ struct Space final {
 	FexEngine::Impl *engine{};
 	std::unique_ptr<EmbeddedSyscallHandler> syscalls;
 	CallRetStack callret;
-	std::unique_ptr<Core::EmbedderTLBEntry[]> tlb;
+	/* The end of the thread's software TLB, which lies below its state
+	 * (FEXCore's Embedder.TLB); null until the thread exists. */
+	Core::EmbedderTLBEntry *tlb_end{};
 	fextl::unique_ptr<FEXCore::Context::Context> context;
 	Core::InternalThreadState *thread{};
 	/* The pages of this address space that any translator holds code for.
@@ -532,6 +534,7 @@ struct Space final {
 		if (thread != nullptr)
 			context->DestroyThread(thread);
 		thread = nullptr;
+		tlb_end = nullptr;
 		context.reset();
 	}
 
@@ -540,11 +543,11 @@ struct Space final {
 		auto &space = *static_cast<Space *>(context);
 		if (page == CodePageRegistry::all_pages) {
 			for (std::size_t index = 0; index < tlb_entries; ++index)
-				std::atomic_ref<std::uint64_t>{space.tlb[index].WriteTag}
+				std::atomic_ref<std::uint64_t>{space.tlb_entry(index).WriteTag}
 					.store(0, std::memory_order_relaxed);
 			return;
 		}
-		std::atomic_ref<std::uint64_t>{space.tlb[(page >> 12U) & (tlb_entries - 1)].WriteTag}
+		std::atomic_ref<std::uint64_t>{space.tlb_entry(page >> 12U).WriteTag}
 			.store(0, std::memory_order_relaxed);
 	}
 
@@ -560,7 +563,13 @@ struct Space final {
 
 	void flush_tlb() noexcept
 	{
-		std::memset(static_cast<void *>(tlb.get()), 0, sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+		std::memset(static_cast<void *>(tlb_end - tlb_entries), 0, sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+	}
+
+	/* The entry translated code reads for guest page number `page`. */
+	[[nodiscard]] Core::EmbedderTLBEntry &tlb_entry(std::uint64_t page) noexcept
+	{
+		return tlb_end[-1 - static_cast<std::ptrdiff_t>(page & (tlb_entries - 1))];
 	}
 
 	void retire_tlb_range(std::uint64_t address, std::uint64_t length) noexcept
@@ -574,7 +583,7 @@ struct Space final {
 			return;
 		}
 		for (auto page = first; page <= last; ++page) {
-			auto &entry = tlb[page & (tlb_entries - 1)];
+			auto &entry = tlb_entry(page);
 			if (entry.ReadTag == ~page)
 				entry.ReadTag = 0;
 			if (std::atomic_ref<std::uint64_t>{entry.WriteTag}.load(std::memory_order_relaxed) == ~page)
@@ -1455,7 +1464,7 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 		}
 		const auto page = address >> 12U;
 		const auto delta = reinterpret_cast<std::uint64_t>(pointer) - address;
-		auto &entry = space.tlb[page & (tlb_entries - 1)];
+		auto &entry = space.tlb_entry(page);
 		if (!writes) {
 			entry.ReadDelta = delta;
 			entry.ReadTag = ~page;
@@ -2128,7 +2137,6 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	try {
 		space = std::make_unique<Space>();
 		space->syscalls = std::make_unique<EmbeddedSyscallHandler>(*space);
-		space->tlb = std::make_unique<Core::EmbedderTLBEntry[]>(tlb_entries);
 		spaces.reserve(spaces.size() + 1);
 	} catch (...) {
 		return nullptr;
@@ -2146,7 +2154,6 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	space->diagnostics = &diagnostics;
 	if (!space->callret.reserve())
 		return nullptr;
-	space->flush_tlb();
 	{
 		std::lock_guard lock{context_build_lock()};
 		using FEXCore::Config::Set;
@@ -2193,7 +2200,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	pointers.EmbedderStringHelper = reinterpret_cast<uint64_t>(&embedder_string);
 	pointers.EmbedderRandomHelper = reinterpret_cast<uint64_t>(&guest_random);
 	pointers.EmbedderFPHelper = reinterpret_cast<uint64_t>(&embedder_fp);
-	frame->Embedder.TLB = reinterpret_cast<uint64_t>(space->tlb.get());
+	space->tlb_end = reinterpret_cast<Core::EmbedderTLBEntry *>(frame->Embedder.TLB);
 	frame->Embedder.HostContext = reinterpret_cast<uint64_t>(space.get());
 	frame->Embedder.CodeSizePerNode = code_bytes_per_node;
 	spaces.push_back(std::move(space));

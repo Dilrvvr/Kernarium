@@ -295,6 +295,72 @@ Program locked_add()
 	return program;
 }
 
+/* A string instruction, which the host runs, meeting a page nothing holds: at
+ * its destination, or for a copy at its source. The fault names the
+ * instruction, RCX, RSI and RDI say how far it got, and it goes on from there
+ * once the page is there. */
+void string_faults()
+{
+	struct Case {
+		const char *name;
+		std::vector<std::uint8_t> bytes;
+		std::uint64_t width;
+		bool copy;
+		bool at_source;
+	};
+	const Case tests[] = {{"rep stosb", {0xf3, 0xaa}, 1, false, false},
+		{"rep stosq", {0xf3, 0x48, 0xab}, 8, false, false},
+		{"rep movsb", {0xf3, 0xa4}, 1, true, false},
+		{"rep movsq", {0xf3, 0x48, 0xa5}, 8, true, false},
+		{"rep movsb from", {0xf3, 0xa4}, 1, true, true},
+		{"rep movsq from", {0xf3, 0x48, 0xa5}, 8, true, true}};
+	constexpr std::uint64_t before = 0x40, after = 0x20;
+	constexpr std::uint64_t pattern = 0x5a5a5a5a5a5a5a5aULL;
+	for (const auto &test : tests) {
+		const std::string label = std::string{"fault inside "} + test.name;
+		Program program;
+		program.add({0xfc}) /* cld */
+			.add_bytes(test.bytes)
+			.add({0x0f, 0x05}); /* syscall */
+		Machine machine{program};
+		fill(machine);
+		auto cpu = entry_state();
+		const auto held = data_base + 0x200;
+		const auto source = test.at_source ? data_end - before : held;
+		const auto destination = test.at_source ? held : data_end - before;
+		cpu.gpr(Register::rax) = pattern;
+		cpu.gpr(Register::rsi) = source;
+		cpu.gpr(Register::rdi) = destination;
+		cpu.gpr(Register::rcx) = (before + after) / test.width;
+		auto result = machine.run(cpu, 4096);
+		dump(label, result, cpu, machine.digest());
+		expect(result.reason == ExitReason::memory_fault, label, "reason");
+		expect(cpu.rip == program.at[1], label, "rip");
+		expect_fault(result, data_end,
+			test.at_source ? MemoryAccess::read : MemoryAccess::write, label);
+		expect(cpu.gpr(Register::rcx) == after / test.width, label, "count left");
+		expect(cpu.gpr(Register::rdi) == destination + before, label, "destination");
+		expect(cpu.gpr(Register::rsi) == source + (test.copy ? before : 0),
+			label, "source");
+		auto *added = machine.memory.add_region(data_end, 0x1000, false);
+		std::memset(added, 0x33, 0x1000);
+		result = machine.run(cpu, 4096);
+		expect(result.reason == ExitReason::system_call, label, "resumed");
+		expect(cpu.gpr(Register::rdi) == destination + before + after, label,
+			"the rest");
+		/* The last element lies past the old end of the data for a store,
+		 * and was read from there for a copy from it. */
+		std::uint64_t last = 0;
+		if (test.at_source)
+			last = machine.get(held + before + after - 8);
+		else
+			std::memcpy(&last, added + after - 8, sizeof last);
+		expect(last == (test.at_source ? 0x3333333333333333ULL :
+			test.copy ? machine.get(held + before + after - 8) : pattern),
+			label, "bytes");
+	}
+}
+
 /* `fault` is the access a failing operand is reported as, none for one that
  * succeeds. */
 void locked(const char *name, std::uint64_t operand,
@@ -1236,6 +1302,120 @@ void deferred_publication()
 	}
 }
 
+/* Instructions that take many of the translator's registers, among them the
+ * ones beside the register that holds the budget: the budget still counts
+ * every instruction, in one dispatch and across budgets that end inside the
+ * loop. */
+void register_pressure(bool compat)
+{
+	const std::string label = compat ? "register pressure, 32-bit" :
+					   "register pressure, 64-bit";
+	Program program;
+	constexpr std::uint32_t rounds = 40;
+	/* mov edi, rounds */
+	program.add({0xbf, rounds, 0x00, 0x00, 0x00});
+	const std::size_t loop = program.bytes.size();
+	const std::size_t first = program.at.size();
+	if (compat) {
+		program.add({0x0f, 0xc7, 0x0e})         /* cmpxchg8b [esi] */
+			.add({0xf0, 0x0f, 0xc7, 0x4e, 0x08}) /* lock cmpxchg8b [esi+8] */
+			.add({0x0f, 0xa5, 0xd0})        /* shld eax, edx, cl */
+			.add({0x0f, 0xad, 0xeb})        /* shrd ebx, ebp, cl */
+			.add({0xd3, 0xd0})              /* rcl eax, cl */
+			.add({0xd3, 0xda})              /* rcr edx, cl */
+			.add({0x27})                    /* daa */
+			.add({0x2f})                    /* das */
+			.add({0x37})                    /* aaa */
+			.add({0x3f})                    /* aas */
+			.add({0xd4, 0x0a})              /* aam */
+			.add({0xd5, 0x0a})              /* aad */
+			.add({0xf7, 0x66, 0x10})        /* mul dword [esi+16] */
+			.add({0x6b, 0x46, 0x14, 0x07})  /* imul eax, [esi+20], 7 */
+			.add({0x0f, 0xc1, 0x5e, 0x18})  /* xadd [esi+24], ebx */
+			.add({0x60})                    /* pushad */
+			.add({0x61})                    /* popad */
+			.add({0x31, 0xd2})              /* xor edx, edx */
+			.add({0xf7, 0x76, 0x20})        /* div dword [esi+32] */
+			.add({0x4f});                   /* dec edi */
+	} else {
+		program.add({0x0f, 0xc7, 0x0e})         /* cmpxchg8b [rsi] */
+			.add({0x4b, 0x0f, 0xc7, 0x4c, 0xc8, 0x10}) /* cmpxchg16b [r8+r9*8+16] */
+			.add({0x48, 0x0f, 0xa5, 0xd8})  /* shld rax, rbx, cl */
+			.add({0x48, 0x0f, 0xad, 0xea})  /* shrd rdx, rbp, cl */
+			.add({0x48, 0xd3, 0xd0})        /* rcl rax, cl */
+			.add({0x48, 0xd3, 0xdb})        /* rcr rbx, cl */
+			.add({0x48, 0xf7, 0x66, 0x48})  /* mul qword [rsi+72] */
+			.add({0x48, 0x0f, 0xc1, 0x5e, 0x50}) /* xadd [rsi+80], rbx */
+			.add({0xf0, 0x48, 0x0f, 0xb1, 0x5e, 0x58}) /* lock cmpxchg [rsi+88], rbx */
+			.add({0xc4, 0xe2, 0xf0, 0xf7, 0xc3}) /* bextr rax, rbx, rcx */
+			.add({0xf3, 0x48, 0x0f, 0xb8, 0x46, 0x60}) /* popcnt rax, [rsi+96] */
+			.add({0x48, 0x0f, 0xba, 0x6e, 0x68, 0x05}) /* bts qword [rsi+104], 5 */
+			.add({0xb8, 0xe8, 0x03, 0x00, 0x00}) /* mov eax, 1000 */
+			.add({0x31, 0xd2})              /* xor edx, edx */
+			.add({0x48, 0xf7, 0x7e, 0x40})  /* idiv qword [rsi+64] */
+			.add({0xff, 0xcf});             /* dec edi */
+	}
+	const auto back = static_cast<std::uint32_t>(loop -
+		(program.bytes.size() + 6));
+	program.add({0x0f, 0x85, static_cast<std::uint8_t>(back),
+		static_cast<std::uint8_t>(back >> 8U),
+		static_cast<std::uint8_t>(back >> 16U),
+		static_cast<std::uint8_t>(back >> 24U)}); /* jnz loop */
+	const std::size_t body = program.at.size() - first;
+	if (compat)
+		program.add({0xcd, 0x80}); /* int 0x80 */
+	else
+		program.add({0x0f, 0x05}); /* syscall */
+	const std::size_t total = 1 + rounds * body + 1;
+
+	Machine machine{program};
+	const auto mode = compat ? x86_64::ExecutionMode::compat32 :
+				   x86_64::ExecutionMode::long64;
+	if (compat)
+		machine.engine.apply_changes(generation, mode,
+			{.mapping_sequence = 1, .code_sequence = 1}, false);
+	const auto start = [&] {
+		fill(machine);
+		machine.put(data_base + 0x2020, 0x7fff0001);
+		machine.put(data_base + 0x2040, 7);
+		auto cpu = entry_state();
+		cpu.execution_mode = mode;
+		cpu.gpr(Register::rax) = 0x12345678;
+		cpu.gpr(Register::rcx) = 5;
+		cpu.gpr(Register::rsi) = data_base + 0x2000;
+		cpu.gpr(Register::r8) = data_base + 0x3000;
+		cpu.gpr(Register::r9) = 2;
+		cpu.gpr(Register::rsp) = data_end - 0x100;
+		return cpu;
+	};
+	auto whole = start();
+	const auto once = machine.run(whole, 100000);
+	const auto data_once = machine.digest();
+	dump(label, once, whole, data_once);
+	expect(once.reason == ExitReason::system_call, label, "reason");
+	expect(once.retired_instructions == total, label, "retired");
+
+	for (const std::size_t slice : {body + 3, 3 * body + 1, std::size_t{97}}) {
+		auto cpu = start();
+		std::size_t retired = 0;
+		bool finished = false;
+		for (unsigned turn = 0; turn < 10000 && !finished; ++turn) {
+			const auto result = machine.run(cpu, slice);
+			retired += result.retired_instructions;
+			expect(result.retired_instructions <= slice, label,
+				"a budget is not overrun");
+			finished = result.reason != ExitReason::instruction_budget;
+			if (finished)
+				expect(result.reason == ExitReason::system_call, label,
+					"reason in slices");
+		}
+		expect(finished && retired == total, label, "retired in slices");
+		expect(cpu.registers == whole.registers, label,
+			"registers in slices");
+		expect(machine.digest() == data_once, label, "memory in slices");
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1255,6 +1435,7 @@ int main(int argc, char **argv)
 			}
 		}
 		crossing_pages();
+		string_faults();
 		locked("locked in a page", data_base + 0x10c);
 		locked("locked across pages", data_base + 0xffc);
 		/* A split operand is read into the host's copy first, but x86
@@ -1276,6 +1457,8 @@ int main(int argc, char **argv)
 		vector_exits();
 		redefinitions();
 		deferred_publication();
+		register_pressure(false);
+		register_pressure(true);
 	}
 	std::printf("exit state checks: %d, failed: %d\n", cases, failures);
 	return failures != 0 ? 1 : 0;
