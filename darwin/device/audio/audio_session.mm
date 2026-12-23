@@ -138,12 +138,21 @@ bool setCategory(AVAudioSession* session, const CategoryPlan& plan,
  * category-change route notification, on which the output restarts and takes
  * the session again (apply() below). Each such turn blocks the thread that
  * serves the guest's audio, and the guest's capture loses the periods it is
- * owed. */
+ * owed.
+ *
+ * The host's picture-in-picture window sets the movie-playback mode on the
+ * same session. The guest's sound plays in that mode too, so in the playback
+ * category (the mode is valid with no other) it stands for the standard mode
+ * set here: a stream opened behind the window leaves the window's mode as it
+ * is. */
 bool holds(AVAudioSession* session, const CategoryPlan& plan) noexcept
 {
     return heldPlan == plan &&
         [session.category isEqualToString:heldCategory] &&
-        [session.mode isEqualToString:heldMode] &&
+        ([session.mode isEqualToString:heldMode] ||
+            (plan.category == Category::playback &&
+                [session.mode
+                    isEqualToString:AVAudioSessionModeMoviePlayback])) &&
         session.categoryOptions == heldOptions;
 }
 

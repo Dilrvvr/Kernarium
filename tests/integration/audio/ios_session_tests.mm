@@ -480,6 +480,56 @@ void aMicrophoneThatGetsNoSessionLeavesThePlaybackCategory()
     }
 }
 
+// What the host's picture-in-picture window does to the session.
+void theWindowSets(AVAudioSessionMode mode)
+{
+    NSError* error = nil;
+    (void)[[AVAudioSession sharedInstance]
+        setCategory:AVAudioSessionCategoryPlayback
+               mode:mode
+            options:0
+              error:&error];
+    clearCounts();
+}
+
+/* A stream opened behind the picture-in-picture window, or again after the
+ * last one was released, finds the window's movie-playback mode over the
+ * category it set: it sets no category. Another mode is set again. */
+void aStreamOpenedBehindTheWindowSetsNoCategory()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+        "the output takes the session");
+    theWindowSets(AVAudioSessionModeMoviePlayback);
+    check([[AVAudioSession sharedInstance].mode
+              isEqualToString:AVAudioSessionModeMoviePlayback],
+        "the window's movie mode is set", sessionState());
+    check(uml::audio::session::acquire(Client::playbackSecond, {}) ==
+            Acquired::activated,
+        "the second stream opens behind the window");
+    uml::audio::session::release(Client::playbackSecond);
+    uml::audio::session::release(Client::playback);
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+        "and the first one opens again after both were released");
+    check(categories.load() == 0 &&
+            [[AVAudioSession sharedInstance].mode
+                isEqualToString:AVAudioSessionModeMoviePlayback],
+        "with no category set, the window's mode kept",
+        std::to_string(categories.load()) + " categories, " + sessionState());
+
+    theWindowSets(AVAudioSessionModeSpokenAudio);
+    check(uml::audio::session::acquire(Client::playbackSecond, {}) ==
+            Acquired::activated,
+        "control: a stream opens over another mode");
+    check(categories.load() == 1 &&
+            [[AVAudioSession sharedInstance].mode
+                isEqualToString:AVAudioSessionModeDefault],
+        "control: and sets the output's category again",
+        std::to_string(categories.load()) + " categories, " + sessionState());
+    uml::audio::session::release(Client::playbackSecond);
+    uml::audio::session::release(Client::playback);
+}
+
 /* The cycle a client asks for reaches a session it holds at once, and a
  * session nobody holds is left alone. */
 void aCycleChangedWhileTheSessionIsHeldIsSentAtOnce()
@@ -510,6 +560,7 @@ int main()
         aSupersededMicrophoneGivesTheOutputItsCategoryBack();
         aReleasedMicrophoneLeavesThePlaybackCategory();
         aMicrophoneThatGetsNoSessionLeavesThePlaybackCategory();
+        aStreamOpenedBehindTheWindowSetsNoCategory();
         aCycleChangedWhileTheSessionIsHeldIsSentAtOnce();
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);

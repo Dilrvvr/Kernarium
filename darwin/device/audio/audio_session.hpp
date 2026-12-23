@@ -22,9 +22,10 @@ enum class Client : std::uint8_t {
  * leaves. Only while the microphone is captured may a Bluetooth headset be the
  * input (audio_session_category.hpp has the options and what they cost the
  * headset's output). The category is set only when the plan or the session's
- * reported settings changed. The session is deactivated when no client is
- * left; one still in play-and-record returns to playback first, mixing with
- * other audio.
+ * reported settings changed, and in the playback category the movie-playback
+ * mode of the host's picture-in-picture window is no change. The session is
+ * deactivated when no client is left; one still in play-and-record returns to
+ * playback first, mixing with other audio.
  *
  * acquire() reports whether the session was activated, refused by the system
  * (the client then is not counted), or superseded: the caller's guard said

@@ -36,6 +36,11 @@ device reset, so single-stream guests allocate only one audio-session client.
   `UnderrunWatch` counts dry-player gaps on the device thread as a process-wide
   platform figure reported in session records
   ([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)).
+- **The shared session's category** is set only when the plan or the session's
+  reported settings changed. In the playback category the movie-playback mode,
+  which the host's Picture in Picture window sets, counts as the standard one
+  the output sets: it alone does not make a stream that opens behind that
+  window set the category again.
 - **Deferred release.** `PCM_RELEASE` returns queued periods immediately but
   defers pausing the engine and releasing the iOS audio session for
   `ReleaseDeferral::bound` (`release_deferral.hpp`) so rapid underrun recovery
