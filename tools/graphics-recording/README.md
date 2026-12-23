@@ -14,6 +14,7 @@ host translates shaders changes.
 | `walk.py` | the walk: the app drawer, Settings, the shade, recents, the keyboard |
 | `virglrenderer-recorder.patch` | the recorder, for the tooling build only |
 | `recording_contract.py` | the recording, its descriptor and where it is installed |
+| `skia-LICENSE.txt` | Skia's licence: its generator inside Android makes the recorded shaders, and Andarium's [acknowledgements](../../Andarium/README.md#acknowledgements) carry it |
 
 ## Making one
 
