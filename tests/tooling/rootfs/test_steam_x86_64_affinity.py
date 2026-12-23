@@ -907,7 +907,7 @@ class InFront(unittest.TestCase):
         for what, data in frames:
             with self.subTest(what=what):
                 stand_in = types.SimpleNamespace(
-                    socket=lambda *_: Frames(data), AF_UNIX=socket.AF_UNIX
+                    socket=mock.Mock(return_value=Frames(data)), AF_UNIX=socket.AF_UNIX
                 )
                 with mock.patch.object(launcher, "socket", stand_in), self.assertRaises(OSError):
                     launcher.GameScreen().game_in_front()
