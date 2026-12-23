@@ -9,6 +9,7 @@
 #include "platform/host_wait.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -324,9 +325,9 @@ constexpr std::uint64_t thousands(std::uint64_t count) noexcept
  * (platform/background_figures.hpp), as one word. The x86-64 JIT's figures
  * (platform/x86_jit_figures.hpp) are MADE and PLACED, the units in thousands
  * rounded up, EVICTED, WRAPPED and LOST, the address spaces dropped and the
- * code buffers' wraps, and JITMS, the milliseconds of vCPU time in making and
- * placing; "-" without that JIT, or without a store to time. The row of the
- * older history sums its window. */
+ * segments the code pools gave up, and JITMS, the milliseconds of vCPU time in
+ * making and placing; "-" without that JIT, or without a store to time. The
+ * row of the older history sums its window. */
 Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 {
 	text.text("h ").number(entry.seconds)
@@ -609,6 +610,70 @@ std::size_t first_row_that_fits(const Row (&rows)[history_rows],
 	return first;
 }
 
+/* A word of the sound line, by its enumerator. */
+template <typename Kind, std::size_t count>
+std::string_view sound_word(
+	const std::array<std::string_view, count> &words, Kind kind) noexcept
+{
+	const auto index = static_cast<std::size_t>(kind);
+	return index < count ? words[index] : "other";
+}
+
+/* " name value", or " name -" where there is nothing to say. An age beyond six
+ * digits, more than eleven days, is written as the largest of those. */
+Text &sound_value(
+	Text &text, std::string_view name, bool known, std::int64_t value) noexcept
+{
+	text.text(" ").text(name).text(" ");
+	return known ? text.number(std::min<std::int64_t>(value, 999999))
+		     : text.text("-");
+}
+
+/* The line "sound ...": the system's two answers about other apps' audio with
+ * their age, the last interruption, what each of the guest's two playback
+ * streams does and since when, and the last call the audio session refused;
+ * ages in seconds before the checkpoint. Numbers and the host's own words. */
+void sound_line(Text &text, const ::uml::platform::SoundFigures &sound) noexcept
+{
+	static constexpr std::array<std::string_view, 7> states{"none",
+		"stopped", "paused", "held", "muted", "failed", "playing"};
+	static constexpr std::array<std::string_view, 4> calls{
+		"none", "category", "activate", "deactivate"};
+	static constexpr std::array<std::string_view, 3> categories{
+		"other", "playback", "record"};
+	static constexpr std::array<std::string_view, 5> modes{
+		"other", "default", "movie", "spoken", "chat"};
+	static constexpr std::array<std::string_view,
+		::uml::platform::soundOutputs>
+		streams{"first", "second"};
+	const bool asked = sound.askedSeconds >= 0;
+	const bool began = sound.beganSeconds >= 0;
+	const bool ended = sound.endedSeconds >= 0;
+	text.text("sound");
+	sound_value(text, "other-holds", asked, sound.otherHolds ? 1 : 0);
+	sound_value(text, "other-heard", asked, sound.otherHeard ? 1 : 0);
+	sound_value(text, "asked", asked, sound.askedSeconds);
+	sound_value(text, "interrupted", began, sound.beganSeconds);
+	sound_value(text, "ended", ended, sound.endedSeconds);
+	sound_value(text, "advised", ended, sound.resumeAdvised ? 1 : 0);
+	for (std::size_t stream = 0; stream < streams.size(); ++stream) {
+		const auto &output = sound.outputs[stream];
+		text.text(" ").text(streams[stream]).text(" ").text(
+			sound_word(states, output.state));
+		sound_value(text, "for", output.seconds >= 0, output.seconds);
+	}
+	if (sound.refusedSeconds < 0) {
+		text.text(" refused -\n");
+		return;
+	}
+	text.text(" refused ").text(sound_word(calls, sound.call)).text(" ")
+		.number(sound.code).text(" ")
+		.text(sound_word(categories, sound.category)).text(" ")
+		.text(sound_word(modes, sound.mode));
+	sound_value(text, "ago", true, sound.refusedSeconds);
+	text.text("\n");
+}
+
 /* The memory slot: the format line, then the process's footprint, its peak
  * and what its limit leaves, in bytes; with a terms reader, the terms now and
  * at the highest checkpoint and the history, in MiB and the figures of the run
@@ -739,13 +804,15 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 				.number(figures.jit_vcpus)
 				.text(" spaces ")
 				.number(figures.jit_spaces)
-				.text(" buffer-kib ")
-				.number(figures.jit_buffer_kib)
+				.text(" pool-kib ")
+				.number(figures.jit_pool_kib)
 				.text(" store-kib ")
 				.number(figures.jit_store_kib)
 				.text(" region-mib ")
 				.number(figures.jit_region_mib)
 				.text("\n");
+		if ((figures.sources & RunFigures::sound) != 0)
+			sound_line(text, figures.sound_figures);
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "

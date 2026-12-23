@@ -171,9 +171,105 @@ said["held from its arrival"] = answers.begin(id: "6", op: "state", within: 10, 
 let other = answers.overdue(now: at(66))
 said["no count without keys"] = told(other?.result)
 
+// XCUIApplication's place: a class of the Objective-C runtime that answers for itself
+// whether it handles interruptions, and one that has no such property.
+final class Handles: NSObject {
+    @objc dynamic var doesNotHandleUIInterruptions: Bool { false }
+}
+final class HasNone: NSObject {}
+said["handled before"] = Handles().doesNotHandleUIInterruptions
+said["refused on it"] = AutomationPolicy.refuseInterruptionHandling(by: Handles.self)
+said["handled after"] = [
+    Handles().doesNotHandleUIInterruptions,
+    (Handles().value(forKey: "doesNotHandleUIInterruptions") as? Bool) ?? false,
+]
+said["without the property"] = AutomationPolicy.refuseInterruptionHandling(by: HasNone.self)
+for operation in ["tap", "double-tap", "drag", "type", "key", "keys", "tree", "launch", "ping"] {
+    said["event " + operation] = [
+        AutomationPolicy.eventRefusal(operation: operation, interruptionsRefused: false) ?? none,
+        AutomationPolicy.eventRefusal(operation: operation, interruptionsRefused: true) ?? none,
+    ]
+}
+
+let dialogs: [(String, String, [String])] = [
+    ("help", "VoiceOver Gestures", ["OK"]),
+    ("help zh", "“旁白”手势", ["好"]),
+    ("off", "Are you sure you want to turn off VoiceOver?", ["Cancel", "OK"]),
+    ("off zh", "你确定要停用“旁白”吗？", ["好", "取消"]),
+    ("notify", "“VoiceOver” Would Like to Send You Notifications", ["Don’t Allow", "Allow"]),
+    ("notify straight", "VoiceOver would like to send you notifications", ["Allow", "Don't Allow"]),
+    ("notify zh", "“旁白”想给您发送通知", ["不允许", "允许"]),
+    ("another application", "“Example” Would Like to Send You Notifications", ["Don’t Allow", "Allow"]),
+    ("one button elsewhere", "Low Battery", ["OK"]),
+    ("no title", "", ["OK"]),
+    ("other buttons", "Delete the VoiceOver voice?", ["Cancel", "Delete"]),
+    ("allow alone", "VoiceOver", ["Allow"]),
+    ("one button more", "VoiceOver", ["Cancel", "OK", "Settings"]),
+    ("twice", "VoiceOver", ["OK", "OK"]),
+    ("no buttons", "VoiceOver", []),
+]
+for (name, title, buttons) in dialogs {
+    said["dialog " + name] = AutomationPolicy.voiceOverButton(title: title, buttons: buttons) ?? none
+}
+
 let data = try JSONSerialization.data(withJSONObject: said, options: [.sortedKeys])
 print(String(decoding: data, as: UTF8.self))
 """
+
+
+def operation_cases() -> dict[str, str]:
+    """The body of each `case` of the host's switch over operations."""
+    host = HOST.read_text()
+    body = host[host.index("switch op {") : host.index('throw Failure(message: "unknown op')]
+    cases = {}
+    for block in re.split(r"(?m)^        case (?=\")", body)[1:]:
+        names, _, rest = block.partition(":\n")
+        for name in re.findall(r'"([^"]+)"', names):
+            cases[name] = rest
+    return cases
+
+
+class HostAnswersNoAlertTests(unittest.TestCase):
+    """What the host's source holds to, since XCTest runs only on a device."""
+
+    EVENT = re.compile(r"\.(?:tap|doubleTap|press|typeText|typeKey|swipe\w*|pinch|rotate)\(")
+
+    def test_every_operation_that_makes_an_event_is_one_the_policy_knows(self) -> None:
+        known = set(
+            re.findall(
+                r'"([^"]+)"',
+                re.search(r"eventOperations: Set<String> = \[([^\]]*)\]", POLICY.read_text())[1],
+            )
+        )
+        cases = operation_cases()
+        self.assertIn("screenshot", cases)
+        making = {name for name, body in cases.items() if self.EVENT.search(body)}
+        self.assertEqual(making, known)
+
+    def test_the_handling_is_refused_before_the_first_command(self) -> None:
+        host = HOST.read_text()
+        self.assertLess(
+            host.index("refuseInterruptionHandling(\n            by: XCUIApplication.self)"),
+            host.index("var executor = Executor("),
+        )
+        self.assertIn("AutomationPolicy.eventRefusal(", host[: host.index("switch op {")])
+        self.assertNotIn("addUIInterruptionMonitor", host)
+
+    def test_a_double_tap_in_settings_answers_only_voiceover(self) -> None:
+        host = HOST.read_text()
+        self.assertIn(
+            "if bundle(command) == AutomationPolicy.settings {", operation_cases()["double-tap"]
+        )
+        finding = host[
+            host.index("func voiceOverDialogButton(") : host.index("func answerVoiceOver(")
+        ]
+        for needed in (
+            "Self.notInFront(app, bundle: AutomationPolicy.settings)",
+            "UIAccessibility.isVoiceOverRunning",
+            "query.count == 1",
+            "AutomationPolicy.voiceOverButton(",
+        ):
+            self.assertIn(needed, finding)
 
 
 @unittest.skipUnless(shutil.which("xcrun"), "the policy needs the Swift toolchain of Xcode")
@@ -247,6 +343,43 @@ class AutomationPolicyTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertIn(says, self.said["refusal " + name])
+
+    def test_no_interruption_is_handled_where_the_property_is(self) -> None:
+        self.assertIs(self.said["handled before"], False)
+        self.assertIs(self.said["refused on it"], True)
+        self.assertEqual(self.said["handled after"], [True, True])
+        self.assertIs(self.said["without the property"], False)
+
+    def test_without_it_nothing_that_makes_an_event_runs(self) -> None:
+        for operation in ("tap", "double-tap", "drag", "type", "key", "keys"):
+            with self.subTest(operation=operation):
+                without, with_it = self.said["event " + operation]
+                self.assertIn("nothing was sent", without)
+                self.assertEqual(with_it, "none")
+        for operation in ("tree", "launch", "ping"):
+            self.assertEqual(self.said["event " + operation], ["none", "none"])
+
+    def test_only_the_permitted_button_of_voiceovers_own_dialogs(self) -> None:
+        self.assertEqual(
+            {key[7:]: value for key, value in self.said.items() if key.startswith("dialog ")},
+            {
+                "help": "OK",
+                "help zh": "好",
+                "off": "OK",
+                "off zh": "好",
+                "notify": "Don’t Allow",
+                "notify straight": "Don't Allow",
+                "notify zh": "不允许",
+                "another application": "none",
+                "one button elsewhere": "none",
+                "no title": "none",
+                "other buttons": "none",
+                "allow alone": "none",
+                "one button more": "none",
+                "twice": "none",
+                "no buttons": "none",
+            },
+        )
 
     def test_only_our_applications_are_ours(self) -> None:
         self.assertEqual(
@@ -365,12 +498,21 @@ class AutomationPolicyTests(unittest.TestCase):
         # XCTest's own wait goes on for minutes once the application left.
         self.assertNotIn(".waitForExistence(", double_tap)
 
-    def test_keys_are_typed_into_the_system_never_into_an_application(self) -> None:
-        # Typing into an application, XCTest brings it back to the front, types
-        # with another in front, or waits minutes for it.
+    def test_keys_go_to_our_application_in_front_and_else_to_the_system(self) -> None:
+        # Typed into the system, XCTest takes our application's own alert or
+        # card for an interruption; typed into an application that is not in
+        # front, it brings it back or waits minutes for it.
         host = HOST.read_text()
         typed = re.findall(r"([A-Za-z.()]+)\.typeKey\(", host)
-        self.assertEqual(typed, ["system"] * 3)
+        self.assertEqual(typed, ["keyboard(command)", "app", "app"])
+        keyboard = host[host.index("func keyboard(") :]
+        keyboard = keyboard[: keyboard.index("func voiceOverDialogButton(")]
+        self.assertIn("AutomationPolicy.isOurs(", keyboard)
+        self.assertIn("? application(command) : system", keyboard)
+        key = operation_cases()["key"]
+        self.assertLess(key.index("Self.notInFront("), key.index("keyboard(command).typeKey("))
+        keys = operation_cases()["keys"]
+        self.assertLess(keys.index("front: { Self.notOursInFront("), keys.index("app.typeKey("))
 
     def test_the_host_answers_from_another_thread(self) -> None:
         host = HOST.read_text()

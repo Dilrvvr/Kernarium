@@ -47,12 +47,18 @@ import Testing
         #expect("a > b".keepingTogether == "a > b")
     }
 
+    @Test func theChineseWordForATapStaysWhole() {
+        #expect("轻点“拷贝”".keepingTogether == "轻\u{2060}点“拷\u{2060}贝”")
+        #expect("點一下「拷貝」".keepingTogether == "點\u{2060}一\u{2060}下「拷\u{2060}貝」")
+    }
+
     @Test func otherQuotedTextIsLeftAlone() {
         #expect("“Files”".keepingTogether == "“Files”")
         #expect("“iPhone储存空间”".keepingTogether == "“iPhone储存空间”")
         #expect("“一”".keepingTogether == "“一”")
-        #expect("“\(String(repeating: "名", count: String.quotedNameLimit + 1))”".keepingTogether
-            == "“\(String(repeating: "名", count: String.quotedNameLimit + 1))”")
+        #expect(
+            "“\(String(repeating: "名", count: String.quotedNameLimit + 1))”".keepingTogether
+                == "“\(String(repeating: "名", count: String.quotedNameLimit + 1))”")
         #expect("plain text".keepingTogether == "plain text")
     }
 
@@ -82,7 +88,8 @@ import Testing
         let text = "此装置仅剩820 MiB可用空间。请在“设置”中释放空间。"
         let marked = text.keepingTogether
         #expect(marked != text)
-        let plain = marked.replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{2060}", with: "")
+        let plain = marked.replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(
+            of: "\u{2060}", with: "")
         #expect(plain == text)
     }
 
@@ -103,7 +110,10 @@ import Testing
         for _ in 0..<5 { root.deleteLastPathComponent() }
         let folder = root.appending(path: "Andarium/Localization")
         var files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "xcstrings" && !["InfoPlist", "AppShortcuts"].contains($0.deletingPathExtension().lastPathComponent) }
+            .filter {
+                $0.pathExtension == "xcstrings"
+                    && !["InfoPlist", "AppShortcuts"].contains($0.deletingPathExtension().lastPathComponent)
+            }
         files.append(root.appending(path: "Andarium/AndariumCore/Sources/AndariumCore/Resources/Localizable.xcstrings"))
         let name = "[\\p{Han}\\p{Hiragana}\\p{Katakana}\u{30FC}]{2,}"
         let patterns = try ["\u{201C}": "\u{201D}", "\u{300C}": "\u{300D}"].map { open, close in
@@ -120,9 +130,10 @@ import Testing
                         for (open, close, pattern) in patterns {
                             for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
                                 guard let range = Range(match.range(at: 1), in: text) else { continue }
-                                found.append(QuotedName(
-                                    catalog: file.lastPathComponent, language: language, open: open,
-                                    name: String(text[range]), close: close))
+                                found.append(
+                                    QuotedName(
+                                        catalog: file.lastPathComponent, language: language, open: open,
+                                        name: String(text[range]), close: close))
                             }
                         }
                     }

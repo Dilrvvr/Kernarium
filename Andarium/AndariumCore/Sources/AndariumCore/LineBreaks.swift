@@ -3,7 +3,7 @@
 import Foundation
 
 extension String {
-    /// The text with three kinds of place marked where a line must not break.
+    /// The text with four kinds of place marked where a line must not break.
     ///
     /// A figure keeps its unit: the space between a number and a byte or
     /// vCPU unit becomes a no-break space, so `1.5` never ends one line with
@@ -14,7 +14,7 @@ extension String {
     /// the rule joins). The characters on the screen are the same; only the
     /// line breaking changes. An arrow between two quoted names
     /// (“Settings”>“Apps”) stays with the name before it, so no line starts
-    /// with it. Apply it where text is shown, never to a string a test, a log
+    /// with it. The Chinese word for a tap is kept whole. Apply it where text is shown, never to a string a test, a log
     /// or a report reads.
     public var keepingTogether: String {
         var text = self
@@ -30,8 +30,14 @@ extension String {
                 text.replaceSubrange(range, with: joined)
             }
         }
+        for word in Self.wholeWords {
+            text = text.replacingOccurrences(of: word, with: word.map(String.init).joined(separator: "\u{2060}"))
+        }
         return text
     }
+
+    /// The words for a tap in Simplified and Traditional Chinese.
+    private static let wholeWords = ["轻点", "點一下"]
 
     /// A digit, a space and a unit that is a word of its own.
     private static let unitSpace = try! NSRegularExpression(

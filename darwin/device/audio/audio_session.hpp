@@ -22,8 +22,16 @@ enum class Client : std::uint8_t {
  * leaves. Only while the microphone is captured may a Bluetooth headset be the
  * input (audio_session_category.hpp has the options and what they cost the
  * headset's output). The category is set only when the plan or the session's
- * reported settings changed. The session is deactivated when no client is
- * left.
+ * reported settings changed, and in the playback category the movie-playback
+ * mode of the host's picture-in-picture window is no change. The session is
+ * deactivated when no client is left, and one still in play-and-record then
+ * returns to playback, mixing with other audio. A category changed on an
+ * active session can stop another app's sound, so a microphone that takes the
+ * session alone deactivates it before it changes the category too. A category
+ * change that gives the session back is best effort: one the system refuses,
+ * as while a call holds the audio, is tried again when an interruption ends or
+ * the route changes, with no activation and only if nothing else set a
+ * category since.
  *
  * acquire() reports whether the session was activated, refused by the system
  * (the client then is not counted), or superseded: the caller's guard said
@@ -35,7 +43,8 @@ enum class Client : std::uint8_t {
  * returns `superseded`. A client that is not given the session, superseded or
  * refused, may have had the category changed for it by then (play-and-record
  * for the microphone), and the clients that remain get the category they need
- * again, with no activation. The guard runs under the session's lock, so it
+ * again, with no activation; with none left the session returns from
+ * play-and-record to playback. The guard runs under the session's lock, so it
  * must be quick, never call back into this layer, and read live values only. A
  * null `check` always says yes. The call itself, once begun, and the window
  * between the last answer and it, are not covered. */
@@ -64,8 +73,9 @@ enum class Acquired : std::uint8_t {
 }
 
 /* Takes back the client's need. The session is deactivated only when no client
- * is left; while the other client still needs it, release sets the category
- * that client needs and sends its cycle, and never activates the session. */
+ * is left, and then leaves the recording category if it is in it; while the
+ * other client still needs it, release sets the category that client needs and
+ * sends its cycle, and never activates the session. */
 void release(Client client) noexcept;
 
 /* The IO cycle, in seconds, that `client` asks for while it holds the session

@@ -853,7 +853,7 @@ Exec-heavy workloads (such as LTP `zram01`) cost the arm64 and x86-64 JITs sever
 
 | Attempt | Disposition and lesson |
 | --- | --- |
-| Cheapen the arm64 JIT's cold path: reuse compiler buffers, shrink blocks, keep the literal pool out of the invalidated range | Not pursued: the arm64 JIT runs only on macOS, and an optimization that helps only macOS does not stay. It could not close a fourfold gap; code generation and instruction-cache maintenance bound a block's cost from below. |
+| Cheapen the arm64 JIT's cold path: reuse compiler buffers, shrink blocks, keep the literal pool out of the invalidated range | Not pursued: the arm64 JIT runs only on macOS, and an optimization that helps only macOS does not stay. It could not close a fourfold gap; code generation and instruction-cache maintenance bound a block's cost from below. The premise no longer holds since the JIT runs on iOS: the AArch32 compiler's cold code was later shared and its translation made cheaper ([AArch32 JIT: code size](#aarch32-jit-code-size)). |
 | Share position-independent translations across processes, keyed by the code's backing page | Not pursued, for the same reason. It is the only reuse that survives exec and ASLR, since the private cache is keyed by the address space and the shared tier by guest PC. |
 | Start each arm64 address space on the gadget engine, as x86's `--jit-tier` does | Not pursued, for the same reason. Exclusives on memory that a gadget process and a JIT process share would need a monitor both engines honour. |
 | Reconsider the three rows above when the JIT reached iOS development builds, with an Android guest on an iPad mini 6 and on a Mac (2 vCPUs, 1.5 GiB) | Measured; the premise changed, the disposition did not. Multi-process Android working sets outgrow affordable private JIT caches, causing continuous arena resets and recompilation; the Mac shared tier saved compilation work but not arena capacity. |
@@ -962,7 +962,7 @@ decode, an execute, a return to the executor and a re-entry.
 | Inline loads with register-offset writeback whose destination is the offset | Accepted. The form was 99% of Horizon Detection's library exits; the load goes to a scratch register and the destination is written last, as the pseudocode orders it. Count exits by form before choosing what to lower. |
 | Lower the parallel add and subtract forms to the vector unit | Accepted. UADD8 and UQSUB8 (glibc's string kernels) were 91% of Speech Recognition's library exits. Nothing may set the host's QC flag (the guest's FPSCR.QC), so unsigned saturating forms use UMAX/UMIN and GE comes from a widening add. Re-measure at the tip once the larger bottleneck is gone. |
 | Run a conditional data-processing instruction on both arms and select with CSEL | Accepted. A comparison selecting one of two values is a data-dependent branch over a short body, which mispredicts; hardware ARM executes it either way. Flag-setting forms, register-controlled shifts, loads, stores and the PC keep the branch. |
-| Keep a page-crossing Advanced SIMD load in the translation | Accepted. A cold path probes both pages and reads through the host mapping when they are adjacent, or from a 64-byte staging copy; stores still take the library, which orders them. |
+| Keep a page-crossing Advanced SIMD load in the translation | Accepted. A cold path probes both pages and reads through the host mapping when they are adjacent, or from a 64-byte staging copy; stores still take the library, which orders them. The routine that translations share now does this itself, and for scalar loads of up to eight bytes too, which had left for the library at every crossing: a loop that crosses on each load runs many times faster, and no site grows. |
 | Fuse an exclusive run that leaves on a conditional branch | Accepted, targeted. The compare-and-swap that gives up on a mismatch and the try-lock did not fuse, so every pass took the helper twice; few workloads gain. |
 
 ## AArch32 JIT: memory access
@@ -1006,6 +1006,7 @@ translation.
 | Write the fifteen kept registers back by one subroutine called with `bl` | Accepted. Every exit that returns to the executor wrote them with its own eight stores. A link never reaches the subroutine, so the hot path pays nothing. An earlier shared in-block tail was dropped for the host instructions it added to every exit; a subroutine costs a call on exits that already leave the chain. |
 | Enter and leave a translation through shared frame routines | Accepted. A translation begins with a three-word jump to one of two enter routines (the second also loads the kept registers) and its exits jump to one leave routine, so the frame's words are no longer in each block. A translation compiled for an SME host mode keeps its inline frame. |
 | Share what is left of the branch tail | Not built. Its shared part, the flush and the epilogue, was already shared by the two rows above. |
+| Shorten the first translation of 32-bit code, the extra time of a 32-bit app's start under the JIT: move the TLB refill, the slow-helper call and the unlinked-exit return of every translation that keeps registers into one static routine behind a short record per site (sites with changed vector registers too), classify each memory site once, and build the JIT and the decoder with thin LTO | Accepted. A launch's translated code shrank by more than a third and translating it took under three quarters of the time, so a 32-bit app's start and `dex2oat32` got shorter. A shared routine is not free for running code: an access that misses the TLB and is served by the displaced translation takes a longer front-end path than code of its own, and a taken branch more on that path was more than half of what a loop of conflict misses lost. Keep the served path straight; instruction counts do not show it. A copy of the routine in each slab of the code arena, which a site calls with one `BL` and no veneer, took back most of the rest of that loss. A T32 loop of page-crossing loads, which left for the library on every turn either way, stayed a few percent slower than on inline paths until the routine served the load. No per-block prologue for kept translations and a cache of decoded rows were each worth about a hundredth of translation time at most and were not built. |
 
 ## AArch32 JIT: candidates not built
 
@@ -1135,6 +1136,20 @@ duplicate translation further. Measured on a lab branch and closed after
 it lost to the store at equal memory charge. A shared tier pays only with
 full-size private buffers and linked code. The store already removes the
 repeated translation work.
+
+## x86-64 JIT code pool
+
+Each address space had a code buffer of its own on every vCPU, thrown away
+whole when full, and an engine kept few spaces. One pool per vCPU that all its
+spaces share, in the same memory, should translate far less again.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| One pool per vCPU for all its spaces, with more spaces kept than hold lookup tables | Accepted. The few spaces, not only the code size, cost a program of many processes much of its speed, and a pool keeps more of them without code memory. |
+| Drop the whole pool when it is full | Rejected. It translates nearly as little, but all of the running code comes back at once, and a game-like loop kept its long frames. |
+| Give up one segment at a time, the oldest | Accepted, with another segment while most new units are ones just given up: a loop a little longer than the pool otherwise translates all of itself on every round. Random alone is worse where the pool nearly holds the program. |
+| Start the pool small and double it while it refills within a second of the thread's CPU time | Accepted. A program that never fills it keeps its footprint. |
+| Push the guest's return address with a linked branch and return through it | Accepted. Calls of units with one entry pushed zeros, so no return found its entry and every one was mispredicted by the host. |
 
 ## Guest user-memory synchronization
 

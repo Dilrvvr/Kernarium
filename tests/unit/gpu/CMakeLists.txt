@@ -149,6 +149,19 @@ if(TARGET uml_gpu_metal_shader_cache)
     )
 endif()
 
+# A test launcher's empty Metal shader cache, without a Metal device.
+if(TARGET uml_gpu_cold_metal_shader_cache)
+    add_executable(uml_gpu_cold_metal_shader_cache_tests cold_metal_shader_cache_tests.cpp)
+    target_link_libraries(
+        uml_gpu_cold_metal_shader_cache_tests
+        PRIVATE UML::GpuColdMetalShaderCache
+    )
+    uml_add_unit_test(NAME gpu-cold-metal-shader-cache
+        COMMAND uml_gpu_cold_metal_shader_cache_tests
+        LABELS gpu
+    )
+endif()
+
 # The emulator places and bounds Mesa's disk shader cache through the process
 # environment; the test needs no Mesa and no Metal device.
 if(TARGET uml_gpu_mesa_shader_cache)

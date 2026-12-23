@@ -67,21 +67,33 @@ ready before the first key named; then it pauses `--gap` seconds between keys,
 and reports `longestGap`, the longest time it took from one press to the next.
 Both need a host built from a checkout that has them; an older one answers that
 it does not know the operation.
-Both press only with one of our own applications (`--bundle`). Before each press
-and before and after each wait the host looks that it is the one in front, that
+Both press only with one of our own applications (`--bundle`), but for one case:
+`double-tap` with `--bundle com.apple.Preferences`, a way out of VoiceOver. The
+host makes it only while Settings is in front, VoiceOver runs and the dialog in
+front is one of VoiceOver's own (its title names VoiceOver, and its buttons are
+those of the help shown at switch-on, of the question at switch-off, or of the
+request to send notifications), and only on the permitted button: OK, OK and
+Don't Allow. `--label` or a point names that button. The host touches it once,
+which gives it VoiceOver's focus, and then double taps it.
+With our own applications, before each press and before and
+after each wait the host looks that it is the one in front, that
 it shows no password field, and that no alert, sheet or password field of the
 system is up. `keys` ends at the first thing that stops it: one of those, an
 XCTest failure, its sender giving up, or the command's time. One command takes
 at most 64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s,
 command+space, command+tab, command+h, command+option+d and command+shift+3 or 4
 are not pressed, and a double tap waits at most 60 s for its element.
-`keys` and `key` type into the system, which hands a key to what is in front:
-XCTest never brings the application back for it. `keys` looks again after each
+`keys` and `key` type into the application named when it is one of ours and in
+front, so that an alert or a card of its own takes the key like anything else on
+it; for any other application they type into the system, which hands a key to
+what is in front. The host lets XCTest answer no alert and no card on the way to
+any event (`tap`, `double-tap`, `drag`, `type`, `key`, `keys`): XCTest would tap
+its cancel or first button. `keys` looks again after each
 press, and a press after which the application is not in front is not counted:
 the run ends there with `stopped after K of N keys` and says that the key on
 its way may have reached the other application. A switch made between a look
-and its press, within about a second, does send that one key elsewhere: never
-put anything into `keys`, `type` or `key` that must not appear in another
+and its press, within about a second, can send that one key elsewhere, or have
+XCTest bring the application back for it: never put anything into `keys`, `type` or `key` that must not appear in another
 application. `key` and `type` send only with the named application in front.
 XCTest does not say which of two visible applications has the keyboard, so in
 Split View or Stage Manager name the one that does.
@@ -618,6 +630,9 @@ APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap", "double-tap", "keys")
 # applications in front, which the host checks before each press. `keys` can be
 # told to stop. The host holds the same limits (AutomationPolicy.swift).
 PRESSING_COMMANDS = ("double-tap", "keys")
+# Where VoiceOver shows dialogs of its own. A double tap naming it goes to the
+# host, which makes it only for a permitted button of one of those dialogs.
+VOICEOVER_DIALOG_BUNDLE = "com.apple.Preferences"
 MAXIMUM_KEYS = 64
 MAXIMUM_KEY_PAUSE = 2
 MAXIMUM_PLANNED_PAUSES = 30
@@ -2031,8 +2046,10 @@ def telling_the_host_to_stop(options, op, ident, scratch):
         try:
             cancel.write_text("")
             # It only ends this process's own command, so nothing the caller
-            # holds, a lease since lost included, stands in its way.
-            push(options, [cancel], f"{CHANNEL}/inbox", 10, checked=False)
+            # holds, a lease since lost included, stands in its way. One file: the
+            # destination names that file, as the folder's name there would put
+            # the file in the folder's place.
+            push(options, [cancel], f"{CHANNEL}/inbox/{cancel.name}", 10, checked=False)
         except Exception as error:  # noqa: BLE001 - what ended the sending is raised
             log(f"the host could not be told to stop: {error}")
         raise
@@ -5630,8 +5647,13 @@ def build_command(options):
     op = options.command
     # Under the built-in identifier too: a --runner of the caller's choosing does
     # not widen what is ours.
-    if op in PRESSING_COMMANDS and not (
-        own_application(options.bundle, options.runner) and own_application(options.bundle, RUNNER)
+    if (
+        op in PRESSING_COMMANDS
+        and not (op == "double-tap" and options.bundle == VOICEOVER_DIALOG_BUNDLE)
+        and not (
+            own_application(options.bundle, options.runner)
+            and own_application(options.bundle, RUNNER)
+        )
     ):
         raise ValueError(
             f"{op} presses only with one of our own applications: {options.bundle!r} is not one"

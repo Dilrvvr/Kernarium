@@ -108,6 +108,18 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The launch setting of a shader compile measurement, which empties the Metal
+# shader cache, is in a Debug build and one that asks for it, never in a release
+# build or a product launcher: the guard compiled each way and run, and the
+# sources that could ask.
+uml_add_tooling_test(
+    NAME andarium-metal-shader-cache-cold-launch
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_metal_shader_cache_cold_launch.py
+    LABELS andarium;kernarium
+    TIMEOUT 300
+)
+
 # No field of an application asks an iPad for a number, decimal or phone pad,
 # which floats there and ends the application when a tap outside it brings the
 # floating keyboard back (an iPadOS defect): the sources, tests aside, name such

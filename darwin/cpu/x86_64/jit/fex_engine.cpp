@@ -19,6 +19,7 @@
 #include <FEXCore/Core/CodeCache.h>
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/EmbedderCodePool.h>
 #include <FEXCore/Core/HostFeatures.h>
 #include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/Core/X86Enums.h>
@@ -80,7 +81,11 @@ static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 /* A debugger-prepared region is a fixed budget, so no code buffer grows into
  * it and no lookup cache is left to its default. These are the sizes a
  * process that sets none gets; the runtime's geometry sets them. */
-constexpr std::uint32_t region_code_buffer_bytes = 2U * 1024U * 1024U;
+constexpr std::uint32_t region_code_pool_bytes = 8U * 1024U * 1024U;
+/* The least pool, four segments of the granule executable memory is served
+ * in, and the pool in use before it has proved too small. */
+constexpr std::uint32_t minimum_code_pool_bytes = 4U * 16U * 1024U;
+constexpr std::uint32_t default_code_pool_start_bytes = 4U * 1024U * 1024U;
 constexpr std::uint32_t region_lookup_l1_entries = 64U * 1024U;
 
 /* A space key bit above the floating-point mode: a compatibility-mode space
@@ -453,7 +458,6 @@ struct Space final {
 	std::uint64_t code_sequence{};
 	FexEngine::Impl *engine{};
 	std::unique_ptr<EmbeddedSyscallHandler> syscalls;
-	CallRetStack callret;
 	/* The end of the thread's software TLB, which lies below its state
 	 * (FEXCore's Embedder.TLB); null until the thread exists. */
 	Core::EmbedderTLBEntry *tlb_end{};
@@ -465,14 +469,19 @@ struct Space final {
 	 * registry every store to an executable page does. */
 	std::shared_ptr<CodePageRegistry> registry;
 	CodePageRegistry::Participant participant;
-	/* The pages this space counted in the registry. */
+	/* The pages this space counted in the registry, and the ones the pool
+	 * just gave up, kept for their storage. */
 	std::unordered_set<std::uint64_t> code_pages;
+	fextl::vector<std::uint64_t> given_up_pages;
 	/* Allocation failure can leave translated pages out of the set until
 	 * the next complete code-cache clear. */
 	bool code_pages_incomplete{};
-	/* The code-buffer wraps whose dropped translations this space has given
-	 * its pages back for (`reclaim_code_pages`). */
+	/* The segments of the pool given up for this space's units that are
+	 * counted for the session record. */
 	std::uint64_t wraps_seen{};
+	/* The pages of the software TLB and lookup cache are given back: nothing
+	 * of them is named, and another thread's retirement writes nothing. */
+	std::atomic<bool> resting{};
 	/* A participant the registry could not settle a page against, as the
 	 * join and the odd epoch it did not leave, with the pages of this space
 	 * that depend on it. The compile that registered such a page goes on,
@@ -549,6 +558,11 @@ struct Space final {
 	static void retire_write_translation(void *context, std::uint64_t page) noexcept
 	{
 		auto &space = *static_cast<Space *>(context);
+		/* A resting space's table is empty, and a store would make a page
+		 * of it resident again. `resting` changes under change_tlb, which
+		 * no call of this runs beside. */
+		if (space.resting.load(std::memory_order_relaxed))
+			return;
 		if (page == CodePageRegistry::all_pages) {
 			for (std::size_t index = 0; index < tlb_entries; ++index)
 				std::atomic_ref<std::uint64_t>{space.tlb_entry(index).WriteTag}
@@ -569,9 +583,26 @@ struct Space final {
 		}
 	}
 
+	/* `change` clears the whole software TLB, gives its pages back or takes
+	 * it into use again: it runs while no other vCPU's registration stores
+	 * into it. */
+	template <class Change>
+	void change_tlb(Change &&change) noexcept
+	{
+		if (registry)
+			registry->without_retirement(change);
+		else
+			change();
+	}
+
 	void flush_tlb() noexcept
 	{
-		std::memset(static_cast<void *>(tlb_end - tlb_entries), 0, sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+		if (resting.load(std::memory_order_relaxed))
+			return;
+		change_tlb([this]() noexcept {
+			std::memset(static_cast<void *>(tlb_end - tlb_entries), 0,
+				sizeof(Core::EmbedderTLBEntry) * tlb_entries);
+		});
 	}
 
 	/* The entry translated code reads for guest page number `page`. */
@@ -582,7 +613,7 @@ struct Space final {
 
 	void retire_tlb_range(std::uint64_t address, std::uint64_t length) noexcept
 	{
-		if (length == 0)
+		if (length == 0 || resting.load(std::memory_order_relaxed))
 			return;
 		const auto first = address >> 12U;
 		const auto last = (address + length - 1) >> 12U;
@@ -672,19 +703,51 @@ struct Space final {
 			--*stuck_spaces;
 	}
 
-	/* At a boundary where the space runs no code and compiles none, before a
-	 * dispatch: gives back every page the space counted when its fixed code
-	 * buffer started over, which dropped every translation without telling the
-	 * embedder, or when it counts more pages than its buffer is charged for.
-	 * Everything it translated is dropped too, so no page is left counted for
-	 * code that is gone or held without its code, and the registry forgets the
-	 * pages nobody holds. A block compiled after the wrap is compiled again,
-	 * which costs one more translation of the block, once per wrap. */
-	void reclaim_code_pages() noexcept;
+	/* Gives back the pages for which the pool no longer holds a translation
+	 * of this space: it dropped them as it gave segments up. */
+	/* How many of the pages the space counted the pool's turns emptied. */
+	std::size_t release_given_up_pages() noexcept
+	{
+		context->TakeEmbedderEmptiedCodePages(thread, given_up_pages);
+		std::size_t released = 0;
+		for (const auto page : given_up_pages)
+			released += release_code_page(page) ? 1U : 0U;
+		given_up_pages.clear();
+		return released;
+	}
 
-	/* Counts the wraps of the code buffer not yet counted, and says whether
-	 * there were any. */
-	bool count_wraps() noexcept;
+	/* Gives the software TLB's and lookup cache's pages back, and takes them
+	 * again, empty. */
+	void rest() noexcept
+	{
+		change_tlb([this]() noexcept {
+			resting.store(true, std::memory_order_relaxed);
+			context->SetEmbedderThreadResting(thread, true);
+		});
+	}
+
+	void wake() noexcept
+	{
+		if (!resting.load(std::memory_order_relaxed))
+			return;
+		context->SetEmbedderThreadResting(thread, false);
+		change_tlb([this]() noexcept {
+			resting.store(false, std::memory_order_relaxed);
+		});
+	}
+
+	bool release_code_page(std::uint64_t page) noexcept
+	{
+		if (code_pages.erase(page) == 0)
+			return false;
+		if (registry)
+			registry->remove(page);
+		return true;
+	}
+
+	/* Counts the segments of the pool given up for this space's units that
+	 * are not yet counted. */
+	void count_wraps() noexcept;
 
 	void release_code_pages() noexcept
 	{
@@ -709,10 +772,6 @@ struct Space final {
 		 * translates it. */
 		const auto first = (address + guest_page_size - 1) & guest_page_mask;
 		const auto end = (address + length) & guest_page_mask;
-		const auto release = [&](std::uint64_t page) {
-			if (code_pages.erase(page) != 0 && registry)
-				registry->remove(page);
-		};
 		if (end > first && (end - first) / guest_page_size >= code_pages.size()) {
 			for (auto it = code_pages.begin(); it != code_pages.end();) {
 				if (*it < first || *it >= end) {
@@ -725,22 +784,20 @@ struct Space final {
 			}
 		} else {
 			for (auto page = first; page < end; page += guest_page_size)
-				release(page);
+				release_code_page(page);
 		}
 	}
 
 	/* Gives back the registry entries nobody holds once they pass what the
-	 * space's buffer is charged for (CodePageRegistry::trim_idle). Every
-	 * clear does it: the pages the space counted were just released, and the
-	 * entries they leave idle would otherwise grow with every page the guest
-	 * ever ran, by a program that changes its code past the bounded change
-	 * history as much as by a buffer that starts over. */
+	 * engine's pool is charged for (CodePageRegistry::trim_idle). Every clear
+	 * does it: the pages the space counted were just released, and the entries
+	 * they leave idle would otherwise grow with every page the guest ever ran,
+	 * by a program that changes its code past the bounded change history as
+	 * much as by one that runs more code than the pool holds. */
 	void trim_registry() noexcept;
 
-	/* Drops every translation and starts the code buffer over: only this
-	 * space runs in its context, so nothing else names the code the next
-	 * block overwrites. A new, larger buffer would be a window the image
-	 * cannot spare, and is made only when translations fill this one. */
+	/* Drops every translation of this space; in a pool its code dies where it
+	 * is, and the pool's other spaces keep theirs. */
 	void clear_code() noexcept
 	{
 		context->ClearCodeCache(thread, false);
@@ -830,6 +887,12 @@ struct FexEngine::Impl final {
 	 * the spaces' own storage is released, so declared before them. */
 	std::size_t stuck_spaces{};
 	FexEngine::Diagnostics diagnostics;
+	/* The call-return stack of every space: each dispatch starts it from its
+	 * middle, and only one space runs at a time. */
+	CallRetStack callret;
+	/* One pool of translated code for every space; null where each has
+	 * FEXCore's own buffer. Made with the first space. */
+	fextl::shared_ptr<FEXCore::Context::EmbedderCodePool> pool;
 	/* This engine's counts for the session record, and its requests to the
 	 * store, some of which are timed (`timed_store_requests`). */
 	::uml::platform::X86JitCounters &figures{::uml::platform::claimX86JitCounters()};
@@ -852,16 +915,19 @@ struct FexEngine::Impl final {
 	std::uint64_t released_restarts{};
 	std::uint64_t released_wraps{};
 	std::uint64_t released_splits{};
-	const std::uint32_t code_buffer_bytes;
+	const std::uint32_t code_pool_bytes;
+	const std::uint32_t code_pool_start_bytes;
 	const std::uint32_t lookup_l1_entries;
 	const std::size_t maximum_spaces;
+	const std::size_t awake_spaces;
 	bool (*const generation_live)(unsigned long) noexcept;
 	std::uint64_t recycled{};
 	std::uint64_t evicted{};
-	/* The most pages a space counts at a dispatch boundary, 0 for no limit,
-	 * and how often a space gave all its pages back. */
+	/* The most pages the spaces count together at a dispatch boundary, 0 for
+	 * no limit, and how often one gave all its pages back for it. */
 	const std::size_t maximum_tracked_pages;
 	std::uint64_t code_page_reclaims{};
+	std::uint64_t released_code_pages{};
 
 	[[nodiscard]] static std::size_t checked_maximum_spaces(const FexEngineOptions &options) noexcept
 	{
@@ -875,6 +941,100 @@ struct FexEngine::Impl final {
 		return options.maximum_spaces != 0 ? options.maximum_spaces : default_maximum_spaces;
 	}
 
+	[[nodiscard]] static std::uint32_t checked_code_pool_bytes(const FexEngineOptions &options) noexcept
+	{
+		const auto bytes = options.code_pool_bytes != 0 ? options.code_pool_bytes :
+			::uml::cpu::jit_memory::debugger_route() ? region_code_pool_bytes : 0U;
+		/* Checked in release builds too, as the number of spaces is. */
+		if (bytes != 0 && (bytes < minimum_code_pool_bytes ||
+			bytes > FEXCore::Context::EmbedderCodePool::MaximumBytes ||
+			bytes % ::uml::cpu::jit_memory::host_page_bytes != 0)) {
+			std::fprintf(stderr, "Darwin x86 JIT: a code pool is at least %u KiB and "
+				"at most %zu MiB, in whole 16 KiB pages\n",
+				minimum_code_pool_bytes >> 10U,
+				FEXCore::Context::EmbedderCodePool::MaximumBytes >> 20U);
+			std::abort();
+		}
+		return bytes;
+	}
+
+	/* Segments of 128 KiB, or a quarter of a pool too small for four of them. */
+	[[nodiscard]] FEXCore::Context::EmbedderCodePool::Options pool_shape() const noexcept
+	{
+		const auto quarter = code_pool_bytes / 4 / ::uml::cpu::jit_memory::host_page_bytes *
+			::uml::cpu::jit_memory::host_page_bytes;
+		const auto segment = std::min<std::size_t>(code_pool_segment_bytes, quarter);
+		return {.Bytes = code_pool_bytes / segment * segment,
+			.SegmentBytes = segment,
+			.StartBytes = code_pool_start_bytes != 0 ? code_pool_start_bytes :
+				default_code_pool_start_bytes};
+	}
+
+	/* `space` is about to run: wakes it, and rests the least recently run
+	 * spaces beyond the ones that keep their tables. */
+	void wake(Space &space) noexcept
+	{
+		space.wake();
+		for (;;) {
+			std::size_t awake = 0;
+			Space *oldest = nullptr;
+			for (auto &held : spaces) {
+				if (held->resting.load(std::memory_order_relaxed))
+					continue;
+				++awake;
+				if (held.get() != &space &&
+					(oldest == nullptr || held->last_use < oldest->last_use))
+					oldest = held.get();
+			}
+			if (awake <= awake_spaces || oldest == nullptr)
+				return;
+			oldest->rest();
+		}
+	}
+
+	/* Counts no more the pages whose code the pool gave up, and gives back
+	 * the registry entries that leaves idle: a long run would keep one for
+	 * every page the guest ever ran. */
+	void release_given_up(Space &space) noexcept
+	{
+		const auto released = space.release_given_up_pages();
+		if (released == 0)
+			return;
+		released_code_pages += released;
+		space.trim_registry();
+	}
+
+	/* At a boundary where `space` runs no code and compiles none, before a
+	 * dispatch: gives back the pages whose code the pool gave up, and when the
+	 * spaces together still count more pages than the pool is charged for,
+	 * everything the ones with the most translated, so no page is left counted
+	 * for code that is gone or held without its code. */
+	void reclaim_code_pages(Space &space) noexcept
+	{
+		space.count_wraps();
+		release_given_up(space);
+		if (maximum_tracked_pages == 0)
+			return;
+		const auto counted = [&] {
+			std::size_t pages = 0;
+			for (const auto &held : spaces)
+				pages += held->code_pages.size();
+			return pages;
+		};
+		if (counted() <= maximum_tracked_pages)
+			return;
+		for (auto &held : spaces)
+			release_given_up(*held);
+		while (counted() > maximum_tracked_pages) {
+			const auto largest = std::max_element(spaces.begin(), spaces.end(),
+				[](const auto &left, const auto &right) {
+					return left->code_pages.size() < right->code_pages.size();
+				});
+			(*largest)->lose_code();
+			++code_page_reclaims;
+		}
+	}
+
 	Impl(const ::uml::platform::HostCapabilities &host, const FexEngineOptions &options)
 		: code_memory{2 * checked_maximum_spaces(options) + 2},
 		  region_route{::uml::cpu::jit_memory::debugger_route()},
@@ -886,14 +1046,16 @@ struct FexEngine::Impl final {
 		  store_scratch{translated_store && translated_store->available() && !code_map ?
 			  new (std::nothrow) StoreScratch : nullptr},
 		  code_bytes_per_node{options.code_bytes_per_node},
-		  code_buffer_bytes{options.code_buffer_bytes != 0 ? options.code_buffer_bytes :
-			  ::uml::cpu::jit_memory::debugger_route() ? region_code_buffer_bytes : 0U},
+		  code_pool_bytes{checked_code_pool_bytes(options)},
+		  code_pool_start_bytes{options.code_pool_start_bytes},
 		  lookup_l1_entries{options.lookup_l1_entries != 0 ? options.lookup_l1_entries :
 			  ::uml::cpu::jit_memory::debugger_route() ? region_lookup_l1_entries : 0U},
 		  maximum_spaces{checked_maximum_spaces(options)},
+		  awake_spaces{options.awake_spaces != 0 ?
+			  std::min(options.awake_spaces, maximum_spaces) : maximum_spaces},
 		  generation_live{options.generation_live},
-		  maximum_tracked_pages{code_buffer_bytes != 0 ?
-			  maximum_tracked_pages_for(code_buffer_bytes) : 0U}
+		  maximum_tracked_pages{code_pool_bytes != 0 ?
+			  maximum_tracked_pages_for(code_pool_bytes) : 0U}
 	{
 		if (store_scratch)
 			::uml::platform::noteX86JitTimed();
@@ -1411,7 +1573,10 @@ void store_from_bounce(std::byte *to, const std::byte *from, std::size_t size) n
  * such operand on any vCPU, in either engine. The first call loads the
  * operand into the bounce buffer, checks it for the store, and returns the
  * copy with the lock held; the op runs on the copy, and the COMMIT call stores
- * it back and unlocks. A fault in the first call leaves memory unchanged. */
+ * it back and unlocks. A fault in the first call leaves memory unchanged.
+ *
+ * x86's LOCK is a full barrier and the lock's acquire and release are not, so
+ * a fence stands before the one and after the other. */
 uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSpace &memory,
 	std::uint64_t address, std::size_t size, std::uint64_t info, ExitAt at)
 {
@@ -1432,6 +1597,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		if (written)
 			publish_store(space, memory, stored, length);
 		split_operand_lock.unlock();
+		std::atomic_thread_fence(std::memory_order_seq_cst);
 		if (!written) {
 			record_fault(frame, memory, stored, MemoryAccess::write, at);
 			return 0;
@@ -1446,6 +1612,7 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		record_code_write(frame, at);
 		return 0;
 	}
+	std::atomic_thread_fence(std::memory_order_seq_cst);
 	split_operand_lock.lock();
 	/* A locked operand faults as a write, on the first byte its pages refuse
 	 * in operand order: the write check comes before the copy, so a lower
@@ -1460,6 +1627,92 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 	space.split_address = address;
 	space.split_size = size;
 	return reinterpret_cast<uintptr_t>(bounce);
+}
+
+void fill_read_entry(Space &space, std::uint64_t address, const std::byte *pointer) noexcept
+{
+	const auto page = address >> 12U;
+	auto &entry = space.tlb_entry(page);
+	entry.ReadDelta = reinterpret_cast<std::uint64_t>(pointer) - address;
+	entry.ReadTag = ~page;
+}
+
+/* Fills the write entry of `address`'s page, whose byte there is at
+ * `pointer`, unless a store to the page owes a publication: false then, and
+ * no entry.
+ *
+ * A page some translator holds code for never gets a write entry, so each
+ * store to it comes to the miss handler and publishes once it has landed: a
+ * vCPU that took a publication made before the store and translated the page
+ * again would keep the old bytes. The registry is shared with the other
+ * vCPUs, one of which may be adding this very page, so the entry is settled
+ * like a sequence lock: fill, then re-read the change count, and take the
+ * entry back if it moved. The adder retires this entry after its own count
+ * bump, so either it sees the fill or the fill sees the bump. */
+[[nodiscard]] bool fill_write_entry(Space &space, GuestAddressSpace &memory,
+	std::uint64_t address, const std::byte *pointer)
+{
+	const auto page = address >> 12U;
+	const auto delta = reinterpret_cast<std::uint64_t>(pointer) - address;
+	auto &entry = space.tlb_entry(page);
+	for (;;) {
+		const auto changes = space.code_changes();
+		/* A frame that a translator holds at another address owes this
+		 * store a publication whatever this page holds: it is read with
+		 * the fill and settled like the registry's count. */
+		::uml::memory::FrameFill fill;
+		const bool framed = memory.frame_fill(address, space.engine->execution_context, fill);
+		if (space.publishes_by_page(memory, address) || (framed && fill.other_holder))
+			return false;
+		std::atomic_ref<std::uint64_t>{entry.WriteDelta}.store(delta, std::memory_order_relaxed);
+		std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(~page, std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_seq_cst);
+		if (space.code_changes() == changes && (!framed || memory.frame_fill_unchanged(fill)))
+			return true;
+		std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(0, std::memory_order_relaxed);
+	}
+}
+
+/* Completes an ordered load or store that crosses a 16-byte granule within
+ * one page on the host bytes its software TLB entry names, filling the entry
+ * when it has none. A write entry stands only while no store to its page owes
+ * a publication, so such a store asks nothing about code. False when the page
+ * refuses the access or a store there owes a publication.
+ *
+ * The bounce buffer holds a store's bytes and takes a load's, and the
+ * access's own release or acquire instruction then runs on it. The copy adds
+ * what that instruction cannot: a store after every access before it, and a
+ * load before every access after it. */
+[[nodiscard]] bool ordered_split_in_page(Space &space, GuestAddressSpace &memory,
+	std::uint64_t address, std::size_t size, bool store, bool writes, std::byte *bounce)
+{
+	const auto page = address >> 12U;
+	auto &entry = space.tlb_entry(page);
+	std::byte *host = nullptr;
+	/* Another vCPU retires a write entry; only this one fills either. */
+	if (!writes) {
+		if (entry.ReadTag == ~page)
+			host = reinterpret_cast<std::byte *>(address + entry.ReadDelta);
+	} else if (std::atomic_ref<std::uint64_t>{entry.WriteTag}.load(std::memory_order_relaxed) == ~page) {
+		host = reinterpret_cast<std::byte *>(address +
+			std::atomic_ref<std::uint64_t>{entry.WriteDelta}.load(std::memory_order_relaxed));
+	}
+	if (host == nullptr) {
+		host = memory.atomic_pointer(address, size, writes ? MemoryAccess::write : MemoryAccess::read);
+		if (host == nullptr)
+			return false;
+		if (!writes)
+			fill_read_entry(space, address, host);
+		else if (!fill_write_entry(space, memory, address, host))
+			return false;
+	}
+	if (store) {
+		store_from_bounce(host, bounce, size);
+	} else {
+		std::memcpy(bounce, host, size);
+		std::atomic_thread_fence(std::memory_order_acquire);
+	}
+	return true;
 }
 
 /* Returns the host address of a guest access the software TLB missed, or 0
@@ -1499,65 +1752,37 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 			record_fault(*frame, memory, address, access, at);
 			return 0;
 		}
-		const auto page = address >> 12U;
-		const auto delta = reinterpret_cast<std::uint64_t>(pointer) - address;
-		auto &entry = space.tlb_entry(page);
 		if (!writes) {
-			entry.ReadDelta = delta;
-			entry.ReadTag = ~page;
+			fill_read_entry(space, address, pointer);
 			return reinterpret_cast<uintptr_t>(pointer);
 		}
-		/* A page some translator holds code for never gets a write entry,
-		 * so each store to it comes here and publishes once it has landed:
-		 * a vCPU that took a publication made before the store and
-		 * translated the page again would keep the old bytes. The
-		 * registry is shared with the other vCPUs, one of which may be
-		 * adding this very page, so the entry is settled like a sequence
-		 * lock: fill, then re-read the change count, and take the entry
-		 * back if it moved. The adder retires this entry after its own count
-		 * bump, so either it sees the fill or the fill sees the bump. */
-		for (;;) {
-			const auto changes = space.code_changes();
-			/* A frame that a translator holds at another address owes this
-			 * store a publication whatever this page holds: it is read with
-			 * the fill and settled like the registry's count. */
-			::uml::memory::FrameFill fill;
-			const bool framed = memory.frame_fill(address, engine.execution_context, fill);
-			if (space.publishes_by_page(memory, address) || (framed && fill.other_holder)) {
-				if (store_ends_unit(space, memory, address, size)) {
-					record_code_write(*frame, at);
-					return 0;
-				}
-				/* A store the cold path left in the bounce buffer lands
-				 * here, and the store's own code then writes the bounce
-				 * buffer again. */
-				if ((info & Core::EMBEDDER_ACCESS_VALUE) != 0) {
-					store_from_bounce(pointer, reinterpret_cast<std::byte *>(frame->Embedder.Bounce), size);
-					engine.publish_code_write(space, address, size);
-					return reinterpret_cast<uintptr_t>(frame->Embedder.Bounce);
-				}
-				/* A locked op runs on the operand in the cold path, whose
-				 * COMMIT call then publishes. */
-				if (atomic) {
-					space.publish_address = address;
-					space.publish_size = size;
-					frame->Embedder.PublishAfter = 1;
-					return reinterpret_cast<uintptr_t>(pointer);
-				}
-				/* The load of a read-modify-write publishes nothing: its
-				 * store comes here again. Every store's own access hands
-				 * over its bytes, so a write access without them is a
-				 * probe, which stores nothing (CLZERO, which would be
-				 * another, is not decoded). */
-				return reinterpret_cast<uintptr_t>(pointer);
-			}
-			std::atomic_ref<std::uint64_t>{entry.WriteDelta}.store(delta, std::memory_order_relaxed);
-			std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(~page, std::memory_order_relaxed);
-			std::atomic_thread_fence(std::memory_order_seq_cst);
-			if (space.code_changes() == changes && (!framed || memory.frame_fill_unchanged(fill)))
-				return reinterpret_cast<uintptr_t>(pointer);
-			std::atomic_ref<std::uint64_t>{entry.WriteTag}.store(0, std::memory_order_relaxed);
+		if (fill_write_entry(space, memory, address, pointer))
+			return reinterpret_cast<uintptr_t>(pointer);
+		/* The page's stores publish. */
+		if (store_ends_unit(space, memory, address, size)) {
+			record_code_write(*frame, at);
+			return 0;
 		}
+		/* A store the cold path left in the bounce buffer lands here, and
+		 * the store's own code then writes the bounce buffer again. */
+		if ((info & Core::EMBEDDER_ACCESS_VALUE) != 0) {
+			store_from_bounce(pointer, reinterpret_cast<std::byte *>(frame->Embedder.Bounce), size);
+			engine.publish_code_write(space, address, size);
+			return reinterpret_cast<uintptr_t>(frame->Embedder.Bounce);
+		}
+		/* A locked op runs on the operand in the cold path, whose COMMIT
+		 * call then publishes. */
+		if (atomic) {
+			space.publish_address = address;
+			space.publish_size = size;
+			frame->Embedder.PublishAfter = 1;
+			return reinterpret_cast<uintptr_t>(pointer);
+		}
+		/* The load of a read-modify-write publishes nothing: its store
+		 * comes here again. Every store's own access hands over its bytes,
+		 * so a write access without them is a probe, which stores nothing
+		 * (CLZERO, which would be another, is not decoded). */
+		return reinterpret_cast<uintptr_t>(pointer);
 	}
 
 	/* A plain access across two guest pages completes through the bounce
@@ -1567,6 +1792,9 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 		return 0;
 	}
 	auto *bounce = reinterpret_cast<std::byte *>(frame->Embedder.Bounce);
+	if (ordered_split && (address & ~guest_page_mask) + size <= guest_page_size &&
+		ordered_split_in_page(space, memory, address, size, store, writes, bounce))
+		return reinterpret_cast<uintptr_t>(bounce);
 	if (ordered)
 		std::atomic_thread_fence(std::memory_order_seq_cst);
 	if (store) {
@@ -2217,6 +2445,11 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		spaces.erase(oldest);
 		++evicted;
 	}
+	if (code_pool_bytes != 0 && !pool) {
+		pool = FEXCore::Context::EmbedderCodePool::Create(pool_shape());
+		if (!pool)
+			return nullptr;
+	}
 	std::unique_ptr<Space> space;
 	try {
 		space = std::make_unique<Space>();
@@ -2236,7 +2469,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	space->stuck_spaces = &stuck_spaces;
 	space->escalation_invalidations = &diagnostics.escalation_invalidations;
 	space->diagnostics = &diagnostics;
-	if (!space->callret.reserve())
+	if (callret.data() == nullptr && !callret.reserve())
 		return nullptr;
 	{
 		std::lock_guard lock{context_build_lock()};
@@ -2262,7 +2495,8 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		 * file emitted identical code. Profile through the compiler. */
 		if (store_scratch)
 			space->context->SetEmbedderCodeStore(space->syscalls.get());
-		space->context->SetEmbedderCodeBufferBytes(code_buffer_bytes);
+		if (pool)
+			space->context->SetEmbedderCodePool(pool);
 		space->context->SetEmbedderLookupCacheL1Entries(lookup_l1_entries);
 		if (!space->context->InitCore())
 			return nullptr;
@@ -2274,8 +2508,8 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	if (space->thread == nullptr)
 		return nullptr;
 	auto *frame = space->thread->CurrentFrame;
-	space->thread->CallRetStackBase = space->callret.data();
-	frame->State.callret_sp = space->callret.middle();
+	space->thread->CallRetStackBase = callret.data();
+	frame->State.callret_sp = callret.middle();
 	auto &pointers = frame->Pointers;
 	pointers.CPUIDObj = 0;
 	pointers.CPUIDFunction = reinterpret_cast<uint64_t>(&guest_cpuid);
@@ -2351,6 +2585,7 @@ FexEngine::~FexEngine()
 		{
 			const auto scope = impl_->memory_scope();
 			impl_->spaces.clear();
+			impl_->pool.reset();
 		}
 		impl_.reset();
 	}
@@ -2386,6 +2621,11 @@ std::uint64_t FexEngine::code_buffer_splits() const noexcept
 	return total;
 }
 
+std::size_t FexEngine::code_pool_limit_bytes() const noexcept
+{
+	return impl_ && impl_->pool ? impl_->pool->LimitBytes() : 0;
+}
+
 std::uint64_t FexEngine::recycled_spaces() const noexcept
 {
 	return impl_ ? impl_->recycled : 0;
@@ -2394,6 +2634,14 @@ std::uint64_t FexEngine::recycled_spaces() const noexcept
 std::size_t FexEngine::space_count() const noexcept
 {
 	return impl_ ? impl_->spaces.size() : 0;
+}
+
+std::size_t FexEngine::awake_space_count() const noexcept
+{
+	if (!impl_)
+		return 0;
+	return static_cast<std::size_t>(std::count_if(impl_->spaces.begin(), impl_->spaces.end(),
+		[](const auto &space) { return !space->resting.load(std::memory_order_relaxed); }));
 }
 
 std::uint64_t FexEngine::evicted_spaces() const noexcept
@@ -2412,6 +2660,7 @@ FexEngine::CodePageStorage FexEngine::code_page_storage() const noexcept
 	if (!impl_)
 		return storage;
 	storage.reclaims = impl_->code_page_reclaims;
+	storage.released_pages = impl_->released_code_pages;
 	std::vector<const CodePageRegistry *> counted;
 	for (const auto &space : impl_->spaces) {
 		storage.space_pages += space->code_pages.size();
@@ -2424,14 +2673,13 @@ FexEngine::CodePageStorage FexEngine::code_page_storage() const noexcept
 	return storage;
 }
 
-bool Space::count_wraps() noexcept
+void Space::count_wraps() noexcept
 {
 	const auto wraps = FexEngine::Impl::wraps(*this);
 	if (wraps == wraps_seen)
-		return false;
+		return;
 	engine->figures.wrapped.fetch_add(wraps - wraps_seen, std::memory_order_relaxed);
 	wraps_seen = wraps;
-	return true;
 }
 
 void Space::lose_code() noexcept
@@ -2439,20 +2687,6 @@ void Space::lose_code() noexcept
 	if (!code_pages.empty() || code_pages_incomplete)
 		engine->figures.lost.fetch_add(1, std::memory_order_relaxed);
 	clear_code();
-}
-
-void Space::reclaim_code_pages() noexcept
-{
-	const auto limit = engine->maximum_tracked_pages;
-	const bool wrapped = count_wraps();
-	if (!wrapped && (limit == 0 || code_pages.size() <= limit))
-		return;
-	/* A wrap has dropped the translations already. */
-	if (wrapped)
-		clear_code();
-	else
-		lose_code();
-	++engine->code_page_reclaims;
 }
 
 void Space::trim_registry() noexcept
@@ -2531,9 +2765,9 @@ void FexEngine::Impl::apply_code_changes(
 /* The history cannot name what changed, but it may still say which of the
  * pages this space holds code for did: those go, and every other translation
  * stays. False when the whole translation has to go: the pages cannot be told
- * apart, or so many changed that starting the code buffer over, which the
- * dropped pages' blocks otherwise fill, is the cheaper way. The count is
- * bounded too, as each page costs a pass of its own over the thread's caches. */
+ * apart, or so many changed that dropping the space's whole translation is
+ * the cheaper way. The count is bounded too, as each page costs a pass of its
+ * own over the thread's caches. */
 bool FexEngine::Impl::drop_changed_pages(
 	Space &space, const AddressSpaceChanges &changes) noexcept
 {
@@ -2766,9 +3000,10 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	 * once while decoding a fetch fault. */
 	if (!space->registry)
 		space->join_registry();
-	space->reclaim_code_pages();
 	run.stores_ordered = space->orders_stores;
 	space->last_use = ++impl_->clock;
+	impl_->wake(*space);
+	impl_->reclaim_code_pages(*space);
 	impl_->memory = &memory;
 	impl_->execution_context = request.execution_context;
 	impl_->interrupt = request.interrupt;
@@ -2797,7 +3032,7 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	frame->SynchronousFaultData = {};
 	space->gather_fault = false;
 	space->fetch_fault.reset();
-	frame->State.callret_sp = space->callret.middle();
+	frame->State.callret_sp = impl_->callret.middle();
 
 	const auto host_fpcr = read_fpcr();
 	write_fpcr(fpcr_for_mxcsr(cpu.mxcsr));

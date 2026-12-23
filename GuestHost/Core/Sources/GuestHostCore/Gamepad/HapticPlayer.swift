@@ -33,8 +33,9 @@ public protocol HapticPlayer: AnyObject, Sendable {
     /// to the front with a guest that may ask for one.
     func prepare()
     /// Stops the target and drops what the player keeps for it, the engine of
-    /// an actuator that is gone (a game controller that disconnected): the
-    /// next score for the target asks the engine source again.
+    /// an actuator that is gone (a game controller that disconnected) or whose
+    /// rumble is let go of: the next score for the target asks the engine
+    /// source again.
     func forget(_ target: HapticTarget)
 }
 

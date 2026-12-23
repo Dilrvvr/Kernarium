@@ -2195,6 +2195,19 @@ class Scene(unittest.TestCase):
         without = "\n".join(dump.splitlines()[2:])
         self.assertEqual(cts_scene.parse_cameras(without)[0], 4)
 
+    def test_the_camera_probe_is_built_in_a_folder_that_is_not_there_yet(self):
+        folders = []
+
+        def build(destination):
+            folders.append(destination.parent.is_dir())
+            return destination
+
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = pathlib.Path(scratch) / "campaign" / "tools"
+            with unittest.mock.patch.object(cts_scene.probe, "build_probe_apk", build):
+                cts_scene.build_probe(directory, pathlib.Path(scratch) / "jdk")
+        self.assertEqual(folders, [True])
+
     def test_the_open_camera_and_its_exposure_are_read_from_the_latest_frame(self):
         before = "      android.sensor.exposureTime (e0000): int64[1]\n        [99 ]\n"
         after = "Latest request:\n" + before.replace("99", "98")

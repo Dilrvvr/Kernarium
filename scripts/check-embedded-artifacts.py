@@ -1707,6 +1707,7 @@ def main(argv=None):
             deckarium_acknowledgements.LICENCE_NAMES,
             deckarium_acknowledgements.HOST_DIGEST,
             deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR,
+            deckarium_acknowledgements.BOOT_BASE_LICENCES,
             acknowledgements_generator.SOURCE_DIGESTS,
         ]
         covered += [
@@ -1751,10 +1752,14 @@ def main(argv=None):
         check_android(repo, report, staged, options.app)
     release = options.configuration == "Release"
     if deckarium_notices:
-        boot_pending = deckarium_acknowledgements.BOOT_BASE_PENDING
-        if release:
+        try:
+            boot_pending = deckarium_acknowledgements.boot_base_inventory(repo)[1]
+        except (OSError, ValueError, acknowledgements_generator.Problem) as error:
+            boot_pending = None
+            report.error("the boot ramdisk's licence inventory is unreadable", str(error))
+        if boot_pending and release:
             report.error(boot_pending, deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR)
-        else:
+        elif boot_pending:
             report.note(f"pending for Release: {boot_pending}")
     if options.deckarium_image:
         staged = (

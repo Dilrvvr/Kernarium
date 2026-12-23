@@ -70,7 +70,7 @@ final class ClipboardRunTests {
         model.snapshotDriver = runtime
         runtime.prepareFilesOverride = { _ in }
         let sync = SyncRig()
-        runtime.makeClipboard = { sync.adopt(receivesAndroidCopies: $0, forward: $1) }
+        runtime.makeClipboard = { sync.adopt(receivesAndroidCopies: $0, automatic: $1, forward: $2) }
         return Rig(model: model, runtime: runtime, directory: directory, sync: sync)
     }
 
@@ -131,21 +131,30 @@ final class ClipboardRunTests {
         rig.sync.wait(600)
     }
 
-    private func sendFromTheDevice(_ rig: Rig) throws {
+    private func sendFromTheDevice(_ rig: Rig, automatic: Bool = false) throws {
         rig.sync.pasteboard.copyOnDevice("from the device")
         rig.sync.sync.checkOffer()
-        #expect(rig.model.clipboardOffer != nil, "the card is offered for the copy made on the device")
-        let paste = try #require(rig.model.clipboardPaste)
-        let tap = try #require(paste.pasteControlActivated())
-        paste.pasteControlLoaded(tapNo: tap, body: ClipboardFrame.Body(plain: "from the device"))
+        if automatic {
+            #expect(rig.model.clipboardOffer == nil, "the copy goes by itself: no card")
+            #expect(rig.sync.reads.count == 1)
+            rig.sync.reads.finish()
+        } else {
+            #expect(rig.model.clipboardOffer != nil, "the card is offered for the copy made on the device")
+            let paste = try #require(rig.model.clipboardPaste)
+            let tap = try #require(paste.pasteControlActivated())
+            paste.pasteControlLoaded(tapNo: tap, body: ClipboardFrame.Body(plain: "from the device"))
+        }
         rig.sync.pump()
         #expect(rig.sync.guest.appliedSets == [ClipboardFrame.Body(plain: "from the device")])
-        #expect(rig.sync.pasteboard.contentReads == 0, "the text comes from the Paste control's load, never a read")
+        #expect(
+            rig.sync.pasteboard.contentReads == (automatic ? 1 : 0),
+            "the card's text comes from the Paste control's load; a run that sends by itself reads the copy once")
     }
 
     /// The switch is read only where automatic sync is offered; where it is not, the version's own value decides.
+    /// With the switch on the device's copy goes by itself.
     @Test(arguments: [false, true], [false, true])
-    func theCardSendsTheDevicesTextWhateverTheSwitchAndAndroidsCopyArrivesOnlyWhereTheRunTakesIt(
+    func theDevicesTextReachesAndroidAndAndroidsCopyArrivesOnlyWhereTheRunTakesIt(
         syncOffered: Bool, on: Bool
     ) async throws {
         for withoutSync in [false, true] {
@@ -157,7 +166,8 @@ final class ClipboardRunTests {
             let receives = syncOffered ? on : withoutSync
             #expect(rig.sync.pasteboard.writes.map(\.body.plain) == (receives ? ["from android"] : []))
             #expect(rig.sync.pasteboard.clears == 0)
-            try sendFromTheDevice(rig)
+            #expect(rig.sync.automatic == (syncOffered && on))
+            try sendFromTheDevice(rig, automatic: syncOffered && on)
             #expect(rig.sync.pasteboard.writes.map(\.body.plain) == (receives ? ["from android"] : []))
             await finish(rig, run)
         }
@@ -191,6 +201,20 @@ final class ClipboardRunTests {
         #expect(rig.runtime.clipboard == nil)
         #expect(rig.runtime.keyboardMouse.input.gate == nil)
         #expect(rig.model.clipboardPaste == nil)
+        await finish(rig, run)
+    }
+
+    @Test func aRunStartedWhileIosRefusesTheReadsCopiesNeitherWay() async throws {
+        let rig = try rig(stored: true)
+        rig.model.clipboardStopped = true
+        defer { UserDefaults.standard.removeObject(forKey: ClipboardAccessPreference.stoppedKey) }
+        let run = Run()
+        try await begin(rig, run)
+        #expect(rig.runtime.clipboard != nil, "the card stays")
+        #expect(!rig.sync.automatic)
+        try await exchange(rig)
+        #expect(rig.sync.pasteboard.writes.isEmpty, "Android's copy is not taken")
+        try sendFromTheDevice(rig)
         await finish(rig, run)
     }
 

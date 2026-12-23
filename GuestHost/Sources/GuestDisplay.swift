@@ -892,7 +892,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private func updateSoftwareKeyboardWanted(_ wanted: Bool) {
         guard wanted != softwareKeyboardWanted else { return }
         softwareKeyboardWanted = wanted
-        (self as? TextGuestMetalView)?.updateAssistantBar()
+        (self as? TextGuestMetalView)?.softwareKeyboardChanged()
     }
 
     /// Whether the system's hardware keys reach the guest through this view:
@@ -1143,11 +1143,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 /// Kernarium's guest view, which also takes the characters of the system
 /// keyboard: the on-screen keyboard types into the guest through the Linux
 /// keyboard map, by character. Andarium's view takes no text, and its keys
-/// are positions (`GuestHardwareInput`).
+/// are positions (`GuestHardwareInput`). The keyboard repeats a held Delete
+/// for a `UITextInput` with text before its caret (`GuestKeyboardText`).
 final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     private lazy var emptyInputView = UIView(frame: .zero)
     private let sendKey: @MainActor (UInt16, Bool) -> Void
     private var savedAssistantGroups: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
+    var keyboardText = GuestKeyboardText()
+    weak var inputDelegate: (any UITextInputDelegate)?
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+    private(set) lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
 
     init(
         frame: CGRect, device: MTLDevice?,
@@ -1157,11 +1162,49 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     ) {
         self.sendKey = sendKey
         super.init(frame: frame, device: device)
+        addInteraction(UIScribbleInteraction(delegate: self))
         updateAssistantBar()
     }
 
     required init(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// The keyboard opens on a text it has typed none of, and a composition
+    /// does not outlive it.
+    fileprivate func softwareKeyboardChanged() {
+        keyboardText.marked = ""
+        forgetTypedText()
+        updateAssistantBar()
+    }
+
+    /// The guest's caret may have moved: the keyboard is told that nothing is
+    /// before it but a line break.
+    func forgetTypedText() {
+        guard !keyboardText.typed.isEmpty || keyboardText.selection != nil else { return }
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+        keyboardText.forget()
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
+    }
+
+    private lazy var touchNotice: GuestTouchNotice = {
+        let notice = GuestTouchNotice()
+        notice.began = { [weak self] in self?.forgetTypedText() }
+        return notice
+    }()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        touchNotice.view?.removeGestureRecognizer(touchNotice)
+        window?.addGestureRecognizer(touchNotice)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // A hardware key may move the guest's caret.
+        if presses.contains(where: { $0.key != nil }) { forgetTypedText() }
+        super.pressesBegan(presses, with: event)
     }
 
     fileprivate func updateAssistantBar() {
@@ -1196,14 +1239,21 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     var smartDashesType: UITextSmartDashesType = .no
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var inlinePredictionType: UITextInlinePredictionType = .no
 
+    /// A character the guest's map cannot type is dropped with nothing logged:
+    /// it may be part of a password.
     func insertText(_ text: String) {
         guard wantsCharacters else { return }
-        for character in text {
-            guard let stroke = LinuxKeyboard.stroke(for: character) else {
-                print("Kernarium: unsupported keyboard character \(character)")
-                continue
-            }
+        inputDelegate?.textWillChange(self)
+        defer { inputDelegate?.textDidChange(self) }
+        // What commits a composition takes its place.
+        keyboardText.marked = ""
+        keyboardText.selection = nil
+        for character in LinuxKeyboard.asciiForm(of: text) {
+            guard let stroke = LinuxKeyboard.stroke(for: character) else { continue }
+            keyboardText.type(character)
             if stroke.shifted {
                 sendKey(LinuxKeyboard.leftShift, true)
             }
@@ -1217,8 +1267,21 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
 
     func deleteBackward() {
         guard wantsCharacters else { return }
-        sendKey(LinuxKeyboard.backspace, true)
-        sendKey(LinuxKeyboard.backspace, false)
+        inputDelegate?.textWillChange(self)
+        defer { inputDelegate?.textDidChange(self) }
+        // A selection of typed text goes whole.
+        let selected = keyboardText.selection.map { keyboardText.typedCount(in: $0) } ?? 0
+        keyboardText.selection = nil
+        // What is being composed has not reached the guest.
+        if keyboardText.marked.isEmpty {
+            for _ in 0..<max(1, selected) {
+                keyboardText.deleteLast()
+                sendKey(LinuxKeyboard.backspace, true)
+                sendKey(LinuxKeyboard.backspace, false)
+            }
+        } else {
+            keyboardText.marked.removeLast()
+        }
     }
 }
 

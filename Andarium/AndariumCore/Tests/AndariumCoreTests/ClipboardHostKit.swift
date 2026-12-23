@@ -8,9 +8,10 @@ import Testing
 extension ClipboardHost {
     /// The application's look at the pasteboard, and whether the offer is due by it.
     func pasteOfferDue() -> Bool {
-        let count = env.pasteboardCount
-        lookedAtPasteboard(count: count)
-        return pasteOfferDue(count: count, hasStrings: env.pasteboardHasStrings)
+        guard let fake = env as? FakeClipboardEnvironment else { return false }
+        let found = fake.look()
+        lookedAtPasteboard(count: found.count)
+        return pasteOfferDue(count: found.count, hasStrings: found.hasStrings)
     }
 }
 
@@ -62,12 +63,18 @@ struct ClipboardKit {
         _ = keyUp(usage)
     }
 
+    /// `paste(_:)`, and the answer of the read it asks for.
+    func paste() {
+        host.paste()
+        env.deliver()
+    }
+
     /// The Cmd-V chord as UIKit delivers it, without the release: Command down,
     /// V down (passed up), then `paste(_:)`.
     func pressCmdV(pump: Bool = true) {
         _ = keyDown(Self.command)
         _ = keyDown(Self.v)
-        host.paste()
+        paste()
         if pump { rig.pump() }
     }
 

@@ -35,7 +35,15 @@ device reset, so single-stream guests allocate only one audio-session client.
   cushion ahead; 0 when paced, muted or released) for `snd_pcm_delay()`.
   `UnderrunWatch` counts dry-player gaps on the device thread as a process-wide
   platform figure reported in session records
-  ([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)).
+  ([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)),
+  with what the output and the audio session last did: iOS's answers about
+  other apps' audio, the last interruption, each stream's state and the last
+  refused session call, in numbers and the host's own words.
+- **The shared session's category** is set only when the plan or the session's
+  reported settings changed. In the playback category the movie-playback mode,
+  which the host's Picture in Picture window sets, counts as the standard one
+  the output sets: it alone does not make a stream that opens behind that
+  window set the category again.
 - **Deferred release.** `PCM_RELEASE` returns queued periods immediately but
   defers pausing the engine and releasing the iOS audio session for
   `ReleaseDeferral::bound` (`release_deferral.hpp`) so rapid underrun recovery
@@ -44,14 +52,26 @@ device reset, so single-stream guests allocate only one audio-session client.
 - **iOS interruptions and recovery.** During system audio interruptions
   `ApplePlaybackSink` mutes and paces completions on `MuteClock` without
   stealing the session from an active app, sharing interruption state across
-  outputs via `interruption_record.hpp`. Stale engines from lost routes are
-  replaced and retried on a bounded schedule (`playback_output_recovery.hpp`).
-  A guest START that reaches an output in a restart wait requests an immediate
-  retry unless one is already in flight.
+  outputs via `interruption_record.hpp`. An interrupted output takes the
+  session back when iOS advises resuming or no other app plays. One rule lets
+  it take the session whatever plays: iOS has said that the interruption is
+  over, the application is in front, and it came to front, or the guest started
+  there, since that interruption began. It is asked at a start and at the muted
+  stream's poll, until the output has taken the session back and plays, another
+  interruption begins or the application leaves; an activation it allowed is
+  refused if the application has left the front by then. A take that fails is
+  made again at the poll's pace a bounded number of times. A host that never
+  sets a mode has no such front, and media the host holds are left as they are.
+  Stale engines from lost routes are replaced and retried on a bounded
+  schedule (`playback_output_recovery.hpp`). A guest START that reaches an
+  output in a restart wait requests an immediate retry unless one is already
+  in flight.
 - **Back in front.** A wait that was behind the screen at some time while it
   lasted (it began there, or the app left the front during it) and ran out
   (the app was suspended past its deadline, or the session was refused to an
   app that was not active) leaves the output failed with the stream running.
+  So does a start behind the screen whose engine refuses it and that is not
+  waited for (a stream with no cushion); an exception is never asked again.
   The sink must observe the non-front mode for this: it reads the mode's
   latest level (`audio_background.hpp`) whenever it refreshes, so a mode that
   is replaced before the next read is not seen. When the app is in front
@@ -193,8 +213,16 @@ permission prompt can appear.
   the microphone is open, recording or in standby, returning to playback/A2DP
   afterwards (`audio_session_category.hpp`). A capture that is superseded or
   refused after it set the category gives the remaining clients their category
-  back, without activating. Route changes rebuild the input engine and
-  remeasure output latency.
+  back; with none left the session returns from play-and-record to playback,
+  mixing with other audio, and nothing is activated. The last release
+  deactivates the session and then returns one still in play-and-record the
+  same way, so that a headset is not left in call mode. These returns are best
+  effort: a change the system refuses, as while a call holds the audio, is
+  tried again, with no activation, when an interruption ends or the route
+  changes, unless another category was set meanwhile. A category changed on an
+  active session can stop another app's sound, so the microphone, when it
+  takes the session alone, also deactivates it before it changes the category.
+  Route changes rebuild the input engine and remeasure output latency.
 - Opening and closing the input never wait for the system on the thread that
   serves the guest. `MicrophoneActor` (`microphone_actor.hpp`) makes the engine
   what is wanted on a serial queue of its own: the session, the engine and the

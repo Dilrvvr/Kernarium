@@ -9,7 +9,9 @@ application therefore calls `MetalShaderCache.removeIfBloatedBeforeFirstUse()`
 as the first statement of its launch entry: Kernarium's `init()` and Andarium's
 `application(_:didFinishLaunchingWithOptions:)`. A launch entry that calls it
 after other work, or never, leaves a conformance campaign's two-gigabyte cache
-to be paid for in memory from the first frame. The Simulator preview of
+to be paid for in memory from the first frame. Andarium alone has one statement
+before it, which points unread output at `/dev/null`: the check can print, and
+that must not block the launch. The Simulator preview of
 Andarium compiles the same entry without `GuestHost/Sources`, so it carries a
 no-op of the same name. This reads the sources for each of those facts and does
 not run the removal (Kernarium's `MetalShaderCacheTests` do).
@@ -26,6 +28,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 
 CALL = "MetalShaderCache.removeIfBloatedBeforeFirstUse()"
+
+# The one statement that may stand before the call, in Andarium: it touches the
+# standard streams alone.
+REDIRECT = "Self.discardPipedOutputAtLaunch()"
 
 # The application's launch entry: its file and the declaration whose body the
 # call opens.
@@ -62,14 +68,16 @@ def body(source: str, declaration: str) -> str | None:
     return None
 
 
-def problem(source: str, declaration: str) -> str | None:
-    """Why `source`'s launch entry does not measure the cache first, or None."""
+def problem(source: str, declaration: str, before: str = "") -> str | None:
+    """Why `source`'s launch entry does not measure the cache first, or None.
+
+    `before` is the one statement that may stand ahead of the call."""
     entry = body(source, declaration)
     if entry is None:
         return "the launch entry is not where this check looks for it"
     if CALL not in entry:
         return f"the launch entry does not call {CALL}"
-    if not entry.strip().startswith(CALL):
+    if not entry.strip().removeprefix(before).lstrip().startswith(CALL):
         return f"the launch entry does other work before {CALL}"
     if entry.count(CALL) != 1:
         return f"the launch entry calls {CALL} more than once"
@@ -83,7 +91,8 @@ class LaunchEntries(unittest.TestCase):
         for name, (relative, declaration) in ENTRIES.items():
             with self.subTest(application=name):
                 source = (self.root / relative).read_text(encoding="utf-8")
-                self.assertIsNone(problem(source, declaration), relative)
+                before = REDIRECT if name == "Andarium" else ""
+                self.assertIsNone(problem(source, declaration, before), relative)
 
     def test_the_preview_carries_a_no_op_of_the_same_name(self) -> None:
         stand_in = code((self.root / PREVIEW_STAND_IN).read_text(encoding="utf-8"))
@@ -110,6 +119,19 @@ class Fixtures(unittest.TestCase):
     def test_the_call_first_passes(self) -> None:
         source = self.andarium(f"        {CALL}\n        MesaShaderCache.configureBeforeFirstUse()")
         self.assertIsNone(problem(source, self.ANDARIUM))
+
+    def test_only_the_named_redirect_may_stand_before_the_call(self) -> None:
+        for statements, allowed in (
+            (f"        {REDIRECT}\n        {CALL}", True),
+            (f"        {REDIRECT}\n        {REDIRECT}\n        {CALL}", False),
+            (f"        {REDIRECT}\n        makeScreen()\n        {CALL}", False),
+            (f"        makeScreen()\n        {REDIRECT}\n        {CALL}", False),
+        ):
+            with self.subTest(statements=statements):
+                found = problem(self.andarium(statements), self.ANDARIUM, REDIRECT)
+                self.assertEqual(found is None, allowed)
+        redirected = self.andarium(f"        {REDIRECT}\n        {CALL}")
+        self.assertIn("other work before", problem(redirected, self.ANDARIUM) or "")
 
     def test_a_comment_before_the_call_is_no_work(self) -> None:
         source = self.andarium(

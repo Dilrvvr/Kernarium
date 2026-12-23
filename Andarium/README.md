@@ -223,8 +223,10 @@ reports, and copy-mode document picking (`Shared/CopyDocumentPicker.swift`,
 enforced by the "Check document pickers" build phase running
 [`scripts/check-document-pickers.py`](scripts/check-document-pickers.py),
 staging copies under `tmp/PickedFiles/` and sweeping stale temporary folders on
-startup). JIT policy and UI live in the app target (`Shared/Jit.swift`,
-`Live/JitDebugger.swift`), not `AndariumCore`.
+startup). A Release build on a device discards standard output and error that
+are pipes, unless a harness or diagnostic variable asks for them
+(`StandardStreams`). JIT policy and UI live in the app target
+(`Shared/Jit.swift`, `Live/JitDebugger.swift`), not `AndariumCore`.
 
 Release is used by Archive (`xcodebuild -project Andarium/Andarium.xcodeproj
 -scheme Andarium archive`, app icon `DuskJade`).
@@ -527,34 +529,63 @@ wait).
   vsock 5557 (`HapticsProtocol`) while foregrounded; controlled by the
   per-guest Haptics switch or `ANDARIUM_HAPTICS=0` (neither governs game
   controller rumble).
-- **Clipboard.** Sends text copied on the device to Android over vsock 5562
+- **Clipboard.** Copies text between Android and the device over vsock 5562
   (`ClipboardProtocol`, state machine `ClipboardHost`, run glue
-  `ClipboardSync`), in every run of a release that offers the clipboard.
-  Automatic sync is not offered (`ClipboardFeature`): Home has no Clipboard
-  switch, and the text Android reports is dropped on arrival, never written to
-  the device. Where sync is offered, the per-guest switch decides at start
-  whether Android's copies are written while the app is in front, a sensitive
-  one with iOS's local-only and two-minute expiry options (the app requests
-  that handling, and what another device of the same account receives is iOS's
-  to decide). The device's pasteboard is read only where the person pastes:
-  the system Paste control on a card over the session, which offers each new
-  copy made on the device (found from the pasteboard's change count and
-  whether it holds text, never by reading it; a copy made before the run is
-  not offered, unless the run's first look came too late to tell). That look
-  runs off the main thread: iOS's pasteboard service answers it without a time
-  limit, so a silent service holds back only the card. The card goes after 8
-  seconds (not while VoiceOver or Switch Control runs), on a tap or a close,
-  when the next copy brings its own (not announced again within a second and a
-  half of the last announcement), or when the app leaves the front. iOS
-  pastes without a prompt only from an opaque, uncovered control, so nothing
-  over or around the card fades, covers or scales it, and an offer closes open
-  side keys. A card for whose control
-  iOS reports no size goes, as iOS draws that control blank. A paste that cannot be made and a tap of the control that went
-  through each show a short notice. Command-V is not claimed: keys go to
-  Android as typed. While Android is turned the card turns with the others and
-  takes its new place at once, with no fade; `TurnedViews.pasteCardTurns` is
-  the one switch that leaves this card upright, for an iPhone that refuses a
-  turned control.
+  `ClipboardSync`) in a release that offers the clipboard. The per-guest
+  Clipboard switch under Capabilities, off until the person turns it on and
+  read at start, governs both directions. With it off, the text Android reports
+  is dropped on arrival and the device's pasteboard is read only where the
+  person pastes. With it on, Android's copies are written while the app is in
+  front, a sensitive one with iOS's local-only and two-minute expiry options
+  (the app requests that handling, and what another device of the same account
+  receives is iOS's to decide), and a new copy made on the device goes to
+  Android by itself: it is read once while the app is in front, and its text is
+  sent only while a look still finds text there. iOS's pasteboard service
+  answers without a time limit, so every call to the pasteboard (looks, reads,
+  writes and clears, the setup's too) is made off the main thread, one at a
+  time: a silent service holds back the clipboard's own work and nothing else.
+  No copy is marked as sensitive in Android. iOS may ask about such a read
+  (Paste from Other Apps in the app's page in Settings, a row iOS shows only
+  once it has asked), and only the time a read takes tells that it did. Where a
+  slow read gives nothing and the question took the app out of the front, that
+  is a refusal once the app is back, without a second read, unless it went into
+  the background; where the app stayed in front, the copy is read once more
+  soon, and not after the app was away, before it counts as a refusal. The app
+  keeps that iOS ever asked, in a file left out of backups. After Allow Paste
+  the reads go on. A refusal ends that run's reads;
+  a setting that denies ends them and shows the switch off, so a later run
+  copies neither way until the person turns it on again
+  (`ClipboardAccessPreference`). In the run where they end, Android's copies
+  still arrive and a notice says so once. Turning the switch on reads nothing:
+  where iOS has never asked, or was last seen to ask or to deny, it shows a
+  guided setup over Home (`ClipboardSetup`, the device's side in
+  `ClipboardTurnOn`) that leads to the Settings row, which iOS has only after a
+  first paste: one read whose text goes nowhere. Where iOS has never asked and
+  the pasteboard holds nothing, or only the application's own text, a page with
+  a Copy button in Safari's view (`ClipboardCopyPage`, served on 127.0.0.1
+  while it is up and the application is in front) gives that paste its text.
+  Where the paste read the page's word, and it is still the newest copy, it is
+  taken out of the pasteboard again and the application's own text is put back;
+  anything else stays. While iOS asks before each paste, the Clipboard row says
+  so and leads to the Settings step, and a run in which iOS first asks, without
+  the setup having led to Settings, offers them in a notice once.
+  The system Paste control on a card over the session offers each new copy made
+  on the device that does not go by itself: every one with the switch off or
+  after the reads ended, else one that could not be sent. A copy is found from
+  the pasteboard's change count and whether it holds text, never by reading it,
+  and a copy made before the run is not offered, unless the run's first look
+  came too late to tell. The card goes after 8 seconds (not while VoiceOver or
+  Switch Control runs), on a tap or a close, when the next copy brings its own
+  (not announced again within a second and a half of the last announcement), or
+  when the app leaves the front. iOS pastes without a prompt only from an
+  opaque, uncovered control, so nothing over or around the card fades, covers
+  or scales it, and an offer closes open side keys. A card for whose control
+  iOS reports no size goes, as iOS draws that control blank. A paste that
+  cannot be made and a tap of the control that went through each show a short
+  notice. Command-V is not claimed: keys go to Android as typed. While Android
+  is turned the card turns with the others and takes its new place at once,
+  with no fade; `TurnedViews.pasteCardTurns` is the one switch that leaves this
+  card upright, for an iPhone that refuses a turned control.
   The link's deadlines and its retry run only while the guest can be asked, in
   front or kept running behind the screen for media
   (`PauseController.guestCanBeAsked`, followed by `ClipboardSync`). Each
@@ -689,6 +720,11 @@ wait).
   folding display's side keys each take their share of the screen, and a sheet,
   an alert or a screen over the run takes all of it (`AppModel.touchCovers`; the
   display asks for it, as iOS 26's hit test finds it under SwiftUI's views too).
+  While VoiceOver runs, the closed side keys of a folding display are the whole
+  column at their edge, so a finger anywhere in it finds them; Android's screen
+  reader has no less room for it. With Android upright, VoiceOver reads
+  Android's screen first, then the keys, then the statistics and the cards, on
+  a folding display as on a phone.
   Each of these views is asked where it is at that moment (`TouchCovers`); none
   reports that it moved, as SwiftUI drops a report when several come in a frame.
   VoiceOver switches the display to a direct-touch element while Android's
@@ -863,16 +899,21 @@ authorized via `android_adb_public_key`.
   reports). Imports write to hidden `.andarium-*.part` files, atomically rename
   and trigger MediaStore indexing, with `PartialFileSweep` cleaning interrupted
   partials on later boots; transfers stop on backgrounding.
-- **ADB over network.** Off on every launch, never persisted, requires guest
-  USB debugging or Recovery; it neither requests nor checks the iOS Local
-  Network permission (its listener is a plain socket). `AdbNetworkBridge`
-  relays up to 8 IPv4 TCP 5555 connections (including `127.0.0.1`, not `::1`)
-  to fresh vsock streams while foregrounded. In a normal session the bytes are
-  relayed raw and guest `adbd` handles authentication; in Recovery, which shows
-  no prompt, the listener is on the loopback address (USB through a proxy, or
-  an app on the device) unless Local network is chosen, and the bridge
-  authenticates to the guest with the app's key, so it serves any client that
-  reaches it; Settings says so under the access chosen.
+- **ADB over network.** Off on every launch unless the guest's stored Start
+  with Android choice (`keepAdbOverNetwork`, off by default) turns it on at a
+  normal boot, which an alert reports, with a button to the switch, for as long
+  as the listener is open. Switching ADB over network off in a normal run, USB
+  debugging going off and a factory reset clear the choice; Recovery neither
+  offers nor clears it. Requires guest USB debugging or Recovery; it neither
+  requests nor checks the iOS Local Network permission (its listener is a plain
+  socket). `AdbNetworkBridge` relays up to 8 IPv4 TCP 5555 connections
+  (including `127.0.0.1`, not `::1`) to fresh vsock streams while foregrounded.
+  In a normal session the bytes are relayed raw and guest `adbd` handles
+  authentication; in Recovery, which shows no prompt, the listener is on the
+  loopback address (USB through a proxy, or an app on the device) unless Local
+  network is chosen, and the bridge authenticates to the guest with the app's
+  key, so it serves any client that reaches it; Settings says so under the
+  access chosen.
 - **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
   forwards from a TCP, UDP or TCP and UDP port on this device to a port in
   Android, each optionally open to other devices. The guest record's

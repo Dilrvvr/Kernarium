@@ -301,7 +301,14 @@ class KeysSenderTests(unittest.TestCase):
             with self.assertRaises(automation.NoHost):
                 self.send(self.options("keys", "a"))
         self.assertEqual(len(copies), 2)
-        self.assertTrue(any(word.endswith(".cancel") for word in copies[-1]), copies[-1])
+        source = copies[-1][copies[-1].index("--source") + 1]
+        self.assertTrue(source.endswith(".cancel"), copies[-1])
+        # One source: devicectl takes the destination as that file's own path. With
+        # the folder's name there the file replaces the folder on the device.
+        self.assertEqual(
+            copies[-1][copies[-1].index("--destination") + 1],
+            f"{automation.CHANNEL}/inbox/{Path(source).name}",
+        )
 
     def test_an_answered_command_is_not_cancelled(self) -> None:
         self.answer = {"ok": True}

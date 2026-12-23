@@ -59,6 +59,9 @@
 #if UML_APP_COLOUR_TEST
 #include "colour_test_options.hpp"
 #endif
+#if UML_APP_COLD_METAL_CACHE
+#include "gpu/cold_metal_shader_cache.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -303,6 +306,46 @@ void bound_metal_shader_cache()
 			static_cast<double>(outcome->size.data) / 1e6);
 }
 
+#if UML_APP_COLD_METAL_CACHE
+/* A test launcher's empty Metal cache, removed again as the launch ends. */
+class ColdMetalCache final {
+public:
+	ColdMetalCache() = default;
+	ColdMetalCache(const ColdMetalCache &) = delete;
+	ColdMetalCache &operator=(const ColdMetalCache &) = delete;
+	~ColdMetalCache() { remove(); }
+
+	/* In place of the guard above, before anything can create a Metal
+	 * device. A launch that cannot take an empty cache must not go on as
+	 * a cold one. */
+	[[nodiscard]] bool start() noexcept
+	{
+		std::string reason;
+		auto directory = uml::gpu::use_own_cold_metal_shader_cache(reason);
+		if (!directory) {
+			std::fprintf(stderr,
+				"Unable to start with an empty Metal shader cache: %s\n",
+				reason.c_str());
+			return false;
+		}
+		directory_ = std::move(*directory);
+		std::fprintf(stderr, "Cold Metal shader cache: %s\n",
+			directory_.c_str());
+		return true;
+	}
+
+	void remove() noexcept
+	{
+		if (!directory_.empty())
+			uml::gpu::remove_cold_metal_shader_cache(directory_);
+		directory_.clear();
+	}
+
+private:
+	std::filesystem::path directory_;
+};
+#endif
+
 /* Mesa reads its disk cache's location and limit from the environment when
  * the host GPU's screen is created, on a worker thread. Place the cache below
  * the process's own cache directory, and bound it, here, before any thread
@@ -382,6 +425,12 @@ struct PreparedArguments {
 	 * input device. The hardware devices are the last devices, after the
 	 * camera. */
 	bool hardware_input {};
+#if UML_APP_COLD_METAL_CACHE
+	/* --cold-metal-cache (a test launcher only): every pipeline this
+	 * launch compiles is new to Metal, whatever its cache holds
+	 * (gpu/cold_metal_shader_cache.hpp). */
+	bool cold_metal_cache {};
+#endif
 	/* --input-script=PATH (a test launcher only): the scripted stylus and
 	 * touchscreen source of input/virtio/script.hpp. It adds the guest's
 	 * stylus after every other device, and a run starts when the test
@@ -650,6 +699,15 @@ PreparedArguments prepare_host_arguments(
 			prepared.video_encoder = true;
 		} else if (argument == "--hardware-input") {
 			prepared.hardware_input = true;
+#if UML_APP_COLD_METAL_CACHE
+		} else if (argument == "--cold-metal-cache") {
+			prepared.cold_metal_cache = true;
+#else
+		} else if (argument == "--cold-metal-cache") {
+			throw std::invalid_argument(
+				"--cold-metal-cache belongs to the test launchers; this "
+				"launcher keeps the Metal shader cache it has");
+#endif
 #if UML_APP_INPUT_SCRIPT
 		} else if (valued("--input-script=")) {
 			if (value.empty())
@@ -2406,8 +2464,16 @@ int uml::app::runEmbeddedKernel(
 	for (std::size_t index = 1; index < command_line.size(); ++index)
 		information_only |= informational_option(command_line[index]);
 	/* Before anything in the process can create a Metal device. */
+	bool cold_metal_cache = false;
+#if UML_APP_COLD_METAL_CACHE
+	ColdMetalCache cold_cache;
+	cold_metal_cache = prepared.cold_metal_cache && !information_only;
+	if (cold_metal_cache && !cold_cache.start())
+		return 1;
+#endif
 	if (prepared.gpu.enabled && !information_only) {
-		bound_metal_shader_cache();
+		if (!cold_metal_cache)
+			bound_metal_shader_cache();
 		place_mesa_shader_cache();
 	}
 	Launch launch{configuration, std::move(prepared), information_only, envp};
@@ -2431,5 +2497,8 @@ int uml::app::runEmbeddedKernel(
 	 * handler; code that must write at exit, such as the guest-code
 	 * sampler, does so before this point.
 	 */
+#if UML_APP_COLD_METAL_CACHE
+	cold_cache.remove();
+#endif
 	std::_Exit(result);
 }
