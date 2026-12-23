@@ -157,7 +157,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(limits, [180.0])
         command = transport.command(wait)
         self.assertEqual(command[command.index("--timeout") + 1], "165")
-        ear_driver.load_kit().parse(command[3:])
+        ear_driver.load_kit().parse(["--device", "x", *command[3:]])
 
 
 class RunnerTests(unittest.TestCase):
