@@ -84,6 +84,23 @@ void theRangeStatedToTheGuestLiesInsideTheDevicesOwn()
     require(exposureNanosecondsCeiling({0, 1000}) == 0 && exposureNanosecondsFloor({1, 0}) == 0, "no duration, no nanoseconds");
 }
 
+// A longest exposure a hair over a whole frame rate's interval is stated as the interval, so that the slowest rate is the
+// rate the format is for (a whole number of frames a second), and every other one is stated as the format has it.
+void aLongestExposureJustOverAFrameIntervalIsStatedAsTheInterval()
+{
+    struct Row {
+        std::uint64_t format, stated;
+    };
+    const Row rows[] = {
+        {333'348'667, 333'333'333}, {500'020'000, 500'000'000}, {1'000'046'000, 1'000'000'000}, {66'667'000, 66'666'666},
+        {333'666'666, 333'333'333}, {333'666'667, 333'666'667},  // a tenth of a percent over, and more
+        {333'333'333, 333'333'333}, {400'000'000, 400'000'000}, {1'000'000'000, 1'000'000'000}, {2'000'000'000, 2'000'000'000},
+        {0, 0},
+    };
+    for (const Row& row : rows) require(exposureLongestStated(row.format) == row.stated, "the longest exposure stated");
+    require(1'000'000'000 / exposureLongestStated(333'348'667) == 3, "three frames a second where the format is for them");
+}
+
 void aSensitivityOutsideTheFormatsRangeIsBroughtInside()
 {
     require(within(10'000'000, 25.0f)->iso == lowestIso, "a lower sensitivity is the lowest");
@@ -2849,6 +2866,7 @@ int main()
     aDurationOutsideTheFormatsRangeIsBroughtInside();
     aDurationJustUnderAFormatsShortestIsTheShortest();
     theRangeStatedToTheGuestLiesInsideTheDevicesOwn();
+    aLongestExposureJustOverAFrameIntervalIsStatedAsTheInterval();
     aSensitivityOutsideTheFormatsRangeIsBroughtInside();
     aFormatThatStatesNoRangeLeavesTheExposureUnwritten();
     aWriteOfTheExposureIsMadeOnlyWhenTheExposureChanges();

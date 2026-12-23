@@ -62,6 +62,18 @@ struct ExposureDuration {
     return nanosecondsHeld(__int128(duration.value) * 1'000'000'000 / duration.timescale);
 }
 
+// The longest exposure a camera states: the interval of a whole number of frames a second where the format's longest is
+// within a tenth of a percent above it, else the format's. The guest's HAL takes the slowest rate as the whole number of
+// frames a second that the longest exposure leaves, and a format of 333 348 667 ns would leave two, not three.
+[[nodiscard]] constexpr std::uint64_t exposureLongestStated(std::uint64_t nanoseconds) noexcept
+{
+    if (nanoseconds == 0) return 0;
+    constexpr std::uint64_t second = 1'000'000'000;
+    const std::uint64_t rate = second / nanoseconds + (second % nanoseconds != 0 ? 1 : 0);
+    const std::uint64_t interval = second / rate;
+    return nanoseconds - interval <= interval / 1000 ? interval : nanoseconds;
+}
+
 // A sensitivity a device states as a float, as the whole number the camera states: the nearest (a device's 54.999996 is
 // the 55 that was asked), the ceiling for the lowest a format takes and the floor for its highest, so that a range stays
 // inside the device's. Zero is no sensitivity: a value that is not finite or is not above zero (below one for the floor, and

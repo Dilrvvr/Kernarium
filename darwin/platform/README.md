@@ -113,7 +113,9 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   implausible values reported as zero.
   Each setting is written to the device alone, so one the device refuses costs
   no other; a camera states the sensitivity and exposure range of its anchor
-  format, and a manual exposure is brought within the running format's range.
+  format (a longest exposure at most a tenth of a percent above a whole frame
+  rate's interval as that interval), and a manual exposure is brought within the
+  running format's range.
   A bias under a lock moves the locked exposure. A camera with manual exposure
   writes it as a custom exposure, sensitivity first, within the format's and
   the frame's limits, and unlocks to automatic with that bias. A camera without

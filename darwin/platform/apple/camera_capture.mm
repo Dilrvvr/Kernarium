@@ -347,7 +347,8 @@ std::optional<VideoFormatFacts> factsOf(AVCaptureDeviceFormat* format, float zoo
     facts.isoMinimum = exposureIsoCeiling(format.minISO);
     facts.isoMaximum = exposureIsoFloor(format.maxISO);
     facts.exposureMinimumNanoseconds = exposureNanosecondsCeiling({format.minExposureDuration.value, format.minExposureDuration.timescale});
-    facts.exposureMaximumNanoseconds = exposureNanosecondsFloor({format.maxExposureDuration.value, format.maxExposureDuration.timescale});
+    facts.exposureMaximumNanoseconds =
+        exposureLongestStated(exposureNanosecondsFloor({format.maxExposureDuration.value, format.maxExposureDuration.timescale}));
 #endif
     return facts;
 }
@@ -649,7 +650,7 @@ std::vector<Entry> discover()
         info.isoMaximum = isoMaximum;
         // The range the guest is told lies inside the device's: its shortest rounded up, its longest rounded down.
         info.exposureMinimumNanoseconds = exposureNanosecondsCeiling(shortestExposure);
-        info.exposureMaximumNanoseconds = exposureNanosecondsFloor(longestExposure);
+        info.exposureMaximumNanoseconds = exposureLongestStated(exposureNanosecondsFloor(longestExposure));
         info.aperture = device.lensAperture;
         info.minimumFocusDistanceMillimetres = device.minimumFocusDistance > 0 ? float(device.minimumFocusDistance) : 0.0f;
         info.maximumWhiteBalanceGain = device.maxWhiteBalanceGain;
