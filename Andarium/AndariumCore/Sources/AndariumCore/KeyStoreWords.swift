@@ -133,12 +133,31 @@ public enum KeyStoreWords {
     /// What a record's lock reads as when it is of a kind this version does not know.
     public static let keyStoreOfUnknownKind = "This virtual machine's key store is of a kind Andarium does not know."
 
-    /// The title and body of the refusal the application shows at Set Up.
+    // The settings are there and cannot be read, found at launch.
+    public static var unreadableSettingsTitle: String {
+        String(
+            localized: LocalizedStringResource(
+                "Virtual machine settings can’t be read", locale: locale, bundle: resources,
+                comment: "Title of the alert at launch when the virtual machine's settings file cannot be read."))
+    }
+    public static var unreadableSettingsBody: String {
+        String(
+            localized: LocalizedStringResource(
+                "Repair keeps your data and writes new settings, or erase the virtual machine to start over.",
+                locale: locale, bundle: resources,
+                comment:
+                    "Text of the alert at launch when the virtual machine's settings file cannot be read. Repair and Erase Virtual Machine are its buttons."
+            ))
+    }
+
+    /// The title and body of the refusal the application shows at Set Up, or
+    /// at launch for `unreadableSettings`.
     public static func words(for refusal: SetUpRefusal) -> (title: String, body: String) {
         switch refusal {
         case .incompleteStorage: (incompleteTitle, incompleteBody)
         case .unreadableFolder: (unreadableTitle, unreadableBody)
         case .firstReleaseDisk: (earlierVersionTitle, earlierVersionBody)
+        case .unreadableSettings: (unreadableSettingsTitle, unreadableSettingsBody)
         }
     }
 }

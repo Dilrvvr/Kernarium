@@ -47,10 +47,14 @@ struct AppEntry {
     /// The mock device: "iphone-18-pro-max", "ipad-mini-6" or "mac-64-gib"
     /// (a ruler of about a thousand positions); absent, the idiom's own mock.
     var device: String?
-    /// What the mock installation was signed without: "iml", "eva" or "both",
-    /// so Home and Welcome show the notice for it; absent, nothing is missing,
-    /// as in the Simulator.
+    /// What the mock installation was signed without: "iml" or "eva", so Home
+    /// and Welcome show the notice for it, or "unknown" for a signature that
+    /// could not be read; absent, nothing is missing, as in the Simulator.
     var entitlements: String?
+    /// How the mock was installed ("-installation hosted" or "pal"), which the
+    /// notes of a missing capability follow; absent, as an application of its
+    /// own.
+    var installation: String?
     /// The guest's memory, in MiB, instead of the default a new guest gets.
     var memoryMiB: Int?
     /// "light" or "dark" draws the preview in that appearance whatever the
@@ -155,6 +159,7 @@ struct AppEntry {
             runEngine: defaults.string(forKey: "runEngine"),
             device: defaults.string(forKey: "device"),
             entitlements: defaults.string(forKey: "entitlements"),
+            installation: defaults.string(forKey: "installation"),
             memoryMiB: defaults.string(forKey: "memoryMiB").flatMap { Int($0) },
             colorScheme: defaults.string(forKey: "colorScheme"),
             displayScale: defaults.string(forKey: "displayScale"),
@@ -295,7 +300,7 @@ struct AppEntry {
         let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
             ?? PreviewData.host(
                 lowSpace: lowSpace, device: device ?? Self.screenDevices[screen],
-                entitlements: entitlements ?? Self.screenEntitlements[screen])
+                entitlements: entitlements ?? Self.screenEntitlements[screen], installation: installation)
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
         if ["welcome", "welcome-menu", "welcome-entitlements", "create", "create-low-space"].contains(screen)

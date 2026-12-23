@@ -359,7 +359,12 @@ extension SessionRecord {
                 comment: "Title of Home's card after Andarium itself crashed while Android was running."),
             text: String(
                 localized: "Andarium stopped on an error of its own while Android was running.", bundle: .module,
-                comment: "Home's card after Andarium itself crashed while Android was running."))
+                comment: "Home's card after Andarium itself crashed while Android was running."),
+            textAskingForFeedback: String(
+                localized:
+                    "Andarium stopped on an error of its own while Android was running. Sending feedback helps fix it.",
+                bundle: .module,
+                comment: "Home's card after Andarium itself crashed while Android was running, above its Send feedback button."))
     }
 }
 
@@ -367,10 +372,15 @@ extension SessionRecord {
 public struct SessionEndNotice: Equatable, Sendable {
     public var title: String
     public var text: String
+    /// The words where feedback helps and the application can send it: the
+    /// card then shows them with a Send feedback button. Nil where it asks
+    /// for none.
+    public var textAskingForFeedback: String?
 
-    public init(title: String, text: String) {
+    public init(title: String, text: String, textAskingForFeedback: String? = nil) {
         self.title = title
         self.text = text
+        self.textAskingForFeedback = textAskingForFeedback
     }
 }
 

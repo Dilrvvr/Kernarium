@@ -401,8 +401,33 @@ struct GuestRunEnd: Equatable {
         result == Int32(KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED) && !requested
     }
 
+    /// What the start met and what to do, for a result that names it: no guest
+    /// was started. A stop the application asked for is not a failure.
+    private var namedStartFailure: String? {
+        guard !requested else { return nil }
+        let relaunch = "Relaunch Kernarium to try again."
+        switch result {
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE):
+            return "This device has no room for its data disk. Free up storage, then relaunch Kernarium."
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE):
+            return "Its data disk couldn\u{2019}t be prepared. " + relaunch
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY):
+            let cause = "The cameras would take all of the GPU memory. "
+            return canLowerMemory
+                ? cause + "Choose a smaller size in Emulator settings, then relaunch Kernarium."
+                : cause + relaunch
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE):
+            return "Root was asked for, and its root boot image can\u{2019}t be booted. " + relaunch
+        case Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED):
+            return "Its system is missing or damaged. Copy the bundle again or reinstall Kernarium, "
+                + "then relaunch it."
+        default:
+            return nil
+        }
+    }
+
     var title: String {
-        if hostRefusedMemory { return "The virtual machine can\u{2019}t start" }
+        if hostRefusedMemory || namedStartFailure != nil { return "The virtual machine can\u{2019}t start" }
         if restartedInALoop { return "Guest kept restarting" }
         return shutDown ? "Guest shut down" : "Guest stopped with an error"
     }
@@ -418,6 +443,7 @@ struct GuestRunEnd: Equatable {
         if restartedInALoop {
             return "Kernarium stopped booting it. Relaunch Kernarium to try " + "again."
         }
+        if let namedStartFailure { return namedStartFailure }
         return shutDown
             ? relaunch
             : "The runtime returned \(result). \(relaunch)"

@@ -200,7 +200,9 @@ struct SessionRecordTests {
     @Test func anUncaughtExceptionIsAnAndariumCrashNotIOSEndingIt() throws {
         let crashed = SessionEndNotice(
             title: "Andarium crashed",
-            text: "Andarium stopped on an error of its own while Android was running.")
+            text: "Andarium stopped on an error of its own while Android was running.",
+            textAskingForFeedback:
+                "Andarium stopped on an error of its own while Android was running. Sending feedback helps fix it.")
         let near = try #require(SessionRecord(text: record(
             "state running\nend running\nstatus 0\npid 7\nstarted 1794114339\n",
             memory: "memory at 1794114400 footprint 5905580032 peak 5905580032 available 104857600")))
