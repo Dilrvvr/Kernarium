@@ -96,36 +96,47 @@ struct LiveMediaGateTests {
         #expect(rig.runtime.media.session == nil && rig.runtime.media.audio == nil)
     }
 
-    /// The key bar's slide on Volume sends its steps at once while something plays: what the runtime says of that,
-    /// from the guest's output as it is at the question, on every image and whether or not it was observed, and from
-    /// the media session where the output runs and is silent.
-    @Test func somethingPlaysIsTheOutputsStateAtTheQuestionAndTheSessionsWord() throws {
+    /// The key bar's slide on Volume sends its steps at once while something plays: what the runtime says at the
+    /// question, on every image and whether or not the output was observed, of whether a sound was heard in the last
+    /// half second, and the media session where the output runs unheard.
+    @Test func somethingPlaysIsWhatWasHeardAtTheQuestionAndTheSessionsWord() throws {
         let rig = try rig(background: .pause)
         var state: (stream: Int32, silence: Int32)?
+        var heard = false
+        var windows: [Duration] = []
         rig.runtime.media.audioState = { state }
+        rig.runtime.media.audioHeard = {
+            windows.append($0)
+            return heard
+        }
         rig.runtime.pause.guestDidStart()
         // As the session screen's keys ask it.
         let keys = SessionView.actions(of: rig.model)
-        let asked = { (stream: Int, silence: Int) -> Bool in
-            state = (Int32(stream), Int32(silence))
+        let asked = { (stream: Int, sounded: Bool) -> Bool in
+            state = (Int32(stream), Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
+            heard = sounded
             #expect(keys.androidPlays() == rig.runtime.androidPlays)
             return rig.runtime.androidPlays
         }
         // No runtime to say: not known.
         #expect(!rig.runtime.androidPlays && !keys.androidPlays())
-        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
-        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
-        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
-        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT))
+        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, true))
+        // The output runs on for seconds after its last sound, as after a pause or a notification.
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, false))
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, false))
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, false))
+        // A sound heard just now counts though the output stopped since.
+        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, true))
         // A player at volume 0 is heard by nothing, and its session says it plays.
         let session = MediaSession(
             package: "com.example.music", state: AndroidPlayback.playing, positionMs: 1_000, speed: 1,
             updatedMs: 0, actions: [.play, .pause], usage: 1, playbackType: MediaSession.localPlayback,
             title: "Tone", artist: "Probe", album: "Album", durationMs: -1, artworkID: nil, source: .dump)
         rig.runtime.pause.mediaSessionDidChange(session, uptimeMs: nil, guestRun: rig.runtime.pause.guestRun)
-        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT))
+        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, false))
         // A session alone does not: the output went to standby.
-        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, false))
+        #expect(!windows.isEmpty && windows.allSatisfy { $0 == .milliseconds(500) })
     }
 
     @Test func theSoundOfAGuestWithNoReaderReachesThePolicyAndRestartsWithTheGuest() throws {
