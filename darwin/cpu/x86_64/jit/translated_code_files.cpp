@@ -462,8 +462,8 @@ struct TranslatedCodeFiles::Impl {
 	/* Reads one file through one open of it, at the size it has there: a
 	 * writer may have grown the segment since the folder was listed. Only
 	 * with its header's tag does it count, against the limit and in the
-	 * index. False where it does not fit in what the limit leaves, which ends
-	 * the files kept. */
+	 * index. False where it does not fit in what the limit or the index
+	 * leaves, which ends the files kept. */
 	[[nodiscard]] bool load(const std::string &path, std::uint64_t &total, std::size_t &kept)
 	{
 		/* A pipe put here since the folder was listed would hold an open
@@ -490,15 +490,16 @@ struct TranslatedCodeFiles::Impl {
 			remove(path);
 			return true;
 		}
-		if (kept == maximum_segments / 8 * 7 || total + size > limit / 8 * 7) {
+		/* Small translations fill the index long before the limit. */
+		if (kept == maximum_segments / 8 * 7 || total + size > limit / 8 * 7 ||
+		    entries.load(std::memory_order_relaxed) + rows.size() >
+			    (slot_mask + 1) / 10 * 7 / 8 * 7) {
 			remove(path);
 			return false;
 		}
 		total += size;
 		++kept;
 		disk_bytes.fetch_add(size, std::memory_order_relaxed);
-		if (entries.load(std::memory_order_relaxed) + rows.size() > (slot_mask + 1) / 10 * 7)
-			return true;
 		auto *mapped = map_whole(file.fd, size);
 		if (mapped == MAP_FAILED)
 			return true;

@@ -846,6 +846,42 @@ void writes_stop_with_the_index()
 	std::puts("translated files index passed");
 }
 
+/* Small translations fill the index below the limit; the next open makes room
+ * there too, or nothing would be written again. */
+void an_open_makes_room_in_the_index()
+{
+	const auto directory = folder("entries");
+	const auto settings = config(directory, random_key());
+	const auto slots =
+		jit::translated_files_index_bytes(settings.limit_bytes) / sizeof(std::uint64_t);
+	unsigned made{};
+	const auto append_a_file = [&made](jit::TranslatedCodeFiles &store) {
+		for (std::size_t i = 0; i < files::maximum_rows; ++i)
+			append(store, make_piece(made++));
+		store.flush();
+	};
+	std::uint64_t indexed{};
+	{
+		auto store = open_files(settings);
+		while (store->counts().dropped == 0) {
+			require(made < slots, "writing did not stop");
+			append_a_file(*store);
+		}
+		indexed = store->counts().entries;
+	}
+	require(indexed + files::maximum_rows > slots / 10 * 7, "the index did not fill");
+	require(segment_total(directory) < settings.limit_bytes / 2, "the files neared their limit");
+	auto next = open_files(settings);
+	const auto kept = segments(directory).size();
+	append_a_file(*next);
+	require(next->counts().dropped == 0 && segments(directory).size() == kept + 1,
+		"nothing was written after the open");
+	const auto newest = static_cast<unsigned>(indexed) - 1;
+	require(!hit(*next, make_piece(0)) && hit(*next, make_piece(newest)),
+		"the oldest did not go first");
+	std::puts("translated files index room passed");
+}
+
 /* The least recently served go first, by the time a run marks them. */
 void eviction_takes_the_least_recently_served()
 {
@@ -1841,6 +1877,7 @@ int main(int argc, char **argv)
 		Case{"two-writers", &two_writers},
 		Case{"limit", &writes_stop_at_the_limit},
 		Case{"index", &writes_stop_with_the_index},
+		Case{"index-room", &an_open_makes_room_in_the_index},
 		Case{"evict", &eviction_takes_the_least_recently_served},
 		Case{"order", &eviction_goes_by_the_last_service},
 		Case{"admission", &admission},
