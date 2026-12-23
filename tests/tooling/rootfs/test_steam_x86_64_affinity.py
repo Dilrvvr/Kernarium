@@ -71,7 +71,9 @@ class Guest:
         fields = ["S", str(parent), *["0"] * 17, str(1000 + pid)]
         (entry / "stat").write_text(f"{pid} ({name}) {' '.join(fields)}\n")
         (entry / "comm").write_text(f"{name}\n")
-        (entry / "cmdline").write_bytes(b"".join(word.encode() + b"\0" for word in words or (name,)))
+        (entry / "cmdline").write_bytes(
+            b"".join(word.encode() + b"\0" for word in words or (name,))
+        )
         (entry / "cgroup").write_text(group)
         inherited = self.masks.get(parent, self.every)
         for number in range(threads):
@@ -131,7 +133,10 @@ class Case(unittest.TestCase):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.guest = Guest(directory, self.cpus)
         self.screen = Screen()
-        for name, call in (("sched_getaffinity", self.guest.get), ("sched_setaffinity", self.guest.set)):
+        for name, call in (
+            ("sched_getaffinity", self.guest.get),
+            ("sched_setaffinity", self.guest.set),
+        ):
             self.enterContext(mock.patch.object(launcher.os, name, call, create=True))
         self.affinity = launcher.Affinity(set(self.guest.every), self.screen, self.guest.proc)
 
@@ -150,7 +155,9 @@ class Case(unittest.TestCase):
         """A game as Steam starts it: the reaper, Proton's processes, Wine's and the program, in a scope of
         the person's service manager, not in the session's control group."""
         guest = self.guest
-        scope = f"{SERVICES.replace('session.slice', 'app.slice')}app-steam-app{app}-{reaper}.scope\n"
+        scope = (
+            f"{SERVICES.replace('session.slice', 'app.slice')}app-steam-app{app}-{reaper}.scope\n"
+        )
         guest.reaper(reaper, parent, app, group=scope)
         guest.add(reaper + 1, "python3", reaper, group=scope)
         guest.add(reaper + 2, "wineserver", reaper, group=scope)
@@ -454,10 +461,16 @@ class Switch(Case):
         cmdline = self.guest.proc / "cmdline"
         with (
             mock.patch.object(launcher, "CMDLINE", cmdline),
-            mock.patch.object(launcher.os, "sched_getaffinity", return_value=set(range(6)), create=True),
+            mock.patch.object(
+                launcher.os, "sched_getaffinity", return_value=set(range(6)), create=True
+            ),
             mock.patch.object(launcher.Affinity, "release") as released,
         ):
-            for words, on in (("", True), ("kernarium.affinity=1", True), ("kernarium.affinity=0", False)):
+            for words, on in (
+                ("", True),
+                ("kernarium.affinity=1", True),
+                ("kernarium.affinity=0", False),
+            ):
                 with self.subTest(words=words):
                     cmdline.write_text(f"root=/dev/ubda {words}\n")
                     self.assertEqual(launcher.session_affinity() is not None, on)
@@ -600,7 +613,9 @@ class Supervisor(unittest.TestCase):
     def test_each_wake_looks_and_the_end_frees(self) -> None:
         self.assertEqual(launcher.run_session(), 0)
         # Freed when the client is gone, so that a next one starts with every vCPU, and again at the end.
-        self.assertEqual(self.recorded.events, [*["tick"] * 5, "release", "stop", "release", "stop"])
+        self.assertEqual(
+            self.recorded.events, [*["tick"] * 5, "release", "stop", "release", "stop"]
+        )
 
     def test_a_stop_in_play_frees_before_the_client_is_stopped(self) -> None:
         self.recorded.signal_then = signal.SIGTERM
