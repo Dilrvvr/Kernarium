@@ -169,6 +169,87 @@ CodeWrite publish_code_write(NativeExecutionContext &context,
 	return {overlaps, published || cooled};
 }
 
+/* Compatibility mode's linear addresses wrap at 4 GiB, so an access that runs
+ * past it goes on at 0 (as segments.cpp's transfer does). The bytes of a
+ * `size`-byte access at `address` before the wrap: all of them when it does
+ * not wrap. */
+[[nodiscard]] std::size_t bytes_before_wrap(
+	const NativeExecutionContext &context, std::uint64_t address,
+	std::size_t size) noexcept
+{
+	constexpr std::uint64_t end = std::uint64_t{1} << 32;
+	return context.compat32 != 0 && address < end && size > end - address ?
+		static_cast<std::size_t>(end - address) : size;
+}
+
+/* Reads `data` at `address`, as two accesses when it wraps. A refusal leaves
+ * the start of the refused part in `address`. */
+[[nodiscard]] bool read_guest(const NativeExecutionContext &context,
+	std::uint64_t &address, std::span<std::byte> data)
+{
+	const auto first = bytes_before_wrap(context, address, data.size());
+	if (!context.memory->read(address, data.first(first)))
+		return false;
+	if (first == data.size() ||
+		context.memory->read(0, data.subspan(first)))
+		return true;
+	address = 0;
+	return false;
+}
+
+/* Whether `size` bytes at `address` allow `access`, both parts of a range that
+ * wraps. A refusal leaves the refused part's start in `address`. */
+[[nodiscard]] bool validate_guest(const NativeExecutionContext &context,
+	std::uint64_t &address, std::size_t size,
+	::uml::memory::MemoryAccess access)
+{
+	const auto first = bytes_before_wrap(context, address, size);
+	if (!context.memory->validate_access(address, first, access))
+		return false;
+	if (first == size ||
+		context.memory->validate_access(0, size - first, access))
+		return true;
+	address = 0;
+	return false;
+}
+
+/* Stores `data` at `address`. A range that wraps is checked whole before
+ * either part is written, so a refused page leaves memory as it was. */
+[[nodiscard]] bool write_guest(const NativeExecutionContext &context,
+	std::uint64_t &address, std::span<const std::byte> data)
+{
+	const auto first = bytes_before_wrap(context, address, data.size());
+	if (first == data.size())
+		return context.memory->write(address, data);
+	auto refused = address;
+	if (!validate_guest(context, refused, data.size(),
+			::uml::memory::MemoryAccess::write)) {
+		address = refused;
+		return false;
+	}
+	return context.memory->write(address, data.first(first)) &&
+		context.memory->write(0, data.subspan(first));
+}
+
+/* The publication of a store of `size` bytes at `address`, which may wrap. */
+void publish_guest_write(NativeExecutionContext &context,
+	std::uint64_t address, std::size_t size) noexcept
+{
+	const auto first = bytes_before_wrap(context, address, size);
+	publish_code_write(context, address, first);
+	if (first != size)
+		publish_code_write(context, 0, size - first);
+}
+
+/* The blocks of PUSHA and POPA, and the elements of a masked form, reach the
+ * helpers below at an address past 4 GiB unwrapped. */
+[[nodiscard]] std::uint64_t linear_address(
+	const NativeExecutionContext *context, std::uint64_t address) noexcept
+{
+	return context != nullptr && context->compat32 != 0 ?
+		static_cast<std::uint32_t>(address) : address;
+}
+
 } // namespace
 
 extern "C" std::byte *uml_x86_64_gadget_tlb_miss(
@@ -179,6 +260,11 @@ extern "C" std::byte *uml_x86_64_gadget_tlb_miss(
 		context->tlb_entries == nullptr || access > 1U || size == 0U) {
 		return nullptr;
 	}
+	/* The element loops of the masked forms, and a split compare-exchange's
+	 * probe, pass an address past 4 GiB unwrapped. No tag holds it, so it
+	 * comes here each time. */
+	if (context->compat32 != 0)
+		address = static_cast<std::uint32_t>(address);
 	const auto memory_access = access == 0 ?
 		::uml::memory::MemoryAccess::read :
 		::uml::memory::MemoryAccess::write;
@@ -259,16 +345,17 @@ extern "C" unsigned __int128 uml_x86_64_gadget_cross_page_load(
 	std::uint32_t size) noexcept
 {
 	std::array<std::byte, sizeof(std::uint64_t)> bytes{};
+	address = linear_address(context, address);
 	/* A locked operand faults as a write, on the first byte its pages refuse
 	 * in operand order: the write check comes before the read, so a lower
 	 * page's refusal wins over a higher page's. */
 	const bool refused = context != nullptr && context->split_lock &&
 		context->memory != nullptr && size != 0U && size <= bytes.size() &&
-		!context->memory->validate_access(address, size,
+		!validate_guest(*context, address, size,
 			::uml::memory::MemoryAccess::write);
 	if (refused || context == nullptr || context->memory == nullptr ||
-		size == 0U || size > bytes.size() || !context->memory->read(
-			address, std::span{bytes}.first(size))) {
+		size == 0U || size > bytes.size() || !read_guest(
+			*context, address, std::span{bytes}.first(size))) {
 		if (context != nullptr)
 			record_fault(*context, address, refused ?
 				::uml::memory::MemoryAccess::write :
@@ -289,8 +376,10 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_store(
 		size > bytes.size())
 		return 0;
 	std::memcpy(bytes.data(), &value, size);
-	if (context->memory->write(address, std::span{bytes}.first(size))) {
-		publish_code_write(*context, address, size);
+	address = linear_address(context, address);
+	const auto start = address;
+	if (write_guest(*context, address, std::span{bytes}.first(size))) {
+		publish_guest_write(*context, start, size);
 		return 1;
 	}
 	record_fault(*context, address, ::uml::memory::MemoryAccess::write);
@@ -532,7 +621,7 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_vector_load(
 		destination == nullptr ||
 		(size != 8U && size != 16U && size != 32U))
 		return 0;
-	if (context->memory->read(address, {
+	if (read_guest(*context, address, {
 		static_cast<std::byte *>(destination), size}))
 		return 1;
 	record_fault(*context, address, ::uml::memory::MemoryAccess::read);
@@ -543,12 +632,15 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_vector_store(
 	NativeExecutionContext *context, std::uint64_t address,
 	const void *source, std::uint32_t size) noexcept
 {
+	/* Six bytes are SGDT's and SIDT's in compatibility mode. */
 	if (context == nullptr || context->memory == nullptr || source == nullptr ||
-		(size != 8U && size != 10U && size != 16U && size != 32U))
+		(size != 6U && size != 8U && size != 10U && size != 16U &&
+			size != 32U))
 		return 0;
-	if (context->memory->write(address, {
+	const auto start = address;
+	if (write_guest(*context, address, {
 		static_cast<const std::byte *>(source), size})) {
-		publish_code_write(*context, address, size);
+		publish_guest_write(*context, start, size);
 		return 1;
 	}
 	record_fault(*context, address, ::uml::memory::MemoryAccess::write);
@@ -563,7 +655,7 @@ extern "C" std::uint32_t uml_x86_64_gadget_bulk_load(
 		destination == nullptr || size == 0U || size > maximum_bulk_size)
 		return 0;
 	try {
-		if (context->memory->read(address,
+		if (read_guest(*context, address,
 			{static_cast<std::byte *>(destination), size}))
 			return 1;
 	} catch (...) {
@@ -580,9 +672,10 @@ extern "C" std::uint32_t uml_x86_64_gadget_bulk_store(
 		size == 0U || size > maximum_bulk_size)
 		return 0;
 	try {
-		if (context->memory->write(address, {
+		const auto start = address;
+		if (write_guest(*context, address, {
 			static_cast<const std::byte *>(source), size})) {
-			publish_code_write(*context, address, size);
+			publish_guest_write(*context, start, size);
 			return 1;
 		}
 	} catch (...) {

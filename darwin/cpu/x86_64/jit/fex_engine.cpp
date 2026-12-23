@@ -1215,12 +1215,51 @@ void record_unsupported(Core::CpuStateFrame &frame, std::uint64_t address, ExitA
 	record_exit(frame, at);
 }
 
+/* The bytes of a guest range before it wraps: all of them, but for a
+ * compat32 access that runs past 4 GiB and goes on at 0. */
+[[nodiscard]] std::size_t bytes_before_wrap(ExecutionMode mode, std::uint64_t address,
+	std::size_t size) noexcept
+{
+	constexpr std::uint64_t end = std::uint64_t{1} << 32;
+	return mode == ExecutionMode::compat32 && address < end && size > end - address ?
+		static_cast<std::size_t>(end - address) : size;
+}
+
+[[nodiscard]] bool validate_guest(ExecutionMode mode, GuestAddressSpace &memory,
+	std::uint64_t address, std::size_t size, MemoryAccess access)
+{
+	const auto first = bytes_before_wrap(mode, address, size);
+	return memory.validate_access(address, first, access) &&
+		(first == size || memory.validate_access(0, size - first, access));
+}
+
+[[nodiscard]] bool read_guest(ExecutionMode mode, GuestAddressSpace &memory,
+	std::uint64_t address, std::span<std::byte> data)
+{
+	const auto first = bytes_before_wrap(mode, address, data.size());
+	return memory.read(address, data.first(first)) &&
+		(first == data.size() || memory.read(0, data.subspan(first)));
+}
+
+/* A range that wraps is checked whole before either part is written, so a
+ * refused page leaves memory as it was. */
+[[nodiscard]] bool write_guest(ExecutionMode mode, GuestAddressSpace &memory,
+	std::uint64_t address, std::span<const std::byte> data)
+{
+	const auto first = bytes_before_wrap(mode, address, data.size());
+	if (first == data.size())
+		return memory.write(address, data);
+	return validate_guest(mode, memory, address, data.size(), MemoryAccess::write) &&
+		memory.write(address, data.first(first)) &&
+		memory.write(0, data.subspan(first));
+}
+
 /* A publishing store into the guest code of the unit running now, unless
  * that unit is one instruction: the unit would go on to run what the store
  * replaces, or run it again after a loop back to its entry. The store has
  * not happened; run() runs its instruction again as a unit of its own, after
  * which the dispatch fetches afresh. */
-[[nodiscard]] bool store_ends_unit(Space &space, GuestAddressSpace &memory,
+[[nodiscard]] bool part_ends_unit(Space &space, GuestAddressSpace &memory,
 	std::uint64_t address, std::size_t size)
 {
 	bool publishes = false;
@@ -1247,6 +1286,27 @@ void record_unsupported(Core::CpuStateFrame &frame, std::uint64_t address, ExitA
 				return true;
 	}
 	return false;
+}
+
+[[nodiscard]] bool store_ends_unit(Space &space, GuestAddressSpace &memory,
+	std::uint64_t address, std::size_t size)
+{
+	const auto first = bytes_before_wrap(space.mode, address, size);
+	return part_ends_unit(space, memory, address, first) ||
+		(first != size && part_ends_unit(space, memory, 0, size - first));
+}
+
+/* Publishes a store that has landed, each page of it that asks for that. */
+void publish_store(Space &space, GuestAddressSpace &memory, std::uint64_t address,
+	std::size_t size) noexcept
+{
+	const auto first = bytes_before_wrap(space.mode, address, size);
+	for (auto page = address & guest_page_mask; page < address + first; page += guest_page_size)
+		if (space.stores_publish(memory, page))
+			space.engine->publish_code_write(space, std::max(page, address),
+				std::min<std::uint64_t>(page + guest_page_size, address + first) - std::max(page, address));
+	if (first != size && space.stores_publish(memory, 0))
+		space.engine->publish_code_write(space, 0, size - first);
 }
 
 void record_code_write(Core::CpuStateFrame &frame, ExitAt at) noexcept
@@ -1314,12 +1374,10 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		const auto length = space.split_size;
 		/* The run holds the address space's execution gate, so the mapping
 		 * checked for this store has not changed. */
-		const bool written = memory.write(stored, std::span<const std::byte>{bounce, length});
+		const bool written = write_guest(space.mode, memory, stored,
+			std::span<const std::byte>{bounce, length});
 		if (written)
-			for (auto page = stored & guest_page_mask; page < stored + length; page += guest_page_size)
-				if (space.stores_publish(memory, page))
-					space.engine->publish_code_write(space, std::max(page, stored),
-						std::min<std::uint64_t>(page + guest_page_size, stored + length) - std::max(page, stored));
+			publish_store(space, memory, stored, length);
 		split_operand_lock.unlock();
 		if (!written) {
 			record_fault(frame, memory, stored, MemoryAccess::write, at);
@@ -1339,8 +1397,8 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 	/* A locked operand faults as a write, on the first byte its pages refuse
 	 * in operand order: the write check comes before the copy, so a lower
 	 * page's refusal wins over a higher page's. */
-	if (!memory.validate_access(address, size, MemoryAccess::write) ||
-	    !memory.read(address, std::span<std::byte>{bounce, size})) {
+	if (!validate_guest(space.mode, memory, address, size, MemoryAccess::write) ||
+	    !read_guest(space.mode, memory, address, std::span<std::byte>{bounce, size})) {
 		split_operand_lock.unlock();
 		const auto refused = memory.has_fault() ? memory.last_fault().address : address;
 		record_fault(frame, {refused, MemoryAccess::write}, at);
@@ -1463,18 +1521,15 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 			record_code_write(*frame, at);
 			return 0;
 		}
-		if (!memory.write(address, std::span<const std::byte>{bounce, size})) {
+		if (!write_guest(space.mode, memory, address, std::span<const std::byte>{bounce, size})) {
 			record_fault(*frame, memory, address, MemoryAccess::write, at);
 			return 0;
 		}
-		for (auto page = address & guest_page_mask; page < address + size; page += guest_page_size)
-			if (space.stores_publish(memory, page))
-				engine.publish_code_write(space, std::max(page, address),
-					std::min<std::uint64_t>(page + guest_page_size, address + size) - std::max(page, address));
+		publish_store(space, memory, address, size);
 	} else {
 		/* The load of a read-modify-write checks its store first. */
 		if ((info & Core::EMBEDDER_ACCESS_READ_WRITE) != 0) {
-			if (!memory.validate_access(address, size, MemoryAccess::write)) {
+			if (!validate_guest(space.mode, memory, address, size, MemoryAccess::write)) {
 				record_fault(*frame, memory, address, MemoryAccess::write, at);
 				return 0;
 			}
@@ -1483,7 +1538,7 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 				return 0;
 			}
 		}
-		if (!memory.read(address, std::span<std::byte>{bounce, size})) {
+		if (!read_guest(space.mode, memory, address, std::span<std::byte>{bounce, size})) {
 			record_fault(*frame, memory, address, MemoryAccess::read, at);
 			return 0;
 		}
@@ -1720,14 +1775,14 @@ std::uint64_t run_string(Core::CpuStateFrame *frame, Space &space, const Core::E
 			/* An element straddling a page boundary moves on its own,
 			 * through the address space's checked copy. */
 			std::array<std::byte, 8> bytes{};
-			if (copy && !memory.read(src_address, std::span{bytes.data(), element}))
+			if (copy && !read_guest(space.mode, memory, src_address, std::span{bytes.data(), element}))
 				return fail(src_address, MemoryAccess::read);
 			if (store_ends_unit(space, memory, dest_address, element))
 				return code_write();
-			if (!memory.write(dest_address, std::span<const std::byte>{copy ? bytes.data() : value.data(), element}))
+			if (!write_guest(space.mode, memory, dest_address,
+					std::span<const std::byte>{copy ? bytes.data() : value.data(), element}))
 				return fail(dest_address, MemoryAccess::write);
-			if (space.stores_publish(memory, dest_address))
-				engine.publish_code_write(space, dest_address, element);
+			publish_store(space, memory, dest_address, element);
 			const auto step = backward ? -static_cast<std::int64_t>(element) : static_cast<std::int64_t>(element);
 			op.Dest += step;
 			if (copy)
@@ -2004,7 +2059,7 @@ void complete_gather(CpuState &cpu, GuestAddressSpace &memory, ::uml::cpu::Fault
 		if (compat32)
 			address = static_cast<std::uint32_t>(address);
 		std::array<std::byte, 8> value{};
-		if (!memory.read(address, std::span<std::byte>{value.data(), data})) {
+		if (!read_guest(cpu.execution_mode, memory, address, std::span<std::byte>{value.data(), data})) {
 			for (std::size_t rest = element; rest < count; ++rest)
 				std::memset(mask.data() + rest * data, gather_enabled(cpu, instruction, rest) ? 0xff : 0, data);
 			const auto gathered = static_cast<std::ptrdiff_t>(count * data);

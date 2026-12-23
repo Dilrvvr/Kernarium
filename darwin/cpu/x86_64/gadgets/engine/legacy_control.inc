@@ -4,9 +4,9 @@
 /* ENTER keeps the stack pointer it moves in x25 and writes RSP only once
  * every access has succeeded: a fault in a push or in a nesting level's
  * frame-pointer load leaves RSP and RBP as the instruction found them. */
-.macro enter_push width, store, host_register
+.macro enter_push width, store, host_register, compat=0
 	sub x25, x25, #(\width / 8)
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -34,13 +34,13 @@ Lx86_enter_load_cross\@:
 Lx86_enter_load_done\@:
 .endm
 
-.macro enter_gadget width, load, load_register, store, store_register
-gadget enter_\width
+.macro enter_gadget width, load, load_register, store, store_register, compat=0, suffix
+gadget enter_\width\suffix
 	ldr x23, [_stream], #8
 	ldr x27, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
 	mov x24, x27
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	enter_push \width, \store, \store_register
+	enter_push \width, \store, \store_register, \compat
 	mov x26, x25
 	and w8, w23, #0x1f
 	cbz w8, Lx86_enter_nesting_done\@
@@ -50,19 +50,20 @@ Lx86_enter_nesting_loop\@:
 	cmp w19, w8
 	b.hs Lx86_enter_push_frame\@
 	sub x24, x24, #(\width / 8)
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w24, w24
 	.endif
 	enter_load \width, \load, \load_register
-	enter_push \width, \store, \store_register
+	enter_push \width, \store, \store_register, \compat
 	add w19, w19, #1
 	b Lx86_enter_nesting_loop\@
 Lx86_enter_push_frame\@:
 	mov x27, x26
-	enter_push \width, \store, \store_register
+	enter_push \width, \store, \store_register, \compat
 Lx86_enter_nesting_done\@:
 	/* A 32-bit frame writes EBP and ESP zero-extended, as every other
-	 * 32-bit stack operation does; its stack wraps at 4 GiB. */
+	 * 32-bit stack operation does; in a 32-bit program the stack wraps at
+	 * 4 GiB at either width. */
 	.if \width == 32
 	str x26, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
 	.else
@@ -70,7 +71,7 @@ Lx86_enter_nesting_done\@:
 	.endif
 	ubfx x8, x23, #16, #16
 	sub x25, x25, x8
-	.if \width == 32
+	.if (\width == 32) || \compat
 	mov w25, w25
 	.endif
 	str x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
@@ -85,10 +86,6 @@ Lx86_enter_nesting_done\@:
 enter_gadget 16, ldrh, w, strh, w
 enter_gadget 32, ldr, w, str, w
 enter_gadget 64, ldr, x, str, x
-
-.purgem enter_gadget
-.purgem enter_load
-.purgem enter_push
 
 /* The instructions the segment model shared by both engines runs
  * (`segments.hpp`): selector loads, far CALL, JMP and RET, an IRET that
@@ -142,9 +139,12 @@ Lx86_segment_trap:
 	mov w0, #UML_X86_64_EVENT_TRAP_FLAG
 	b uml_x86_64_gadget_leave
 
-.macro iret_load width, load, host_register, destination, offset
+.macro iret_load width, load, host_register, destination, offset, long_mode
 	ldr x7, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
 	add x7, x7, #((\width / 8) * \offset)
+	.if \long_mode == 0
+	mov w7, w7
+	.endif
 	translate 0, UML_X86_64_TLB_READ_PAGE, (\width / 8), 0, Lx86_stream_word_fault, cross=Lx86_iret_load_cross\@
 	\load \host_register\()\destination, [x7]
 	b Lx86_iret_load_done\@
@@ -166,9 +166,9 @@ Lx86_iret_load_done\@:
 gadget interrupt_return_\name
 	add _stream, _stream, #8
 	ldr x23, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	iret_load \width, \load, \host_register, 19, 0
-	iret_load \width, \load, \host_register, 24, 1
-	iret_load \width, \load, \host_register, 25, 2
+	iret_load \width, \load, \host_register, 19, 0, \long_mode
+	iret_load \width, \load, \host_register, 24, 1, \long_mode
+	iret_load \width, \load, \host_register, 25, 2, \long_mode
 	ldrh w8, [_vcpu, #(UML_X86_64_CPU_SEGMENT_SELECTORS + 2)]
 	cmp w8, w24, uxth
 	b.ne Lx86_segment_instruction
@@ -176,8 +176,8 @@ gadget interrupt_return_\name
 	/* Wine relies on the five-slot frame to switch from its syscall stack
 	 * to the initial user stack even though both selectors have ring-three
 	 * privilege. */
-	iret_load \width, \load, \host_register, 26, 3
-	iret_load \width, \load, \host_register, 27, 4
+	iret_load \width, \load, \host_register, 26, 3, \long_mode
+	iret_load \width, \load, \host_register, 27, 4, \long_mode
 	ldrh w8, [_vcpu, #(UML_X86_64_CPU_SEGMENT_SELECTORS + 4)]
 	cmp w8, w27, uxth
 	b.ne Lx86_segment_instruction
@@ -185,9 +185,7 @@ gadget interrupt_return_\name
 	/* At CPL 3 the same CS is the same privilege, so compatibility mode
 	 * pops three slots. */
 	add x26, x23, #((\width / 8) * 3)
-	.if \width == 32
 	mov w26, w26
-	.endif
 	.endif
 	/* At CPL 3 IRET loads what POPF loads, plus RF: IF, IOPL, VM, VIF and
 	 * VIP keep their values and the reserved bits stay fixed.  None of the
