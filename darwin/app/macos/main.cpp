@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "audio/in_process_service.hpp"
+#include "audio/message_timeout.hpp"
 #include "audio/microphone_switch.hpp"
 #include "audio/protocol.hpp"
 #include "battery/in_process_service.hpp"
@@ -996,6 +997,8 @@ PreparedArguments prepare_host_arguments(
 	append_default_kernel_argument(prepared.kernel, "ncpus=",
 		"ncpus=" + std::to_string(
 			uml::emulator::launch_guest_cpu_count(prepared.kernel)));
+	if (prepared.audio)
+		uml::audio::appendMessageTimeout(prepared.kernel);
 	if (configuration.top_byte_ignore)
 		prepared.kernel.emplace_back("--guest-top-byte-ignore");
 	return prepared;
