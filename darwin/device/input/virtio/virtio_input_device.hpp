@@ -187,13 +187,17 @@ private:
      * starts again from the events still queued for the new one. */
     void forgetGuestLocked() noexcept;
     void queueLocked(std::span<const protocol::InputEvent> events) noexcept;
+    /* How many events a report may still add: none when the queue is full,
+     * or past its limit, where held events and an unplug's releases go. */
+    [[nodiscard]] std::size_t roomLocked() const noexcept;
     void queueSwitchLocked() noexcept;
     /* What a fixed device starts with and after each reset: its switch and
      * its reset report. */
     void queueInitialLocked() noexcept;
     [[nodiscard]] bool holdLocked(std::span<const protocol::InputEvent> events) noexcept;
     bool setConnectedLocked(bool connected) noexcept;
-    /* Sends what was held to the guest; true when there was any. */
+    /* Sends what was held to the guest, all of it and in its order, even past
+     * the queue's limit; true when there was any. */
     bool releaseHeldLocked() noexcept;
     /* Starts the settle time; false when its timer cannot be set. */
     [[nodiscard]] bool startSettleLocked() noexcept;
