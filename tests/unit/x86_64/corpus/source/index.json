@@ -9720,6 +9720,10 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/compat-shift-and-multiply-flags.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/compat-stack-wraps-at-4-gib.s",
       "file": "repository-cases.jsonl"
     },
@@ -9729,6 +9733,10 @@
     },
     {
       "name": "repository/far-transfers-switch-long-and-compatibility-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/flags-read-after-shifts-and-multiplies.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9764,6 +9772,10 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/multiply-flags-in-every-register-pair.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/pushf-stores-no-resume-flag.s",
       "file": "repository-cases.jsonl"
     },
@@ -9781,6 +9793,22 @@
     },
     {
       "name": "repository/segment-selectors-load-and-describe-linux-segments.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shift-counts-of-every-size.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shift-flags-in-every-register.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shuffle-controls-take-every-value.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shuffle-split-read-fault-keeps-destination.s",
       "file": "repository-cases.jsonl"
     },
     {

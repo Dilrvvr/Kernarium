@@ -239,57 +239,12 @@
 	mov v6.s[3], w16
 .endm
 
-.macro vector_integer_shuffle_indices_word base, first
-	vector_integer_index_sequence
-	.irp lane, 0, 1, 2, 3
-	lsr w14, w13, #(\lane * 2)
-	and w14, w14, #3
-	add w14, w14, #\base
-	lsl w14, w14, #1
-	add w15, w14, #1
-	orr w14, w14, w15, lsl #8
-	mov v6.h[(\first + \lane)], w14
-	.endr
-.endm
-
-.macro vector_integer_shuffle prefix, width, output, input
-	.if \prefix == 1
-	movi v6.16b, #0
-	vector_shuffle_dword_indices
-	.elseif \prefix == 2
-	vector_integer_shuffle_indices_word 4, 4
-	.else
-	vector_integer_shuffle_indices_word 0, 0
-	.endif
-	tbl v\output\().16b, {v\input\().16b}, v6.16b
-.endm
-
 .macro vector_integer_body opcode, width
 	.if \opcode == 0x70
-	.if \width == 64
-	vector_integer_shuffle 0, 64, 4, 1
-	.else
-	cmp w14, #1
-	b.eq Lx86_vector_integer_shuffle_dword\@
-	cmp w14, #2
-	b.eq Lx86_vector_integer_shuffle_high\@
-	vector_integer_shuffle 3, \width, 4, 1
+	/* The builder put the indices of the shuffle in v6. */
+	tbl v4.16b, {v1.16b}, v6.16b
 	.if \width == 256
-	vector_integer_shuffle 3, \width, 5, 3
-	.endif
-	b Lx86_vector_integer_shuffle_done\@
-Lx86_vector_integer_shuffle_dword\@:
-	vector_integer_shuffle 1, \width, 4, 1
-	.if \width == 256
-	vector_integer_shuffle 1, \width, 5, 3
-	.endif
-	b Lx86_vector_integer_shuffle_done\@
-Lx86_vector_integer_shuffle_high\@:
-	vector_integer_shuffle 2, \width, 4, 1
-	.if \width == 256
-	vector_integer_shuffle 2, \width, 5, 3
-	.endif
-Lx86_vector_integer_shuffle_done\@:
+	tbl v5.16b, {v3.16b}, v6.16b
 	.endif
 	.else
 	vector_integer_lane \opcode, \width, 4, 0, 1
@@ -310,9 +265,7 @@ gadget vector_integer_\opcode\()_\width\()_rr
 	ldr x8, [_stream], #8
 	mov x23, x8
 	.if 0x\opcode == 0x70
-	ldr x13, [_stream], #8
-	ubfx w14, w13, #8, #8
-	and w13, w13, #0xff
+	ldr q6, [_stream], #16
 	.endif
 	ubfx x10, x8, #16, #16
 	ubfx x11, x8, #32, #16
@@ -354,14 +307,12 @@ Lx86_vector_integer_left_ready\@:
 gadget vector_integer_\opcode\()_\width\()_rm
 	effective_address
 	ldr x26, [_stream], #8
-	.if 0x\opcode == 0x70
-	ldr x27, [_stream], #8
-	.endif
 	mov x25, x7
 	vector_memory_source (\width / 8), Lx86_vector_integer_cross_fault\@
+	/* Read after the source: a load across a page calls out, and the call
+	 * does not keep v6. */
 	.if 0x\opcode == 0x70
-	ubfx w14, w27, #8, #8
-	and w13, w27, #0xff
+	ldr q6, [_stream], #16
 	.endif
 	and x10, x26, #0xffff
 	vector_read \width
@@ -536,8 +487,6 @@ vector_integer_immediate 73, 7, 256
 .purgem vector_integer_memory
 .purgem vector_integer_register
 .purgem vector_integer_body
-.purgem vector_integer_shuffle
-.purgem vector_integer_shuffle_indices_word
 .purgem vector_integer_index_sequence
 .purgem vector_integer_lane
 .purgem vector_integer_sad

@@ -144,6 +144,25 @@ UML_X86_BAKED_UNRECORDED(and)
 UML_X86_BAKED_UNRECORDED(or)
 UML_X86_BAKED_UNRECORDED(xor)
 #undef UML_X86_BAKED_UNRECORDED
+/* SHL, SHR and SAR reg, imm, indexed by the destination, and IMUL reg, reg,
+ * indexed by destination times gpr_slots plus source, each with a twin that
+ * leaves the flags alone. A shift takes its masked, nonzero count. */
+#define UML_X86_BAKED_SHIFT_MULTIPLY(width) \
+	extern const std::uintptr_t uml_x86_64_baked_shl_##width##_ri[]; \
+	extern const std::uintptr_t uml_x86_64_baked_shr_##width##_ri[]; \
+	extern const std::uintptr_t uml_x86_64_baked_sar_##width##_ri[]; \
+	extern const std::uintptr_t uml_x86_64_baked_imul_##width##_rr[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_shl_##width##_ri_unrecorded[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_shr_##width##_ri_unrecorded[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_sar_##width##_ri_unrecorded[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_imul_##width##_rr_unrecorded[];
+UML_X86_BAKED_SHIFT_MULTIPLY(32)
+UML_X86_BAKED_SHIFT_MULTIPLY(64)
+#undef UML_X86_BAKED_SHIFT_MULTIPLY
 
 } // extern "C"
 

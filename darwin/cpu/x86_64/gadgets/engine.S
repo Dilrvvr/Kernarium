@@ -110,4 +110,6 @@
 #include "baked_tail.inc"
 	gadget_group narrow_address
 #include "engine/narrow_address.inc"
+/* The generator's late families, behind the last handwritten group. */
+#include "baked_late.inc"
 	gadget_region_end
