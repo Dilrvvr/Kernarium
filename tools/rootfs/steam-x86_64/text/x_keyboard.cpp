@@ -62,6 +62,9 @@ bool anyLent(const SavedKeys& saved) {
         saved.lent.begin(), saved.lent.end(), [](std::uint32_t symbol) { return symbol != 0; });
 }
 
+// A connection with a request on it that Xwayland may not have read yet.
+xcb_connection_t* parked = nullptr;
+
 // The windows' answers to a question come to the root window, and so does the release of a key.
 void listen(xcb_connection_t* connection, xcb_window_t root, bool on) {
     const std::uint32_t events = on ? XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY : 0;
@@ -107,16 +110,23 @@ XKeyboard::XKeyboard(xcb_connection_t* connection, xcb_window_t root, std::strin
     : connection_(connection), root_(root), name_(std::move(name)) {}
 
 XKeyboard::~XKeyboard() {
-    if (!unread_) {
+    if (!unread_ || broken()) {
         xcb_disconnect(connection_);
         return;
     }
     // An Xwayland that is behind drops what it has not read of a connection that closes: this one
-    // stays, hearing nothing, until the next such one takes its place.
-    static xcb_connection_t* parked = nullptr;
+    // stays, hearing nothing, until finishParked().
     listen(connection_, root_, false);
     xcb_flush(connection_);
     xcb_disconnect(std::exchange(parked, connection_));
+}
+
+void XKeyboard::finishParked() {
+    if (parked == nullptr)
+        return;
+    // A round trip: all that was sent on it has been read.
+    std::free(xcb_get_input_focus_reply(parked, xcb_get_input_focus(parked), nullptr));
+    xcb_disconnect(std::exchange(parked, nullptr));
 }
 
 bool XKeyboard::start() {

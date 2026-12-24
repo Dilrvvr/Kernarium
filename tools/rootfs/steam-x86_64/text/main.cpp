@@ -196,8 +196,8 @@ public:
         began_ = *aim;
         return true;
     }
-    // For BackSpace and Return, which are the same keys in every window: after a Wayland program's
-    // letters they go its way while Xwayland is behind, as the question would wait for seconds.
+    // For one BackSpace or Return, the same key in every window: after a Wayland program's letters
+    // it goes their way while Xwayland is behind, as the question would wait for seconds.
     bool keep() {
         kept_ = direct() && backlog.behind(Clock::now());
         return kept_;
@@ -245,12 +245,18 @@ public:
         return off_;
     }
     void capsBack() {
-        // Behind a Wayland program's letters KWin is told and not asked: Xwayland's answer would
-        // hold up the text's for seconds.
-        if (off_ && direct() && !owed_.keys && input_->key(capsKey) && input_->sync()) {
+        // KWin is told and not asked where Xwayland is gone, as KWin's Caps Lock outlives it, and
+        // where it is behind a Wayland program's letters: its answer would take seconds.
+        const bool gone = keyboard_ && keyboard_->broken();
+        if (off_ && input_ &&
+            (gone || (direct() && keyboard_->lockAlone() && backlog.behind(Clock::now()))) &&
+            input_->key(capsKey) && input_->sync()) {
             keyboard_->forgetLock();
             owed_.capsLock = false;
         }
+        // Nothing is owed to a server that is gone.
+        if (gone)
+            owed_.capsLock = false;
         off_ = false;
         // Twice: the person's own press may spoil one, or it may come late.
         for (int attempt = 0; attempt < 2 && owed_.capsLock && keyboard_; ++attempt) {
@@ -346,6 +352,8 @@ private:
             // letters, on the one that runs now.
             if (keyboard_->broken())
                 return std::nullopt;
+            backlog.answered();
+            text::XKeyboard::finishParked();
             if (now.program != 0 && (!input_ || now.kept)) {
                 keyboard_->ask(now.asked);
                 return Aim{now.program, now.steam};
@@ -467,6 +475,8 @@ public:
                 static_cast<void>(close());
         }
         drop();
+        arm();
+        text::XKeyboard::finishParked();
         return !host_.failed;
     }
 
@@ -502,7 +512,7 @@ private:
         return done;
     }
 
-    // `key` for a text that is only BackSpace or Return.
+    // `key` for a single BackSpace or Return.
     Session* ready(bool key = false) {
         if (session_ && !(key && session_->keep()) && !session_->focus())
             static_cast<void>(close());
@@ -535,7 +545,7 @@ private:
     }
 
     bool pressKey(std::uint8_t code, std::uint32_t symbol, std::size_t count) {
-        Session* session = ready(true);
+        Session* session = ready(count == 1);
         return session != nullptr && ended(typist_.key(*session, code, symbol, count));
     }
 
@@ -653,7 +663,8 @@ bool listening(int descriptor) {
 // Caps Lock and the usual map of one display.
 void restoreDisplay(
     const std::string& display, const std::string& runtime, const std::vector<std::string>& keys) {
-    arm();
+    // Xwayland may still be behind with what the service sent before it ended.
+    alarm(static_cast<unsigned>((text::stepLimit + text::backlogLimit).count()));
     auto keyboard = text::XKeyboard::open(display, keys);
     if (!keyboard)
         return;

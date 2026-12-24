@@ -3568,6 +3568,16 @@ class Overlay(unittest.TestCase):
         socket = image.parse_settings(
             (OVERLAY / "etc/systemd/system/kernarium-text.socket").read_text()
         )
+        # A stop waits for a slow Xwayland as long as the service itself does.
+        typing = (ROOT / PRODUCER / "text/text_typing.hpp").read_text()
+        waits = sum(
+            int(re.search(rf"{name}\{{(\d+)\}};", typing).group(1))
+            for name in ("stepLimit", "backlogLimit")
+        )
+        service = image.parse_settings(
+            (OVERLAY / "etc/systemd/system/kernarium-text.service").read_text()
+        )
+        self.assertGreater(int(service[("Service", "TimeoutStopSec")]), waits)
         protocol = (ROOT / PRODUCER / "text/text_protocol.hpp").read_text()
         port = re.search(r"vsockPort = (\d+);", protocol).group(1)
         self.assertEqual(socket[("Socket", "ListenStream")], f"vsock::{port}")

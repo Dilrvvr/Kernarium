@@ -12,6 +12,8 @@ After=kernarium-text.socket
 User=deck
 ExecStart=/usr/local/libexec/kernarium-text
 ExecStopPost=/usr/local/libexec/kernarium-text --restore
+# Xwayland may be busy for two minutes after a long text, and both wait for it.
+TimeoutStopSec=150
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Restart=on-failure
 StandardOutput=null

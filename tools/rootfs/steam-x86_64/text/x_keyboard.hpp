@@ -66,8 +66,14 @@ public:
     // Notes on the root window that Caps Lock was taken off, or that it is back.
     [[nodiscard]] bool noteLock(bool taken);
     [[nodiscard]] bool lockNoted();
-    // Drops the note of noteLock(true) without waiting for the server's answer.
+    // Whether the root window's note is of Caps Lock alone, with no lent codes.
+    [[nodiscard]] bool lockAlone() const {
+        return lockAlone_;
+    }
+    // Drops such a note without waiting for the server's answer.
     void forgetLock();
+    // Waits until the server has read the connection that was kept open for this, and closes it.
+    static void finishParked();
 
     // Asks the window whether it has caught up; its answer comes after every key event sent to it
     // before. False at once with no window to ask.

@@ -629,14 +629,18 @@ per text, because the question waits for Xwayland, which is busy for seconds
 with the keysyms: a switch of windows while such a text arrives (about a second
 for 100 letters), or Control, Alt or Super pressed then, is not seen, and the
 rest of the text goes to the window that has the focus, also an X program's.
-From one Wayland program to another is a change it never sees. Presses of
-backspace and Enter that follow such a text ask nothing while Xwayland is still
-behind with it. A text of letters that follows it waits for Xwayland first. Caps Lock is off
-while a text of letters is typed; after a Wayland program's text its key is
-pressed back without asking Xwayland first. A text also ends when the host closes the
+From one Wayland program to another is a change it never sees. One press of
+backspace or Enter that follows such a text asks nothing while Xwayland is still
+behind with it, so Control, Alt or Super held then make a command of it; a text,
+or two or more presses of backspace in one request, waits for Xwayland first.
+Caps Lock is off while a text of letters is typed; where Xwayland is still behind
+with a Wayland program's text, or is gone, the Caps Lock key is pressed back
+through KWin without asking it. A text also ends when the host closes the
 connection, or only its sending side, when a newer connection waits and when the
-service stops. A step that X or KWin does not answer within 15 seconds, longer
-while Xwayland is behind with a Wayland program's keysyms, ends the service.
+service stops. A step that X or KWin does not answer within 15 seconds ends the
+service, and while Xwayland is behind with a Wayland program's keysyms it gets up
+to two minutes more; a stop of the service waits as long, so that the note of
+Caps Lock is read.
 
 The usual map and Caps Lock are noted on the X server while they are changed,
 and come back when the service stops or dies (`--restore`). Steam's page loses a

@@ -74,6 +74,9 @@ inline constexpr std::chrono::seconds stepLimit{15};
 // Xwayland takes this long, at most, for a keysym that KWin's map lacks (up to 200 ms measured):
 // KWin gives it a new map for each, and Xwayland answers nothing until it has taken them all.
 inline constexpr std::chrono::milliseconds keysymCost{500};
+// No longer than this is held to Xwayland's account, however long the text: twice the longest wait
+// measured, 57 s after 300 letters. So a server that hangs is still found.
+inline constexpr std::chrono::seconds backlogLimit{120};
 
 // Whether a window's WM_CLASS, the instance and the class each ended by a NUL, is one of Steam's.
 [[nodiscard]] inline bool steamClass(std::string_view wmClass) {
@@ -270,15 +273,22 @@ inline void encodeSaved(const SavedKeys& saved, std::span<std::uint32_t> words) 
     return true;
 }
 
-// Until when Xwayland may still be busy with the keysyms that went to Wayland programs.
+// Until when Xwayland may still be busy with the keysyms that went to Wayland programs, as long as
+// it has not answered since.
 class Backlog {
 public:
     void sent(std::uint32_t symbol, std::chrono::steady_clock::time_point now) {
         // KWin's map has the printable ASCII and the keys such as BackSpace.
         const bool mapped =
             (symbol >= 0x20 && symbol < 0x7f) || (symbol >= 0xff00 && symbol <= 0xffff);
-        if (!mapped)
-            until_ = std::max(until_, now) + keysymCost;
+        if (!mapped) {
+            until_ = std::min<std::chrono::steady_clock::time_point>(
+                std::max(until_, now) + keysymCost, now + backlogLimit);
+        }
+    }
+    // An answer comes after all that went before.
+    void answered() {
+        until_ = {};
     }
     [[nodiscard]] bool behind(std::chrono::steady_clock::time_point now) const {
         return until_ > now;

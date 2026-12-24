@@ -668,6 +668,13 @@ void require_a_busy_xwayland_is_waited_for() {
     require(backlog.limit(now) >= stepLimit + seconds(20), "longer after a hundred letters");
     require(backlog.limit(now + seconds(60)) == stepLimit, "and not for ever");
     require(backlog.behind(now) && !backlog.behind(now + seconds(60)), "behind for as long");
+    backlog.answered();
+    require(!backlog.behind(now) && backlog.limit(now) == stepLimit, "an answer ends it");
+    for (int index = 0; index < 4096; ++index)
+        backlog.sent(0x01000430, now);
+    require(backlog.limit(now) == stepLimit + backlogLimit, "no text is waited for longer");
+    require(!backlog.behind(now + backlogLimit) && backlogLimit >= seconds(90),
+        "nor behind longer, which is more than 300 letters took");
     Backlog usual;
     for (const std::uint32_t symbol : {std::uint32_t{'a'}, backspaceSym, returnSym})
         usual.sent(symbol, now);
