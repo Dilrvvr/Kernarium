@@ -30,11 +30,31 @@ import omitted  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
 
 TABLE = HERE / "metadata/rebuilt-packages.tsv"
-# The stage's inputs below the prepared inputs, and the files of its own code.
+# The stage's inputs below the prepared inputs.
 DIRECTORY = "own-packages"
-PRODUCER = ("build-packages.sh", "package_stage.py", "rebuilt_packages.py")
-# What a run of the stage copies into its work root and runs from: its code and its table.
-FROZEN = (*PRODUCER, "metadata/rebuilt-packages.tsv")
+STAGE = "tools/rootfs/steam-x86_64"
+# Every file of the repository a run of the stage loads, relative to its root: the run copies them into its work
+# root and takes them from there, and their bytes name it (producer_digest()).
+PRODUCER = (
+    *(
+        f"{STAGE}/{name}"
+        for name in (
+            "arch_repo.py",
+            "build-packages.sh",
+            "metadata/omitted.tsv",
+            "metadata/rebuilt-packages.tsv",
+            "omitted.py",
+            "package_files.py",
+            "package_stage.py",
+            *(f"packages/{name}.txt" for name in (*lockfile.IMAGE_LISTS, "builder")),
+            "prepare-inputs.py",
+            "rebuilt_packages.py",
+            "sources.json",
+            "steam_inputs.py",
+        )
+    ),
+    "tools/rootfs/vulkan/build_archives.py",
+)
 HEADER = "base\tcommit\tpkgbuild\tsetting\tsums_only\toffline\treason"
 RECEIPT = "receipt.json"
 # The provenance record's field for the stage's receipt.
@@ -370,14 +390,15 @@ def require_in_image(rows: list[Row], by_base: dict[str, dict]) -> None:
 
 
 def producer_digest() -> str:
-    """The stage's own code: another of it built nothing that stands."""
-    digests = "".join(lockfile.sha256_file(HERE / name) for name in PRODUCER)
+    """The files a run loads: with other bytes in one of them, nothing it built stands."""
+    digests = "".join(lockfile.sha256_file(lockfile.REPOSITORY / name) for name in PRODUCER)
     return lockfile.sha256_bytes(digests.encode())
 
 
 def copy_producer(source: Path, into: Path) -> Path:
-    """A copy of the stage's files as `source` holds them now, in a directory of `into` named by them."""
-    contents = {name: (source / name).read_bytes() for name in FROZEN}
+    """A copy of the stage's files as the repository at `source` holds them now, in a directory of `into` named by
+    them."""
+    contents = {name: (source / name).read_bytes() for name in PRODUCER}
     digests = "".join(lockfile.sha256_bytes(data) for data in contents.values())
     target = into / lockfile.sha256_bytes(digests.encode())
     for name, data in contents.items():
@@ -391,11 +412,12 @@ def copy_producer(source: Path, into: Path) -> Path:
 
 
 def changed_files(source: Path) -> list[str]:
-    """The stage's files that `source` no longer holds as this code's own directory does."""
+    """The stage's files that the repository at `source` no longer holds as this code's own does."""
     return [
         name
-        for name in FROZEN
-        if not (source / name).is_file() or (source / name).read_bytes() != (HERE / name).read_bytes()
+        for name in PRODUCER
+        if not (source / name).is_file()
+        or (source / name).read_bytes() != (lockfile.REPOSITORY / name).read_bytes()
     ]
 
 

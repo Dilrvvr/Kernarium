@@ -8,7 +8,7 @@ is a real Git repository; only makepkg is a stand-in.
 
 from __future__ import annotations
 
-import importlib
+import inspect
 import io
 import json
 import os
@@ -20,6 +20,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import venv
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -704,25 +705,20 @@ class Stage(Case):
             "failed_sources": {},
         }
         self.flags, self.failing, self.ran, self.cpus = ARCH_FLAGS, {}, [], set()
-        self.said = mock.MagicMock()
-        self.stand_in(package_stage, own)
-
-    def stand_in(self, stage, table) -> None:
-        """The stand-ins for what needs the pinned lists, a recipe's checkout and root, in these modules."""
         for patch in (
-            mock.patch.object(table, "read_table", lambda: self.rows),
+            mock.patch.object(own, "read_table", lambda: self.rows),
             mock.patch.object(
-                table,
+                own,
                 "image_packages",
                 lambda _: (set(self.packages), SimpleNamespace(packages=self.packages)),
             ),
             mock.patch.object(
-                stage,
+                package_stage,
                 "check_recipe",
-                lambda row, _: table.Recipe(row.base, "1.2-3", (row.base,), ()),
+                lambda row, _: own.Recipe(row.base, "1.2-3", (row.base,), ()),
             ),
-            mock.patch.object(stage, "Chroot", self.root),
-            mock.patch("builtins.print", self.said),
+            mock.patch.object(package_stage, "Chroot", self.root),
+            mock.patch("builtins.print"),
         ):
             self.enterContext(patch)
 
@@ -897,72 +893,6 @@ class Stage(Case):
         self.assertFalse((self.output / own.RECEIPT).exists())
         self.assertEqual(self.stage(), 0)
         self.assertEqual(self.ran, ["lib32-thing"])
-
-    def start(self, checkout: Path, jobs: int = 1) -> int:
-        """main() of a run started from `checkout`, with the copy it executes loaded here instead."""
-        (self.inputs / own.DIRECTORY / "inputs.json").write_text(json.dumps(self.record))
-        self.ran.clear()
-
-        class Executed(BaseException):
-            pass
-
-        def execve(_python: str, argv: list[str], environment: dict[str, str]) -> None:
-            copy = Path(argv[2]).parent
-            self.copies.append(copy)
-            with mock.patch.dict(os.environ, environment), mock.patch.dict(sys.modules):
-                with mock.patch.object(sys, "path", [str(copy), *sys.path]):
-                    del sys.modules["package_stage"], sys.modules["rebuilt_packages"]
-                    table = importlib.import_module("rebuilt_packages")
-                    stage = importlib.import_module("package_stage")
-                    self.assertEqual((stage.HERE, table.HERE), (copy.resolve(),) * 2)
-                    self.stand_in(stage, table)
-                    raise Executed(stage.main())
-
-        command = ["package_stage.py", "--jobs", str(jobs)]
-        for name in ("inputs", "work", "output"):
-            command += [f"--{name}", str(getattr(self, name))]
-        with (
-            mock.patch.object(package_stage, "HERE", checkout),
-            mock.patch.object(package_stage, "CHECKOUT", checkout),
-            mock.patch.object(package_stage.os, "execve", execve),
-            mock.patch.object(sys, "argv", command),
-        ):
-            try:
-                return package_stage.main()
-            except Executed as done:
-                return done.args[0]
-
-    def test_a_run_is_of_the_files_it_started_with_and_publishes_nothing_once_they_changed(
-        self,
-    ) -> None:
-        checkout = self.directory / "checkout"
-        (checkout / "metadata").mkdir(parents=True)
-        for name in own.FROZEN:
-            shutil.copyfile(own.HERE / name, checkout / name)
-        self.copies, real_root = [], self.root
-
-        def updated_meanwhile(*arguments) -> SimpleNamespace:
-            with (checkout / "package_stage.py").open("a") as stream:
-                stream.write("# the next version\n")
-            return real_root(*arguments)
-
-        with mock.patch.object(own, "HERE", checkout):
-            began = own.producer_digest()
-            with mock.patch.object(self, "root", updated_meanwhile):
-                self.assertEqual(self.start(checkout), 1)
-            said = str(self.said.call_args_list)
-            self.assertTrue("package_stage.py changed in the checkout" in said, said)
-            self.assertEqual(self.ran, list(self.BASES))
-            self.assertFalse((self.output / own.RECEIPT).exists())
-            # The next run is of the new files: nothing the old ones built stands for them.
-            self.assertEqual(self.start(checkout), 0)
-            self.assertEqual(self.ran, list(self.BASES))
-            receipt = own.read_receipt(self.output)
-            self.assertEqual(
-                (receipt["producer"], self.imported()[1]), (own.producer_digest(), list(self.BASES))
-            )
-            self.assertNotEqual(receipt["producer"], began)
-        self.assertEqual(len(set(self.copies)), 2)
 
     def test_one_run_at_a_time_uses_a_work_root(self) -> None:
         self.work.mkdir()
@@ -1176,38 +1106,263 @@ class KilledRun(Case):
         self.killed_while("", pid_file, work, self.directory / "archive")
 
 
-class FromACopy(Case):
-    """build-packages.sh's own command: the stage executes its copy, which takes the rest from the checkout."""
+# Loaded in every process of FromACopy's Python; it acts in the copy's alone. The build root and the recipe's
+# checkout stand in, and what the process reads of the checkout, but to compare, is written down. STAGE_TEST
+# says where, and what to do to the run.
+HOOK = r"""
+import atexit, io, json, os, sys, tarfile
+from pathlib import Path
 
-    def test_the_process_that_builds_is_the_copy_in_the_work_root(self) -> None:
-        here = own.HERE
-        said = self.directory / "said"
-        (self.directory / "sitecustomize.py").write_text(
-            "import atexit, sys\n"
-            f"atexit.register(lambda: open({str(said)!r}, 'w').write(sys.argv[0]))\n"
+
+def arm():
+    told = json.loads(os.environ["STAGE_TEST"])
+    checkout = os.path.realpath(told["checkout"]) + os.sep
+    read = []
+
+    def audit(event, arguments):
+        if event != "open" or not isinstance(arguments[0], str) or set(arguments[1] or "r") & set("wa+"):
+            return
+        if os.path.realpath(arguments[0]).startswith(checkout):
+            frame = sys._getframe()
+            while frame and frame.f_code.co_name != "changed_files":
+                frame = frame.f_back
+            if not frame:
+                read.append(arguments[0])
+
+    def report():
+        files = [getattr(module, "__file__", None) for module in list(sys.modules.values())]
+        ours = [file for file in files if file and (file.startswith(checkout) or "/producer/" in file)]
+        table = sys.modules.get("rebuilt_packages")
+        found = {"read": read, "modules": ours, "own": str(table and table.HERE), "path": sys.path}
+        Path(told["report"]).write_text(json.dumps(found))
+
+    class Root:
+        def __init__(self, _archive, _digest, work):
+            self.path = work / "packages-root"
+            (self.path / "build/out").mkdir(parents=True, exist_ok=True)
+            if told.get("update"):
+                with open(told["update"], "ab") as stream:
+                    stream.write(told["more"].encode())
+
+        def arch_flags(self):
+            return told["flags"], told["flags"]
+
+        def clear(self):
+            for file in (self.path / "build/out").iterdir():
+                file.unlink()
+
+        def put(self, _, name):
+            return self.path / name
+
+        def write(self, *_, **__):
+            pass
+
+        sudo = view = write
+
+        def run(self, command, **_):
+            base = command.split("cd /build/recipes/")[1].split(" ")[0]
+            print("building", base, flush=True)
+            made = self.path / f"build/out/{base}-1.2-3.1.pkg.tar.zst"
+            package(made, base, "1.2-3.1", {f"usr/lib/{base}": b"ours"})
+            return 0, ""
+
+    def profile(frame, event, _):
+        code = frame.f_code
+        if event == "call" and code.co_qualname == "build" and code.co_filename.endswith("package_stage.py"):
+            sys.setprofile(None)
+            stage = frame.f_globals
+            stage["Chroot"] = Root
+            stage["check_recipe"] = lambda row, _: stage["own"].Recipe(row.base, "1.2-3", (row.base,), ())
+
+    if told.get("preload"):
+        directory, module = told["preload"]
+        sys.path.insert(0, directory)
+        __import__(module)
+        sys.path.pop(0)
+    sys.addaudithook(audit)
+    atexit.register(report)
+    sys.setprofile(profile)
+
+
+if os.environ.get("DECKARIUM_STAGE_CHECKOUT"):
+    arm()
+"""
+
+
+class FromACopy(Case):
+    """build-packages.sh's own command in fresh processes, from a checkout made of the repository's files with a
+    synthetic day, its lists and inputs. The build root and the recipe's checkout are stand-ins."""
+
+    STAGE = "tools/rootfs/steam-x86_64"
+    BASES = ("lib32-thing", "thing")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.inputs, self.work, self.output, self.checkout = (
+            self.directory / name for name in ("inputs", "work", "output", "checkout")
         )
-        work = self.directory / "work"
-        command = [sys.executable, "-B", str(here / "package_stage.py"), "--work", str(work)]
-        command += [
-            "--inputs",
-            str(self.directory / "none"),
-            "--output",
-            str(self.directory / "out"),
+        self.stage = self.checkout / self.STAGE
+        shutil.copytree(ROOT / self.STAGE, self.stage, ignore=shutil.ignore_patterns("__pycache__"))
+        imported = "tools/rootfs/vulkan/build_archives.py"
+        (self.checkout / imported).parent.mkdir()
+        shutil.copyfile(ROOT / imported, self.checkout / imported)
+        lists = {"base": "thing", "desktop": "", "fonts": "", "lib32": "lib32-thing", "builder": ""}
+        for name, names in lists.items():
+            (self.stage / f"packages/{name}.txt").write_text(f"{names}\n")
+        table = self.stage / "metadata/rebuilt-packages.tsv"
+        rows = [[base, "a" * 40, "b" * 64, "default", "-", "-", "-"] for base in self.BASES]
+        table.write_text("".join("\t".join(row) + "\n" for row in [own.HEADER.split("\t"), *rows]))
+        (self.stage / "metadata/omitted.tsv").write_text(f"{omitted.HEADER}\n")
+
+        (self.inputs / "arch/packages").mkdir(parents=True)
+        lock = lockfile.read_lock()
+        for repository in lockfile.ARCH_REPOSITORIES:
+            listed = [desc(base, "1.2-3") for base in self.BASES] if repository == "core" else []
+            listed = listed or [desc(f"{repository}-filler")]
+            path = write_list(self.inputs / f"arch/{repository}.db", listed)
+            lock["arch_repositories"][repository] = lockfile.sha256_file(path)
+        (self.stage / "sources.json").write_text(json.dumps(lock))
+        cache = {}
+        for base in self.BASES:
+            package(
+                self.inputs / f"arch/packages/{base}-1.2-3-x86_64.pkg.tar.zst",
+                base,
+                "1.2-3",
+                {f"usr/lib/{base}": b"arch"},
+                pkgbuild="b" * 64,
+            )
+            sources = self.inputs / own.DIRECTORY / "sources" / base
+            sources.mkdir(parents=True)
+            (sources / "a.tar.xz").write_text(base)
+            cache[base] = package_stage.cache_digest(sources)
+        self.record = {
+            "arch_snapshot": lock["arch_snapshot"],
+            "table_sha256": lockfile.sha256_file(table),
+            "root_sha256": "c" * 64,
+            "tools": {"gcc": "1-1"},
+            "visible": {base: ["gcc"] for base in self.BASES},
+            "sources": {base: {"a.tar.xz": "d" * 64} for base in self.BASES},
+            "cache": cache,
+            "sums_only": {},
+            "wraps": {},
+            "failed_sources": {},
+        }
+
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(self.directory / "python")
+        [site] = (self.directory / "python").glob("lib/python*/site-packages")
+        (site / "stage_hook.py").write_text(HOOK + "\n\n" + inspect.getsource(package))
+        (site / "stage_hook.pth").write_text("import stage_hook\n")
+
+    def run_stage(self, **told) -> tuple[subprocess.CompletedProcess, dict]:
+        (self.inputs / own.DIRECTORY / "inputs.json").write_text(json.dumps(self.record))
+        report = self.directory / "report.json"
+        report.unlink(missing_ok=True)
+        told |= {"checkout": str(self.checkout), "report": str(report), "flags": ARCH_FLAGS}
+        command = [
+            str(self.directory / "python/bin/python"),
+            "-B",
+            str(self.stage / "package_stage.py"),
         ]
+        for name in ("inputs", "work", "output"):
+            command += [f"--{name}", str(getattr(self, name))]
         done = subprocess.run(
-            command,
+            [*command, "--jobs", "1"],
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": str(self.directory)},
+            check=False,
+            timeout=60,
+            # The checkout on the module path of whoever starts a run.
+            env={**os.environ, "PYTHONPATH": str(self.stage), "STAGE_TEST": json.dumps(told)},
+        )
+        return done, json.loads(report.read_text()) if report.is_file() else {}
+
+    def imported(self) -> list[str]:
+        """What the image's build would take, asked of the checkout in a fresh process."""
+        script = (
+            "import sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+            "import rebuilt_packages as own\n"
+            "print(*sorted(own.verified(Path(sys.argv[2]), Path(sys.argv[3]))[1]))\n"
+        )
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                script,
+                str(self.stage),
+                str(self.inputs),
+                str(self.output),
+            ],
+            capture_output=True,
+            text=True,
             check=False,
             timeout=60,
         )
-        self.assertEqual(done.returncode, 1, done.stderr)
-        self.assertIn("the package inputs are not prepared", done.stderr)
-        [copy] = (work.resolve() / "producer").iterdir()
-        self.assertEqual(said.read_text(), str(copy / "package_stage.py"))
-        for name in own.FROZEN:
-            self.assertEqual((copy / name).read_bytes(), (here / name).read_bytes(), name)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.split()
+
+    def copied(self) -> tuple[Path, list[str]]:
+        [copy] = (self.work / "producer").iterdir()
+        files = (path for path in copy.rglob("*") if path.is_file())
+        return copy, sorted(path.relative_to(copy).as_posix() for path in files)
+
+    def test_a_run_takes_nothing_of_the_checkout_but_to_compare(self) -> None:
+        done, report = self.run_stage()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        copy, _ = self.copied()
+        self.assertEqual(report["own"], str(copy / self.STAGE))
+        self.assertEqual(report["read"], [])
+        self.assertEqual(
+            [entry for entry in report["path"] if entry.startswith(str(self.checkout))], []
+        )
+        self.assertEqual(
+            [file for file in report["modules"] if not file.startswith(f"{copy}/")], []
+        )
+        loaded = {Path(file).name for file in report["modules"]}
+        self.assertLessEqual({"package_files.py", "prepare-inputs.py", "build_archives.py"}, loaded)
+        self.assertEqual(self.imported(), list(self.BASES))
+
+    def test_a_change_of_any_copied_file_during_a_run_leaves_no_receipt(self) -> None:
+        done, _ = self.run_stage()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        _, names = self.copied()
+        self.assertIn(f"{self.STAGE}/build-packages.sh", names)
+        for name in names:
+            with self.subTest(name):
+                shutil.rmtree(self.output)
+                more = "\n" if name.endswith(".json") else "# the next version\n"
+                done, _ = self.run_stage(update=str(self.checkout / name), more=more)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(f"no receipt: {name} changed in the checkout", done.stderr)
+                self.assertEqual(done.stdout.count("building "), 2)
+                self.assertFalse((self.output / own.RECEIPT).exists())
+                # The next run is of the new files: nothing the old ones built stands for them.
+                table = self.stage / "metadata/rebuilt-packages.tsv"
+                self.record["table_sha256"] = lockfile.sha256_file(table)
+                done, _ = self.run_stage()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.count("building "), 2)
+                self.assertEqual(self.imported(), list(self.BASES))
+
+    def test_a_module_from_elsewhere_stops_the_run(self) -> None:
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.mkdir()
+        shutil.copyfile(self.stage / "arch_repo.py", elsewhere / "arch_repo.py")
+        (self.stage / "unlisted.py").write_text("")
+        # From the checkout one the copy holds, the one that says where the repository is, and one the copy does
+        # not hold; and one of the copy's names from anywhere else.
+        for directory, module in (
+            (self.stage, "arch_repo"),
+            (self.stage, "steam_inputs"),
+            (self.stage, "unlisted"),
+            (elsewhere, "arch_repo"),
+        ):
+            with self.subTest(f"{directory.name}/{module}"):
+                done, _ = self.run_stage(preload=[str(directory), module])
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn(f"not of this run's copy: {directory / module}.py", done.stderr)
+                self.assertNotIn("building", done.stdout)
+                self.assertFalse((self.output / own.RECEIPT).exists())
 
 
 class Preparing(Case):

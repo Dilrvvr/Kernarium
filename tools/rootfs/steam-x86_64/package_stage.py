@@ -11,8 +11,9 @@ while what it was made from is the same (own.binding). A row that cannot be buil
 and the receipt says why; a recipe that is not the pinned one and a signature that does not hold stop the
 stage. Nothing of that root or of these recipes is part of the image.
 
-A build runs from a copy of the stage's files in its work root (own.FROZEN), so that what runs is what the
-rows and the receipt name; no receipt is written when the checkout's files no longer match that copy.
+A build copies every file of the repository it loads (own.PRODUCER) into its work root and runs from there,
+isolated, so that what runs is what the rows and the receipt name. It reads the checkout again only to compare,
+and writes no receipt when a file there no longer matches its copy.
 """
 
 from __future__ import annotations
@@ -34,15 +35,17 @@ from pathlib import Path
 __import__("sys").dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
-# The checkout a run was started from: HERE, unless this process runs from the copy, which takes every file
-# it does not hold from there.
-CHECKOUT_VARIABLE = "DECKARIUM_STAGE_CHECKOUT"
-CHECKOUT = Path(os.environ.get(CHECKOUT_VARIABLE) or HERE)
-sys.path[:0] = [str(HERE), str(CHECKOUT)]
+sys.path.insert(0, str(HERE))
 import arch_repo  # noqa: E402
 import package_files  # noqa: E402
 import rebuilt_packages as own  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
+
+# The repository this file is of, by its own place alone: a module from elsewhere must not say where a run is.
+REPOSITORY = HERE.parents[2]
+# The repository a run was started from: that one, unless this process runs from the copy in the work root.
+CHECKOUT_VARIABLE = "DECKARIUM_STAGE_CHECKOUT"
+CHECKOUT = Path(os.environ.get(CHECKOUT_VARIABLE) or REPOSITORY)
 
 RECIPE_URL = "https://gitlab.archlinux.org/archlinux/packaging/packages/{}.git"
 BUILD_USER = 1500
@@ -1006,13 +1009,29 @@ def fetch(
 
 
 def run_from_copy(work: Path) -> None:
-    """Replaces this process by the same run of a copy of the stage's files in `work`."""
-    copy = own.copy_producer(HERE, work / "producer")
+    """Replaces this process by the same run of a copy of the stage's files in `work`, isolated: no module path
+    of the caller's leads back to the checkout."""
+    copy = own.copy_producer(CHECKOUT, work / "producer")
     os.execve(
         sys.executable,
-        [sys.executable, "-B", str(copy / "package_stage.py"), *sys.argv[1:]],
-        {**os.environ, CHECKOUT_VARIABLE: str(HERE)},
+        [sys.executable, "-I", "-B", str(copy / own.STAGE / "package_stage.py"), *sys.argv[1:]],
+        {**os.environ, CHECKOUT_VARIABLE: str(CHECKOUT)},
     )
+
+
+def require_the_copy() -> None:
+    """Loads the last of a run's modules and stops when one of this repository's did not come from the copy."""
+    package_files._prepare()
+    names = {Path(name).name for name in own.PRODUCER if name.endswith(".py")}
+    files = [getattr(module, "__file__", None) for module in list(sys.modules.values())]
+    outside = sorted(
+        str(path)
+        for path in (Path(file).resolve() for file in files if file)
+        if (path.name in names or path.is_relative_to(CHECKOUT))
+        and not path.is_relative_to(REPOSITORY)
+    )
+    if outside:
+        raise own.RebuiltError(f"not of this run's copy: {', '.join(outside)}")
 
 
 def at_least(lowest: int):
@@ -1045,8 +1064,9 @@ def main() -> int:
     parser.add_argument("--jobs", type=at_least(1), default=os.cpu_count() or 1)
     options = parser.parse_args()
     try:
-        if CHECKOUT == HERE:
+        if CHECKOUT == REPOSITORY:
             run_from_copy(options.work.resolve())
+        require_the_copy()
         return build(
             options.inputs.resolve(),
             options.work.resolve(),
