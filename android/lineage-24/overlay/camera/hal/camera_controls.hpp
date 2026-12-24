@@ -743,7 +743,11 @@ private:
 // automatic request is the top of its range, the manual request's is its frame duration's), or 0 when it asks for none. The
 // camera takes whole rates. An automatic request gets the nearest, as always. A manual exposure runs no faster than its frame
 // duration and no faster than its exposure (the device shortens an exposure that its frame interval is too short for), so the
-// rate rounds down, with the slack of a duration that Android rounded up to the nanosecond (33333334 ns is 30).
+// rate rounds down, except that a rate within five in ten thousand under a whole one is that one. A third step of an
+// exposure range is that far over an interval by two minimum exposures in a maximum (333'348'667 ns in 23 us to 1 s), and
+// Android and the device round a duration by less; 29.97 frames a second is twice as far from 30 and stays 29. The device
+// shortens such an exposure by no more than that, where an exposure counts as the one asked within five percent
+// (exposure_time_is).
 [[nodiscard]] inline std::uint32_t frame_rate_of(double wanted, bool manual, std::int64_t exposure_ns) noexcept
 {
     constexpr std::int64_t slowest = 1, fastest = 240;
@@ -752,7 +756,7 @@ private:
     if (!std::isfinite(wanted) || !(wanted > 0.0)) return 0;
     wanted = std::min(wanted, double(fastest));
     if (!manual) return std::uint32_t(std::clamp<std::int64_t>(std::llround(wanted), slowest, fastest));
-    constexpr double slack = 1.0 + 1e-6;
+    constexpr double slack = 1.0 + 5e-4;
     std::int64_t rate = std::clamp<std::int64_t>(std::int64_t(std::floor(wanted * slack)), slowest, fastest);
     if (exposure_ns > 0) {
         const auto outlasts = std::int64_t(std::floor(1e9 / double(exposure_ns) * slack));
@@ -816,11 +820,13 @@ public:
         return !(has_record && (newest_flags & unavailable) != 0);
     }
 
-    // The longest the hold lasts: the host's own limit for a write to take effect, and two frames of the exposure (the one
-    // under way and the next, which has it). The hold is cut short by a flush or a close (the caller's cancel).
-    [[nodiscard]] static constexpr std::int64_t bound_ns(std::int64_t exposure_ns) noexcept
+    // The longest the hold lasts: the host's own limit for a write to take effect, and two frames (the one under way and the
+    // next, which has it). A frame lasts the interval of the rate the camera runs at (`fps`, 0 for unknown), which is longer
+    // than the exposure where the rate rounds down. The hold is cut short by a flush or a close (the caller's cancel).
+    [[nodiscard]] static constexpr std::int64_t bound_ns(std::int64_t exposure_ns, std::uint32_t fps) noexcept
     {
-        return 1'000'000'000 + 2 * std::clamp<std::int64_t>(exposure_ns, 0, 2'000'000'000);
+        const std::int64_t interval_ns = fps != 0 ? 1'000'000'000 / std::int64_t(fps) : 0;
+        return 1'000'000'000 + 2 * std::clamp<std::int64_t>(std::max(exposure_ns, interval_ns), 0, 2'000'000'000);
     }
 
     // Starts holding for the exposure the request wrote. `newest` is the sequence of the newest record when the write was

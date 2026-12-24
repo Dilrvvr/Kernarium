@@ -12,6 +12,7 @@
 #include <numbers>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "camera_controls.hpp"
@@ -338,9 +339,16 @@ void check_the_hold_ends_by_the_records_of_the_host()
     }
 
     // The bound: the host's own limit, and two frames of a long exposure; never negative or unlimited.
-    require(ExposureHold::bound_ns(0) == 1'000'000'000, "a second");
-    require(ExposureHold::bound_ns(667'000'000) == 1'000'000'000 + 2 * std::int64_t(667'000'000), "and two frames of the exposure");
-    require(ExposureHold::bound_ns(-5) == 1'000'000'000 && ExposureHold::bound_ns(std::numeric_limits<std::int64_t>::max()) == 5'000'000'000,
+    // Two frames are two intervals of the rate the camera runs at, which is longer than the exposure where the rate rounds
+    // down: a 400 ms exposure runs at two frames a second, a 510 ms one at one.
+    require(ExposureHold::bound_ns(0, 0) == 1'000'000'000, "a second");
+    require(ExposureHold::bound_ns(8'333'333, 30) == 1'000'000'000 + 2 * std::int64_t(33'333'333), "two frames of the rate");
+    require(ExposureHold::bound_ns(400'000'000, 2) == 2'000'000'000, "two frames of 500 ms");
+    require(ExposureHold::bound_ns(510'000'000, 1) == 3'000'000'000, "two frames of a second");
+    require(ExposureHold::bound_ns(667'000'000, 0) == 1'000'000'000 + 2 * std::int64_t(667'000'000), "no rate: the exposure's");
+    require(ExposureHold::bound_ns(1'000'000'000, 2) == 3'000'000'000, "never shorter than the exposure");
+    require(ExposureHold::bound_ns(-5, 0) == 1'000'000'000 &&
+                ExposureHold::bound_ns(std::numeric_limits<std::int64_t>::max(), 1) == 5'000'000'000,
             "within limits");
 }
 
@@ -793,6 +801,21 @@ void check_the_frame_rate_of_an_exposure()
     require(frame_rate_of(29.97, true, 0) == 29, "29.97 is 29");
     require(frame_rate_of(1e9 / 33'333'334.0, true, 0) == 30, "a duration that Android rounded up to the nanosecond is 30");
     require(frame_rate_of(1e9 / 33'333'333.0, true, 0) == 30, "and the one it rounded down");
+    // A rate within five in ten thousand of a whole one is that one. The third step of an exposure range of 23 us to 1 s is
+    // 333'348'667 ns, 2.99987 frames a second: at two the camera runs 500 ms frames and the hold is over before the exposure
+    // is in. The device shortens such an exposure to the 333 ms of three frames, by less than 0.005 percent.
+    require(frame_rate_of(30.0, true, 333'348'667) == 3, "a third step of the range is three");
+    require(frame_rate_of(1e9 / 333'348'667.0, true, 333'348'667) == 3, "and with a frame duration of the exposure");
+    // The third step of other ranges: their minimum over their maximum is the offset (2 min / max).
+    for (const auto& [low, high] : {std::pair<std::int64_t, std::int64_t>{22'000, 333'333'333}, {100'000, 1'000'000'000},
+                                    {30'000, 500'000'000}}) {
+        for (std::int64_t step = 1; step <= 2; ++step) {
+            const std::int64_t exposure = low + step * ((high - low) / 3);
+            const double whole = 1e9 / double(step * high / 3);
+            require(frame_rate_of(240.0, true, exposure) == std::uint32_t(std::max(1.0, std::floor(whole + 1e-9))),
+                    "a third step runs at the whole rate of the step");
+        }
+    }
     // And never faster than the exposure: a 667 ms exposure on a 2 fps stream is shortened to 500 ms by the device.
     require(frame_rate_of(1e9 / 666'675'000.0, true, 666'675'000) == 1, "666 ms: one frame a second");
     require(frame_rate_of(30.0, true, 500'000'000) == 2, "500 ms: two a second");
