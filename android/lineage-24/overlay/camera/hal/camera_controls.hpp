@@ -765,24 +765,31 @@ private:
     return std::uint32_t(rate);
 }
 
-// An iPhone takes some frames (four, seen on an iPhone 15 Pro Max) before a new frame time applies, so the frames of the
-// requests behind a long exposure still take that long, and they are queued ahead of the next capture. Opening the video
-// anew drops what the device had on the way. A short manual exposure asks for none of it: the hold waits for that one.
+// An iPhone takes some frames (four or five, seen on an iPhone 15 Pro Max) before a new frame time or a new long exposure
+// applies to a running video. The frames of the requests behind a long exposure still take that long and are queued ahead of
+// the next capture, and the front camera's frames of a long exposure just written still have the old one after the hold's
+// bound. Opening the video anew drops what the device had on the way, and the host applies the settings before the first frame.
+// A change among short exposures asks for none of it: the hold waits for that one.
 class LongExposure {
 public:
     // Frames longer than this are not borne for the few that are on the way: an eighth of a second.
     static constexpr std::int64_t kLongNs = 125'000'000;
 
-    // A request's manual exposure, 0 for an automatic one: true for the first automatic request after a long exposure.
-    [[nodiscard]] bool ended(std::int64_t manual_exposure_ns) noexcept
+    // A request's manual exposure, 0 for an automatic one (whose sensitivity is not asked for), and its sensitivity: true when
+    // it changes from the request before, from a long exposure or to one.
+    [[nodiscard]] bool changes(std::int64_t manual_exposure_ns, std::int64_t sensitivity) noexcept
     {
-        const bool ended = long_ && manual_exposure_ns == 0;
-        long_ = manual_exposure_ns > kLongNs;
-        return ended;
+        const std::int64_t iso = manual_exposure_ns != 0 ? sensitivity : 0;
+        const bool changes = (manual_exposure_ns != exposure_ns_ || iso != sensitivity_) &&
+                             (manual_exposure_ns > kLongNs || exposure_ns_ > kLongNs);
+        exposure_ns_ = manual_exposure_ns;
+        sensitivity_ = iso;
+        return changes;
     }
 
 private:
-    bool long_ = false;
+    std::int64_t exposure_ns_ = 0;
+    std::int64_t sensitivity_ = 0;
 };
 
 // Whether a record states the exposure time that a request wrote (`asked_ns`), as either host states it: the device's own reading
