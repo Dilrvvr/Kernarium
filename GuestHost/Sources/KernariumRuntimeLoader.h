@@ -428,6 +428,11 @@ int kernarium_runtime_loader_enable_port_forwarding(int enabled);
 int kernarium_runtime_loader_port_forward_states(
     kernarium_runtime_port_forward_state* _Nullable states, size_t capacity);
 int kernarium_runtime_loader_check_port_forwards(void);
+/* Names the service types Android finds devices on the local network by, as
+ * kernarium_runtime_set_local_discovery_function does (runtime API 73); an
+ * empty or no list switches the search off. Returns -ENODEV when no runtime is
+ * loaded. */
+int kernarium_runtime_loader_set_local_discovery(const char* _Nullable types);
 /* Starts a capture of the guest's display, as
  * kernarium_runtime_capture_guest_frame_function does (runtime API 66), and
  * returns -ENODEV, without calling the callback, when no runtime is loaded. */
@@ -550,6 +555,10 @@ void kernarium_runtime_loader_set_audio_activity_handler(
 int kernarium_runtime_loader_audio_activity(
     int* _Nullable stream,
     int* _Nullable silence);
+/* Whether the guest gave its sound output something audible within the last
+ * `milliseconds` (see kernarium_runtime_get_audio_heard_function, runtime API
+ * 74): 1 or 0, or -ENODEV when no runtime is loaded. */
+int kernarium_runtime_loader_audio_heard(uint32_t milliseconds);
 /* Sets how the guest's sound behaves while the application is not in front (a
  * KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value; see
  * kernarium_runtime_set_audio_background_function). Returns 0, or a negated

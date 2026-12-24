@@ -249,12 +249,13 @@ public:
 	/* `hook(context)` runs on the resolver's thread when a sibling check is
 	 * about to be asked, after the question's own query has ended, so a test
 	 * changes what the system knows between the two. A null hook turns it
-	 * off. */
+	 * off and leaves the context, which a call on its way may still read. */
 	void set_before_sibling_for_testing(void (*hook)(void *),
 					    void *context) noexcept
 	{
-		before_sibling_context_for_testing_.store(
-			context, std::memory_order_relaxed);
+		if (hook != nullptr)
+			before_sibling_context_for_testing_.store(
+				context, std::memory_order_relaxed);
 		before_sibling_for_testing_.store(hook, std::memory_order_release);
 	}
 	/* `hook(context)` runs on the resolver's thread just before each query is

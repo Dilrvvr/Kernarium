@@ -101,7 +101,10 @@ struct SessionSettingsSheet: View {
                     if model.host.supportsPointer { pointer }
                     if let probe = model.inputProbe { inputProbe(probe) }
                     if normalSession,
-                       model.capabilities.adbOverNetwork || model.capabilities.textMessages || model.offersPortForwarding {
+                        model.capabilities.adbOverNetwork || model.capabilities.textMessages
+                            || model.offersPortForwarding
+                            || model.offersLocalDiscovery
+                    {
                         developer(session)
                     } else if recoverySession, model.capabilities.adbOverNetwork {
                         adbOverNetwork(session)
@@ -530,14 +533,15 @@ struct SessionSettingsSheet: View {
     // MARK: Developer
 
     /// ADB over network with its footer, and, as a group of its own under that
-    /// footer, the entrances to port forwarding and the text message bar, so
-    /// the footer describes the toggle alone.
+    /// footer, the entrance to port forwarding, the device search's switch and
+    /// the text message bar, so the footer describes the toggle alone.
     @ViewBuilder
     private func developer(_ session: SessionState) -> some View {
         if model.capabilities.adbOverNetwork { adbOverNetwork(session) }
-        if model.offersPortForwarding || model.offersTextMessage {
+        if model.offersPortForwarding || model.offersLocalDiscovery || model.offersTextMessage {
             Section {
                 if model.offersPortForwarding { PortForwardingRow { portForwardingOpen = true } }
+                if model.offersLocalDiscovery { LocalDiscoveryRows(model: model) }
                 if model.offersTextMessage { textMessageRow }
             } header: {
                 // The group stands alone only where there is no ADB section above it.

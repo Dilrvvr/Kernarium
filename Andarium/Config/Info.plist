@@ -45,6 +45,50 @@
 	<false/>
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<!-- Screens to cast to -->
+		<string>_googlecast._tcp</string>
+		<string>_androidtvremote2._tcp</string>
+		<string>_amzn-wplay._tcp</string>
+		<string>_viziocast._tcp</string>
+		<string>_airplay._tcp</string>
+		<string>_raop._tcp</string>
+		<!-- Printers and scanners -->
+		<string>_ipp._tcp</string>
+		<string>_ipps._tcp</string>
+		<string>_printer._tcp</string>
+		<string>_pdl-datastream._tcp</string>
+		<string>_uscan._tcp</string>
+		<string>_uscans._tcp</string>
+		<string>_scanner._tcp</string>
+		<string>_sane-port._tcp</string>
+		<!-- File shares and servers -->
+		<string>_smb._tcp</string>
+		<string>_afpovertcp._tcp</string>
+		<string>_nfs._tcp</string>
+		<string>_ftp._tcp</string>
+		<string>_sftp-ssh._tcp</string>
+		<string>_webdav._tcp</string>
+		<string>_webdavs._tcp</string>
+		<string>_http._tcp</string>
+		<!-- Remote access -->
+		<string>_ssh._tcp</string>
+		<string>_rfb._tcp</string>
+		<!-- Home control -->
+		<string>_hap._tcp</string>
+		<string>_home-assistant._tcp</string>
+		<string>_hue._tcp</string>
+		<string>_esphomelib._tcp</string>
+		<!-- Speakers and players -->
+		<string>_spotify-connect._tcp</string>
+		<string>_sonos._tcp</string>
+		<string>_heos-audio._tcp</string>
+		<string>_soundtouch._tcp</string>
+		<string>_xbmc-jsonrpc-h._tcp</string>
+		<!-- Games -->
+		<string>_nvstream._tcp</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

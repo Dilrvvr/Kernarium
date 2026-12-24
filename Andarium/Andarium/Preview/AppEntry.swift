@@ -239,6 +239,7 @@ struct AppEntry {
         "settings-side-keys": "sideKeys",
         "settings-feedback": "diagnostics",
         "settings-text-message": "developer", "settings-port-forwarding": "developer",
+        "settings-local-discovery": "developer", "settings-local-discovery-refused": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-adb-commands": "adb-commands-network",
         "settings-accessibility": "accessibility",
@@ -677,7 +678,8 @@ struct AppEntry {
             "settings-old-apps-turn-on-open",
             "settings-old-apps-turn-off", "settings-old-apps-refused", "settings-old-apps-empty",
             "settings-old-apps-failed", "settings-old-apps-loading",
-            "settings-port-forwarding", "settings-port-forwarding-page":
+            "settings-port-forwarding", "settings-port-forwarding-page",
+            "settings-local-discovery", "settings-local-discovery-refused":
             let session = model.session
             switch screen {
             case "settings-adb", "settings-adb-commands":
@@ -698,6 +700,7 @@ struct AppEntry {
             }
             Self.playOldApps(screen: screen, in: model, play: play)
             Self.playPortForwarding(screen: screen, in: model)
+            Self.playLocalDiscovery(screen: screen, in: model)
             // The guest operations play on the full-screen overlay with
             // Settings already gone.
             let operation = Self.operationScreens.contains(screen)
@@ -907,6 +910,18 @@ struct AppEntry {
         model.guest?.portForwardingOn = allOn
         model.scriptedPortForwarding = scripted
         model.refreshPortForwarding()
+    }
+
+    /// The device search's screens: the switch off, and on with the local
+    /// network refused. `-localDiscovery YES` turns the switch on where iOS
+    /// allows it.
+    @MainActor
+    private static func playLocalDiscovery(screen: String, in model: AppModel) {
+        guard screen.hasPrefix("settings-local-discovery") else { return }
+        let scripted = ScriptedLocalDiscovery()
+        scripted.refuses = screen.hasSuffix("-refused")
+        model.guest?.localDiscovery = scripted.refuses || UserDefaults.standard.bool(forKey: "localDiscovery")
+        model.scriptedLocalDiscovery = scripted
     }
 
     /// The screens that show a guest operation on the full-screen overlay.
