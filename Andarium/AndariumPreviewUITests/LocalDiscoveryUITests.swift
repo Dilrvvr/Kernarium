@@ -37,8 +37,7 @@ final class LocalDiscoveryUITests: XCTestCase {
         let (app, toggle) = open("home-local-discovery")
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertTrue(toggle.label.contains("Device discovery"), toggle.label)
-        XCTAssertTrue(
-            toggle.label.contains("Android apps can find printers, speakers and more on your Wi-Fi."), toggle.label)
+        XCTAssertTrue(toggle.label.contains("On your local network"), toggle.label)
         attachPicture("local-discovery-off")
         tap(toggle)
         let on = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: toggle)

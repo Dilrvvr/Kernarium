@@ -650,6 +650,7 @@ struct LocalDiscoveryRow: View {
             .labelsHidden()
             .accessibilityIdentifier("home-local-discovery-switch")
         }
+        .accessibilityHint(refused ? String(localized: "Andarium is not allowed to use the local network. Turning this on offers to open Settings.") : "")
         .onAppear { model.localDiscoveryRowAppeared() }
         .onDisappear { model.localDiscoveryRowDisappeared() }
     }
