@@ -52,12 +52,15 @@ LOG_TAIL = 20000
 # are not.
 LOCK_WAIT = 10
 LOCK_HELD = 75
+# The status of a run whose root could not be set up (ENTER).
+NOT_SET_UP = 70
 
 # Run inside new mount, PID and (unless the sources are fetched) network namespaces:
 # ROOT NETWORK COMMAND VIEW. With a VIEW, /usr, /etc and the package database are seen through its whiteouts
 # (Chroot.view).
 ENTER = r"""
 set -e
+trap 'exit 70' EXIT
 root=$1 network=$2 command=$3 view=$4
 if [ -n "$view" ]; then
 	for top in usr etc var/lib/pacman/local; do
@@ -379,7 +382,10 @@ class Chroot:
             with log.open("rb") as stream:
                 stream.seek(max(stream.seek(0, os.SEEK_END) - LOG_TAIL, 0))
                 output = stream.read()
-        # Not a failure of the command: it never ran, and no row may take Arch's package for it.
+        # Neither is a failure of the command: it never ran, and no row may take Arch's package for it.
+        if status == NOT_SET_UP:
+            said = output.decode("utf-8", "replace")[-500:]
+            raise own.RebuiltError(f"the build root could not be set up: {said}")
         if status == LOCK_HELD:
             raise own.RebuiltError(
                 f"processes of an earlier command still use {self.commands.parent}"

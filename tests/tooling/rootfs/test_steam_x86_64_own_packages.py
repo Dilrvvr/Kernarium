@@ -941,6 +941,20 @@ class RunLine(Case):
         with self.assertRaisesRegex(own.RebuiltError, "earlier command"):
             self.argv(status=package_stage.LOCK_HELD)
 
+    def test_a_root_that_could_not_be_set_up_is_no_result(self) -> None:
+        with self.assertRaisesRegex(own.RebuiltError, "could not be set up"):
+            self.argv(status=package_stage.NOT_SET_UP)
+
+    def test_only_a_setup_that_failed_has_that_status(self) -> None:
+        for mount, status in ((1, package_stage.NOT_SET_UP), (0, 5)):
+            # Stand-ins for what needs root; the command ends with 5.
+            for name, code in (("mount", mount), ("ip", 0), ("chroot", 5)):
+                (self.directory / "bin" / name).write_text(f"#!/bin/sh\nexit {code}\n")
+                (self.directory / "bin" / name).chmod(0o755)
+            argv = ["sh", "-c", package_stage.ENTER, "sh", str(self.directory), "no", "true", ""]
+            done = subprocess.run(argv, capture_output=True, check=False)
+            self.assertEqual(done.returncode, status, done.stderr)
+
     def test_a_log_is_read_from_its_end(self) -> None:
         self.argv(log=self.directory / "log")
         self.assertEqual(len(self.output), package_stage.LOG_TAIL)
