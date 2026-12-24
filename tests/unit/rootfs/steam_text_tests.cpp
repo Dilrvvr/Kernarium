@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <span>
 #include <string>
@@ -234,7 +235,7 @@ void require_wrong_saved_keys_are_refused() {
     encodeSaved(saved, words);
     SavedKeys read;
     std::vector<std::uint32_t> changed = words;
-    changed[0] = 2;
+    changed[0] = savedVersion - 1;
     require(!decodeSaved(changed, read), "another version");
     changed = words;
     changed[1] = 1;
@@ -266,11 +267,17 @@ void require_the_width_is_kept() {
 
 struct FakeClock {
     Clock::time_point time{std::chrono::seconds(100)};
+    // Whether nobody waits for the text any more; asked in every wait.
+    std::function<bool()> over{};
     [[nodiscard]] Clock::time_point now() const {
         return time;
     }
-    void sleepUntil(Clock::time_point until) {
+    bool sleepUntil(Clock::time_point until) {
         time = std::max(time, until);
+        return !over || !over();
+    }
+    void pause(Clock::duration duration) {
+        time += duration;
     }
 };
 
@@ -280,33 +287,69 @@ struct Event {
     Clock::time_point time{};
 };
 
-// Records what a text does; a key press takes a millisecond.
+// Records what a text does; a key press takes a millisecond. A part's events are b (the window is
+// the one, and the part begins), m (the map), q (a question), a (the window is still the one), p (a
+// press), r (the releases), s (a keysym), y (all keysyms taken) and e (the part ends).
 struct FakeKeys {
     FakeClock& clock;
     std::vector<Event> events{};
     bool answers = true;
+    bool wayland = false;
+    bool steam = false;
+    int partsAllowed = 1 << 30;
+    bool stays = true;
     int pressLimit = 1 << 30;
+    int expected = 0;
 
+    bool note(char kind, int value = 0) {
+        events.push_back({kind, value, clock.time});
+        return true;
+    }
+    bool beginPart() {
+        note('b');
+        return partsAllowed-- > 0;
+    }
+    void endPart() {
+        note('e');
+    }
+    bool aimed() {
+        note('a');
+        return stays;
+    }
+    [[nodiscard]] bool direct() const {
+        return wayland;
+    }
+    [[nodiscard]] bool paced() const {
+        return steam;
+    }
+    bool symbol(std::uint32_t value) {
+        return note('s', static_cast<int>(value));
+    }
+    bool sync() {
+        return note('y');
+    }
     bool lend(const std::array<std::uint32_t, lentCount>& wanted) {
         int count = 0;
         for (const std::uint32_t symbol : wanted)
             count += symbol != 0;
-        events.push_back({'m', count, clock.time});
-        return true;
+        return note('m', count);
     }
     bool ping() {
-        events.push_back({'q', answers ? 1 : 0, clock.time});
+        note('q', answers ? 1 : 0);
         return answers;
+    }
+    void expect(std::span<const std::uint8_t> codes) {
+        expected = static_cast<int>(codes.size());
     }
     bool press(std::uint8_t code) {
         if (pressLimit-- <= 0)
             return false;
-        events.push_back({'p', code, clock.time});
+        note('p', code);
         clock.time += milliseconds(1);
         return true;
     }
-    void awaitReleases(std::size_t count, milliseconds) {
-        events.push_back({'r', static_cast<int>(count), clock.time});
+    void awaitReleases(milliseconds) {
+        note('r', expected);
     }
 };
 
@@ -315,42 +358,6 @@ std::string kinds(const std::vector<Event>& events) {
     for (const Event& event : events)
         text += event.kind;
     return text;
-}
-
-bool never() {
-    return false;
-}
-
-void require_the_order_of_a_text() {
-    FakeClock clock;
-    FakeKeys keys{clock};
-    Typist<FakeClock> typist(clock);
-    const auto began = clock.time;
-    require(typist.letters(keys, std::u32string_view(U"ab"), never), "typed");
-    require(kinds(keys.events) == "mqqpprqq",
-        "the map, two questions, the presses, their releases, two questions");
-    require(clock.time - began >= settleLeast, "a while for a program that looks a letter up late");
-    keys.events.clear();
-    std::u32string text;
-    for (int index = 0; index < 40; ++index)
-        text += static_cast<char32_t>(U'\u0400' + index);
-    clock.time += burstRest;
-    require(typist.letters(keys, text, never), "typed");
-    const std::string sequence = kinds(keys.events);
-    require(sequence.starts_with("mqq" + std::string(partLimit, 'p') + "rqqmqq"),
-        "every map change is followed by two questions before a press");
-    require(std::count(sequence.begin(), sequence.end(), 'm') == 2, "32 and 8 letters");
-}
-
-void require_a_window_that_does_not_answer() {
-    FakeClock clock;
-    FakeKeys keys{clock};
-    keys.answers = false;
-    Typist<FakeClock> typist(clock);
-    const auto began = clock.time;
-    require(typist.letters(keys, std::u32string_view(U"a"), never), "typed");
-    require(kinds(keys.events) == "mqprq", "one question each time");
-    require(clock.time - began >= 2 * silentWait + settleLeast, "and a wait in its place");
 }
 
 // The sizes of the parts that were typed.
@@ -363,9 +370,9 @@ std::vector<int> part_sizes(const std::vector<Event>& events) {
     return sizes;
 }
 
-std::size_t presses(const std::vector<Event>& events) {
+std::size_t count_of(const std::vector<Event>& events, char kind) {
     return static_cast<std::size_t>(std::count_if(
-        events.begin(), events.end(), [](const Event& event) { return event.kind == 'p'; }));
+        events.begin(), events.end(), [kind](const Event& event) { return event.kind == kind; }));
 }
 
 // The most keys that reach the window with no rest of burstRest between them.
@@ -383,13 +390,96 @@ std::size_t longest_run(const std::vector<Event>& events) {
     return longest;
 }
 
-void require_the_pace() {
+void require_the_order_of_a_text() {
     FakeClock clock;
     FakeKeys keys{clock};
     Typist<FakeClock> typist(clock);
+    const auto began = clock.time;
+    require(typist.letters(keys, std::u32string_view(U"ab")), "typed");
+    require(kinds(keys.events) == "bmqqapprqqe",
+        "the part begins, the map, two questions, the window again, the presses, their releases, "
+        "two questions");
+    require(clock.time - began >= settleLeast, "a while for a program that looks a letter up late");
+    keys.events.clear();
+    std::u32string text;
+    for (int index = 0; index < 40; ++index)
+        text += static_cast<char32_t>(U'\u0400' + index);
+    require(typist.letters(keys, text), "typed");
+    const std::string part = "bmqqa" + std::string(partLimit, 'p') + "rqqe";
+    require(kinds(keys.events) == part + "bmqqapppppppprqqe",
+        "every part asks for the window again, and every map change is followed by two questions");
+}
+
+void require_a_window_that_does_not_answer() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    keys.answers = false;
+    Typist<FakeClock> typist(clock);
+    const auto began = clock.time;
+    require(typist.letters(keys, std::u32string_view(U"a")), "typed");
+    require(kinds(keys.events) == "bmqapre", "one question, no more");
+    require(clock.time - began >= silentWait + settleLeast, "and one short wait in its place");
+    require(clock.time - began < silentWait + settleLeast + milliseconds(10), "and no other");
+}
+
+void require_the_window_and_the_way_stay() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    const std::u32string text(100, U'x');
+    keys.partsAllowed = 1;
+    require(!typist.letters(keys, text), "another window at the second part");
+    require(count_of(keys.events, 'p') == partLimit && count_of(keys.events, 'm') == 1,
+        "nothing for the other window, not even a map");
+    require(kinds(keys.events).ends_with("be"), "and what the part changed is put back");
+    keys.events.clear();
+    keys.partsAllowed = 1 << 30;
+    keys.stays = false;
+    require(
+        !typist.letters(keys, std::u32string_view(U"ab")), "another window after the questions");
+    require(kinds(keys.events) == "bmqqae", "no press for it");
+}
+
+void require_a_wayland_program_gets_keysyms() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    keys.wayland = true;
+    Typist<FakeClock> typist(clock);
+    require(typist.letters(keys, std::u32string_view(U"a€")), "typed");
+    require(kinds(keys.events) == "bssye", "no map and no questions");
+    require(keys.events[1].value == 'a' && keys.events[2].value == 0x010020ac, "the letters");
+    keys.events.clear();
+    require(typist.key(keys, backspaceCode, backspaceSym, 2), "pressed");
+    require(kinds(keys.events) == "bssye" && keys.events[1].value == 0xff08, "backspace's keysym");
+    keys.events.clear();
+    keys.partsAllowed = 1;
+    require(!typist.letters(keys, std::u32string(100, U'x')), "another window");
+    require(count_of(keys.events, 's') == partLimit, "one part");
+}
+
+void require_a_key_taken_twice_waits() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    require(typist.letters(keys, std::u32string_view(U"aab")), "typed");
+    std::vector<Clock::time_point> times;
+    for (const Event& event : keys.events) {
+        if (event.kind == 'p')
+            times.push_back(event.time);
+    }
+    require(times.size() == 3 && times[1] - times[0] >= repeatGap,
+        "the same key again only after a gap, or a program takes it for a repeat");
+    require(times[2] - times[1] < repeatGap, "another key at once");
+}
+
+void require_the_pace() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    keys.steam = true;
+    Typist<FakeClock> typist(clock);
     const std::u32string text(200, U'x');
-    require(typist.letters(keys, text, never), "typed");
-    require(presses(keys.events) == 200, "every letter is pressed");
+    require(typist.letters(keys, text), "typed");
+    require(count_of(keys.events, 'p') == 200, "every letter is pressed");
     require(longest_run(keys.events) == burstLimit, "never more than 40 without a rest");
     require(part_sizes(keys.events) == std::vector<int>{32, 8, 32, 8, 32, 8, 32, 8, 32, 8},
         "and 40 at once each time");
@@ -398,21 +488,32 @@ void require_the_pace() {
     keys.events.clear();
     clock.time += burstRest;
     const auto began = clock.time;
-    require(typist.letters(keys, text.substr(0, 40), never), "typed");
+    require(typist.letters(keys, text.substr(0, 40)), "typed");
     require(keys.events.front().time == began, "at once");
     require(part_sizes(keys.events) == std::vector<int>{32, 8}, "a new run");
+}
+
+void require_other_windows_do_not_rest() {
+    FakeClock clock;
+    FakeKeys keys{clock};
+    Typist<FakeClock> typist(clock);
+    const std::u32string text(200, U'x');
+    require(typist.letters(keys, text), "typed");
+    require(part_sizes(keys.events) == std::vector<int>{32, 32, 32, 32, 32, 32, 8}, "whole parts");
+    require(longest_run(keys.events) == 200, "and no rest");
 }
 
 void require_the_run_counts_across_texts() {
     FakeClock clock;
     FakeKeys keys{clock};
+    keys.steam = true;
     Typist<FakeClock> typist(clock);
     const std::u32string part(30, U'x');
-    require(typist.letters(keys, part, never), "typed");
+    require(typist.letters(keys, part), "typed");
     const Clock::time_point before = clock.time;
     keys.events.clear();
     clock.time += burstRest - milliseconds(1);
-    require(typist.letters(keys, part, never), "typed");
+    require(typist.letters(keys, part), "typed");
     require(part_sizes(keys.events) == std::vector<int>{10, 20},
         "10 are left of the run when the rest was too short");
     require(keys.events.back().time - before >= 2 * burstRest - milliseconds(1),
@@ -424,40 +525,153 @@ void require_a_stop_and_a_failure() {
     FakeKeys keys{clock};
     Typist<FakeClock> typist(clock);
     const std::u32string text(100, U'x');
-    int asked = 0;
-    require(!typist.letters(keys, text, [&asked] { return ++asked > 1; }), "stopped");
-    require(std::count_if(keys.events.begin(), keys.events.end(),
-                [](const Event& event) { return event.kind == 'p'; }) == 32,
-        "after the part that was on its way");
+    clock.over = [&keys] { return count_of(keys.events, 'e') != 0; };
+    require(!typist.letters(keys, text), "stopped");
+    require(count_of(keys.events, 'p') == partLimit, "after the part that was on its way");
+
     keys.events.clear();
+    keys.steam = true;
     clock.time += burstRest;
     const auto began = clock.time;
-    require(!typist.letters(keys, text, [&] { return clock.time - began >= burstRest; }),
-        "stopped in the rest");
-    require(presses(keys.events) == burstLimit, "nothing is typed after it");
+    clock.over = [&clock, began] { return clock.time - began >= burstRest; };
+    require(!typist.letters(keys, text), "stopped in the rest");
+    require(count_of(keys.events, 'p') == burstLimit, "nothing is typed after it");
+
     keys.events.clear();
+    keys.steam = false;
+    keys.answers = false;
     clock.time += burstRest;
+    const auto silent = clock.time;
+    clock.over = [&clock, silent] { return clock.time - silent >= silentWait; };
+    require(!typist.letters(keys, text), "stopped in the wait for a silent window");
+    require(count_of(keys.events, 'p') == 0 && kinds(keys.events).ends_with("e"), "no press");
+
+    keys.events.clear();
+    keys.answers = true;
+    clock.over = [&keys] { return count_of(keys.events, 'q') != 0; };
+    require(!typist.letters(keys, text), "stopped during the questions");
+    require(count_of(keys.events, 'p') == 0, "no press");
+
+    keys.events.clear();
+    clock.over = {};
     keys.pressLimit = 3;
-    require(!typist.letters(keys, std::u32string_view(U"abcdef"), never),
-        "a press that failed ends the text");
+    require(!typist.letters(keys, std::u32string_view(U"abcdef")), "a press that failed ends it");
+    require(kinds(keys.events).ends_with("pppe"), "and the part is ended");
 }
 
 void require_single_keys() {
     FakeClock clock;
     FakeKeys keys{clock};
     Typist<FakeClock> typist(clock);
-    require(typist.key(keys, backspaceCode, 3, never), "pressed");
-    require(kinds(keys.events) == "qqppprqq", "asked before and after, no map");
+    require(typist.key(keys, backspaceCode, backspaceSym, 3), "pressed");
+    require(kinds(keys.events) == "bqqappprqqe", "asked before and after, no map");
     require(std::all_of(keys.events.begin(), keys.events.end(),
                 [](const Event& event) { return event.kind != 'p' || event.value == 22; }),
         "backspace");
     keys.events.clear();
-    require(!typist.key(keys, enterCode, 3, [] { return true; }), "stopped before the first");
+    keys.answers = false;
+    const auto silent = clock.time;
+    require(typist.key(keys, enterCode, returnSym, 1), "pressed");
+    require(clock.time - silent < settleLeast + milliseconds(10), "a silent window costs no wait");
+    keys.answers = true;
+    keys.events.clear();
+    clock.over = [] { return true; };
+    require(!typist.key(keys, enterCode, returnSym, 3), "stopped before the first");
     require(keys.events.empty(), "nothing pressed");
+    clock.over = {};
+    keys.steam = true;
     clock.time += burstRest;
-    require(typist.key(keys, backspaceCode, 100, never), "pressed");
-    require(presses(keys.events) == 100 && longest_run(keys.events) == burstLimit,
+    require(typist.key(keys, backspaceCode, backspaceSym, 100), "pressed");
+    require(count_of(keys.events, 'p') == 100 && longest_run(keys.events) == burstLimit,
         "backspaces rest like letters");
+}
+
+void require_steam_is_known_by_its_class() {
+    using namespace std::string_view_literals;
+    require(steamClass("steamwebhelper\0steam\0"sv), "the client's pages");
+    require(steamClass("steam\0Steam\0"sv), "its own windows");
+    require(steamClass("steamwebhelper\0Chromium\0"sv), "also by the program's name");
+    require(!steamClass("gtkfield\0Gtkfield\0"sv), "another program");
+    require(!steamClass("steam_app_570\0steam_app_570\0"sv), "a game Steam started");
+    require(!steamClass("steam"sv) && !steamClass({}), "no class");
+}
+
+void require_the_names_and_answers() {
+    using namespace std::string_view_literals;
+    require(displayName(":1\0\0\0"sv) == ":1" && displayName(":0") == ":0", "a display");
+    require(displayName("").empty() && displayName("wayland-0").empty() &&
+            displayName("\0:0"sv).empty(),
+        "not one");
+    const std::array<std::uint32_t, 5> answer{300, 7, 0x1000006, 0, 0};
+    require(answersPing(answer, 300, 7, 0x1000006), "the answer");
+    require(!answersPing(answer, 301, 7, 0x1000006), "another message");
+    require(!answersPing(answer, 300, 8, 0x1000006), "an earlier question's");
+    require(!answersPing(answer, 300, 7, 0x1000005), "another window's");
+}
+
+void require_only_our_releases_count() {
+    Releases releases;
+    require(releases.done(), "none to wait for");
+    const std::array<std::uint8_t, 3> codes{10, 10, 11};
+    releases.expect(codes);
+    releases.saw(10);
+    releases.saw(38); // a hand's
+    releases.saw(1000);
+    releases.saw(11);
+    releases.saw(11);
+    require(!releases.done(), "one of ours is still to come");
+    releases.saw(10);
+    require(releases.done(), "all have come");
+}
+
+void require_the_saved_keys_keep_all() {
+    std::vector<std::uint32_t> map = usualMap(3);
+    SavedKeys saved;
+    std::array<std::uint32_t, lentCount> wanted{};
+    wanted[46] = 'q';
+    require(lendKeys(map, 3, wanted, saved), "lent");
+    wanted[46] = 'w';
+    require(lendKeys(map, 3, wanted, saved), "lent again");
+    saved.locked = true;
+    std::vector<std::uint32_t> words(savedSize(3));
+    encodeSaved(saved, words);
+    SavedKeys read;
+    require(decodeSaved(words, read) && read.locked && read.perCode == 3 && read.lent[46] == 'w' &&
+            read.earlier[46] == 'q' && read.usual[46] == saved.usual[46],
+        "Caps Lock, the letter given, the one before it and the usual keys");
+}
+
+// The service may be killed after it noted a code's new letter and before the server's map had it.
+void require_a_code_taken_again_comes_back() {
+    std::vector<std::uint32_t> map = usualMap(2);
+    SavedKeys saved;
+    std::array<std::uint32_t, lentCount> wanted{};
+    wanted[0] = 0x3b1;
+    require(lendKeys(map, 2, wanted, saved), "lent");
+    std::vector<std::uint32_t> unwritten = map;
+    wanted[0] = 0x3b2;
+    require(lendKeys(unwritten, 2, wanted, saved), "noted");
+    require(returnKeys(map, 2, saved) && map == usualMap(2), "the code holds the earlier letter");
+}
+
+// A layout that the server put there meanwhile may have our letter on one level.
+void require_only_our_letters_are_given_back() {
+    std::vector<std::uint32_t> map = usualMap(2);
+    SavedKeys saved;
+    std::array<std::uint32_t, lentCount> wanted{};
+    wanted[0] = 0x6c6;
+    require(lendKeys(map, 2, wanted, saved), "lent");
+    map[place(0, 2) + 1] = 0x6e6;
+    require(!returnKeys(map, 2, saved) && map[place(0, 2) + 1] == 0x6e6, "left as it is");
+}
+
+void require_a_refused_text_leaves_nothing() {
+    std::array<char32_t, 8> out{};
+    std::size_t count = 0;
+    const std::array<std::uint8_t, 7> bytes{'s', 'e', 'c', 'r', 'e', 't', 0xff};
+    require(!decodeText(bytes, out, count) && count == 0, "refused");
+    require(std::all_of(out.begin(), out.end(), [](char32_t letter) { return letter == 0; }),
+        "and nothing of it stays");
 }
 
 } // namespace
@@ -475,9 +689,20 @@ int main() {
     require_the_width_is_kept();
     require_the_order_of_a_text();
     require_a_window_that_does_not_answer();
+    require_the_window_and_the_way_stay();
+    require_a_wayland_program_gets_keysyms();
+    require_a_key_taken_twice_waits();
     require_the_pace();
+    require_other_windows_do_not_rest();
     require_the_run_counts_across_texts();
     require_a_stop_and_a_failure();
     require_single_keys();
+    require_steam_is_known_by_its_class();
+    require_the_names_and_answers();
+    require_only_our_releases_count();
+    require_the_saved_keys_keep_all();
+    require_a_code_taken_again_comes_back();
+    require_only_our_letters_are_given_back();
+    require_a_refused_text_leaves_nothing();
     return 0;
 }

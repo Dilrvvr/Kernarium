@@ -4,6 +4,9 @@
 # log, leaves no core file, and gives the usual key map back when it stops, also when it was killed.
 [Unit]
 Description=Text of the host's keyboard
+# The socket unit holds the port; the service cannot run without it.
+Requires=kernarium-text.socket
+After=kernarium-text.socket
 
 [Service]
 User=deck

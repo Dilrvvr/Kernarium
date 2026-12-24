@@ -611,16 +611,29 @@ presses of backspace and of Enter, and a request that gives the usual key map ba
 before the host presses a key of its own.
 
 The service lends the ordinary letter and digit key codes of the X server to the
-letters of a text (`XChangeKeyboardMapping`), asks the focused window twice
-whether it has caught up (`_NET_WM_PING`), presses the codes and, after five
-seconds without text, gives the usual map back. In the gaming session it presses them
-through XTEST, in the desktop session through KWin's fake input, which KWin offers
-it because of [its desktop entry](overlay/usr/share/applications/kernarium-text.desktop)
+letters of a text (`XChangeKeyboardMapping`), asks the window that has the focus
+twice whether it has caught up (`_NET_WM_PING`; a window that takes no such
+question gets 0.3 seconds instead), presses the codes and, after five seconds
+without text, gives the usual map back. In the gaming session it presses them
+through XTEST, on the X server gamescope names as the one with the keyboard; in
+the desktop session through KWin's fake input, which KWin offers it because of
+[its desktop entry](overlay/usr/share/applications/kernarium-text.desktop)
 (XTEST raises a permission dialog there), and a Wayland program there takes the
-keysyms without any map. The usual map is kept on the X server while codes are
-lent, and comes back when the service stops or dies (`--restore`). Steam's page
-loses a key when about 50 reach it without a pause, so at most 40 keys go
-together, and the next ones wait 2.5 seconds.
+keysyms without any map.
+
+A text goes in parts of at most 32 letters. Before each the service asks again
+who would get it, and ends the text, with the answer that it was refused, when
+another window or the other way has the focus, or when Control, Alt or Super is
+held. A part of it may then have arrived. From one Wayland program to another is
+a change it does not see. Caps Lock is off while a part is typed. A text also
+ends when the host closes the connection, or only its sending side, when a newer
+connection waits and when the service stops. A step that X or KWin does not
+answer within eight seconds ends the service.
+
+The usual map and Caps Lock are noted on the X server while they are changed,
+and come back when the service stops or dies (`--restore`). Steam's page loses a
+key when about 50 reach it without a pause, so to a window of Steam (by its
+`WM_CLASS`) at most 40 keys go together, and the next ones wait 2.5 seconds.
 
 A game that has no text field takes a letter that is not on a US key for the key
 it was lent, and may act on it.

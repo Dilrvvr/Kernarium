@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 namespace kernarium::text {
@@ -29,6 +30,12 @@ inline constexpr std::uint32_t eraseLimit = 4096;
 inline constexpr std::size_t requestLimit = headerSize + textLimit;
 inline constexpr std::uint8_t answerTaken = 1;
 inline constexpr std::uint8_t answerRefused = 0;
+
+// Overwrites what was typed, also where the compiler sees no later read.
+inline void wipe(void* data, std::size_t size) {
+    std::memset(data, 0, size);
+    __asm__ __volatile__("" : : "r"(data) : "memory");
+}
 
 struct Request {
     Type type{};
@@ -86,11 +93,9 @@ enum class Parse { complete, partial, malformed };
     return count <= eraseLimit ? count : 0;
 }
 
-// Appends the text's code points to `out` from `count` on, and moves `count`. False, and `count`
-// as it was, for anything that is not strict UTF-8, holds a control character, or does not fit.
-[[nodiscard]] inline bool decodeText(
-    std::span<const std::uint8_t> utf8, std::span<char32_t> out, std::size_t& count) {
-    std::size_t at = count;
+// Writes the text's code points to `out` from `at` on, and moves `at` past each.
+[[nodiscard]] inline bool appendText(
+    std::span<const std::uint8_t> utf8, std::span<char32_t> out, std::size_t& at) {
     for (std::size_t index = 0; index < utf8.size();) {
         const std::uint8_t lead = utf8[index];
         std::size_t more = 0;
@@ -127,8 +132,21 @@ enum class Parse { complete, partial, malformed };
         out[at++] = value;
         index += more + 1;
     }
-    count = at;
     return true;
+}
+
+// Appends the text's code points to `out` from `count` on, and moves `count`. False, with `count`
+// as it was and nothing of the text left in `out`, for anything that is not strict UTF-8, holds a
+// control character, or does not fit.
+[[nodiscard]] inline bool decodeText(
+    std::span<const std::uint8_t> utf8, std::span<char32_t> out, std::size_t& count) {
+    std::size_t at = count;
+    const bool good = appendText(utf8, out, at);
+    if (good)
+        count = at;
+    else
+        wipe(out.data() + count, (at - count) * sizeof out[0]);
+    return good;
 }
 
 } // namespace kernarium::text

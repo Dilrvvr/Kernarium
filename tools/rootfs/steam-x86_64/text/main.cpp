@@ -3,8 +3,8 @@
 // in the desktop session. Its socket unit holds the vsock port and only the host is served. It
 // writes nothing anywhere, and overwrites what it held of a text when the text is done.
 //
-// kernarium-text --restore gives the usual key maps back and ends: the unit runs it when the
-// service stopped, also when it was killed.
+// kernarium-text --restore gives the usual key maps and Caps Lock back and ends: the unit runs it
+// when the service stopped, also when it was killed.
 
 #include "kwin_input.hpp"
 #include "text_protocol.hpp"
@@ -13,6 +13,7 @@
 
 #include <linux/vm_sockets.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -27,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -41,8 +43,20 @@ using Clock = std::chrono::steady_clock;
 // The usual map is back this long after the last letter, unless the host asks sooner: a program that
 // is busy, such as Steam just after its start, reads the letters late.
 constexpr std::chrono::milliseconds idleLimit{5000};
-// And not sooner than this after it, when the host asks: Wine looks a letter up late.
+// And not sooner than this after it: Wine looks a letter up late.
 constexpr std::chrono::milliseconds releaseGuard{200};
+
+// A key that types nothing, and Caps Lock's in X's codes and in the input layer's.
+constexpr std::uint8_t unusedCode = 8;
+constexpr std::uint32_t capsKey = 58;
+
+// What a hung X server or KWin does not answer is not waited for: after this many seconds with no
+// step done, the process ends, and its unit gives the usual map back.
+constexpr unsigned stepLimit = 8;
+
+void arm() {
+    alarm(stepLimit);
+}
 
 std::string runtimeDirectory() {
     if (const char* set = std::getenv("XDG_RUNTIME_DIR"))
@@ -101,7 +115,7 @@ std::unique_ptr<text::XKeyboard> openKeyboard(const std::string& runtime) {
         std::unique_ptr<text::XKeyboard> keyboard = text::XKeyboard::open(display, keys);
         if (!keyboard)
             continue;
-        if (!keyboard->focusChain().empty())
+        if (keyboard->focused().program != 0)
             return keyboard;
         if (!other)
             other = std::move(keyboard);
@@ -109,110 +123,273 @@ std::unique_ptr<text::XKeyboard> openKeyboard(const std::string& runtime) {
     return other;
 }
 
-struct SystemClock {
-    [[nodiscard]] static Clock::time_point now() {
-        return Clock::now();
+// Whether Caps Lock is on; none when the server did not say.
+std::optional<bool> capsOn(text::XKeyboard& keyboard) {
+    const auto held = keyboard.modifiers();
+    if (!held)
+        return std::nullopt;
+    return (*held & XCB_MOD_MASK_LOCK) != 0;
+}
+
+// Caps Lock on or off: in the desktop session KWin presses its key, which also counts for Wayland
+// programs; in gamescope's session XKB sets it.
+bool setCapsLock(text::XKeyboard& keyboard, text::KWinInput* input, bool on) {
+    if (input == nullptr) {
+        // XTEST's keyboard brings the state of the last real one with its first key, so a key that
+        // does nothing comes first.
+        if (!on && !keyboard.xtest(unusedCode))
+            return false;
+        return keyboard.lockCaps(on) && capsOn(keyboard) == on;
     }
-    static void sleepUntil(Clock::time_point time) {
-        std::this_thread::sleep_until(time);
+    if (capsOn(keyboard) == on)
+        return true;
+    if (!keyboard.capsKeyIsUsual() || !input->key(capsKey) || !input->sync())
+        return false;
+    for (int attempt = 0; attempt < 60; ++attempt) {
+        if (capsOn(keyboard) == on)
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
     }
-};
+    return false;
+}
 
 // The way into the session that runs now: gamescope's (the lent key codes, pressed through XTEST)
 // or KWin's (pressed through fake input, and for a Wayland program as keysyms). It is also the
 // `Keys` of the typist.
 class Session {
 public:
+    explicit Session(std::string runtime) : runtime_(std::move(runtime)) {}
+
     static std::unique_ptr<Session> open(const std::string& runtime) {
-        auto session = std::make_unique<Session>();
-        if (accepting(runtime + "/gamescope-0")) {
-            session->keyboard_ = openKeyboard(runtime);
+        arm();
+        auto session = std::make_unique<Session>(runtime);
+        // XTEST raises a permission dialog in KWin's session, so its fake input comes first; a
+        // gamescope there, for a game, has a socket of the same name as the gaming session's.
+        session->input_ = text::KWinInput::open(runtime);
+        if (!session->input_) {
+            if (!accepting(runtime + "/gamescope-0"))
+                return nullptr;
+            session->openInGamescope();
             if (!session->keyboard_)
                 return nullptr;
-        } else {
-            // XTEST raises a permission dialog in KWin's session, so only its fake input will do.
-            session->input_ = text::KWinInput::open(runtime);
-            if (!session->input_)
-                return nullptr;
-            session->keyboard_ = openKeyboard(runtime);
         }
         return session;
     }
 
-    // Chooses the way for the window that has the focus now. False when no window can take text.
+    // Takes the window that has the focus now for the text that begins. False when none can take
+    // text.
     bool focus() {
-        direct_ = false;
-        std::vector<xcb_window_t> chain;
-        if (keyboard_)
-            chain = keyboard_->focusChain();
-        if (!chain.empty() && (!input_ || keyboard_->isClientWindow(chain))) {
-            keyboard_->target(chain.front());
-            return true;
-        }
-        direct_ = input_ != nullptr;
-        return direct_ && input_->hasKeysym();
+        const std::optional<Aim> aim = look();
+        if (!aim)
+            return false;
+        began_ = *aim;
+        return true;
+    }
+    // Whether the window and the way are still the ones the text began with.
+    bool aimed() {
+        const std::optional<Aim> aim = look();
+        return aim && aim->window == began_.window;
     }
     // A Wayland program has the focus: keysyms, no key map.
     [[nodiscard]] bool direct() const {
-        return direct_;
+        return began_.window == 0;
     }
+    [[nodiscard]] bool paced() const {
+        return began_.steam;
+    }
+
+    bool beginPart() {
+        if (!aimed())
+            return false;
+        if (!keyboard_)
+            return true;
+        const auto held = keyboard_->modifiers();
+        // Held with a letter, these make a command of it.
+        constexpr std::uint16_t commands = XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | XCB_MOD_MASK_4;
+        if (!held || (*held & commands) != 0)
+            return false;
+        if ((*held & XCB_MOD_MASK_LOCK) == 0)
+            return true;
+        // Caps Lock would make capitals of the letters: off for the part, and noted first, so that
+        // it comes back also when the service is killed.
+        if (!keyboard_->noteLock(true))
+            return false;
+        unlocked_ = true;
+        return setCapsLock(*keyboard_, input_.get(), false);
+    }
+    void endPart() {
+        arm();
+        if (!unlocked_ || !setCapsLock(*keyboard_, input_.get(), true))
+            return;
+        static_cast<void>(keyboard_->noteLock(false));
+        unlocked_ = false;
+    }
+
     bool symbol(std::uint32_t value) {
+        arm();
         return input_->keysym(value);
     }
     bool sync() {
+        arm();
         return input_->sync();
     }
     bool restore() {
+        arm();
         return !keyboard_ || keyboard_->restore();
     }
 
     bool lend(const std::array<std::uint32_t, text::lentCount>& wanted) {
+        arm();
         return keyboard_->lend(wanted);
     }
     bool ping() {
+        arm();
         return keyboard_->ping();
     }
+    void expect(std::span<const std::uint8_t> codes) {
+        arm();
+        keyboard_->expect(codes);
+    }
     bool press(std::uint8_t code) {
-        keyboard_->expect();
+        arm();
         return input_ ? input_->key(code - 8u) : keyboard_->xtest(code);
     }
-    void awaitReleases(std::size_t count, std::chrono::milliseconds limit) {
+    void awaitReleases(std::chrono::milliseconds limit) {
+        arm();
         if (input_)
             static_cast<void>(input_->sync());
-        keyboard_->awaitReleases(count, limit);
+        keyboard_->awaitReleases(limit);
     }
 
 private:
+    // Who gets a text: an X window, or with no window a Wayland program.
+    struct Aim {
+        xcb_window_t window = 0;
+        bool steam = false;
+    };
+
+    // gamescope may run two X servers, one for Steam and one for games, and says on the first
+    // which of them has the keyboard.
+    void openInGamescope() {
+        const std::vector<std::string> keys = authorities(runtime_);
+        for (const std::string& display : displays()) {
+            auto guide = text::XKeyboard::open(display, keys);
+            if (guide && !guide->focusDisplay().empty()) {
+                guide_ = std::move(guide);
+                break;
+            }
+        }
+        keyboard_ =
+            guide_ ? text::XKeyboard::open(guide_->focusDisplay(), keys) : openKeyboard(runtime_);
+    }
+
+    std::optional<Aim> look() {
+        arm();
+        // Plasma's X server may start late, and again.
+        if (input_ && (!keyboard_ || keyboard_->broken()))
+            keyboard_ = openKeyboard(runtime_);
+        if (guide_) {
+            const std::string named = guide_->focusDisplay();
+            if (!named.empty() && (!keyboard_ || named != keyboard_->name()))
+                return std::nullopt;
+        }
+        if (keyboard_) {
+            const text::Focused now = keyboard_->focused();
+            if (now.program != 0 && (!input_ || now.kept)) {
+                keyboard_->ask(now.asked);
+                return Aim{now.program, now.steam};
+            }
+        }
+        if (input_ && input_->hasKeysym())
+            return Aim{};
+        return std::nullopt;
+    }
+
+    const std::string runtime_;
     std::unique_ptr<text::XKeyboard> keyboard_;
+    std::unique_ptr<text::XKeyboard> guide_; // only where gamescope names a display
     std::unique_ptr<text::KWinInput> input_; // none in gamescope's session
-    bool direct_ = false;
+    Aim began_;
+    bool unlocked_ = false;
 };
 
-int acceptHost(int listener) {
-    sockaddr_vm peer{};
-    socklen_t size = sizeof peer;
-    const int client =
-        accept4(listener, reinterpret_cast<sockaddr*>(&peer), &size, SOCK_CLOEXEC | SOCK_NONBLOCK);
-    if (client >= 0 && peer.svm_cid != VMADDR_CID_HOST) {
-        close(client);
-        return -1;
-    }
-    return client;
-}
+// The waits of the service, which end when nobody waits for a text any more. It is the typist's
+// clock.
+struct Host {
+    int listener;
+    int signals;
+    int client = -1;
+    int waiting = -1; // a newer connection, not yet served
+    bool gone = false; // the client closed its side
+    bool ending = false; // the service stops
+    bool failed = false; // because something broke
 
-bool readable(int descriptor) {
-    pollfd watched{descriptor, POLLIN, 0};
-    return poll(&watched, 1, 0) > 0;
-}
+    [[nodiscard]] static Clock::time_point now() {
+        return Clock::now();
+    }
+    static void pause(Clock::duration duration) {
+        std::this_thread::sleep_for(duration);
+    }
+    bool sleepUntil(Clock::time_point time) {
+        arm();
+        for (;;) {
+            std::array<pollfd, 3> watched{
+                {{signals, POLLIN, 0}, {listener, POLLIN, 0}, {client, POLLRDHUP, 0}}};
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(time - now());
+            if (poll(watched.data(), watched.size(),
+                    static_cast<int>(std::max<std::int64_t>(0, left.count()))) < 0) {
+                if (errno == EINTR)
+                    continue;
+                fail();
+                return false;
+            }
+            heed(watched);
+            if (ending || gone || waiting >= 0)
+                return false;
+            if (now() >= time)
+                return true;
+        }
+    }
+    // What a poll of the signals, the listener and the client, in this order, says about the end.
+    void heed(const std::array<pollfd, 3>& watched) {
+        if (watched[0].revents != 0)
+            ending = true;
+        if ((watched[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+            fail();
+        else if (watched[1].revents != 0 && waiting < 0)
+            accept();
+        if ((watched[2].revents & (POLLRDHUP | POLLHUP | POLLERR)) != 0)
+            gone = true;
+    }
+    // Takes a connection of the host's; any other is closed.
+    void accept() {
+        sockaddr_vm peer{};
+        socklen_t size = sizeof peer;
+        const int accepted = accept4(
+            listener, reinterpret_cast<sockaddr*>(&peer), &size, SOCK_CLOEXEC | SOCK_NONBLOCK);
+        if (accepted < 0) {
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ECONNABORTED)
+                fail();
+        } else if (peer.svm_cid != VMADDR_CID_HOST) {
+            close(accepted);
+        } else {
+            waiting = accepted;
+        }
+    }
+    void fail() {
+        ending = failed = true;
+    }
+};
 
 class Server {
 public:
-    Server(int listener, int signals) : listener_(listener), signals_(signals) {}
+    Server(int listener, int signals) : host_{listener, signals} {}
 
-    void run() {
-        while (!ending_) {
-            std::array<pollfd, 3> watched{
-                {{signals_, POLLIN, 0}, {listener_, POLLIN, 0}, {client_, POLLIN, 0}}};
+    // False when the service ends because something broke.
+    bool run() {
+        while (!host_.ending) {
+            std::array<pollfd, 3> watched{{{host_.signals, POLLIN, 0}, {host_.listener, POLLIN, 0},
+                {host_.client, POLLIN, 0}}};
             int wait = -1;
             if (session_) {
                 const auto left =
@@ -220,19 +397,24 @@ public:
                 wait = static_cast<int>(std::max<std::int64_t>(0, left.count()));
             }
             // Nothing runs while nothing comes: an idle guest is not woken by this.
-            if (poll(watched.data(), watched.size(), wait) < 0 && errno != EINTR)
+            alarm(0);
+            if (poll(watched.data(), watched.size(), wait) < 0) {
+                if (errno != EINTR)
+                    host_.fail();
+                continue;
+            }
+            host_.heed(watched);
+            if (host_.ending)
                 break;
-            if (watched[0].revents != 0)
-                break;
-            if (watched[1].revents != 0)
-                adopt(acceptHost(listener_));
-            if (watched[2].revents != 0 && client_ == watched[2].fd)
+            adopt(std::exchange(host_.waiting, -1));
+            if (watched[2].revents != 0 && host_.client == watched[2].fd)
                 receive();
-            adopt(std::exchange(waiting_, -1));
+            adopt(std::exchange(host_.waiting, -1));
             if (session_ && Clock::now() >= typed_ + idleLimit)
-                close();
+                static_cast<void>(close());
         }
         drop();
+        return !host_.failed;
     }
 
 private:
@@ -241,96 +423,64 @@ private:
         if (client < 0)
             return;
         drop();
-        client_ = client;
+        host_.client = client;
     }
 
     void drop() {
-        if (client_ >= 0)
-            ::close(client_);
-        client_ = -1;
+        if (host_.client >= 0)
+            ::close(host_.client);
+        host_.client = -1;
+        host_.gone = false;
         filled_ = 0;
         text::wipe(buffer_.data(), buffer_.size());
-        close();
+        static_cast<void>(close());
     }
 
     // The usual map is back and the letters are forgotten.
-    void close() {
-        if (session_)
-            static_cast<void>(session_->restore());
-        session_.reset();
+    bool close() {
+        bool done = true;
+        if (session_) {
+            std::this_thread::sleep_until(typed_ + releaseGuard);
+            done = session_->restore();
+            session_.reset();
+        }
         typist_.clear();
-    }
-
-    // Whether the text that is being typed is to end: the service stops, or another connection
-    // from the host waits.
-    bool stopping() {
-        if (readable(signals_))
-            ending_ = true;
-        if (waiting_ < 0 && readable(listener_))
-            waiting_ = acceptHost(listener_);
-        return ending_ || waiting_ >= 0;
+        return done;
     }
 
     Session* ready() {
         if (session_ && !session_->focus())
-            close();
+            static_cast<void>(close());
         if (!session_) {
             session_ = Session::open(runtime_);
             if (session_ && !session_->focus())
-                close();
+                static_cast<void>(close());
         }
         return session_.get();
     }
 
+    // A text that did not get through leaves no lent codes behind.
+    bool ended(bool done) {
+        typed_ = Clock::now();
+        if (!done)
+            static_cast<void>(close());
+        return done;
+    }
+
     bool typeLetters(std::span<const char32_t> letters) {
         Session* session = ready();
-        if (!session)
-            return false;
-        bool done = true;
-        if (session->direct()) {
-            for (std::size_t at = 0; done && at < letters.size(); ++at) {
-                done = (at % text::partLimit != 0 || (!stopping() && session->sync())) &&
-                    session->symbol(text::keysymFor(letters[at]));
-            }
-            done = done && session->sync();
-        } else {
-            done = typist_.letters(*session, letters, [this] { return stopping(); });
-        }
-        typed_ = Clock::now();
-        return done;
+        return session != nullptr && ended(typist_.letters(*session, letters));
     }
 
     bool pressKey(std::uint8_t code, std::uint32_t symbol, std::size_t count) {
         Session* session = ready();
-        if (!session)
-            return false;
-        bool done = true;
-        if (session->direct()) {
-            for (std::size_t at = 0; done && at < count; ++at) {
-                done = (at % text::partLimit != 0 || (!stopping() && session->sync())) &&
-                    session->symbol(symbol);
-            }
-            done = done && session->sync();
-        } else {
-            done = typist_.key(*session, code, count, [this] { return stopping(); });
-        }
-        typed_ = Clock::now();
-        return done;
-    }
-
-    bool release() {
-        if (!session_)
-            return true;
-        std::this_thread::sleep_until(typed_ + releaseGuard);
-        const bool done = session_->restore();
-        close();
-        return done;
+        return session != nullptr && ended(typist_.key(*session, code, symbol, count));
     }
 
     void answer(bool taken, std::size_t count) {
         const std::uint8_t byte = taken ? text::answerTaken : text::answerRefused;
-        for (std::size_t index = 0; index < count && client_ >= 0; ++index) {
-            if (send(client_, &byte, 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1)
+        for (std::size_t index = 0; index < count && host_.client >= 0; ++index) {
+            if (send(host_.client, &byte, 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1)
                 drop();
         }
     }
@@ -346,8 +496,8 @@ private:
     void receive() {
         bool gone = false;
         while (filled_ < buffer_.size()) {
-            const ssize_t count =
-                recv(client_, buffer_.data() + filled_, buffer_.size() - filled_, MSG_DONTWAIT);
+            const ssize_t count = recv(
+                host_.client, buffer_.data() + filled_, buffer_.size() - filled_, MSG_DONTWAIT);
             if (count > 0) {
                 filled_ += static_cast<std::size_t>(count);
                 continue;
@@ -363,7 +513,7 @@ private:
     }
 
     void serve() {
-        while (client_ >= 0 && !ending_ && waiting_ < 0) {
+        while (host_.client >= 0 && !host_.ending && !host_.gone && host_.waiting < 0) {
             text::Request request;
             std::size_t size = 0;
             const text::Parse parsed = text::parseRequest({buffer_.data(), filled_}, request, size);
@@ -389,7 +539,7 @@ private:
                 break;
             case text::Type::release:
                 consume(size);
-                answer(release(), 1);
+                answer(close(), 1);
                 break;
             }
         }
@@ -419,13 +569,8 @@ private:
     }
 
     const std::string runtime_ = runtimeDirectory();
-    const int listener_;
-    const int signals_;
-    int client_ = -1;
-    int waiting_ = -1;
-    bool ending_ = false;
-    SystemClock clock_;
-    text::Typist<SystemClock> typist_{clock_};
+    Host host_;
+    text::Typist<Host> typist_{host_};
     std::unique_ptr<Session> session_;
     Clock::time_point typed_{};
     std::array<std::uint8_t, 2 * text::requestLimit> buffer_{};
@@ -449,14 +594,22 @@ int main(int argc, char** argv) {
         const std::string runtime = runtimeDirectory();
         const std::vector<std::string> keys = authorities(runtime);
         for (const std::string& display : displays()) {
-            if (auto keyboard = text::XKeyboard::open(display, keys))
-                static_cast<void>(keyboard->restore());
+            arm();
+            auto keyboard = text::XKeyboard::open(display, keys);
+            if (!keyboard)
+                continue;
+            if (keyboard->lockNoted()) {
+                const auto input = text::KWinInput::open(runtime);
+                static_cast<void>(setCapsLock(*keyboard, input.get(), true));
+                static_cast<void>(keyboard->noteLock(false));
+            }
+            static_cast<void>(keyboard->restore());
         }
         return 0;
     }
     // The socket unit holds the port and passes it as descriptor 3.
     constexpr int listener = 3;
-    if (argc != 1 || !listening(listener))
+    if (argc != 1 || !listening(listener) || fcntl(listener, F_SETFL, O_NONBLOCK) != 0)
         return 1;
     std::signal(SIGPIPE, SIG_IGN);
     sigset_t stops;
@@ -468,6 +621,5 @@ int main(int argc, char** argv) {
     if (signals < 0)
         return 1;
     Server server(listener, signals);
-    server.run();
-    return 0;
+    return server.run() ? 0 : 1;
 }

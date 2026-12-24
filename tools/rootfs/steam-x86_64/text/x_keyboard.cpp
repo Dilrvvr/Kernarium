@@ -3,12 +3,19 @@
 
 #include <xcb/xinput.h>
 #include <xcb/xtest.h>
+// xcb/xkb.h names a member of one of its structs "explicit".
+#define explicit explicit_
+#include <xcb/xkb.h>
+#undef explicit
 
 #include <poll.h>
 #include <stdlib.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
+#include <utility>
 
 namespace kernarium::text {
 
@@ -16,11 +23,47 @@ namespace {
 
 constexpr std::chrono::milliseconds pingLimit{1000};
 constexpr const char* savedName = "_KERNARIUM_TEXT_KEYS";
+constexpr std::uint8_t capsCode = 66;
+constexpr std::uint32_t capsSym = 0xffe5;
 
 template <class Reply> using Owned = std::unique_ptr<Reply, decltype(&std::free)>;
 
 template <class Reply> Owned<Reply> own(Reply* reply) {
     return {reply, &std::free};
+}
+
+// Nothing of another client comes between what is read and what is written under it, such as a
+// --restore beside a service that has just started.
+class Grab {
+public:
+    explicit Grab(xcb_connection_t* connection) : connection_(connection) {
+        xcb_grab_server(connection_);
+    }
+    ~Grab() {
+        xcb_ungrab_server(connection_);
+        xcb_flush(connection_);
+    }
+    Grab(const Grab&) = delete;
+    Grab& operator=(const Grab&) = delete;
+
+private:
+    xcb_connection_t* connection_;
+};
+
+std::string_view value(const xcb_get_property_reply_t* reply) {
+    return {static_cast<const char*>(xcb_get_property_value(reply)),
+        static_cast<std::size_t>(xcb_get_property_value_length(reply))};
+}
+
+Owned<xcb_get_property_reply_t> property(xcb_connection_t* connection, xcb_window_t window,
+    xcb_atom_t name, xcb_atom_t type, std::uint32_t words) {
+    return own(xcb_get_property_reply(
+        connection, xcb_get_property(connection, 0, window, name, type, 0, words), nullptr));
+}
+
+bool anyLent(const SavedKeys& saved) {
+    return std::any_of(
+        saved.lent.begin(), saved.lent.end(), [](std::uint32_t symbol) { return symbol != 0; });
 }
 
 } // namespace
@@ -43,7 +86,7 @@ std::unique_ptr<XKeyboard> XKeyboard::open(
             xcb_disconnect(connection);
             return nullptr;
         }
-        std::unique_ptr<XKeyboard> keyboard(new XKeyboard(connection, screens.data->root));
+        std::unique_ptr<XKeyboard> keyboard(new XKeyboard(connection, screens.data->root, display));
         if (!keyboard->start())
             return nullptr;
         return keyboard;
@@ -51,8 +94,8 @@ std::unique_ptr<XKeyboard> XKeyboard::open(
     return nullptr;
 }
 
-XKeyboard::XKeyboard(xcb_connection_t* connection, xcb_window_t root)
-    : connection_(connection), root_(root) {}
+XKeyboard::XKeyboard(xcb_connection_t* connection, xcb_window_t root, std::string name)
+    : connection_(connection), root_(root), name_(std::move(name)) {}
 
 XKeyboard::~XKeyboard() {
     xcb_disconnect(connection_);
@@ -68,11 +111,16 @@ bool XKeyboard::start() {
         connection_, xcb_input_xi_query_version(connection_, 2, 2), nullptr));
     if (!version || version->major_version < 2)
         return false;
+    const auto keyboard = own(xcb_xkb_use_extension_reply(connection_,
+        xcb_xkb_use_extension(connection_, XCB_XKB_MAJOR_VERSION, XCB_XKB_MINOR_VERSION), nullptr));
+    if (!keyboard || !keyboard->supported)
+        return false;
 
     protocols_ = atom("WM_PROTOCOLS");
     pingAtom_ = atom("_NET_WM_PING");
     stateAtom_ = atom("WM_STATE");
     savedAtom_ = atom(savedName);
+    focusDisplayAtom_ = atom("GAMESCOPE_KEYBOARD_FOCUS_DISPLAY");
     if (protocols_ == XCB_ATOM_NONE || pingAtom_ == XCB_ATOM_NONE || savedAtom_ == XCB_ATOM_NONE)
         return false;
 
@@ -106,12 +154,14 @@ void XKeyboard::handle(const xcb_generic_event_t& event) {
     const std::uint8_t type = event.response_type & 0x7f;
     if (type == XCB_CLIENT_MESSAGE) {
         const auto& message = reinterpret_cast<const xcb_client_message_event_t&>(event);
-        if (message.type == protocols_ && message.data.data32[0] == pingAtom_)
-            answered_ = message.data.data32[1];
+        if (message.type == protocols_ && message.format == 32 &&
+            answersPing(
+                std::span<const std::uint32_t, 5>(message.data.data32), pingAtom_, stamp_, asked_))
+            answered_ = true;
     } else if (type == XCB_GE_GENERIC) {
         const auto& generic = reinterpret_cast<const xcb_ge_generic_event_t&>(event);
         if (generic.extension == inputOpcode_ && generic.event_type == XCB_INPUT_RAW_KEY_RELEASE)
-            ++releases_;
+            releases_.saw(reinterpret_cast<const xcb_input_raw_key_release_event_t&>(event).detail);
     }
 }
 
@@ -133,57 +183,75 @@ template <class Done> bool XKeyboard::wait(Done done, std::chrono::milliseconds 
     }
 }
 
-std::vector<xcb_window_t> XKeyboard::focusChain() {
-    std::vector<xcb_window_t> chain;
+bool XKeyboard::broken() const {
+    return xcb_connection_has_error(connection_) != 0;
+}
+
+std::string XKeyboard::focusDisplay() {
+    const auto reply =
+        property(connection_, root_, focusDisplayAtom_, XCB_GET_PROPERTY_TYPE_ANY, 16);
+    // This connection may only be read for this: its events do not stay.
+    drain();
+    if (!reply || reply->type == XCB_ATOM_NONE)
+        return {};
+    return std::string(displayName(value(reply.get())));
+}
+
+Focused XKeyboard::focused() {
+    Focused found;
     const auto focus =
         own(xcb_get_input_focus_reply(connection_, xcb_get_input_focus(connection_), nullptr));
     if (!focus)
-        return chain;
+        return found;
     xcb_window_t window = focus->focus;
+    xcb_window_t outermost = 0;
     // 0 is no focus, 1 follows the pointer.
-    while (window > XCB_INPUT_FOCUS_POINTER_ROOT && window != root_ && chain.size() < 32) {
-        chain.push_back(window);
+    for (int depth = 0; depth < 32 && window > XCB_INPUT_FOCUS_POINTER_ROOT && window != root_;
+        ++depth) {
+        const auto state = property(connection_, window, stateAtom_, XCB_GET_PROPERTY_TYPE_ANY, 1);
+        const auto named = property(connection_, window, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 64);
+        const auto takes = property(connection_, window, protocols_, XCB_ATOM_ATOM, 32);
+        const bool managed = state && state->type != XCB_ATOM_NONE;
+        const bool classed = named && named->type == XCB_ATOM_STRING;
+        found.kept = found.kept || managed || classed;
+        found.steam = found.steam || (classed && steamClass(value(named.get())));
+        if (found.program == 0 && managed)
+            found.program = window;
+        if (found.asked == 0 && takes && takes->type == XCB_ATOM_ATOM && takes->format == 32) {
+            const auto* atoms = static_cast<const xcb_atom_t*>(xcb_get_property_value(takes.get()));
+            const auto* last =
+                atoms + xcb_get_property_value_length(takes.get()) / sizeof(xcb_atom_t);
+            if (std::find(atoms, last, pingAtom_) != last)
+                found.asked = window;
+        }
+        outermost = window;
         const auto tree =
             own(xcb_query_tree_reply(connection_, xcb_query_tree(connection_, window), nullptr));
         if (!tree)
             break;
         window = tree->parent;
     }
-    return chain;
-}
-
-bool XKeyboard::hasProperty(xcb_window_t window, xcb_atom_t property) {
-    const auto reply = own(xcb_get_property_reply(connection_,
-        xcb_get_property(connection_, 0, window, property, XCB_GET_PROPERTY_TYPE_ANY, 0, 1),
-        nullptr));
-    return reply && reply->type != XCB_ATOM_NONE;
-}
-
-bool XKeyboard::isClientWindow(const std::vector<xcb_window_t>& chain) {
-    for (const xcb_window_t window : chain) {
-        if (hasProperty(window, stateAtom_) || hasProperty(window, XCB_ATOM_WM_CLASS))
-            return true;
-    }
-    return false;
-}
-
-void XKeyboard::target(xcb_window_t window) {
-    target_ = window;
+    if (found.program == 0)
+        found.program = outermost;
+    return found;
 }
 
 bool XKeyboard::ping() {
+    if (asked_ == 0)
+        return false;
     xcb_client_message_event_t question{};
     question.response_type = XCB_CLIENT_MESSAGE;
     question.format = 32;
-    question.window = target_;
+    question.window = asked_;
     question.type = protocols_;
     question.data.data32[0] = pingAtom_;
     question.data.data32[1] = ++stamp_;
-    question.data.data32[2] = target_;
+    question.data.data32[2] = asked_;
+    answered_ = false;
     xcb_send_event(
-        connection_, 0, target_, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<const char*>(&question));
+        connection_, 0, asked_, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<const char*>(&question));
     xcb_flush(connection_);
-    return wait([this] { return answered_ == stamp_; }, pingLimit);
+    return wait([this] { return answered_; }, pingLimit);
 }
 
 bool XKeyboard::readMap(std::vector<std::uint32_t>& map, std::uint32_t& per) {
@@ -217,9 +285,7 @@ bool XKeyboard::writeRows(const std::vector<std::uint32_t>& before,
 }
 
 bool XKeyboard::load(SavedKeys& saved) {
-    const auto reply = own(xcb_get_property_reply(connection_,
-        xcb_get_property(connection_, 0, root_, savedAtom_, XCB_ATOM_CARDINAL, 0, savedSizeLimit),
-        nullptr));
+    const auto reply = property(connection_, root_, savedAtom_, XCB_ATOM_CARDINAL, savedSizeLimit);
     if (!reply || reply->type != XCB_ATOM_CARDINAL || reply->format != 32)
         return false;
     const auto* words = static_cast<const std::uint32_t*>(xcb_get_property_value(reply.get()));
@@ -240,6 +306,7 @@ bool XKeyboard::store(const SavedKeys& saved) {
 }
 
 bool XKeyboard::lend(const std::array<std::uint32_t, lentCount>& wanted) {
+    const Grab grab(connection_);
     std::vector<std::uint32_t> map;
     std::uint32_t per = 0;
     if (!readMap(map, per))
@@ -249,18 +316,23 @@ bool XKeyboard::lend(const std::array<std::uint32_t, lentCount>& wanted) {
         saved = {};
     std::vector<std::uint32_t> changed = map;
     // The property first: a service that dies from here on leaves what restore needs.
-    bool done =
+    const bool done =
         lendKeys(changed, per, wanted, saved) && store(saved) && writeRows(map, changed, per);
     wipe(map.data(), map.size() * sizeof map[0]);
     wipe(changed.data(), changed.size() * sizeof changed[0]);
     wipe(&saved.lent, sizeof saved.lent);
+    wipe(&saved.earlier, sizeof saved.earlier);
     return done;
 }
 
 bool XKeyboard::restore() {
+    const Grab grab(connection_);
     SavedKeys saved;
-    if (!load(saved))
-        return true;
+    if (!load(saved)) {
+        // Also one that cannot be read goes.
+        xcb_delete_property(connection_, root_, savedAtom_);
+        return settled();
+    }
     std::vector<std::uint32_t> map;
     std::uint32_t per = 0;
     if (!readMap(map, per))
@@ -271,22 +343,61 @@ bool XKeyboard::restore() {
     for (std::size_t code = 0; code < codeSpan; ++code)
         std::copy_n(&map[code * per], per, &before[code * wide]);
     std::vector<std::uint32_t> after = before;
-    bool done = true;
-    if (returnKeys(after, wide, saved))
-        done = writeRows(before, after, wide);
-    if (done)
-        xcb_delete_property(connection_, root_, savedAtom_);
+    bool done = !returnKeys(after, wide, saved) || writeRows(before, after, wide);
     wipe(map.data(), map.size() * sizeof map[0]);
     wipe(before.data(), before.size() * sizeof before[0]);
+    // While the map still has the letters, what gives the codes back stays.
+    if (done) {
+        if (saved.locked)
+            done = store(saved);
+        else
+            xcb_delete_property(connection_, root_, savedAtom_);
+    }
     return settled() && done;
 }
 
-void XKeyboard::expect() {
-    if (expecting_)
-        return;
+std::optional<std::uint16_t> XKeyboard::modifiers() {
+    const auto reply =
+        own(xcb_query_pointer_reply(connection_, xcb_query_pointer(connection_, root_), nullptr));
+    if (!reply)
+        return std::nullopt;
+    return reply->mask;
+}
+
+bool XKeyboard::capsKeyIsUsual() {
+    const auto reply = own(xcb_get_keyboard_mapping_reply(
+        connection_, xcb_get_keyboard_mapping(connection_, capsCode, 1), nullptr));
+    return reply && reply->keysyms_per_keycode != 0 &&
+        xcb_get_keyboard_mapping_keysyms(reply.get())[0] == capsSym;
+}
+
+bool XKeyboard::lockCaps(bool locked) {
+    const xcb_void_cookie_t cookie = xcb_xkb_latch_lock_state_checked(connection_,
+        XCB_XKB_ID_USE_CORE_KBD, XCB_MOD_MASK_LOCK, locked ? XCB_MOD_MASK_LOCK : 0, 0, 0, 0, 0, 0);
+    return !own(xcb_request_check(connection_, cookie));
+}
+
+bool XKeyboard::noteLock(bool taken) {
+    const Grab grab(connection_);
+    SavedKeys saved;
+    if (!load(saved))
+        saved = {};
+    saved.perCode = std::max(saved.perCode, 2u);
+    saved.locked = taken;
+    if (taken || anyLent(saved))
+        return store(saved);
+    xcb_delete_property(connection_, root_, savedAtom_);
+    return settled();
+}
+
+bool XKeyboard::lockNoted() {
+    SavedKeys saved;
+    return load(saved) && saved.locked;
+}
+
+void XKeyboard::expect(std::span<const std::uint8_t> codes) {
     drain();
-    releases_ = 0;
-    expecting_ = true;
+    releases_.expect(codes);
 }
 
 bool XKeyboard::xtest(std::uint8_t code) {
@@ -295,10 +406,9 @@ bool XKeyboard::xtest(std::uint8_t code) {
     return xcb_flush(connection_) > 0;
 }
 
-void XKeyboard::awaitReleases(std::size_t count, std::chrono::milliseconds limit) {
+void XKeyboard::awaitReleases(std::chrono::milliseconds limit) {
     xcb_flush(connection_);
-    static_cast<void>(wait([this, count] { return releases_ >= count; }, limit));
-    expecting_ = false;
+    static_cast<void>(wait([this] { return releases_.done(); }, limit));
 }
 
 } // namespace kernarium::text
