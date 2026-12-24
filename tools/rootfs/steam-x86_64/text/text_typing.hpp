@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace kernarium::text {
 
@@ -67,6 +68,12 @@ inline constexpr std::chrono::milliseconds settlePerLetter{20};
 // A program takes a press within 2 ms of the same key's release for a repeat of the key, and may
 // drop it. This is the time between the server's having that release and the next press.
 inline constexpr std::chrono::milliseconds repeatGap{5};
+// What an X server or KWin does not answer is not waited for longer than this: the service ends.
+// A slow host must not reach it.
+inline constexpr std::chrono::seconds stepLimit{15};
+// Xwayland takes this long, at most, for a keysym that KWin's map lacks (75 ms measured): KWin
+// gives it a new map for each, and Xwayland answers nothing until it has taken them all.
+inline constexpr std::chrono::milliseconds keysymCost{200};
 
 // Whether a window's WM_CLASS, the instance and the class each ended by a NUL, is one of Steam's.
 [[nodiscard]] inline bool steamClass(std::string_view wmClass) {
@@ -263,11 +270,34 @@ inline void encodeSaved(const SavedKeys& saved, std::span<std::uint32_t> words) 
     return true;
 }
 
+// Until when Xwayland may still be busy with the keysyms that went to Wayland programs.
+class Backlog {
+public:
+    void sent(std::uint32_t symbol, std::chrono::steady_clock::time_point now) {
+        // KWin's map has the printable ASCII and the keys such as BackSpace.
+        const bool mapped =
+            (symbol >= 0x20 && symbol < 0x7f) || (symbol >= 0xff00 && symbol <= 0xffff);
+        if (!mapped)
+            until_ = std::max(until_, now) + keysymCost;
+    }
+    // How long a step that begins now may take.
+    [[nodiscard]] std::chrono::seconds limit(std::chrono::steady_clock::time_point now) const {
+        return stepLimit +
+            std::chrono::ceil<std::chrono::seconds>(
+                std::max(until_ - now, std::chrono::steady_clock::duration::zero()));
+    }
+
+private:
+    std::chrono::steady_clock::time_point until_{};
+};
+
 // The order of one text: the parts, the rests, the lent codes, the questions and the presses. `Keys`
 // does them on the window that has the focus:
-//   bool beginPart()     the window and the way are those the text began with, no key is held that
-//                        would make commands of the letters, and Caps Lock is off now
-//   void endPart()       Caps Lock as it was
+//   bool beginPart()     the window and the way are those the text began with, and no key is held
+//                        that would make commands of the letters. A Wayland program is asked once
+//                        per text, as the question waits for Xwayland
+//   bool capsOff()       Caps Lock is off from now on, once per text of letters
+//   void capsBack()      Caps Lock as it was, at the end of every text of letters
 //   bool aimed()         the window and the way are still those
 //   bool direct()        a Wayland program: keysyms, no key map
 //   bool paced()         a window that loses keys which come without a rest
@@ -299,12 +329,12 @@ public:
             }
             const std::size_t count = take(keys, text.size() - at);
             const std::span<const char32_t> part = text.subspan(at, count);
-            done = keys.beginPart() &&
+            done = begin(keys, at == 0) && (at != 0 || keys.capsOff()) &&
                 (keys.direct() ? symbols(keys, part)
                                : lent(keys, part, std::span(codes).first(count)));
-            keys.endPart();
             at += count;
         }
+        keys.capsBack();
         wipe(codes.data(), sizeof codes);
         return done;
     }
@@ -315,11 +345,12 @@ public:
         std::array<std::uint8_t, partLimit> codes{};
         codes.fill(code);
         bool done = true;
+        bool first = true;
         while (count != 0 && done) {
             if (!rest(keys))
                 return false;
             const std::size_t taken = take(keys, count);
-            done = keys.beginPart();
+            done = begin(keys, std::exchange(first, false));
             if (done && keys.direct()) {
                 for (std::size_t at = 0; done && at < taken; ++at)
                     done = keys.symbol(symbol);
@@ -328,7 +359,6 @@ public:
             } else if (done) {
                 done = press(keys, std::span(codes).first(taken), catchUp(keys));
             }
-            keys.endPart();
             count -= taken;
         }
         return done;
@@ -347,6 +377,10 @@ private:
         if (clock_.now() - ended_ >= burstRest)
             run_ = 0;
         return clock_.sleepUntil(clock_.now());
+    }
+
+    template <class Keys> static bool begin(Keys& keys, bool first) {
+        return (!first && keys.direct()) || keys.beginPart();
     }
 
     // How many keys the next part takes.

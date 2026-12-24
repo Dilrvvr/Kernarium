@@ -18,6 +18,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -50,12 +51,12 @@ constexpr std::chrono::milliseconds releaseGuard{200};
 constexpr std::uint8_t unusedCode = 8;
 constexpr std::uint32_t capsKey = 58;
 
-// What a hung X server or KWin does not answer is not waited for: after this many seconds with no
-// step done, the process ends, and its unit gives the usual map back.
-constexpr unsigned stepLimit = 8;
+// What a hung X server or KWin does not answer is not waited for: with no step done in time the
+// process ends, and its unit gives the usual map back. Longer while Xwayland is behind.
+text::Backlog backlog;
 
 void arm() {
-    alarm(stepLimit);
+    alarm(static_cast<unsigned>(backlog.limit(Clock::now()).count()));
 }
 
 std::string runtimeDirectory() {
@@ -156,16 +157,22 @@ bool setCapsLock(text::XKeyboard& keyboard, text::KWinInput* input, bool on) {
     return false;
 }
 
+// What has been changed and is not yet as it was, whichever session changed it.
+struct Owed {
+    bool keys = false; // codes are lent
+    bool capsLock = false; // Caps Lock was taken off
+};
+
 // The way into the session that runs now: gamescope's (the lent key codes, pressed through XTEST)
 // or KWin's (pressed through fake input, and for a Wayland program as keysyms). It is also the
 // `Keys` of the typist.
 class Session {
 public:
-    explicit Session(std::string runtime) : runtime_(std::move(runtime)) {}
+    Session(std::string runtime, Owed& owed) : runtime_(std::move(runtime)), owed_(owed) {}
 
-    static std::unique_ptr<Session> open(const std::string& runtime) {
+    static std::unique_ptr<Session> open(const std::string& runtime, Owed& owed) {
         arm();
-        auto session = std::make_unique<Session>(runtime);
+        auto session = std::make_unique<Session>(runtime, owed);
         // XTEST raises a permission dialog in KWin's session, so its fake input comes first; a
         // gamescope there, for a game, has a socket of the same name as the gaming session's.
         session->input_ = text::KWinInput::open(runtime);
@@ -209,41 +216,60 @@ public:
         const auto held = keyboard_->modifiers();
         // Held with a letter, these make a command of it.
         constexpr std::uint16_t commands = XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | XCB_MOD_MASK_4;
-        if (!held || (*held & commands) != 0 || !takeKeyboard(*keyboard_, input_.get()))
+        return held && (*held & commands) == 0;
+    }
+    // Caps Lock would make capitals of the letters. It is noted first, so that it comes back also
+    // when the service is killed.
+    bool capsOff() {
+        if (!keyboard_)
+            return true;
+        arm();
+        if (!takeKeyboard(*keyboard_, input_.get()))
             return false;
         const std::optional<bool> caps = capsOn(*keyboard_);
         if (!caps || !*caps)
             return caps.has_value();
-        // Caps Lock would make capitals of the letters: off for the part, and noted first, so that
-        // it comes back also when the service is killed.
         if (!keyboard_->noteLock(true))
             return false;
-        unlocked_ = true;
+        owed_.capsLock = true;
         return setCapsLock(*keyboard_, input_.get(), false);
     }
-    void endPart() {
-        arm();
-        if (!unlocked_ || !setCapsLock(*keyboard_, input_.get(), true))
-            return;
-        static_cast<void>(keyboard_->noteLock(false));
-        unlocked_ = false;
+    void capsBack() {
+        // Twice: the person's own press may spoil one, or it may come late.
+        for (int attempt = 0; attempt < 2 && owed_.capsLock && keyboard_; ++attempt) {
+            arm();
+            if (!setCapsLock(*keyboard_, input_.get(), true))
+                continue;
+            static_cast<void>(keyboard_->noteLock(false));
+            owed_.capsLock = false;
+        }
     }
 
     bool symbol(std::uint32_t value) {
         arm();
+        backlog.sent(value, Clock::now());
         return input_->keysym(value);
     }
     bool sync() {
         arm();
         return input_->sync();
     }
+    // Caps Lock and the usual map are back. Nothing is asked of X where none of it was changed:
+    // Xwayland may be busy for seconds with a Wayland program's keysyms.
     bool restore() {
+        capsBack();
+        if (!owed_.keys || !keyboard_)
+            return true;
         arm();
-        return !keyboard_ || keyboard_->restore();
+        if (!keyboard_->restore())
+            return false;
+        owed_.keys = false;
+        return true;
     }
 
     bool lend(const std::array<std::uint32_t, text::lentCount>& wanted) {
         arm();
+        owed_.keys = true;
         return keyboard_->lend(wanted);
     }
     bool ping() {
@@ -289,8 +315,8 @@ private:
 
     std::optional<Aim> look() {
         arm();
-        // Plasma's X server may start late, and again.
-        if (input_ && (!keyboard_ || keyboard_->broken()))
+        // Plasma's X server may start late.
+        if (input_ && !keyboard_)
             keyboard_ = openKeyboard(runtime_);
         if (guide_) {
             const std::string named = guide_->focusDisplay();
@@ -299,6 +325,10 @@ private:
         }
         if (keyboard_) {
             const text::Focused now = keyboard_->focused();
+            // A server that is gone is not looked past: the service begins anew, with none of the
+            // letters, on the one that runs now.
+            if (keyboard_->broken())
+                return std::nullopt;
             if (now.program != 0 && (!input_ || now.kept)) {
                 keyboard_->ask(now.asked);
                 return Aim{now.program, now.steam};
@@ -314,7 +344,7 @@ private:
     std::unique_ptr<text::XKeyboard> guide_; // only where gamescope names a display
     std::unique_ptr<text::KWinInput> input_; // none in gamescope's session
     Aim began_;
-    bool unlocked_ = false;
+    Owed& owed_;
 };
 
 // The waits of the service, which end when nobody waits for a text any more. It is the typist's
@@ -444,7 +474,8 @@ private:
     bool close() {
         bool done = true;
         if (session_) {
-            std::this_thread::sleep_until(typed_ + releaseGuard);
+            if (owed_.keys)
+                std::this_thread::sleep_until(typed_ + releaseGuard);
             done = session_->restore();
             session_.reset();
         }
@@ -456,9 +487,16 @@ private:
         if (session_ && !session_->focus())
             static_cast<void>(close());
         if (!session_) {
-            session_ = Session::open(runtime_);
+            session_ = Session::open(runtime_, owed_);
             if (session_ && !session_->focus())
                 static_cast<void>(close());
+        }
+        // A Wayland program's keysyms keep Xwayland busy for long: what is lent goes back before
+        // them.
+        if (session_ && session_->direct() && owed_.keys) {
+            std::this_thread::sleep_until(typed_ + releaseGuard);
+            static_cast<void>(session_->restore());
+            typist_.clear();
         }
         return session_.get();
     }
@@ -575,6 +613,7 @@ private:
     const std::string runtime_ = runtimeDirectory();
     Host host_;
     text::Typist<Host> typist_{host_};
+    Owed owed_;
     std::unique_ptr<Session> session_;
     Clock::time_point typed_{};
     std::array<std::uint8_t, 2 * text::requestLimit> buffer_{};
@@ -591,24 +630,43 @@ bool listening(int descriptor) {
     return getsockopt(descriptor, SOL_SOCKET, SO_ACCEPTCONN, &value, &size) == 0 && value != 0;
 }
 
+// Caps Lock and the usual map of one display.
+void restoreDisplay(
+    const std::string& display, const std::string& runtime, const std::vector<std::string>& keys) {
+    arm();
+    auto keyboard = text::XKeyboard::open(display, keys);
+    if (!keyboard)
+        return;
+    if (keyboard->lockNoted()) {
+        const auto input = text::KWinInput::open(runtime);
+        static_cast<void>(setCapsLock(*keyboard, input.get(), true));
+        static_cast<void>(keyboard->noteLock(false));
+    }
+    static_cast<void>(keyboard->restore());
+}
+
+// One display after another, each in a process of its own: one that does not answer ends only that.
+void restoreAll() {
+    const std::string runtime = runtimeDirectory();
+    const std::vector<std::string> keys = authorities(runtime);
+    for (const std::string& display : displays()) {
+        const pid_t child = fork();
+        if (child <= 0) {
+            restoreDisplay(display, runtime, keys);
+            if (child == 0)
+                _exit(0);
+            continue;
+        }
+        while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--restore") == 0) {
-        const std::string runtime = runtimeDirectory();
-        const std::vector<std::string> keys = authorities(runtime);
-        for (const std::string& display : displays()) {
-            arm();
-            auto keyboard = text::XKeyboard::open(display, keys);
-            if (!keyboard)
-                continue;
-            if (keyboard->lockNoted()) {
-                const auto input = text::KWinInput::open(runtime);
-                static_cast<void>(setCapsLock(*keyboard, input.get(), true));
-                static_cast<void>(keyboard->noteLock(false));
-            }
-            static_cast<void>(keyboard->restore());
-        }
+        restoreAll();
         return 0;
     }
     // The socket unit holds the port and passes it as descriptor 3.

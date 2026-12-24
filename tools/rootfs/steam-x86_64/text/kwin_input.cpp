@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "kwin_input.hpp"
+#include "text_protocol.hpp"
 
 #include <dirent.h>
 #include <poll.h>
@@ -116,15 +117,10 @@ bool KWinInput::start() {
     return send(input_, authenticateRequest, body) && sync();
 }
 
-bool KWinInput::send(
-    std::uint32_t object, std::uint32_t opcode, const std::vector<std::uint8_t>& body) {
-    std::vector<std::uint8_t> message;
-    put(message, object);
-    put(message, static_cast<std::uint32_t>((body.size() + 8) << 16 | opcode));
-    message.insert(message.end(), body.begin(), body.end());
-    for (std::size_t at = 0; at < message.size();) {
-        const ssize_t count =
-            ::send(socket_, message.data() + at, message.size() - at, MSG_NOSIGNAL);
+bool KWinInput::write(const void* data, std::size_t size) {
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    for (std::size_t at = 0; at < size;) {
+        const ssize_t count = ::send(socket_, bytes + at, size - at, MSG_NOSIGNAL);
         if (count < 0 && errno == EINTR)
             continue;
         if (count <= 0)
@@ -134,26 +130,30 @@ bool KWinInput::send(
     return true;
 }
 
+bool KWinInput::send(
+    std::uint32_t object, std::uint32_t opcode, const std::vector<std::uint8_t>& body) {
+    std::vector<std::uint8_t> message;
+    put(message, object);
+    put(message, static_cast<std::uint32_t>((body.size() + 8) << 16 | opcode));
+    message.insert(message.end(), body.begin(), body.end());
+    return write(message.data(), message.size());
+}
+
+// In one write, so that no press goes out without its release.
+bool KWinInput::pressAndRelease(std::uint32_t opcode, std::uint32_t value) {
+    const std::uint32_t head = 16u << 16 | opcode;
+    std::array<std::uint32_t, 8> words{input_, head, value, 1, input_, head, value, 0};
+    const bool sent = write(words.data(), sizeof words);
+    wipe(words.data(), sizeof words);
+    return sent;
+}
+
 bool KWinInput::key(std::uint32_t code) {
-    for (const std::uint32_t state : {1u, 0u}) {
-        std::vector<std::uint8_t> body;
-        put(body, code);
-        put(body, state);
-        if (!send(input_, keyRequest, body))
-            return false;
-    }
-    return true;
+    return pressAndRelease(keyRequest, code);
 }
 
 bool KWinInput::keysym(std::uint32_t symbol) {
-    for (const std::uint32_t state : {1u, 0u}) {
-        std::vector<std::uint8_t> body;
-        put(body, symbol);
-        put(body, state);
-        if (!send(input_, keysymRequest, body))
-            return false;
-    }
-    return true;
+    return pressAndRelease(keysymRequest, symbol);
 }
 
 bool KWinInput::sync() {

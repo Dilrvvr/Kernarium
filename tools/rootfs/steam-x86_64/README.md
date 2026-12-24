@@ -624,11 +624,16 @@ keysyms without any map.
 A text goes in parts of at most 32 letters. Before each the service asks again
 who would get it, and ends the text, with the answer that it was refused, when
 another window or the other way has the focus, or when Control, Alt or Super is
-held. A part of it may then have arrived. From one Wayland program to another is
-a change it does not see. Caps Lock is off while a part is typed. A text also
-ends when the host closes the connection, or only its sending side, when a newer
-connection waits and when the service stops. A step that X or KWin does not
-answer within eight seconds ends the service.
+held. A part of it may then have arrived. A Wayland program is asked for once
+per text, because the question waits for Xwayland, which is busy for seconds
+with the keysyms: a switch of windows while such a text arrives (about a second
+for 100 letters), or Control, Alt or Super pressed then, is not seen, and the
+rest of the text goes to the window that has the focus, also an X program's.
+From one Wayland program to another is a change it never sees. Caps Lock is off
+while a text of letters is typed. A text also ends when the host closes the
+connection, or only its sending side, when a newer connection waits and when the
+service stops. A step that X or KWin does not answer within 15 seconds, longer
+while Xwayland is behind with a Wayland program's keysyms, ends the service.
 
 The usual map and Caps Lock are noted on the X server while they are changed,
 and come back when the service stops or dies (`--restore`). Steam's page loses a

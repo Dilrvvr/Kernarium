@@ -257,6 +257,7 @@ bool XKeyboard::readMap(std::vector<std::uint32_t>& map, std::uint32_t& per) {
     if (length < 0 || static_cast<std::size_t>(length) != std::size_t{codeSpan} * per)
         return false;
     map.assign(syms, syms + length);
+    wipe(xcb_get_keyboard_mapping_keysyms(reply.get()), map.size() * sizeof map[0]);
     return true;
 }
 
@@ -283,7 +284,9 @@ bool XKeyboard::load(SavedKeys& saved) {
     const auto* words = static_cast<const std::uint32_t*>(xcb_get_property_value(reply.get()));
     const std::size_t count =
         static_cast<std::size_t>(xcb_get_property_value_length(reply.get())) / sizeof *words;
-    return decodeSaved({words, count}, saved);
+    const bool read = decodeSaved({words, count}, saved);
+    wipe(xcb_get_property_value(reply.get()), count * sizeof *words);
+    return read;
 }
 
 bool XKeyboard::store(const SavedKeys& saved) {
@@ -327,8 +330,10 @@ bool XKeyboard::restore() {
     }
     std::vector<std::uint32_t> map;
     std::uint32_t per = 0;
-    if (!readMap(map, per))
+    if (!readMap(map, per)) {
+        wipe(&saved, sizeof saved);
         return false;
+    }
     // The server's width may be smaller than the one the codes had.
     const std::uint32_t wide = std::max(per, saved.perCode);
     std::vector<std::uint32_t> before(std::size_t{codeSpan} * wide);
@@ -370,15 +375,20 @@ bool XKeyboard::noteLock(bool taken) {
         saved = {};
     saved.perCode = std::max(saved.perCode, 2u);
     saved.locked = taken;
-    if (taken || anyLent(saved))
-        return store(saved);
+    const bool kept = taken || anyLent(saved);
+    const bool stored = kept && store(saved);
+    wipe(&saved, sizeof saved);
+    if (kept)
+        return stored;
     xcb_delete_property(connection_, root_, savedAtom_);
     return settled();
 }
 
 bool XKeyboard::lockNoted() {
     SavedKeys saved;
-    return load(saved) && saved.locked;
+    const bool noted = load(saved) && saved.locked;
+    wipe(&saved, sizeof saved);
+    return noted;
 }
 
 void XKeyboard::expect(std::span<const std::uint8_t> codes) {

@@ -37,7 +37,9 @@ public:
 private:
     explicit KWinInput(int socket) : socket_(socket) {}
     bool start();
+    bool write(const void* data, std::size_t size);
     bool send(std::uint32_t object, std::uint32_t opcode, const std::vector<std::uint8_t>& body);
+    bool pressAndRelease(std::uint32_t opcode, std::uint32_t value);
     bool receive(std::uint32_t callback);
     bool handle(std::uint32_t object, std::uint32_t opcode, const std::uint8_t* body,
         std::size_t size, std::uint32_t callback, bool& done);
