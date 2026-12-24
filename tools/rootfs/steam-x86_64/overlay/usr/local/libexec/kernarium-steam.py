@@ -46,12 +46,11 @@ PLAIN_OPTIONS = ("-gamepadui",)
 # Words of the kernel command line, which the app never passes, let one image be timed both ways:
 # `kernarium.deck=0` starts the client without the handheld's options, `kernarium.oobe=1` or `=0` shows
 # or leaves out the first-start pages whatever the data disk says, and `kernarium.affinity=0` leaves every
-# program on every vCPU. `kernarium.webgroup=0` does so only while no game runs. Any other value is no switch.
+# program on every vCPU. Any other value is no switch.
 CMDLINE = Path("/proc/cmdline")
 DECK_SWITCH = "kernarium.deck"
 OOBE_SWITCH = "kernarium.oobe"
 AFFINITY_SWITCH = "kernarium.affinity"
-WEB_GROUP_SWITCH = "kernarium.webgroup"
 # The client shows its first-start pages only in its test mode, and in that mode it does not remember
 # having shown them. The supervisor does: it passes this option until FIRST_START_RECORD exists, and writes
 # the record when the client says in its web helper log that the pages are complete.
@@ -1024,12 +1023,10 @@ def session_environment(home: Path) -> dict[str, str]:
 
 
 # A vCPU keeps translated code of its own, and programs that take turns on one push each other's code out of
-# it. While no game runs, Steam's web helpers, which draw its pages, therefore have vCPUs that nothing else of
-# the person's takes turns on. While Steam runs a game, the game has vCPUs that neither the sound nor the rest
-# of the session does. The game is everything below the `reaper` that Steam starts each game under; the sound
-# is the processes of these units; the rest is what else is in the session's control group. The system's own
-# services run as root and stay as they are.
-WEB_HELPER = b"steamwebhelper"  # how the name of every one of them begins
+# it. While Steam runs a game, the game therefore has vCPUs that neither the sound nor the rest of the session
+# takes turns on. The game is everything below the `reaper` that Steam starts each game under; the sound is the
+# processes of these units; the rest is what else is in the session's control group. The system's own services
+# run as root and stay as they are.
 STEAM_APP = 769  # the id by which Gamescope knows Steam's own windows
 SOUND_UNITS = frozenset({b"pipewire.service", b"pipewire-pulse.service", b"wireplumber.service"})
 SOUND_NAMES = frozenset({b"pipewire\n", b"pipewire-pulse\n", b"wireplumber\n"})  # their `comm`
@@ -1050,15 +1047,6 @@ def cpu_layout(cpus: set[int]) -> tuple[frozenset[int], frozenset[int], frozense
     return frozenset(ordered[:-2]), frozenset(ordered[-2:-1]), rest
 
 
-def cpu_groups(cpus: set[int]) -> tuple[frozenset[int], frozenset[int]] | None:
-    """The vCPUs of the web helpers and of all else while no game runs; None below four, where nothing is bound."""
-    ordered = sorted(cpus)
-    if len(ordered) < 4:
-        return None
-    web = (2 * len(ordered) + 1) // 3  # two thirds, to the nearest
-    return frozenset(ordered[:web]), frozenset(ordered[web:])
-
-
 def proc_file(path: str) -> bytes:
     """A file of /proc, empty when its process has ended. Read with few calls: every process is looked at."""
     try:
@@ -1071,20 +1059,18 @@ def proc_file(path: str) -> bytes:
         return b""
 
 
-def scan(proc: Path = Path("/proc")) -> tuple[set[tuple[int, int]], set[int], set[int]]:
-    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time), the web helpers, and
-    the processes that have a name of the sound's.
+def scan(proc: Path = Path("/proc")) -> tuple[set[tuple[int, int]], set[int]]:
+    """This user's `reaper SteamLaunch AppId=N -- ...` processes, as (pid, start time), and the processes
+    that have a name of the sound's.
 
     One name is read for each process: this is what a wake costs while nothing changes.
     """
     found = set()
-    webs, sounds = set(), set()
+    sounds = set()
     for name in os.listdir(proc):
         if not name.isdigit():
             continue
         comm = proc_file(f"{proc}/{name}/comm")
-        if comm.startswith(WEB_HELPER):
-            webs.add(int(name))
         if comm in SOUND_NAMES:
             sounds.add(int(name))
         if comm != b"reaper\n":
@@ -1096,7 +1082,7 @@ def scan(proc: Path = Path("/proc")) -> tuple[set[tuple[int, int]], set[int], se
         with suppress(OSError, ValueError, IndexError):
             if os.stat(f"{proc}/{name}").st_uid == os.getuid():
                 found.add((int(name), process_stat(int(name), proc)[2]))
-    return found, webs, sounds
+    return found, sounds
 
 
 def session_tree(reapers: list[int], proc: Path = Path("/proc")) -> tuple[set[int], list[int], list[int], list[int]]:
@@ -1191,57 +1177,40 @@ class GameScreen:
 class Affinity:
     """Keeps programs on vCPUs of their own: one `tick` at each wake.
 
-    Each look works out from what is known (the games, what is in front, the sound, the web helpers) which
-    vCPUs each program should have, and gives them to the threads that do not have them yet. A thread whose
-    mask is neither what it was last given nor what it inherited chose its own, and keeps it. A program may
-    also take back a mask it had here: every half minute all threads are looked at, and one with a mask given
-    here, to any thread and short of all vCPUs, is placed again.
+    Each look works out from what is known (the games, what is in front, the sound) which vCPUs each program
+    should have, and gives them to the threads that do not have them yet. A thread whose mask is neither what
+    it was last given nor what it inherited chose its own, and keeps it. A program may also take back a mask
+    it had here: every half minute all threads are looked at, and one with a mask given here, to any thread and
+    short of all vCPUs, is placed again.
 
-    While no game runs, Steam's web helpers have about two thirds of the vCPUs and everything else of the
-    person's the others, from the client's first web helper on. While Steam runs a game, the game has vCPUs
-    of its own, and the sound and the rest are parted from it once it is in front. While Steam or its
-    overlay is in front the rest has every vCPU again and the sound keeps its own. While the X server is
-    silent everything is free, and its answer puts everything back.
+    While Steam runs a game, the game has vCPUs of its own, and the sound and the rest are parted from it
+    once it is in front. While Steam or its overlay is in front the rest has every vCPU again and the sound
+    keeps its own. While no game runs, and while the X server is silent, everything is free; the server's
+    answer puts everything back.
     """
 
-    def __init__(
-        self,
-        cpus: set[int],
-        screen: GameScreen,
-        proc: Path = Path("/proc"),
-        *,
-        groups: bool = True,
-    ) -> None:
+    def __init__(self, cpus: set[int], screen: GameScreen, proc: Path = Path("/proc")) -> None:
         self.every = frozenset(cpus)
         self.layout = cpu_layout(cpus)
-        self.groups = cpu_groups(cpus) if groups else None
         # The masks given here: a thread not met yet that has one of them inherited it.
-        self.ours = (self.every, *(self.layout or ()), *(cpu_groups(cpus) or ()))
+        self.ours = (self.every, *(self.layout or ()))
         self.screen = screen
         self.proc = proc
         # What is known.
         self.front = False  # a game's window is in front, as the server last said
         self.reserved = False  # the sound has a vCPU of its own until the games end
-        self.grouped = False  # the web helpers are apart, no game running
-        self.held = False  # no grouping until the client's launcher ends
         self.told = self.failed = False
         # What has been done.
         self.given: dict[int, frozenset[int]] = {}  # what each thread was last given
         self.made: tuple | None = None  # what the last complete walk was for
-        self.placed: frozenset[int] = frozenset()  # the web helpers and sound processes it met
+        self.placed: frozenset[int] = frozenset()  # the sound processes it met
         self.seen: set[int] = set()  # the threads the walk under way has met
         self.had: set[frozenset[int]] = set()  # the masks any thread was given, all vCPUs apart
         self.due = 0.0  # when all threads are looked at again
 
-    def hold(self) -> None:
-        """No grouping until `release`: the launcher run that shows the first-start pages, and the client
-        that it restarts when they are complete."""
-        self.held, self.grouped = True, False
-        self.free()
-
     def release(self) -> None:
-        """Free everything and forget the client."""
-        self.front = self.reserved = self.grouped = self.held = False
+        """Free everything and forget what was known of the games."""
+        self.front = self.reserved = False
         self.free()
 
     def tick(self) -> None:
@@ -1258,12 +1227,9 @@ class Affinity:
             self.release()
 
     def look(self) -> None:
-        reapers, webs, sounds = scan(self.proc)
-        if reapers:
-            self.grouped = False
-        else:
+        reapers, sounds = scan(self.proc)
+        if not reapers:
             self.front = self.reserved = False
-            self.grouped = bool(self.groups and not self.held and (webs or self.grouped))
         # A silent server is asked until it answers, game or no game.
         if reapers or self.screen.silent():
             try:
@@ -1278,9 +1244,6 @@ class Affinity:
                         self.told = True
                     self.free()  # nothing that is known is forgotten: an answer puts it all back
                     return
-        if not reapers:
-            self.make(grouped=self.grouped, webs=webs, fresh=webs if self.grouped else set())
-            return
         self.reserved = self.reserved or self.front
         self.make(reapers, self.front, self.reserved, fresh=sounds if self.reserved else set())
 
@@ -1304,37 +1267,32 @@ class Affinity:
         reapers: set[tuple[int, int]] = frozenset(),
         front: bool = False,
         reserved: bool = False,
-        grouped: bool = False,
-        webs: set[int] = frozenset(),
         fresh: set[int] = frozenset(),
     ) -> None:
         """Walk the person's processes unless the last complete walk was for the same, met all of `fresh`
         and was made less than half a minute ago.
 
-        Without games and without grouping every thread has every vCPU. A thread that could not be set, or
-        that the passes keep finding new, is met again at the next look.
+        Without games every thread has every vCPU. A thread that could not be set, or that the passes keep
+        finding new, is met again at the next look.
         """
-        picture = (frozenset(reapers), front, reserved, grouped)
+        picture = (frozenset(reapers), front, reserved)
         due = time.monotonic() >= self.due
         if picture == self.made and fresh <= self.placed and not due:
             return
         self.made, self.seen = None, set()
         for _ in range(BINDING_PASSES):  # again, so that one begun during a pass is found
-            if not self.walk(*picture, webs, due):
+            if not self.walk(*picture, due):
                 self.made, self.placed = picture, frozenset(fresh)
                 if due:
                     self.due = time.monotonic() + WALK_AGAIN_SECONDS
                 self.given = {task: cpus for task, cpus in self.given.items() if task in self.seen}
                 return
 
-    def walk(
-        self, reapers: frozenset, front: bool, reserved: bool, grouped: bool, webs: set[int], due: bool
-    ) -> bool:
+    def walk(self, reapers: frozenset, front: bool, reserved: bool, due: bool) -> bool:
         """One pass over the person's processes; whether a thread had to change. `due`: the half-minute one."""
         game, units, others, mine = session_tree([pid for pid, _ in reapers], self.proc)
         if not reapers:
-            web, other = self.groups if grouped else (self.every, self.every)
-            sets = [([pid for pid in mine if pid in webs], web), ([pid for pid in mine if pid not in webs], other)]
+            sets = [(mine, self.every)]
         else:
             front_cpus, sound, rest = self.layout
             apart = [pid for pid in mine if pid not in game and pid not in units]
@@ -1385,11 +1343,7 @@ def session_affinity() -> Affinity | None:
         cpus = os.sched_getaffinity(0)
     except (AttributeError, OSError):
         return None
-    affinity = Affinity(
-        cpus,
-        GameScreen(),
-        groups=kernel_switch(WEB_GROUP_SWITCH) is not False,
-    )
+    affinity = Affinity(cpus, GameScreen())
     # A supervisor that was killed leaves the sound, which outlives its session, where it had put it.
     affinity.release()
     return affinity
@@ -1455,8 +1409,6 @@ def run_session() -> int:
             install_vulkan_loader_settings(home)
             first_start = TEST_OOBE in options
             pages = LogReader(steam / OOBE_LOG) if first_start else None
-            if first_start and affinity is not None:
-                affinity.hold()
             try:
                 client = start([STEAM_COMMAND, *options], env=session_environment(home))
             except OSError:

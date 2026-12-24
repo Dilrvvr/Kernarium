@@ -119,7 +119,8 @@ response; neither application currently registers a callback.
 The runtime API exposes background audio mode (`set_audio_background`),
 paused-media state (`set_audio_media_paused`), media cushion controls
 (`set_audio_cushion`, `audio_cushion_command`), and audio activity
-notifications/queries (`set_audio_activity_callback`, `get_audio_activity`).
+notifications/queries (`set_audio_activity_callback`, `get_audio_activity`,
+`get_audio_heard`).
 Kernarium sets none of these and keeps its mixing session; the device contract
 is in [`../darwin/device/audio/README.md`](../darwin/device/audio/README.md#background).
 
@@ -248,6 +249,12 @@ application's [Metal shader cache](../docs/graphics.md#metal-shader-cache),
 whatever its size. Debug builds read the setting too; release builds do not
 carry it.
 
+`prepare_graphics_programs` of the runtime API takes a release's recording of
+the graphics programs Android draws and that release's id, and prepares them on
+a background thread while the application is in front; a run does not wait for
+it
+([`darwin/device/gpu/README.md`](../darwin/device/gpu/README.md#prepared-graphics-programs)).
+
 The runtime alone owns Android launcher kernel arguments (release command-line
 files may not set them): ADB channel/key (`android_adb_public_key`; vsock-only
 when `KERNARIUM_HOST_FORWARD` is unset), host time zone (`android_time_zone`;
@@ -283,6 +290,11 @@ Kernarium attaches:
 - Android-only Virtio battery reflecting host battery;
 - SLiRP networking from the verified iOS prefix, recording DNS/DHCP/TCP counts
   and app network notices (`set_network_notice`) in the session record;
+- Android-only local discovery: `set_local_discovery` (runtime API 73;
+  `kernarium_runtime_loader_set_local_discovery`) names the DNS service types
+  by which the guest's apps find devices on the local network
+  ([`darwin/README.md`](../darwin/README.md#user-network)); no list, the
+  default, keeps the guest's multicast on the virtual link;
 - Virtio vsock ([`darwin/device/vsock`](../darwin/device/vsock/README.md)) for
   host-initiated streams (`connect_vsock`);
 - Android-only Virtio GNSS

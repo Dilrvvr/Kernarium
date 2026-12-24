@@ -135,6 +135,14 @@ std::uint16_t sibling_type(const HostResolver::Pending &pending) noexcept
 				       dns::rcode_noerror);
 }
 
+/* Whether a CNAME record's RDATA names a service name of the link. It copies
+ * the name: the callbacks ask inside their try blocks. */
+bool leads_to_link_service(std::span<const std::uint8_t> data)
+{
+	const auto target = dns::cname_target(data);
+	return target && dns::link_service_name(*target);
+}
+
 bool create_pipe(std::array<UniqueDescriptor, 2> &result) noexcept
 {
 	std::array<int, 2> descriptors{};
@@ -616,6 +624,18 @@ void HostResolver::record(Pending &pending, std::uint32_t flags,
 		if (!owner || !dns::same_name(*owner, pending.tail))
 			return;
 		const auto wanted = pending.query.type;
+		/* An alias that leads to a service name of the link ends the
+		 * question as a question for that name ends (parse_query): the
+		 * alias, and no such name. */
+		if (type == dns::type_cname && wanted != dns::type_cname &&
+		    !pending.done && leads_to_link_service(data)) {
+			pending.answers.push_back(
+				{std::move(*owner), type, klass, ttl,
+				 {data.begin(), data.end()}});
+			pending.rcode = dns::rcode_nxdomain;
+			pending.done = pending.closed = true;
+			return;
+		}
 		if (type == wanted || wanted == dns::type_any) {
 			pending.answers.push_back(
 				{std::move(*owner), type, klass, ttl,
@@ -640,7 +660,8 @@ void HostResolver::record(Pending &pending, std::uint32_t flags,
 void HostResolver::record_sibling(Pending &pending, std::uint32_t flags,
 				  std::int32_t error, const char *fullname,
 				  std::uint16_t type, std::uint16_t,
-				  std::span<const std::uint8_t>, std::uint32_t) noexcept
+				  std::span<const std::uint8_t> data,
+				  std::uint32_t) noexcept
 {
 	using Sibling = Pending::Sibling;
 	if ((flags & kDNSServiceFlagsMoreComing) == 0)
@@ -668,8 +689,13 @@ void HostResolver::record_sibling(Pending &pending, std::uint32_t flags,
 		const auto owner = dns::wire_name(fullname);
 		if (!owner || !dns::same_name(*owner, pending.query.name))
 			return;
-		if (type == sibling_type(pending) || type == dns::type_cname)
+		if (type == dns::type_cname && leads_to_link_service(data)) {
+			pending.sibling = Sibling::missing;
+			pending.rcode = dns::rcode_nxdomain;
+		} else if (type == sibling_type(pending) ||
+			   type == dns::type_cname) {
 			pending.sibling = Sibling::exists;
+		}
 	} catch (...) {
 		pending.sibling = Sibling::unknown;
 	}

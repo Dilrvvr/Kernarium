@@ -101,7 +101,9 @@ struct SessionSettingsSheet: View {
                     if model.host.supportsPointer { pointer }
                     if let probe = model.inputProbe { inputProbe(probe) }
                     if normalSession,
-                       model.capabilities.adbOverNetwork || model.capabilities.textMessages || model.offersPortForwarding {
+                        model.capabilities.adbOverNetwork || model.capabilities.textMessages
+                            || model.offersPortForwarding
+                    {
                         developer(session)
                     } else if recoverySession, model.capabilities.adbOverNetwork {
                         adbOverNetwork(session)

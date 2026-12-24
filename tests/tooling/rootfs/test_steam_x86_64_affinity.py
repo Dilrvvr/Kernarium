@@ -318,9 +318,6 @@ class Case(unittest.TestCase):
 
 DESKTOP = (10, 11, 12, 13, 14)
 SOUND = (20, 21, 22)
-# While no game runs, the web helper of the desktop and everything else of the person's.
-WEB = (14,)
-NOT_WEB = (10, 11, 12, 13, *SOUND)
 EVERY = set(range(6))
 
 
@@ -341,22 +338,6 @@ class Layout(unittest.TestCase):
                 got = launcher.cpu_layout(set(range(count)))
                 self.assertEqual(got, None if layout is None else tuple(map(frozenset, layout)))
 
-    def test_the_groups_of_a_time_without_a_game(self) -> None:
-        expected = {
-            1: None,
-            2: None,
-            3: None,
-            4: ({0, 1, 2}, {3}),
-            5: ({0, 1, 2}, {3, 4}),
-            6: ({0, 1, 2, 3}, {4, 5}),
-            7: ({0, 1, 2, 3, 4}, {5, 6}),
-            8: ({0, 1, 2, 3, 4}, {5, 6, 7}),
-        }
-        for count, groups in expected.items():
-            with self.subTest(vcpus=count):
-                got = launcher.cpu_groups(set(range(count)))
-                self.assertEqual(got, None if groups is None else tuple(map(frozenset, groups)))
-
     def test_counts_the_vcpus_it_is_given_not_their_numbers(self) -> None:
         self.assertEqual(
             launcher.cpu_layout({2, 3, 5, 7}),
@@ -365,13 +346,7 @@ class Layout(unittest.TestCase):
 
 
 class Binding(Case):
-    """What a game's start, front and end do, with no groups for the time between games."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.affinity = launcher.Affinity(
-            set(self.guest.every), self.screen, self.guest.proc, groups=False
-        )
+    """What a game's start, front and end do."""
 
     def test_without_a_game_nothing_is_bound_and_no_server_is_asked(self) -> None:
         self.desktop()
@@ -442,8 +417,10 @@ class Binding(Case):
         self.game()
         self.tick(front=True)
         calls = len(self.guest.calls)
-        self.tick()
-        self.tick()
+        with mock.patch.object(launcher, "session_tree") as walked:
+            self.tick()
+            self.tick()
+        walked.assert_not_called()
         self.assertEqual(len(self.guest.calls), calls)
 
     def test_a_thread_the_game_placed_itself_is_not_bound_again(self) -> None:
@@ -712,122 +689,7 @@ class FourVcpus(Case):
         self.assert_masks(SOUND, {3})
 
 
-class AtRest(Case):
-    """No game runs: the web helpers on vCPUs of their own, everything else of the person's on the others."""
-
-    def at_rest(self) -> None:
-        self.desktop()
-        self.tick()
-
-    def test_without_a_game_the_web_helpers_are_apart_and_the_server_is_not_asked(self) -> None:
-        self.at_rest()
-        self.assert_masks(WEB, {0, 1, 2, 3})
-        self.assert_masks(NOT_WEB, {4, 5})
-        self.assertEqual(self.screen.asked, 0)
-
-    def test_a_program_outside_the_sessions_group_is_bound_too(self) -> None:
-        self.guest.add(25, "gvfsd", group=f"{SERVICES}gvfs-daemon.service\n")
-        self.at_rest()
-        self.assert_masks((25,), {4, 5})
-
-    def test_the_group_begins_with_the_first_web_helper(self) -> None:
-        self.guest.add(13, "steam", threads=4)
-        self.tick()
-        self.assertEqual(self.guest.calls, [])
-        self.guest.add(14, "steamwebhelper", 13, threads=5)
-        self.tick()
-        self.assert_masks(WEB, {0, 1, 2, 3})
-        self.assert_masks((13,), {4, 5})
-
-    def test_a_later_web_helper_joins_at_the_next_wake(self) -> None:
-        self.at_rest()
-        # A helper's child inherits; one that Steam starts anew inherits Steam's vCPUs until the next wake.
-        self.guest.add(15, "steamwebhelper", 14, threads=2)
-        self.assert_masks((15,), {0, 1, 2, 3})
-        self.guest.add(60, "steamwebhelper", 13, threads=3)
-        self.assert_masks((60,), {4, 5})
-        self.guest.calls.clear()
-        self.tick()
-        self.assert_masks((60,), {0, 1, 2, 3})
-        self.assertEqual({task for task, _ in self.guest.calls}, {60, 6001, 6002})
-        # A thread that a helper places itself later stays where it is.
-        self.guest.masks[6001] = frozenset({1})
-        self.tick()
-        self.assertEqual(self.guest.masks[6001], {1})
-
-    def test_a_wake_with_nothing_new_reads_no_process_tree(self) -> None:
-        self.at_rest()
-        self.guest.calls.clear()
-        with mock.patch.object(launcher, "session_tree") as tree:
-            self.tick()
-            self.tick()
-        tree.assert_not_called()
-        self.assertEqual(self.guest.calls, [])
-
-    def test_a_game_starts_on_a_free_desktop_and_the_group_returns_after_it(self) -> None:
-        self.at_rest()
-        tree = self.game()  # begun with Steam's vCPUs
-        self.tick(front=False)
-        self.assert_masks(tree, {0, 1, 2, 3})
-        self.assert_masks((*DESKTOP, *SOUND), EVERY)
-        self.tick(front=True)
-        self.assert_masks(DESKTOP, {5})
-        self.assert_masks(SOUND, {4})
-        self.tick(front=False)
-        self.assert_masks(DESKTOP, EVERY)
-        self.guest.end(*tree)
-        self.tick()
-        self.assert_masks(WEB, {0, 1, 2, 3})
-        self.assert_masks(NOT_WEB, {4, 5})
-
-    def test_a_run_that_is_held_is_not_grouped_nor_the_client_that_it_restarts(self) -> None:
-        self.affinity.hold()
-        self.at_rest()
-        self.assert_masks((*DESKTOP, *SOUND), EVERY)
-        # Steam restarts its client inside the launcher that runs.
-        self.guest.end(13, 14)
-        self.guest.add(15, "steam", 12, threads=2)
-        self.guest.add(16, "steamwebhelper", 15)
-        self.tick()
-        self.assert_masks((15, 16), EVERY)
-        self.affinity.release()
-        self.tick()
-        self.assert_masks((16,), {0, 1, 2, 3})
-        self.assert_masks((15,), {4, 5})
-
-    def test_a_next_client_starts_free(self) -> None:
-        self.at_rest()
-        self.affinity.release()
-        self.assert_masks((*DESKTOP, *SOUND), EVERY)
-        self.guest.end(13, 14)
-        self.tick()
-        self.assert_masks((12, *SOUND), EVERY)
-
-    def test_the_group_can_be_left_out(self) -> None:
-        self.affinity = launcher.Affinity(
-            set(self.guest.every), self.screen, self.guest.proc, groups=False
-        )
-        self.at_rest()
-        self.assertEqual(self.guest.calls, [])
-
-
 class Switch(Case):
-    def test_the_group_of_a_time_without_a_game(self) -> None:
-        cmdline = self.guest.proc / "cmdline"
-        cases = (("", True), ("kernarium.webgroup=0", False))
-        with (
-            mock.patch.object(launcher, "CMDLINE", cmdline),
-            mock.patch.object(
-                launcher.os, "sched_getaffinity", return_value=set(range(6)), create=True
-            ),
-            mock.patch.object(launcher.Affinity, "release"),
-        ):
-            for words, expected in cases:
-                with self.subTest(words=words):
-                    cmdline.write_text(f"root=/dev/ubda {words}\n")
-                    affinity = launcher.session_affinity()
-                    self.assertEqual(affinity.groups is not None, expected)
-
     def test_on_unless_the_command_line_says_no(self) -> None:
         cmdline = self.guest.proc / "cmdline"
         with (
@@ -1048,9 +910,10 @@ class Wakes(Case):
         self.looks(120, held=True)
         self.assertGreater(len(self.server.ends), asked)  # asked for still, without a game
         self.assert_masks((*DESKTOP, *SOUND), EVERY)
+        # Neither time nor the end of the games has ended it.
+        self.assertTrue(self.affinity.screen.silent())
         self.looks(61, held=False)
-        self.assert_masks(WEB, {0, 1, 2, 3})
-        self.assert_masks(NOT_WEB, {4, 5})
+        self.assertFalse(self.affinity.screen.silent())
 
     def test_a_thread_the_game_placed_itself_is_not_moved_by_a_silence(self) -> None:
         worker = self.tree[-1] * 100 + 1
@@ -1088,13 +951,15 @@ class HalfMinute(Case):
         self.tick(front=False)
         self.guest.masks[worker] = saved
         self.later()
-        self.assertEqual(self.guest.masks[worker], {0, 1, 2, 3})
+        self.assertEqual(self.guest.masks[worker], EVERY)
 
     def test_a_game_that_takes_back_what_it_inherited_is_placed_again(self) -> None:
-        tree = self.game()
+        self.game()
+        self.tick(front=True)
+        tree = self.game(60)  # begun with Steam's vCPUs
         program = tree[-1]
         first, second, third = (program * 100 + number for number in (1, 2, 3))
-        saved = self.guest.masks[first]  # Steam's vCPUs, while no game ran
+        saved = self.guest.masks[first]
         self.tick(front=True)
         self.guest.masks[first] = saved
         self.guest.masks[second] = self.guest.every  # its own choices: every vCPU, and one
@@ -1104,14 +969,12 @@ class HalfMinute(Case):
         self.assertEqual(self.guest.masks[second], EVERY)
         self.assertEqual(self.guest.masks[third], {2})
 
-    def test_a_service_outside_the_session_is_freed_by_a_game_that_is_in_front_at_once(
-        self,
-    ) -> None:
-        self.guest.add(25, "gvfsd", group=f"{SERVICES}gvfs-daemon.service\n")
-        self.later()
-        self.assert_masks((25,), {4, 5})
+    def test_what_a_parted_program_started_elsewhere_is_freed_with_the_game_in_front(self) -> None:
         self.game()
         self.tick(front=True)
+        self.guest.add(25, "gvfsd", 13, group=f"{SERVICES}gvfs-daemon.service\n")
+        self.assert_masks((25,), {5})
+        self.later()
         self.assert_masks((25,), EVERY)
 
 
@@ -1127,9 +990,6 @@ class Recorded:
         self.events.append("tick")
         if self.events.count("tick") == 3 and self.signal_then is not None:
             os.kill(os.getpid(), self.signal_then)
-
-    def hold(self) -> None:
-        self.events.append("hold")
 
     def release(self) -> None:
         self.events.append("release")
@@ -1178,40 +1038,14 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(launcher.run_session(), 0)
         # Freed when the client is gone, so that a next one starts with every vCPU, and again at the end.
         self.assertEqual(
-            self.recorded.events, ["hold", *["tick"] * 5, "release", "stop", "release", "stop"]
+            self.recorded.events, [*["tick"] * 5, "release", "stop", "release", "stop"]
         )
-
-    def test_a_run_without_the_first_start_pages_is_not_held(self) -> None:
-        launcher.record_first_start(self.directory)
-        launcher.run_session()
-        self.assertEqual(self.recorded.events[0], "tick")
-        self.assertNotIn("hold", self.recorded.events)
-
-    def test_the_run_after_the_first_start_pages_is_not_held(self) -> None:
-        log = self.directory / ".local/share/Steam" / launcher.OOBE_LOG
-        log.parent.mkdir(parents=True)
-
-        def client(*_args, **_options):
-            with log.open("a") as written:
-                written.write(f"{launcher.OOBE_COMPLETE}\n")
-            return self.client()
-
-        with (
-            mock.patch.object(launcher, "start", client),
-            mock.patch.object(launcher, "await_departure", return_value=True),
-        ):
-            launcher.run_session()
-        events = self.recorded.events
-        self.assertEqual((events.count("hold"), events[0]), (1, "hold"))
-        self.assertGreater(events.count("release"), 1)  # the pages' run ended, and another began
 
     def test_a_stop_in_play_frees_before_the_client_is_stopped(self) -> None:
         self.recorded.signal_then = signal.SIGTERM
         with self.assertRaises(launcher.SessionStop):
             launcher.run_session()
-        self.assertEqual(
-            self.recorded.events, ["hold", *["tick"] * 3, "release", "stop", "release"]
-        )
+        self.assertEqual(self.recorded.events, [*["tick"] * 3, "release", "stop", "release"])
         # Both while a second signal is still held off.
         self.assertEqual(self.recorded.handlers, {"terminate"})
 
@@ -1226,7 +1060,7 @@ class Supervisor(unittest.TestCase):
             self.assertRaises(OSError),
         ):
             launcher.run_session()
-        self.assertEqual(self.recorded.events, ["hold", "release"])
+        self.assertEqual(self.recorded.events, ["release"])
 
 
 if __name__ == "__main__":

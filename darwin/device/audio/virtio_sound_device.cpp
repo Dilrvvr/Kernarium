@@ -742,6 +742,9 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             // start counted for nothing.
             if (background_) {
                 const auto now = clock_->now();
+                // What was handed in while it only prepared sounds now.
+                if (prepared.audible)
+                    background_->noteHeard(now);
                 const auto period = playbackPeriod(stream);
                 const auto limit =
                     static_cast<std::int64_t>(outstandingLimit(stream));
@@ -905,10 +908,13 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
         stream.cushion.arrived(requestId);
     if (background_) {
         const bool silent = digitalSilence(pcm);
-        if (stream.state == StreamState::running)
+        if (stream.state == StreamState::running) {
+            if (!silent)
+                background_->noteHeard(clock_->now());
             countGiven(stream, silent);
-        else
+        } else {
             countPrepared(stream, silent);
+        }
     }
     if (enqueueResult == PlaybackEnqueueResult::discarded)
         pace(stream, requestId);
@@ -957,6 +963,7 @@ void VirtioSoundDevice::reset() noexcept
         streamActivity_ = ActivityEvent::released;
         silenceActivity_ = ActivityEvent::sound;
         background_->publishActivity({streamActivity_, silenceActivity_});
+        background_->forgetHeard();
         if (running)
             background_->report(ActivityEvent::stopped, 0);
         if (live)

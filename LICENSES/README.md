@@ -40,6 +40,8 @@ These keep the licence they came with, under their own notices:
   Apache-2.0; everything else is GPL-2.0-or-later.
 - `tests/unit/x86_64/corpus/LICENSE.*`: the notice of the third-party material
   beside it.
+- `tools/graphics-recording/skia-LICENSE.txt`: Skia's licence, copied for the
+  Andarium acknowledgements.
 - The Khronos must-pass lists under `tests/integration/gpu/`, which state their
   own licence.
 - Andarium and Deckarium bundle their own generated Acknowledgements. See

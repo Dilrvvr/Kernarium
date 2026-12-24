@@ -594,6 +594,91 @@ void settleForTerminationTests()
     selectedApi.store(nullptr);
 }
 
+/* The loader hands the runtime the service types Android finds devices by,
+ * and the runtime's answer back; with no runtime loaded it answers -ENODEV and
+ * asks nothing. */
+void localDiscoveryTests()
+{
+    static std::string given;
+    static unsigned calls;
+    static int answer;
+    calls = 0;
+    answer = 0;
+    given = "untouched";
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_local_discovery = [](const char* types) {
+        given = types != nullptr ? types : "(null)";
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_set_local_discovery("_ipp._tcp") == -ENODEV && calls == 0,
+        "an unloaded runtime was asked to find devices");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_set_local_discovery("_ipp._tcp,_smb._tcp") == 0 && calls == 1 &&
+            given == "_ipp._tcp,_smb._tcp",
+        "the service types did not reach the runtime as given");
+    check(kernarium_runtime_loader_set_local_discovery("") == 0 && calls == 2 && given.empty(),
+        "the empty list, which switches the search off, did not reach the runtime");
+    answer = -EINVAL;
+    check(kernarium_runtime_loader_set_local_discovery("_nonsense") == -EINVAL && calls == 3,
+        "the runtime's refusal of a list was not reported");
+    selectedApi.store(nullptr);
+}
+
+/* The loader asks the runtime whether something was heard just now and hands
+ * its answer back; with no runtime loaded it answers -ENODEV and asks
+ * nothing. */
+void audioHeardTests()
+{
+    static uint32_t asked;
+    static unsigned calls;
+    static int answer;
+    calls = 0;
+    answer = 1;
+    asked = 0;
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.get_audio_heard = [](uint32_t milliseconds) {
+        asked = milliseconds;
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_audio_heard(500) == -ENODEV && calls == 0,
+        "an unloaded runtime was asked what was heard");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_audio_heard(500) == 1 && calls == 1 && asked == 500,
+        "the window did not reach the runtime as given");
+    answer = 0;
+    check(kernarium_runtime_loader_audio_heard(100) == 0 && calls == 2 && asked == 100,
+        "the runtime's answer was not reported");
+}
+
+/* The loader hands the runtime the recording and the release id it is given,
+ * as they are; with no runtime loaded it answers -1 and asks nothing. */
+void prepareGraphicsProgramsTests()
+{
+    static const char* recordingAsked;
+    static const char* releaseAsked;
+    static unsigned calls;
+    static const char recording[] = "/recording.jsonl";
+    static const char release[] = "release";
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.prepare_graphics_programs = [](const char* path, const char* releaseId) {
+        recordingAsked = path;
+        releaseAsked = releaseId;
+        ++calls;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_prepare_graphics_programs(recording, release) == -1 && calls == 0,
+        "an unloaded runtime was asked to prepare graphics programs");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_prepare_graphics_programs(recording, release) == 0 && calls == 1 &&
+            recordingAsked == recording && releaseAsked == release,
+        "the request to prepare graphics programs did not reach the runtime as asked");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 and 59 are
@@ -766,10 +851,40 @@ void tableTests()
     check(api.struct_size == sizeof(api), "the table with no termination entry is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a termination entry was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_local_discovery);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the device search was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_local_discovery = nullptr;
+    check(api.struct_size == sizeof(api),
+        "the table with no device search entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a device search entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, get_audio_heard);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the heard question was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.get_audio_heard = nullptr;
+    check(api.struct_size == sizeof(api),
+        "the table with no heard question is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without the heard question was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, prepare_graphics_programs);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the graphics programs entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.prepare_graphics_programs = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no graphics programs entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a graphics programs entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
     settleForTerminationTests();
+    prepareGraphicsProgramsTests();
     gpuIdleHoldTests();
     displayEdgesTests();
     backgroundQosTests();
@@ -778,6 +893,8 @@ void tableTests()
     stylusTests();
     forwardCheckTests();
     captureTests();
+    localDiscoveryTests();
+    audioHeardTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);

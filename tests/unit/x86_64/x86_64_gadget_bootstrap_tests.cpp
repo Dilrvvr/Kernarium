@@ -9856,6 +9856,297 @@ void unread_flag_records_beside_compare_branch_entries()
 	}
 }
 
+/* The bank's entry of SHL (0), SHR (1) or SAR (2) by an immediate, or of IMUL
+ * reg, reg (3), at 32 or 64 bits, with the flags or without. */
+[[nodiscard]] std::uintptr_t shift_multiply_entry(unsigned operation,
+	unsigned width, bool flags, unsigned destination, unsigned source = 0)
+{
+	namespace baked = uml::cpu::x86_64::gadgets::baked;
+	const bool wide = width == 64U;
+#define UML_X86_TEST_SHIFT(name) \
+	(flags ? (wide ? baked::uml_x86_64_baked_##name##_64_ri : \
+		baked::uml_x86_64_baked_##name##_32_ri) : \
+	(wide ? baked::uml_x86_64_baked_##name##_64_ri_unrecorded : \
+		baked::uml_x86_64_baked_##name##_32_ri_unrecorded))[destination]
+	switch (operation) {
+	case 0: return UML_X86_TEST_SHIFT(shl);
+	case 1: return UML_X86_TEST_SHIFT(shr);
+	case 2: return UML_X86_TEST_SHIFT(sar);
+	default:
+		return (flags ? (wide ? baked::uml_x86_64_baked_imul_64_rr :
+				baked::uml_x86_64_baked_imul_32_rr) :
+			(wide ? baked::uml_x86_64_baked_imul_64_rr_unrecorded :
+				baked::uml_x86_64_baked_imul_32_rr_unrecorded))[
+			destination * baked::gpr_slots + source];
+	}
+#undef UML_X86_TEST_SHIFT
+}
+
+/* SHL, SHR or SAR RAX by `count` (the D1 form for a count of 1 when
+ * `by_one`), or IMUL RAX, RBX. */
+[[nodiscard]] std::vector<std::uint8_t> shift_multiply_code(unsigned operation,
+	unsigned width, unsigned count, bool by_one = false)
+{
+	static constexpr std::array<std::uint8_t, 3> digit{4, 5, 7};
+	std::vector<std::uint8_t> code;
+	if (width == 64U)
+		code.push_back(0x48);
+	if (operation == 3U) {
+		code.insert(code.end(), {0x0f, 0xaf, 0xc3});
+		return code;
+	}
+	code.push_back(by_one ? 0xd1 : 0xc1);
+	code.push_back(static_cast<std::uint8_t>(0xc0U | digit[operation] << 3U));
+	if (!by_one)
+		code.push_back(static_cast<std::uint8_t>(count));
+	return code;
+}
+
+/* SHL, SHR and SAR by an immediate and IMUL reg, reg at 32 and 64 bits write
+ * no flags before an instruction that replaces them all, and the pair must
+ * still be the two instructions: the same registers and flags as with a NOP
+ * between. A shift replaces them only with a count that does not mask to zero,
+ * and one whose own count masks to zero takes no entry of the bank. */
+void unread_shift_and_multiply_flags_are_not_written()
+{
+	using namespace uml::cpu::x86_64;
+	static constexpr std::array<std::array<std::uint64_t, 4>, 4> values{{
+		{0U, 0U, 0U, 0U},
+		{1U, 0xffff'ffff'ffff'ffffULL, 0x7fff'ffffULL, 5U},
+		{0x8000'0000'0000'0000ULL, 3U, 1U, 0x5555'5555'5555'5555ULL},
+		{0xffff'ffff'c000'0001ULL, 0x4000'0000ULL, 0xffff'ffff'8000'0000ULL, 0U},
+	}};
+	const std::array<std::pair<const char *, std::vector<std::uint8_t>>, 5>
+		shifts{{
+			{"SHL RAX, 3", {0x48, 0xc1, 0xe0, 0x03}},
+			{"SHR EAX, 1", {0xd1, 0xe8}},
+			{"SAR RAX, 63", {0x48, 0xc1, 0xf8, 0x3f}},
+			{"SHL AL, 9", {0xc0, 0xe0, 0x09}},
+			{"SHR AX, 1", {0x66, 0xd1, 0xe8}},
+		}};
+	const std::array<std::pair<const char *, std::vector<std::uint8_t>>, 11>
+		keeps{{
+			{"SHL RAX, 64", {0x48, 0xc1, 0xe0, 0x40}},
+			{"SHL EAX, 32", {0xc1, 0xe0, 0x20}},
+			{"SAR RAX, CL", {0x48, 0xd3, 0xf8}},
+			{"ROL RAX, 1", {0x48, 0xd1, 0xc0}},
+			{"INC RAX", {0x48, 0xff, 0xc0}},
+			{"IMUL RAX, R9", {0x49, 0x0f, 0xaf, 0xc1}},
+			{"SETO DL", {0x0f, 0x90, 0xc2}},
+			{"ADC RAX, R9", {0x4c, 0x11, 0xc8}},
+			{"LAHF", {0x9f}},
+			{"ADD RAX, [RSI] (faults)", {0x48, 0x03, 0x06}},
+			{"SHL QWORD [RSI], 1 (faults)", {0x48, 0xd1, 0x26}},
+		}};
+	const auto check = [](const std::vector<std::uint8_t> &producer,
+		const std::vector<std::uint8_t> &next, std::uintptr_t twin,
+		bool replaced, const char *what) {
+		const auto program = [&](bool nop) {
+			auto code = producer;
+			if (nop)
+				code.push_back(0x90);
+			code.insert(code.end(), next.begin(), next.end());
+			code.insert(code.end(), {0x0f, 0x05});
+			return code;
+		};
+		for (const auto &value : values) {
+			const auto a = run_register_program(program(false), value);
+			const auto b = run_register_program(program(true), value);
+			require((a.first == twin) == replaced && b.first != twin,
+				std::string{what} + ": the builder chose the twin with no "
+				"flags where it should not have, or did not where it "
+				"should");
+			require(a.registers == b.registers && a.flags == b.flags &&
+					a.faulted == b.faulted,
+				std::string{what} + ": a shift or multiply without its flags "
+				"ran differently from the pair with a NOP between");
+		}
+	};
+	for (unsigned operation = 0; operation < 4U; ++operation) {
+		for (const unsigned width : {32U, 64U}) {
+			const std::array<std::pair<unsigned, bool>, 4> counts{{
+				{1U, false}, {1U, true}, {5U, false}, {width - 1U, false}}};
+			for (const auto &[count, by_one] : counts) {
+				if (operation == 3U && (by_one || count != 1U))
+					continue;
+				const auto producer = shift_multiply_code(
+					operation, width, count, by_one);
+				const auto twin = shift_multiply_entry(
+					operation, width, false, 0, 3);
+				for (unsigned next_op = 0; next_op < alu_operations.size();
+					++next_op) {
+					for (const unsigned next_width : {32U, 64U}) {
+						for (const bool next_immediate : {false, true}) {
+							std::vector<std::uint8_t> next;
+							push_alu(next, next_op, next_width, 0, 9,
+								next_immediate ?
+									std::optional{std::uint32_t{0x80U}} :
+									std::nullopt);
+							check(producer, next, twin, true,
+								alu_operations[next_op].name);
+						}
+					}
+				}
+				for (const auto &[what, next] : shifts)
+					check(producer, next, twin, true, what);
+				for (const auto &[what, next] : keeps)
+					check(producer, next, twin, false, what);
+			}
+			/* A count that masks to zero writes no flags: no bank entry. */
+			for (const unsigned count : {0U, width}) {
+				if (operation == 3U)
+					break;
+				auto code = shift_multiply_code(operation, width, count);
+				code.insert(code.end(), {0x48, 0x01, 0xd8, 0x0f, 0x05});
+				for (const auto &value : values) {
+					const auto a = run_register_program(code, value);
+					require(a.first != shift_multiply_entry(
+								operation, width, true, 0) &&
+							a.first != shift_multiply_entry(
+								operation, width, false, 0),
+						"a shift by zero took an entry that writes a count");
+				}
+			}
+		}
+	}
+	/* A compatibility-mode block takes the same twins. */
+	{
+		/* shl eax, 3; imul eax, ebx; shr eax, 2; add eax, ebx; hlt */
+		const std::array<std::uint8_t, 12> code{0xc1, 0xe0, 0x03, 0x0f, 0xaf,
+			0xc3, 0xc1, 0xe8, 0x02, 0x01, 0xd8, 0xf4};
+		TestMemory memory;
+		memory.fill(0, std::as_bytes(std::span{code}));
+		const auto built = gadgets::build(
+			memory, 0, ExecutionMode::compat32, 4);
+		require(built.status == gadgets::BuildStatus::built,
+			"a compatibility-mode shift block did not build");
+		const auto stream = built.program.native_stream();
+		require(stream.size() > 4U &&
+				stream[0] == shift_multiply_entry(0, 32U, true, 0) &&
+				stream[2] == shift_multiply_entry(3, 32U, false, 0, 3) &&
+				stream[3] == shift_multiply_entry(1, 32U, false, 0),
+			"a compatibility-mode block did not take the shift twins");
+	}
+}
+
+/* Through a run of shifts and multiplies each whose flags the next one
+ * replaces skips them, and every cut of the block, a budget's or a single
+ * step's, keeps the flags of the instruction it stops after. */
+void unread_shift_and_multiply_flags_keep_the_stopped()
+{
+	using namespace uml::cpu::x86_64;
+	/* imul rax, rbx; shl rax, 3; imul eax, ebx; sar rax, 2; shr eax, 1;
+	 * add rax, r9; syscall */
+	const std::array<std::vector<std::uint8_t>, 7> run{{
+		{0x48, 0x0f, 0xaf, 0xc3}, {0x48, 0xc1, 0xe0, 0x03},
+		{0x0f, 0xaf, 0xc3}, {0x48, 0xc1, 0xf8, 0x02}, {0xd1, 0xe8},
+		{0x4c, 0x01, 0xc8}, {0x0f, 0x05}}};
+	std::vector<std::uint8_t> joined;
+	std::vector<std::uint8_t> separated;
+	for (const auto &instruction : run) {
+		joined.insert(joined.end(), instruction.begin(), instruction.end());
+		separated.insert(
+			separated.end(), instruction.begin(), instruction.end());
+		if (instruction.front() != 0x0f || instruction.size() != 2U)
+			separated.push_back(0x90);
+	}
+	TestMemory joined_memory;
+	joined_memory.fill(0, std::as_bytes(std::span{joined}));
+	TestMemory separated_memory;
+	separated_memory.fill(0, std::as_bytes(std::span{separated}));
+	static constexpr std::array<std::array<std::uint64_t, 3>, 3> values{{
+		{5U, 7U, 12U}, {0x8000'0000'0000'0001ULL, 3U, 1U},
+		{0xffff'ffff'ffff'ffffULL, 0xffff'ffffU, 0x7fff'ffff'ffff'ffffULL}}};
+	struct State final {
+		std::uint64_t rax{};
+		std::uint64_t flags{};
+		std::uint64_t rip{};
+		std::size_t retired{};
+		auto operator<=>(const State &) const = default;
+	};
+	/* Run from the start with `budget`, or, with `step`, one instruction at
+	 * a time to SYSCALL. */
+	const auto execute = [](TestMemory &memory,
+		const std::array<std::uint64_t, 3> &value, std::size_t budget,
+		bool step) {
+		gadgets::Executor executor;
+		executor.prepare(memory, 1, 1, 1);
+		CpuState cpu{};
+		cpu.gpr(Register::rax) = value[0];
+		cpu.gpr(Register::rbx) = value[1];
+		cpu.gpr(Register::r9) = value[2];
+		State state{};
+		uml::cpu::EngineEvent event{};
+		do {
+			const auto selected = executor.select_program(
+				memory, cpu.rip, ExecutionMode::long64);
+			require(selected.status == gadgets::BuildStatus::built &&
+					selected.program != nullptr,
+				"a shift and multiply run did not build");
+			const auto result = gadgets::execute(
+				*selected.program, cpu, memory, executor, step ? 1 : budget);
+			state.retired += result.retired_instructions;
+			event = result.event;
+		} while (step && event == uml::cpu::EngineEvent::continued &&
+			state.retired < 16U);
+		if (event == uml::cpu::EngineEvent::system_call) {
+			state.flags = cpu.gpr(Register::r11);
+		} else {
+			require(event == uml::cpu::EngineEvent::continued,
+				"a shift and multiply run left unexpectedly");
+			materialize_flags(cpu);
+			state.flags = cpu.rflags;
+		}
+		state.flags &= 0x8d5U;
+		state.rax = cpu.gpr(Register::rax);
+		state.rip = cpu.rip;
+		return state;
+	};
+	{
+		gadgets::Executor executor;
+		executor.prepare(joined_memory, 1, 1, 1);
+		const auto block = executor.select_program(
+			joined_memory, 0, ExecutionMode::long64);
+		require(block.program != nullptr, "the shift run did not build");
+		const auto stream = block.program->native_stream();
+		/* IMUL keeps the bits it does not define, so it replaces no
+		 * producer's flags: SHL's stay. */
+		require(stream.size() > 9U &&
+				stream[0] == shift_multiply_entry(3, 64U, false, 0, 3) &&
+				stream[1] == shift_multiply_entry(0, 64U, true, 0) &&
+				stream[2] == 3U &&
+				stream[3] == shift_multiply_entry(3, 32U, false, 0, 3) &&
+				stream[4] == shift_multiply_entry(2, 64U, false, 0) &&
+				stream[5] == 2U &&
+				stream[6] == shift_multiply_entry(1, 32U, false, 0) &&
+				stream[7] == 1U &&
+				stream[8] != unrecorded_entry(0, 64U, false, 0, 9),
+			"a run of shifts and multiplies did not skip the replaced flags");
+	}
+	for (const auto &value : values) {
+		for (std::size_t budget = 1; budget <= 6U; ++budget) {
+			auto a = execute(joined_memory, value, budget, false);
+			/* The same instructions with the NOPs between them. */
+			const auto b = execute(
+				separated_memory, value, 2U * budget - 1U, false);
+			require(a.retired == budget && b.retired == 2U * budget - 1U,
+				"a budget did not stop where it was set");
+			a.retired = b.retired;
+			a.rip += budget - 1U;
+			require(a == b,
+				"a budget cut left a shift or multiply's flags wrong");
+			/* The second value's first IMUL overflows: CF and OF. */
+			require(budget != 1U || value != values[1] ||
+					(a.flags & 0x801U) == 0x801U,
+				"a budget cut after IMUL lost its carry and overflow");
+		}
+		const auto whole = execute(joined_memory, value, 64, false);
+		const auto stepped = execute(joined_memory, value, 1, true);
+		require(whole.rax == stepped.rax && whole.flags == stepped.flags,
+			"single steps through shifts and multiplies ran differently");
+	}
+}
+
 /* The host reports the emulated CPU to the guest kernel from cpuid.hpp, and
  * the guest reads the same CPU by executing CPUID. Both answers must be the
  * same answer: whatever /proc/cpuinfo says a program may use, CPUID has to
@@ -15400,6 +15691,8 @@ int main(int argc, char **argv)
 	unread_flag_records_keep_the_last_and_the_stopped();
 	unread_flag_records_need_a_register_producer();
 	unread_flag_records_beside_compare_branch_entries();
+	unread_shift_and_multiply_flags_are_not_written();
+	unread_shift_and_multiply_flags_keep_the_stopped();
 	cpuid_table_matches_the_gadget();
 	x87_zero_results_keep_their_sign();
 	preserve_precise_memory_fault();

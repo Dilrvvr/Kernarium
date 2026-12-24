@@ -409,21 +409,24 @@ struct KeyBarSlidePacerTests {
         #expect(rig.pacer.waiting == nil)
     }
 
-    @Test func somethingPlaysWhereTheOutputRunsAndIsHeardOrASessionPlays() {
+    @Test func somethingPlaysWhereASoundWasHeardJustNowOrTheSessionOfARunningOutputPlays() {
         for runs in [false, true] {
-            for silent in [false, true] {
+            for heard in [false, true] {
                 for session in [false, true] {
                     let plays = KeyBarSlidePacer.somethingPlays(
-                        outputRuns: runs, outputSilent: silent, sessionPlays: session)
-                    #expect(plays == (runs && (!silent || session)), "\(runs) \(silent) \(session)")
+                        outputRuns: runs, heard: heard, sessionPlays: session)
+                    #expect(plays == (heard || (runs && session)), "\(runs) \(heard) \(session)")
                 }
             }
         }
-        // An output that stopped is none, whatever the session says, and a silent one needs the session.
-        #expect(!KeyBarSlidePacer.somethingPlays(outputRuns: false, outputSilent: false, sessionPlays: true))
-        #expect(!KeyBarSlidePacer.somethingPlays(outputRuns: true, outputSilent: true, sessionPlays: false))
-        #expect(KeyBarSlidePacer.somethingPlays(outputRuns: true, outputSilent: true, sessionPlays: true))
-        #expect(KeyBarSlidePacer.somethingPlays(outputRuns: true, outputSilent: false, sessionPlays: false))
+        // An output that only runs on after its last sound plays nothing: the steps are paced.
+        #expect(!KeyBarSlidePacer.somethingPlays(outputRuns: true, heard: false, sessionPlays: false))
+        // A player at volume 0 is heard by nothing, and its session says it plays; a session alone does not.
+        #expect(KeyBarSlidePacer.somethingPlays(outputRuns: true, heard: false, sessionPlays: true))
+        #expect(!KeyBarSlidePacer.somethingPlays(outputRuns: false, heard: false, sessionPlays: true))
+        #expect(KeyBarSlidePacer.somethingPlays(outputRuns: false, heard: true, sessionPlays: false))
+        // Android looks back half a second.
+        #expect(KeyBarSlidePacer.heardWindow == .milliseconds(500))
     }
 
     @Test(arguments: [(15, 2, 15), (0, -2, 0)])

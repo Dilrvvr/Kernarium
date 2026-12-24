@@ -524,6 +524,12 @@ bool is_one_answer(const std::optional<Reply> &reply)
 		reply->rcode == dns::rcode_noerror;
 }
 
+bool has_answer_count(const std::optional<Reply> &reply, std::uint16_t answers,
+		      std::uint16_t rcode)
+{
+	return reply && reply->answers == answers && reply->rcode == rcode;
+}
+
 bool has_loopback(const std::optional<Reply> &reply)
 {
 	return reply && reply->rcode == dns::rcode_noerror &&
@@ -794,19 +800,24 @@ bool wait_idle(uml::network::HostResolver &resolver)
 	return true;
 }
 
+/* How long a row that registers a record from the resolver's thread waits for
+ * its reply: longer than the registration and the resolver's own deadline take
+ * together, so that a reply does come. */
+constexpr int late_alias_ms = 20'000;
+
 /* What a hook of the resolver's thread leaves in the system's registry: a CNAME
  * of a name, put there between the check's own two queries. */
 struct LateAlias final {
 	const char *name{};
 	std::unique_ptr<LocalRecord> record;
+	const char *target{"uml-dns-probe-target.invalid"};
 };
 
 void register_late_alias(void *context)
 {
 	auto *late = static_cast<LateAlias *>(context);
 	late->record = std::make_unique<LocalRecord>(
-		late->name, kDNSServiceType_CNAME,
-		wire("uml-dns-probe-target.invalid"));
+		late->name, kDNSServiceType_CNAME, wire(late->target));
 }
 
 /* A record of the registry, tried again while the system still holds a record
@@ -912,10 +923,8 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 		static LateAlias late{v6_only_name, nullptr};
 		resolver.set_before_sibling_for_testing(&register_late_alias,
 							&late);
-		/* Longer than the hook and the resolver's own deadline take
-		 * together, so that a reply does come. */
 		const auto reply = ask(guest, v6_only_name, ++id, ++port,
-				       dns::type_a, 1, 20'000);
+				       dns::type_a, 1, late_alias_ms);
 		resolver.set_before_sibling_for_testing(nullptr, nullptr);
 		if (!reply) {
 			fail("a CNAME the system gives the check", "no reply");
@@ -1719,6 +1728,94 @@ void check_abandoned_streams(uml::network::SlirpProvider &provider,
 	std::filesystem::remove_all(base, ignored);
 }
 
+/* A name of the link's service discovery does not exist for the name server,
+ * whatever the registry holds for it: the system, which would ask the local
+ * network, is not asked. A host name of the link is looked up as before. */
+void check_service_names(uml::network::SlirpProvider &provider, Guest &guest)
+{
+	auto &resolver = provider.resolver_for_testing();
+	const char *const type_name = "_uml-probe._tcp.local.";
+	const char *const instance = "one._uml-probe._tcp.local.";
+	const char *const host = "uml-dns-probe-host.local.";
+	const char *const to_service = "uml-dns-probe-to-service.local.";
+	const char *const late_to_service = "uml-dns-probe-late.local.";
+	constexpr std::uint16_t type_ptr = 12;
+	constexpr std::uint16_t type_srv = 33;
+	std::uint16_t port = 45000;
+	std::uint16_t id = 0x7e00;
+	const auto over_tcp = [&](const char *name, std::uint16_t type) {
+		return tcp_exchange(guest, name_server, ++port,
+				    query_message(++id, name, type));
+	};
+	const auto pointer = register_record(type_name, kDNSServiceType_PTR,
+					     wire(instance));
+	const auto address = register_record(host, kDNSServiceType_A,
+					     {192, 0, 2, 9});
+	const auto alias = register_record(to_service, kDNSServiceType_CNAME,
+					   wire(type_name));
+	if (!pointer->ok() || !address->ok() || !alias->ok()) {
+		fail("the registry records of services",
+		     "the system did not take them");
+		return;
+	}
+
+	const auto asked = resolver.replies_for_testing();
+	const auto unasked = [&](const char *label, bool ok) {
+		if (!ok)
+			fail(label, "not NXDOMAIN with no answer");
+		if (resolver.replies_for_testing() != asked)
+			fail(label, "the system resolver was asked");
+	};
+	unasked("a service type",
+		is_nxdomain(ask(guest, type_name, ++id, ++port, type_ptr)));
+	unasked("a service type over TCP",
+		is_nxdomain(over_tcp(type_name, type_ptr)));
+	unasked("a service type in capitals",
+		is_nxdomain(ask(guest, "_UML-PROBE._TCP.LOCAL.", ++id, ++port,
+				type_ptr)));
+	unasked("an instance of a type",
+		is_nxdomain(ask(guest, instance, ++id, ++port, type_srv)));
+	unasked("the list of types",
+		is_nxdomain(ask(guest, "_services._dns-sd._udp.local.", ++id,
+				++port, type_ptr)));
+
+	if (!has_answer_count(
+		    ask(guest, host, ++id, ++port, dns::type_a), 1,
+		    dns::rcode_noerror))
+		fail("a host name of the link", "not its one record");
+
+	/* An alias that leads to a service name ends there: the alias, and no
+	 * such name. */
+	if (!has_answer_count(ask(guest, to_service, ++id, ++port, type_ptr), 1,
+			      dns::rcode_nxdomain))
+		fail("an alias of a service type", "not NXDOMAIN with the alias");
+	if (!has_answer_count(over_tcp(to_service, dns::type_a), 1,
+			      dns::rcode_nxdomain))
+		fail("an alias of a service type, A over TCP",
+		     "not NXDOMAIN with the alias");
+
+	/* The same alias given to the sibling check. */
+	static LateAlias late{late_to_service, nullptr, type_name};
+	resolver.set_before_sibling_for_testing(&register_late_alias, &late);
+	const auto reply = ask(guest, late_to_service, ++id, ++port,
+			       dns::type_a, 1, late_alias_ms);
+	resolver.set_before_sibling_for_testing(nullptr, nullptr);
+	if (!reply) {
+		fail("an alias of a service type given to the check",
+		     "no reply");
+		return;
+	}
+	if (!late.record || !late.record->ok())
+		fail("an alias of a service type given to the check",
+		     "the hook did not register it");
+	if (!is_nxdomain(reply))
+		fail("an alias of a service type given to the check",
+		     "not NXDOMAIN");
+	if (!wait_idle(resolver))
+		fail("the service names",
+		     "a query of the system resolver was left behind");
+}
+
 } // namespace
 
 int main()
@@ -1740,6 +1837,7 @@ int main()
 	check_tcp(provider, guest);
 	check_outage(provider, guest);
 	check_missing_names(provider, guest);
+	check_service_names(provider, guest);
 	check_stop_during_check(provider, guest);
 	check_reopen_after_outage(provider, guest);
 
