@@ -285,8 +285,8 @@ def wait_for_events(
 def mark_events(guest: Guest, client: "VncClient", log: str) -> int:
     """How many events the log holds once an Enter that was sent now has arrived.
 
-    The key that plugged the keyboard reaches the guest when the input device
-    registers, and a reader may open the device before or after that; the
+    The key that plugged the keyboard reaches the guest a moment after the input
+    device registers, and a reader may open the device before or after that; the
     events from here on are the test's own."""
     client.tap(0xFF0D)
     deadline = time.monotonic() + EVENT_SECONDS

@@ -663,6 +663,12 @@ final class AppModel {
 
     var edgesNoticeShowing: Bool { edgesNoticeKind != nil }
 
+    /// Says that iOS keeps a connected controller's Guide button (`GamepadGuideButtonNotice`), made by the runtime
+    /// once a controller shows. Nil before iOS 27, which leaves the button to the application.
+    var guideButtonNotice: GamepadGuideButtonNotice?
+
+    var guideButtonNoticeShowing: Bool { guideButtonNotice?.isShowing == true }
+
     func dismissEdgesNotice() {
         edgesNoticeDismissed = true
     }

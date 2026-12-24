@@ -259,11 +259,11 @@ final class LiveRuntime: RuntimeDriver {
         @MainActor (_ receivesAndroidCopies: Bool, _ automatic: Bool, _ deliver: @escaping (UInt32, Bool) -> Void) ->
             ClipboardSync = {
                 ClipboardSync(capability: true, receivesAndroidCopies: $0, automatic: $1, deliver: $2)
-        }
+            }
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
     /// not the device has a Taptic Engine.
-    private lazy var gameControllers = GameControllers(player: hapticPlayer, engines: controllerEngines)
+    private lazy var gameControllers = makeGameControllers()
     /// Tells the guest's thermal HAL how hot the device is; Android lowers
     /// its frame rate for it, and the session says so once. Settings' "When
     /// hot" decides whether Android is told (`setHeatLimit`); the session
@@ -322,9 +322,11 @@ final class LiveRuntime: RuntimeDriver {
                 print("Andarium: display rotation command failed: \(result.text)")
                 throw AdbFailure(message: String(localized: "Close and reopen Andarium to try again."))
             }
-        }, changed: { [weak self] in
+        },
+        changed: { [weak self] in
             self?.updateMotionSensors()
-        }, failure: { [weak self] error in
+        },
+        failure: { [weak self] error in
             print("Andarium: display rotation unavailable: \(error)")
             guard let model = self?.model, model.alert == nil else { return }
             model.alert = AppAlert(
@@ -363,10 +365,12 @@ final class LiveRuntime: RuntimeDriver {
     /// What Android is told of the screen's edges (`EdgesRuntime`), over the
     /// guest's own adb shell.
     private(set) lazy var edges: EdgesRuntime = {
-        let runtime = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
-            guard let self else { throw CancellationError() }
-            return try await self.runtimeShell(command, limit: limit)
-        })
+        let runtime = EdgesRuntime(
+            model: model!,
+            shell: { [weak self] command, limit in
+                guard let self else { throw CancellationError() }
+                return try await self.runtimeShell(command, limit: limit)
+            })
         runtime.heldChanged = { [weak self] held in self?.tellNextBoot(held) }
         return runtime
     }()
@@ -477,9 +481,11 @@ final class LiveRuntime: RuntimeDriver {
         #endif
         self.thermalOpener = thermalOpener
         self.model = model
-        self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
-            [weak model] wanted in model?.pointerLockWanted = wanted
-        }
+        self.keyboardMouse =
+            keyboardMouse
+            ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
+                [weak model] wanted in model?.pointerLockWanted = wanted
+            }
         stylus = model.host.hasStylusDevice ? GuestStylusState.forRuntime() : nil
         // Nothing reaches the guest's stylus before a run is in front.
         stylus?.isActive = false
@@ -661,7 +667,8 @@ final class LiveRuntime: RuntimeDriver {
             startIfReady()
         }
         await settleGuestFiles()
-        guard !SnapshotRules.runtimeActive(running: runActive, pending: false, launching: launching, preparing: preparing)
+        guard
+            !SnapshotRules.runtimeActive(running: runActive, pending: false, launching: launching, preparing: preparing)
         else { throw GuestFilesTaken() }
         return try await change()
     }
@@ -1134,8 +1141,9 @@ final class LiveRuntime: RuntimeDriver {
         // answers (`learnDisplayGrant`). It holds until the guest powers off;
         // Low Power Mode, or a screen that shows less, then holds what the
         // guest renders to what that screen shows.
-        let asksForHighRefresh = model?.asksForHighRefresh(
-            displaySize: (Int(width), Int(height))) == true
+        let asksForHighRefresh =
+            model?.asksForHighRefresh(
+                displaySize: (Int(width), Int(height))) == true
         // Wide colour is asked for at the start as well, for the run: the runtime decides once, against the
         // boot view's own screen, and every boot of the run states it alike. A window that moves to another screen
         // later changes nothing of it: the glass maps Display P3 for a standard screen at ten bits.
@@ -1585,7 +1593,9 @@ final class LiveRuntime: RuntimeDriver {
 
     /// The records of this process's runs, where the runtime writes them.
     private lazy var runRecord: RunRecord? = {
-        guard let sessionRecord, sessionRecord.lastPathComponent == BugReportAttachments.sessionRecord else { return nil }
+        guard let sessionRecord, sessionRecord.lastPathComponent == BugReportAttachments.sessionRecord else {
+            return nil
+        }
         return RunRecord(in: sessionRecord.deletingLastPathComponent())
     }()
 
@@ -1938,7 +1948,8 @@ final class LiveRuntime: RuntimeDriver {
         var value: String?
         if model?.releaseTakesEdgesAtBoot == true, let held, let geometry {
             let size = GuestInputCoordinateSpace.boundedDisplaySize(geometry.pixelSize)
-            value = EdgesBootValue.value(for: held, width: Int(size.width.rounded(.down)), height: Int(size.height.rounded(.down)))
+            value = EdgesBootValue.value(
+                for: held, width: Int(size.width.rounded(.down)), height: Int(size.height.rounded(.down)))
         }
         toldToNextBoot = value == nil ? nil : held
         nextBootEdgesSink(value)
@@ -2055,7 +2066,9 @@ final class LiveRuntime: RuntimeDriver {
         // power-off is a completed one (`lastCompleted`); the pending update it
         // may have started ended when the start booted.
         if result == 0, reachedBootCompleted {
-            do { try storage.completeRun() } catch { print("Andarium: the guest's record was not updated: \(error.localizedDescription)") }
+            do { try storage.completeRun() } catch {
+                print("Andarium: the guest's record was not updated: \(error.localizedDescription)")
+            }
         }
         let uptime = runStartedAt.map { Int(Date().timeIntervalSince($0)) }
         runStartedAt = nil
@@ -2231,7 +2244,8 @@ final class LiveRuntime: RuntimeDriver {
     /// guest is in front; a sensor is read only while an application in the
     /// guest uses it (`MotionSession`).
     private func updateMotionSensors() {
-        let foreground = normalRun && reachedBootCompleted && active && !holdsGuestStill
+        let foreground =
+            normalRun && reachedBootCompleted && active && !holdsGuestStill
             && rotation.applied == rotationPolicy
         // Where the interface does not turn and the guest owns rotation, Android
         // follows the device's orientation as iOS reports it, which already
@@ -2267,10 +2281,11 @@ final class LiveRuntime: RuntimeDriver {
         // is awake: a resume that has not run yet leaves its input ring disabled,
         // which discards a stroke drawn meanwhile. Going without them lets go of
         // what it held.
-        stylus?.isActive = GuestStylusAdmission(
-            runIsLive: runActive && inputRunReady, applicationIsActive: active, guestIsAwake: pause.guestIsAwake,
-            heldElsewhere: holdsGuestStill || !(model?.guestHasKeys ?? true)
-        ).isOpen
+        stylus?.isActive =
+            GuestStylusAdmission(
+                runIsLive: runActive && inputRunReady, applicationIsActive: active, guestIsAwake: pause.guestIsAwake,
+                heldElsewhere: holdsGuestStill || !(model?.guestHasKeys ?? true)
+            ).isOpen
     }
 
     /// A sheet, an alert, Settings or the share sheet over the guest takes the
@@ -2344,12 +2359,32 @@ final class LiveRuntime: RuntimeDriver {
 
     // MARK: Game controllers
 
+    private func makeGameControllers() -> GameControllers {
+        let controllers = GameControllers(player: hapticPlayer, engines: controllerEngines)
+        controllers.onControllerKindsChanged { [weak self] kinds in
+            MainActor.assumeIsolated { self?.guideButtonControllersChanged(kinds) }
+        }
+        return controllers
+    }
+
+    /// The Guide button notice, made when a controller first shows, which is after this launch's virtual machine
+    /// is chosen: each is told on its own.
+    private func guideButtonControllersChanged(_ kinds: [GamepadControllerKind]) {
+        guard let model else { return }
+        if model.guideButtonNotice == nil, !kinds.isEmpty {
+            model.guideButtonNotice = .system(scope: model.machines?.inUse?.id.rawValue)
+        }
+        model.guideButtonNotice?.controllersChanged(kinds)
+    }
+
     /// The game controllers are the guest's while a normal run is in front and
     /// holds the guest running, and are looked for from the run's start to its
     /// end. The guest's relay starts early, so the connection is made at once.
     private func updateGameControllers() {
         gameControllers.update(
             running: normalRun, booted: reachedBootCompleted, foreground: active && !holdsGuestStill)
+        // The person may have been to Settings.
+        if active { model?.guideButtonNotice?.refresh() }
     }
 
     // MARK: Location
@@ -2379,8 +2414,9 @@ final class LiveRuntime: RuntimeDriver {
 
     func observeSpeechCheck(appVersion: String) {
         guard speechOffered, speechCheck == nil else { return }
-        let check = SpeechCheckRunner(version: SpeechSilentCheck.Version(
-            app: appVersion, os: ProcessInfo.processInfo.operatingSystemVersionString))
+        let check = SpeechCheckRunner(
+            version: SpeechSilentCheck.Version(
+                app: appVersion, os: ProcessInfo.processInfo.operatingSystemVersionString))
         speechCheck = check
         check.observeThermalChanges { [weak self] in self?.updateSpeechCheck() }
         observeSpeechHome()
@@ -2397,8 +2433,9 @@ final class LiveRuntime: RuntimeDriver {
 
     private func updateSpeechCheck() {
         guard let speechCheck else { return }
-        speechCheck.update(home: model?.phase == .home, runActive: runActive,
-                           foreground: active, thermal: ThermalSource.current())
+        speechCheck.update(
+            home: model?.phase == .home, runActive: runActive,
+            foreground: active, thermal: ThermalSource.current())
     }
 
     private var speechCheckPassed: Bool {
@@ -2413,8 +2450,9 @@ final class LiveRuntime: RuntimeDriver {
     /// `SpeechDefaultWrite.attemptWindow` of the boot's end.
     private func writeSpeechDefaultIfEligible() {
         guard speechOffered, speechCheckPassed,
-              normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
-              speechDefaultWriteTask == nil else { return }
+            normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
+            speechDefaultWriteTask == nil
+        else { return }
         let boot = runMark
         speechDefaultWriteTask = Task { [weak self] in
             guard let self, !Task.isCancelled, self.runMark == boot else { return }
@@ -2692,7 +2730,9 @@ final class LiveRuntime: RuntimeDriver {
                 var entry = table[index]
                 guard entry.pid != 0 else { return nil }
                 let command = withUnsafeBytes(of: &entry.command) { bytes in
-                    String(decoding: bytes.prefix(Int(KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES) - 1).prefix { $0 != 0 }, as: UTF8.self)
+                    String(
+                        decoding: bytes.prefix(Int(KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES) - 1).prefix { $0 != 0 },
+                        as: UTF8.self)
                 }
                 return GPUWaiter(pid: entry.pid, command: command)
             }
@@ -2769,10 +2809,11 @@ final class LiveRuntime: RuntimeDriver {
     private func reportThermalState(_ phase: ConsoleReport.ThermalPhase) {
         // `uptime=` counts awake seconds from the process's first reading of
         // the clock, not from boot: a reader may only subtract two of them.
-        print(ConsoleReport.thermal(
-            phase: phase, state: ProcessInfo.processInfo.thermalState,
-            uptime: MonotonicClock.suspendingSeconds(), heatLimitOn: model?.heatLimitOn ?? true
-        ))
+        print(
+            ConsoleReport.thermal(
+                phase: phase, state: ProcessInfo.processInfo.thermalState,
+                uptime: MonotonicClock.suspendingSeconds(), heatLimitOn: model?.heatLimitOn ?? true
+            ))
     }
 
     private func startThermalObservation() {
@@ -2854,7 +2895,8 @@ final class LiveRuntime: RuntimeDriver {
     private func pauseForSpace(freeBytes: UInt64) {
         guard pause.beginSpacePause() else { return }
         background.spacePauseChanged()
-        print("Andarium: the guest is pausing: \(Formats.size(bytes: freeBytes, in: nil)) of the device's space is free")
+        print(
+            "Andarium: the guest is pausing: \(Formats.size(bytes: freeBytes, in: nil)) of the device's space is free")
         spaceAlertOpen = true
         motion.stop()
         updateGuestRotation()
@@ -2978,56 +3020,68 @@ final class LiveRuntime: RuntimeDriver {
 
     private func observeLifecycle() {
         let edges: [(Notification.Name, @MainActor (LiveRuntime) -> Void)] = [
-            (UIApplication.willResignActiveNotification, {
-                // First: the rotation and keyboard updates below let go of the keys through the gate, which runs the
-                // clipboard's due work, and nothing may be written to the pasteboard once the application is inactive.
-                $0.clipboard?.willResignActive()
-                $0.faceIDLink?.willResignActive()
-                print(ConsoleReport.application(active: false))
-                $0.active = false
-                $0.speechCheck?.cancel()
-                $0.model?.applicationActive = false
-                $0.stylus?.release()
-                $0.motion.stop()
-                $0.updateGuestRotation()
-                $0.pause.willResignActive()
-                // A finger on one of Andarium's views does not end with a touch event now.
-                $0.model?.ownTouchesLost()
-            }),
-            (UIApplication.didEnterBackgroundNotification, {
-                // Whatever keeps the guest running meanwhile (a call, audio, a window), a request a person was
-                // asked is over, and so is an iOS question that was for it.
-                $0.clipboard?.didEnterBackground()
-                $0.faceIDLink?.presentationLost()
-                #if !NO_BACKGROUND_MODES
-                // The output's state as it is now, which the edge decides by.
-                $0.media.audio?.sync()
-                #endif
-                $0.stylus?.release()
-                $0.model?.localDiscoveryEnteredBackground()
-                $0.pause.didEnterBackground()
-                $0.inBackground = true
-                $0.updateAndroidTurnWatch()
-                $0.holdStartClock()
-                $0.updateSpaceWatch()
-            }),
-            (UIApplication.willEnterForegroundNotification, {
-                $0.pause.willEnterForeground()
-                $0.inBackground = false
-                $0.updateAndroidTurnWatch()
-                $0.releaseStartClock()
-                $0.updateSpaceWatch()
-            }),
+            (
+                UIApplication.willResignActiveNotification,
+                {
+                    // First: the rotation and keyboard updates below let go of the keys through the gate, which runs the
+                    // clipboard's due work, and nothing may be written to the pasteboard once the application is inactive.
+                    $0.clipboard?.willResignActive()
+                    $0.faceIDLink?.willResignActive()
+                    print(ConsoleReport.application(active: false))
+                    $0.active = false
+                    $0.speechCheck?.cancel()
+                    $0.model?.applicationActive = false
+                    $0.stylus?.release()
+                    $0.motion.stop()
+                    $0.updateGuestRotation()
+                    $0.pause.willResignActive()
+                    // A finger on one of Andarium's views does not end with a touch event now.
+                    $0.model?.ownTouchesLost()
+                }
+            ),
+            (
+                UIApplication.didEnterBackgroundNotification,
+                {
+                    // Whatever keeps the guest running meanwhile (a call, audio, a window), a request a person was
+                    // asked is over, and so is an iOS question that was for it.
+                    $0.clipboard?.didEnterBackground()
+                    $0.faceIDLink?.presentationLost()
+                    #if !NO_BACKGROUND_MODES
+                    // The output's state as it is now, which the edge decides by.
+                    $0.media.audio?.sync()
+                    #endif
+                    $0.stylus?.release()
+                    $0.model?.localDiscoveryEnteredBackground()
+                    $0.pause.didEnterBackground()
+                    $0.inBackground = true
+                    $0.updateAndroidTurnWatch()
+                    $0.holdStartClock()
+                    $0.updateSpaceWatch()
+                }
+            ),
+            (
+                UIApplication.willEnterForegroundNotification,
+                {
+                    $0.pause.willEnterForeground()
+                    $0.inBackground = false
+                    $0.updateAndroidTurnWatch()
+                    $0.releaseStartClock()
+                    $0.updateSpaceWatch()
+                }
+            ),
             (UIApplication.willTerminateNotification, { $0.pause.willTerminate() }),
             // A guest kept running behind its screen is what iOS ends first
             // when memory runs short: what it wrote is on disk before.
-            (UIApplication.didReceiveMemoryWarningNotification, {
-                $0.speechCheck?.cancel()
-                $0.speech?.memoryWarning()
-                #if !NO_BACKGROUND_MODES
-                $0.memoryWarning()
-                #endif
-            }),
+            (
+                UIApplication.didReceiveMemoryWarningNotification,
+                {
+                    $0.speechCheck?.cancel()
+                    $0.speech?.memoryWarning()
+                    #if !NO_BACKGROUND_MODES
+                    $0.memoryWarning()
+                    #endif
+                }
+            ),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
             // The wall clock was set: what the location session judged by it
             // is in doubt (`LocationSession.clockChanged`).
@@ -3138,7 +3192,9 @@ final class LivePauseEffects: PauseEffects {
         owner: GuestRunOwner = GuestRunOwner(),
         gpuHold: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_set_gpu_hold($0) },
         settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() },
-        hostSettleCall: @escaping @Sendable (DispatchTime?) -> Int32 = { GuestSettle.settleHostForTermination(until: $0) }
+        hostSettleCall: @escaping @Sendable (DispatchTime?) -> Int32 = {
+            GuestSettle.settleHostForTermination(until: $0)
+        }
     ) {
         self.bound = bound
         self.owner = owner
@@ -3344,7 +3400,11 @@ extension LiveRuntime: SnapshotDriver {
             // A cancellation reaches the measure, which stops between two
             // files and answers unmeasured.
             let reading = Task.detached(priority: .utility) { storage.snapshotListing(measured: measured && !quick) }
-            var listing = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
+            var listing = await withTaskCancellationHandler {
+                await reading.value
+            } onCancel: {
+                reading.cancel()
+            }
             // An operation that started or finished while this one read makes
             // it older than the files: read again.
             guard quick || (snapshotOperation == nil && !storageBusy && snapshotRevision == revision) else { continue }
