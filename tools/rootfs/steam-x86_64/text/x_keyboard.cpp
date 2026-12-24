@@ -62,6 +62,19 @@ bool anyLent(const SavedKeys& saved) {
         saved.lent.begin(), saved.lent.end(), [](std::uint32_t symbol) { return symbol != 0; });
 }
 
+// The windows' answers to a question come to the root window, and so does the release of a key.
+void listen(xcb_connection_t* connection, xcb_window_t root, bool on) {
+    const std::uint32_t events = on ? XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY : 0;
+    xcb_change_window_attributes(connection, root, XCB_CW_EVENT_MASK, &events);
+
+    struct {
+        xcb_input_event_mask_t head;
+        std::uint32_t mask;
+    } raw{{XCB_INPUT_DEVICE_ALL_MASTER, 1}, 0};
+    raw.mask = on ? XCB_INPUT_XI_EVENT_MASK_RAW_KEY_RELEASE : 0;
+    xcb_input_xi_select_events(connection, root, 1, &raw.head);
+}
+
 } // namespace
 
 std::unique_ptr<XKeyboard> XKeyboard::open(
@@ -94,7 +107,16 @@ XKeyboard::XKeyboard(xcb_connection_t* connection, xcb_window_t root, std::strin
     : connection_(connection), root_(root), name_(std::move(name)) {}
 
 XKeyboard::~XKeyboard() {
-    xcb_disconnect(connection_);
+    if (!unread_) {
+        xcb_disconnect(connection_);
+        return;
+    }
+    // An Xwayland that is behind drops what it has not read of a connection that closes: this one
+    // stays, hearing nothing, until the next such one takes its place.
+    static xcb_connection_t* parked = nullptr;
+    listen(connection_, root_, false);
+    xcb_flush(connection_);
+    xcb_disconnect(std::exchange(parked, connection_));
 }
 
 bool XKeyboard::start() {
@@ -116,15 +138,7 @@ bool XKeyboard::start() {
     if (protocols_ == XCB_ATOM_NONE || pingAtom_ == XCB_ATOM_NONE || savedAtom_ == XCB_ATOM_NONE)
         return false;
 
-    // The windows' answers to a question come to the root window.
-    const std::uint32_t events = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
-    xcb_change_window_attributes(connection_, root_, XCB_CW_EVENT_MASK, &events);
-
-    struct {
-        xcb_input_event_mask_t head;
-        std::uint32_t mask;
-    } raw{{XCB_INPUT_DEVICE_ALL_MASTER, 1}, XCB_INPUT_XI_EVENT_MASK_RAW_KEY_RELEASE};
-    xcb_input_xi_select_events(connection_, root_, 1, &raw.head);
+    listen(connection_, root_, true);
     return settled();
 }
 
@@ -375,13 +389,25 @@ bool XKeyboard::noteLock(bool taken) {
         saved = {};
     saved.perCode = std::max(saved.perCode, 2u);
     saved.locked = taken;
-    const bool kept = taken || anyLent(saved);
+    const bool lent = anyLent(saved);
+    lockAlone_ = taken && !lent;
+    const bool kept = taken || lent;
     const bool stored = kept && store(saved);
     wipe(&saved, sizeof saved);
     if (kept)
         return stored;
     xcb_delete_property(connection_, root_, savedAtom_);
     return settled();
+}
+
+void XKeyboard::forgetLock() {
+    // Beside lent keys the note stays, for restore() to read.
+    if (!lockAlone_)
+        return;
+    lockAlone_ = false;
+    xcb_delete_property(connection_, root_, savedAtom_);
+    xcb_flush(connection_);
+    unread_ = true;
 }
 
 bool XKeyboard::lockNoted() {

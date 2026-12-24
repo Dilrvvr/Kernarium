@@ -632,7 +632,8 @@ rest of the text goes to the window that has the focus, also an X program's.
 From one Wayland program to another is a change it never sees. Presses of
 backspace and Enter that follow such a text ask nothing while Xwayland is still
 behind with it. A text of letters that follows it waits for Xwayland first. Caps Lock is off
-while a text of letters is typed. A text also ends when the host closes the
+while a text of letters is typed; after a Wayland program's text its key is
+pressed back without asking Xwayland first. A text also ends when the host closes the
 connection, or only its sending side, when a newer connection waits and when the
 service stops. A step that X or KWin does not answer within 15 seconds, longer
 while Xwayland is behind with a Wayland program's keysyms, ends the service.

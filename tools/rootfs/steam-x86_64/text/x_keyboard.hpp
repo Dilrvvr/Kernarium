@@ -66,6 +66,8 @@ public:
     // Notes on the root window that Caps Lock was taken off, or that it is back.
     [[nodiscard]] bool noteLock(bool taken);
     [[nodiscard]] bool lockNoted();
+    // Drops the note of noteLock(true) without waiting for the server's answer.
+    void forgetLock();
 
     // Asks the window whether it has caught up; its answer comes after every key event sent to it
     // before. False at once with no window to ask.
@@ -102,6 +104,8 @@ private:
     std::uint8_t inputOpcode_{};
     std::uint32_t stamp_{};
     bool answered_{};
+    bool lockAlone_{}; // the saved property holds the note of Caps Lock alone
+    bool unread_{}; // a request was sent that nothing has waited for
     Releases releases_;
 };
 

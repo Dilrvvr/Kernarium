@@ -241,9 +241,17 @@ public:
         if (!keyboard_->noteLock(true))
             return false;
         owed_.capsLock = true;
-        return setCapsLock(*keyboard_, input_.get(), false);
+        off_ = setCapsLock(*keyboard_, input_.get(), false);
+        return off_;
     }
     void capsBack() {
+        // Behind a Wayland program's letters KWin is told and not asked: Xwayland's answer would
+        // hold up the text's for seconds.
+        if (off_ && direct() && !owed_.keys && input_->key(capsKey) && input_->sync()) {
+            keyboard_->forgetLock();
+            owed_.capsLock = false;
+        }
+        off_ = false;
         // Twice: the person's own press may spoil one, or it may come late.
         for (int attempt = 0; attempt < 2 && owed_.capsLock && keyboard_; ++attempt) {
             arm();
@@ -354,6 +362,7 @@ private:
     std::unique_ptr<text::KWinInput> input_; // none in gamescope's session
     Aim began_;
     bool kept_ = false;
+    bool off_ = false; // Caps Lock was seen off after this session took it off
     Owed& owed_;
 };
 
