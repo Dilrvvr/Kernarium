@@ -146,7 +146,8 @@ private:
 		stack_t stack{};
 		stack.ss_sp = alternate.data();
 		stack.ss_size = alternate.size();
-		require(sigaltstack(&stack, nullptr) == 0);
+		stack_t previous{};
+		require(sigaltstack(&stack, &previous) == 0);
 		{
 			Guest guest{EngineKind::gadgets, image};
 			auto cpu = std::make_unique<CpuState>();
@@ -164,9 +165,9 @@ private:
 				!stop_.load());
 			reason_.store(static_cast<int>(ended));
 		}
-		stack_t none{};
-		none.ss_flags = SS_DISABLE;
-		(void)sigaltstack(&none, nullptr);
+		/* What the thread had before goes back: a sanitizer's own signal
+		 * stack is unmapped by address when the thread ends. */
+		(void)sigaltstack(&previous, nullptr);
 	}
 
 	std::atomic<bool> running_{false};
@@ -505,8 +506,10 @@ void a_leaked_frame_goes_with_its_binder(const Image &image,
 	sigemptyset(&arm.sa_mask);
 	require(sigaction(SIGUSR2, &arm, nullptr) == 0);
 	{
-		Guest guest{EngineKind::gadgets, image};
+		/* Before the guest: the jump leaves the engine with a pointer to
+		 * it, which it writes through when it is destroyed. */
 		CpuState cpu{};
+		Guest guest{EngineKind::gadgets, image};
 		fill(cpu, guest.generation);
 		cpu.registers[0] = std::uint64_t{1} << 44;
 		cpu.pc = bias + late_loop;
