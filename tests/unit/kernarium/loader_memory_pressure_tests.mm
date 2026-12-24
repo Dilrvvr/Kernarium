@@ -652,6 +652,30 @@ void audioHeardTests()
     answer = 0;
     check(kernarium_runtime_loader_audio_heard(100) == 0 && calls == 2 && asked == 100,
         "the runtime's answer was not reported");
+}
+
+/* The loader hands the runtime the recording and the release id it is given,
+ * as they are; with no runtime loaded it answers -1 and asks nothing. */
+void prepareGraphicsProgramsTests()
+{
+    static const char* recordingAsked;
+    static const char* releaseAsked;
+    static unsigned calls;
+    static const char recording[] = "/recording.jsonl";
+    static const char release[] = "release";
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.prepare_graphics_programs = [](const char* path, const char* releaseId) {
+        recordingAsked = path;
+        releaseAsked = releaseId;
+        ++calls;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_prepare_graphics_programs(recording, release) == -1 && calls == 0,
+        "an unloaded runtime was asked to prepare graphics programs");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_prepare_graphics_programs(recording, release) == 0 && calls == 1 &&
+            recordingAsked == recording && releaseAsked == release,
+        "the request to prepare graphics programs did not reach the runtime as asked");
     selectedApi.store(nullptr);
 }
 
@@ -847,10 +871,20 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without the heard question was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, prepare_graphics_programs);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the graphics programs entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.prepare_graphics_programs = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no graphics programs entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a graphics programs entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
     settleForTerminationTests();
+    prepareGraphicsProgramsTests();
     gpuIdleHoldTests();
     displayEdgesTests();
     backgroundQosTests();

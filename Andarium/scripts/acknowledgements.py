@@ -6,8 +6,9 @@ The application's Acknowledgements list is the resource
 `Andarium/Andarium/Shared/Acknowledgements.json`. This script is its generator:
 the table below names each project the application carries, its copyright
 holders and its license, and takes every license text from a verified source
-checkout (`dependencies/prepare.sh`) or the kernel source, never from the
-network. Do not edit the resource by hand.
+checkout (`dependencies/prepare.sh`), the kernel source or, for Skia, the copy
+in tools/graphics-recording, never from the network. Do not edit the resource
+by hand.
 
     acknowledgements.py             rewrite the resource from the sources
     acknowledgements.py --verify    fail if the resource or rendered digests differ
@@ -115,6 +116,13 @@ MAGISK_SOURCE_NOTICE = (
 # must agree byte for byte.
 GPL3_COPIES = (("gawk", "COPYING"), ("libiconv", "COPYING"))
 
+# The graphics programs the application prepares ahead of Android were recorded
+# from what Skia, inside Android, generates. The revision is the one
+# android/lineage-24/metadata/base-manifest.xml pins for external/skia, and the
+# licence is that revision's own.
+SKIA_REVISION = "508606366e71a3daa933a4e08bc49b84e387ec18"
+SKIA_LICENSE = "tools/graphics-recording/skia-LICENSE.txt"
+
 MESA_HOLDERS = (
     "Intel Corporation, Google LLC, LunarG, Inc., Collabora Ltd., Valve Corporation, "
     "Red Hat, Inc., VMware, Inc., Advanced Micro Devices, Inc. and other Mesa contributors"
@@ -142,9 +150,10 @@ class Texts:
     """Reads license files from the verified source checkouts."""
 
     def __init__(self, source_root: Path, kernel_source: Path | None,
-                 manifest: dict) -> None:
+                 manifest: dict, repository: Path = ROOT) -> None:
         self.source_root = source_root
         self.kernel_source = kernel_source
+        self.repository = repository
         self.host_notices = manifest.get("host_notices", {})
         self.digests = manifest | {
             f"{source}/{relative}": entry["sha256"]
@@ -164,6 +173,8 @@ class Texts:
             if self.kernel_source is None:
                 raise Problem("the kernel source is not configured (--kernel-source)")
             base = self.kernel_source
+        elif source == "repository":
+            base = self.repository
         else:
             base = self.source_root / source
         path = base / relative
@@ -455,6 +466,21 @@ def linux_project(framework: str) -> dict:
     )
 
 
+def skia_project(texts: Texts) -> dict:
+    return project_entry(
+        id="skia",
+        group="graphics",
+        name="Skia",
+        copyright="2011 Google Inc.",
+        license="BSD 3-Clause License",
+        spdx="BSD-3-Clause",
+        texts=[
+            {"title": "Revision", "text": SKIA_REVISION},
+            {"text": texts.read("repository", SKIA_LICENSE)},
+        ],
+    )
+
+
 def projects(texts: Texts, notices: list[dict[str, str]], llvm: dict, blake3: str) -> list[dict]:
     return [
         project_entry(
@@ -501,6 +527,7 @@ def projects(texts: Texts, notices: list[dict[str, str]], llvm: dict, blake3: st
             texts=[{"title": "Source code", "text": MAGISK_SOURCE_NOTICE}],
         ),
         *host_projects(texts, blake3, mesa_holders=MESA_HOLDERS, gvdb_license="gvdb-lgpl-2.1"),
+        skia_project(texts),
         llvm,
     ]
 

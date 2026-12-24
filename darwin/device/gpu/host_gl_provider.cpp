@@ -146,6 +146,29 @@ EGLDeviceEXT softwareDevice()
     return EGL_NO_DEVICE_EXT;
 }
 
+/* EGL keeps one display for the device every provider names and does not count
+ * eglInitialize on it, so the providers of this process count their uses of
+ * it: the last one to go terminates it. */
+struct DisplayUses {
+    std::mutex mutex;
+    unsigned count {};
+    /* A use that its provider left for the next one that comes. */
+    bool left {};
+};
+
+DisplayUses& displayUses()
+{
+    static DisplayUses* const uses = new DisplayUses;
+    return *uses;
+}
+
+/* Gives up one use; `uses.mutex` is held. */
+void endDisplayUse(DisplayUses& uses, EGLDisplay display) noexcept
+{
+    if (--uses.count == 0)
+        (void)eglTerminate(display);
+}
+
 std::string glString(GLenum name)
 {
     const auto* value = glGetString(name);
@@ -166,7 +189,30 @@ HostGlProvider::~HostGlProvider()
     (void)bindClientApi();
     (void)eglMakeCurrent(
         eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    (void)eglTerminate(eglDisplay);
+    {
+        auto& uses = displayUses();
+        std::lock_guard usesLock(uses.mutex);
+        endDisplayUse(uses, eglDisplay);
+    }
+    display_.store(nullptr, std::memory_order_release);
+    config_ = nullptr;
+    sharedContext_ = nullptr;
+}
+
+void HostGlProvider::leaveDisplayToNextUser() noexcept
+{
+    std::lock_guard lock(mutex_);
+    void* publishedDisplay = display_.load(std::memory_order_acquire);
+    if (publishedDisplay == nullptr)
+        return;
+    {
+        auto& uses = displayUses();
+        std::lock_guard usesLock(uses.mutex);
+        if (uses.count == 1)
+            uses.left = true;
+        else
+            endDisplayUse(uses, static_cast<EGLDisplay>(publishedDisplay));
+    }
     display_.store(nullptr, std::memory_order_release);
     config_ = nullptr;
     sharedContext_ = nullptr;
@@ -200,6 +246,8 @@ void* HostGlProvider::display() noexcept
             EGL_DEVICE_EXT, reinterpret_cast<EGLAttrib>(device),
             EGL_NONE,
         };
+        auto& uses = displayUses();
+        std::lock_guard usesLock(uses.mutex);
         const auto eglDisplay = eglGetPlatformDisplay(
             EGL_PLATFORM_SURFACELESS_MESA, nullptr, displayAttributes);
         if (eglDisplay == EGL_NO_DISPLAY) {
@@ -210,7 +258,8 @@ void* HostGlProvider::display() noexcept
         EGLint minor = 0;
         if (eglInitialize(eglDisplay, &major, &minor) != EGL_TRUE) {
             reportEglFailure("initialization");
-            (void)eglTerminate(eglDisplay);
+            if (uses.count == 0)
+                (void)eglTerminate(eglDisplay);
             return nullptr;
         }
         const EGLint configAttributes[] {
@@ -232,10 +281,15 @@ void* HostGlProvider::display() noexcept
                 &count) != EGL_TRUE ||
             count != 1 || eglConfig == nullptr) {
             reportEglFailure("configuration selection");
-            (void)eglTerminate(eglDisplay);
+            if (uses.count == 0)
+                (void)eglTerminate(eglDisplay);
             return nullptr;
         }
         config_ = eglConfig;
+        if (uses.left)
+            uses.left = false;
+        else
+            ++uses.count;
         std::fputs(kProviderMarker, stderr);
         display_.store(eglDisplay, std::memory_order_release);
         return eglDisplay;

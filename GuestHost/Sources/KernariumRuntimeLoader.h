@@ -118,6 +118,12 @@ int kernarium_runtime_loader_set_gpu_hold(int held);
  * kernarium_runtime_settle_for_termination_function. Returns the runtime's
  * answer, or -1 when no runtime is loaded. */
 int kernarium_runtime_loader_settle_for_termination(int bound_ms);
+/* Prepares the system's graphics programs; see
+ * kernarium_runtime_prepare_graphics_programs_function. Returns zero when the
+ * runtime was asked, or -1 when no runtime is loaded. */
+int kernarium_runtime_loader_prepare_graphics_programs(
+    const char* recording_path,
+    const char* release_id);
 /* Holds the guest's GPU requests once they have been quiet for `quiet_ms`, or
  * `limit_ms` after the call, whichever comes first; see
  * kernarium_runtime_hold_gpu_when_idle_function. `report` (nullable) says which

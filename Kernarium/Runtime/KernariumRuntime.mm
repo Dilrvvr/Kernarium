@@ -76,6 +76,7 @@
 #include "gpu/frame_tap.hpp"
 #include "gpu/in_process_service.hpp"
 #include "gpu/native_display.hpp"
+#include "gpu/pipeline_prewarm.hpp"
 #include "gpu/protocol.hpp"
 #include "input/virtio/hardware_input.hpp"
 #include "input/virtio/hardware_input_run.hpp"
@@ -3787,6 +3788,17 @@ int runtimeSetGpuHold(int held)
 #endif
 }
 
+void runtimePrepareGraphicsPrograms(
+    const char* recordingPath, const char* releaseId)
+{
+    if (recordingPath == nullptr || releaseId == nullptr)
+        return;
+    try {
+        uml::gpu::startPipelinePrewarm(recordingPath, releaseId);
+    } catch (...) {
+    }
+}
+
 int runtimeSettleForTermination(int boundMilliseconds)
 {
     constexpr int shortest = 100;
@@ -4515,6 +4527,7 @@ const kernarium_runtime_api runtimeApi {
     .settle_for_termination = runtimeSettleForTermination,
     .set_local_discovery = runtimeSetLocalDiscovery,
     .get_audio_heard = runtimeGetAudioHeard,
+    .prepare_graphics_programs = runtimePrepareGraphicsPrograms,
 };
 
 } // namespace

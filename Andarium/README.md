@@ -196,7 +196,9 @@ A device build refuses frameworks that are not what the runtime inputs of the
 commit it builds make ([`scripts/check-packaged-runtime.py`](../scripts/check-packaged-runtime.py);
 the [Kernarium README](../Kernarium/README.md) describes the record and the override).
 `stage-system-image.py` verifies the accepted release manifest, layout and any
-Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`.
+Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`,
+with the accepted [recording of its graphics
+programs](../tools/graphics-recording/README.md) when one is installed.
 Developer builds may stage an unsigned proof image (`--release DIR
 --unsigned-proof`, optionally `--aot-artifact DIR`), which runs only on a fresh
 or isolated guest instance (`ANDARIUM_GUEST_INSTANCE`) and is refused by
@@ -493,6 +495,12 @@ wait).
   observer, audio activity bridge or sound cushion. The disabling of Android's
   background audio hardening runs at each boot in every background setting,
   so the AltStore build has it too.
+- **Graphics programs.** Where the system carries a recording of the graphics
+  programs Android draws (`prewarm.jsonl`, made per Android release), the
+  launch asks the runtime to prepare them on a thread of its own
+  (`prepare_graphics_programs`), so that a start compiles fewer of them while
+  Android draws its first screens. `ANDARIUM_GRAPHICS_PROGRAMS=0` starts
+  without them.
 - **No Google apps, on purpose.** First-boot screen and every Send feedback
   sheet state that Android ships without Google apps; these are the sole
   strings permitted to name Google (`scripts/localization.py`).
