@@ -2,6 +2,7 @@
 #include "uml_darwin_static_mmu.h"
 #include "uml_darwin_guest.h"
 #include "../domain_contract.hpp"
+#include "../guest_copy.hpp"
 #include "../process_singleton.hpp"
 #include "address_layout.hpp"
 #include "address_space_types.hpp"
@@ -22,7 +23,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <limits>
 #include <memory>
@@ -1252,8 +1252,9 @@ public:
 		std::shared_lock lock{reference.state->mappings_mutex};
 		const auto word = reference.state->fill_index.lookup(page);
 		if (word != 0) {
-			std::memcpy(reinterpret_cast<void *>(
-					    (word & FillIndex::address_mask) + in_page),
+			::uml::memory::store_to_guest(
+				reinterpret_cast<std::byte *>(
+					(word & FillIndex::address_mask) + in_page),
 				buffer, length);
 		}
 		const bool code_write =
