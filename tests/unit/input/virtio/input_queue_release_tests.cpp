@@ -843,6 +843,27 @@ Events readAroundDevice(
     return Events(all.begin(), all.end() - tail.size());
 }
 
+// Everything a queue has to give.
+Events takeAll(EventQueue& queue) {
+    Events events;
+    protocol::InputEvent event{};
+    while (queue.take(event))
+        events.push_back(event);
+    return events;
+}
+
+// A plugged queue the guest has not read is full when its device goes and
+// comes back; `held` waits for the registration and then follows.
+void sendPastAFullQueue(EventQueue& queue, const Events& held) {
+    require(queue.setConnected(true));
+    queue.guestStatus(registration(1));
+    fillQueue(queue, 0);
+    require(queue.setConnected(false));
+    require(queue.setConnected(true));
+    require(!queue.enqueue(held));
+    queue.guestStatus(registration(1));
+}
+
 void aDroppedKeyReleaseOnTheHardwareKeyboardIsReleased() {
     Rig rig;
     rig.plugEverything();
@@ -1050,10 +1071,50 @@ void anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued() {
     requireStream(Events(got.end() - 2, got.end()), Events{key(keyA, 0), synchronize()});
 }
 
+// What was held goes in its order even past the queue's limit. Past it the
+// queue takes no report, and once read it releases what the guest holds.
+void heldKeysFollowAFullQueueWhichThenTakesNoMore() {
+    EventQueue queue(EventQueue::Attachment::pluggable);
+    const Events held{
+        key(keyB, 1), synchronize(), key(keyA, 1), synchronize(), key(keyB, 0), synchronize()};
+    sendPastAFullQueue(queue, held);
+    queue.enqueue(Events{key(keyB, 1), synchronize()}); // dropped
+
+    const auto got = takeAll(queue);
+    const auto tail = concat({held, Events{key(keyA, 0), synchronize()}});
+    require(got.size() == queueCapacity + tail.size());
+    requireStream(Events(got.end() - tail.size(), got.end()), tail);
+}
+
+void anUnplugsReleasesReachTheGuestThroughAFullQueue() {
+    Rig rig;
+    rig.plugEverything();
+    (void)rig.input.keyUsage(hidUsageA, true);
+    fillQueue(*rig.keyboardQueue, 2);
+    rig.input.setKeyboardConnected(false);
+
+    const auto got = readEvents(rig.keyboardDevice);
+    require(got.size() == queueCapacity + 2);
+    requireStream(Events(got.end() - 2, got.end()), Events{key(keyA, 0), synchronize()});
+}
+
+void anUnplugsReleasesReachTheGuestThroughAQueuePastItsLimit() {
+    EventQueue queue(EventQueue::Attachment::pluggable);
+    const Events press{key(keyA, 1), synchronize()};
+    const Events release{key(keyA, 0), synchronize()};
+    sendPastAFullQueue(queue, press);
+    queue.disconnect(release);
+
+    const auto got = takeAll(queue);
+    const auto tail = concat({press, release});
+    require(got.size() == queueCapacity + tail.size());
+    requireStream(Events(got.end() - tail.size(), got.end()), tail);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    const std::array<uml::testing::NamedTest, 30> tests{{
+    const std::array<uml::testing::NamedTest, 33> tests{{
         {"a-dropped-lift-is-released-before-the-next-report",
             aDroppedLiftIsReleasedBeforeTheNextReport},
         {"a-dropped-move-still-releases-the-contact-it-held",
@@ -1104,6 +1165,12 @@ int main(int argc, char** argv) {
             aResetOfTheDeviceForgetsWhatTheGuestHeld},
         {"an-unplug-forgets-what-the-guest-held-but-not-what-is-still-queued",
             anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued},
+        {"held-keys-follow-a-full-queue-which-then-takes-no-more",
+            heldKeysFollowAFullQueueWhichThenTakesNoMore},
+        {"an-unplugs-releases-reach-the-guest-through-a-full-queue",
+            anUnplugsReleasesReachTheGuestThroughAFullQueue},
+        {"an-unplugs-releases-reach-the-guest-through-a-queue-past-its-limit",
+            anUnplugsReleasesReachTheGuestThroughAQueuePastItsLimit},
     }};
     // A name on the command line runs only that case.
     if (argc > 1) {
