@@ -76,6 +76,7 @@
 #include "gpu/frame_tap.hpp"
 #include "gpu/in_process_service.hpp"
 #include "gpu/native_display.hpp"
+#include "gpu/pipeline_prewarm.hpp"
 #include "gpu/protocol.hpp"
 #include "input/virtio/hardware_input.hpp"
 #include "input/virtio/hardware_input_run.hpp"
@@ -641,8 +642,16 @@ struct PublishedNetwork final {
     std::array<uml_port_forward_state, UML_PORT_FORWARD_LIMIT> saved {};
     bool forwardingEnabled {true};
     kernarium::PortForwardGate forwardGate;
+    /* The service types whose questions Android gets answered (runtime API
+     * 73), which the run's network takes when it is published. A change holds
+     * discoveryMutex until the network has it, so changes apply in the order
+     * asked. */
+    std::mutex discoveryMutex;
+    std::string discovery;
 };
-PublishedNetwork publishedNetwork;
+/* Never destroyed: a call from the application's own queue, such as a change of
+ * the device search, may still be inside it while exit() destroys statics. */
+PublishedNetwork& publishedNetwork = *new PublishedNetwork;
 
 class NetworkRead final {
 public:
@@ -732,6 +741,10 @@ public:
     explicit PublishNetworkCounts(const AppNetwork& network) noexcept
     {
         uml::runtime::set_network_counts_reader(&readPublishedNetwork);
+        std::lock_guard discoveryLock(publishedNetwork.discoveryMutex);
+        if (!publishedNetwork.discovery.empty())
+            (void)uml_slirp_net_set_discovery(
+                network.context(), publishedNetwork.discovery.c_str());
         std::lock_guard lock(publishedNetwork.forwardsMutex);
         for (const auto& state : publishedNetwork.saved) {
             if (state.forward.id != 0)
@@ -3494,6 +3507,22 @@ int runtimeSetPortForwards(const kernarium_runtime_port_forward* before,
     return result;
 }
 
+int runtimeSetLocalDiscovery(const char* types)
+{
+    if (!KERNARIUM_RUNTIME_ANDROID_GUEST)
+        return -ENOTSUP;
+    const std::string wanted = types != nullptr ? types : "";
+    std::lock_guard discoveryLock(publishedNetwork.discoveryMutex);
+    const NetworkRead network;
+    if (network.context != nullptr) {
+        const int result = uml_slirp_net_set_discovery(network.context, wanted.c_str());
+        if (result != 0)
+            return result;
+    }
+    publishedNetwork.discovery = wanted;
+    return 0;
+}
+
 int runtimeEnablePortForwarding(int enabled)
 {
     if (!KERNARIUM_RUNTIME_ANDROID_GUEST)
@@ -3757,6 +3786,17 @@ int runtimeSetGpuHold(int held)
 #else
     return gpuGate.set(held, nullptr, [](const std::string&) {});
 #endif
+}
+
+void runtimePrepareGraphicsPrograms(
+    const char* recordingPath, const char* releaseId)
+{
+    if (recordingPath == nullptr || releaseId == nullptr)
+        return;
+    try {
+        uml::gpu::startPipelinePrewarm(recordingPath, releaseId);
+    } catch (...) {
+    }
 }
 
 int runtimeSettleForTermination(int boundMilliseconds)
@@ -4183,6 +4223,14 @@ int runtimeGetAudioActivity(int* stream, int* silence)
     return 0;
 }
 
+int runtimeGetAudioHeard(uint32_t milliseconds)
+{
+    return audioBackground()->heardWithin(
+               std::chrono::steady_clock::now(), std::chrono::milliseconds(milliseconds))
+        ? 1
+        : 0;
+}
+
 int runtimeSetAudioBackground(int mode)
 {
     if (!uml::audio::validBackgroundMode(mode))
@@ -4477,6 +4525,9 @@ const kernarium_runtime_api runtimeApi {
     .check_port_forwards = runtimeCheckPortForwards,
     .capture_guest_frame = runtimeCaptureGuestFrame,
     .settle_for_termination = runtimeSettleForTermination,
+    .set_local_discovery = runtimeSetLocalDiscovery,
+    .get_audio_heard = runtimeGetAudioHeard,
+    .prepare_graphics_programs = runtimePrepareGraphicsPrograms,
 };
 
 } // namespace

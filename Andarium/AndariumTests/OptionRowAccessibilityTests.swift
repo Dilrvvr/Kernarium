@@ -184,10 +184,12 @@ struct OptionRowAccessibilityTests {
         refused.locationAuthorization = .denied
         refused.microphoneState = .denied
         refused.cameraAccess = .denied
+        refused.session.localNetworkRefused = true
         let expected = [
             "\(LocationWords.denied), \(LocationWords.title)",
             "\(CapabilityWords.microphoneDenied), Microphone",
             "\(CameraWords.denied), \(CameraWords.title)",
+            "\(LocationWords.denied), \(LocalDiscoveryWords.title)",
         ]
         let controller = hosting(CapabilitiesSection().environment(refused), in: lease)
         let seen = await eventually {

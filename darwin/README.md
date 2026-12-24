@@ -131,7 +131,9 @@ leaves the guest's `eth0` without carrier or a default route.
   network path; a missing name is `NXDOMAIN` when it has neither an A nor an
   AAAA record and `NOERROR` with no answer otherwise, because the system
   resolver reports both as "no such record"; for the root name that report is
-  always `NOERROR`). Guest TCP connections bound to lost host interface
+  always `NOERROR`). A service name under `.local` (one with a label that
+  begins with `_`) is `NXDOMAIN` with no look up, so that only local discovery
+  asks the local network; a host name under `.local` is looked up. Guest TCP connections bound to lost host interface
   addresses are reset after a stability hold (`slirp/address_reset.hpp`).
 - **Counters and multicast:** DNS, DHCP and TCP outcomes are counted as numbers
   only—never addresses, ports or names—for the session record

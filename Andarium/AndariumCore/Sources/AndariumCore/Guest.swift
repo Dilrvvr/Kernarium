@@ -73,6 +73,11 @@ public struct Guest: Equatable, Codable, Sendable {
     /// USB debugging is on. Off for a new guest and for one stored before the
     /// choice existed.
     public var keepAdbOverNetwork = false
+    /// Whether Android's apps find devices on the local network: the guest's
+    /// multicast DNS questions about the service types the application lists
+    /// are answered. Off for a new guest and for one stored before the choice
+    /// existed.
+    public var localDiscovery = false
 
     // Measured when the guest is loaded; never stored.
 
@@ -82,7 +87,7 @@ public struct Guest: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
         case includeInBackups, location, haptics, camera, root, background, clipboard, faceID
-        case portForwards, portForwardingOn, screenReader, keepAdbOverNetwork
+        case portForwards, portForwardingOn, screenReader, keepAdbOverNetwork, localDiscovery
     }
 
     public init(
@@ -142,6 +147,7 @@ public struct Guest: Equatable, Codable, Sendable {
             entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards), switchValue: switchValue)
         screenReader = (try? values.decodeIfPresent(ScreenReaderChoices.self, forKey: .screenReader)) ?? ScreenReaderChoices()
         keepAdbOverNetwork = (try? values.decodeIfPresent(Bool.self, forKey: .keepAdbOverNetwork)) ?? false
+        localDiscovery = (try? values.decodeIfPresent(Bool.self, forKey: .localDiscovery)) ?? false
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }

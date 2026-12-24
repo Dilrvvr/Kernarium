@@ -205,6 +205,38 @@ void messagesAreParsedAsTheGuestSentThem()
 	require(!plain.query.edns);
 }
 
+void serviceNamesOfTheLinkAreNoSuchName()
+{
+	const auto refused = [](const char *name, std::uint16_t type) {
+		const auto parsed = dns::parse_query(query(5, name, type));
+		return parsed.disposition == dns::Disposition::answer &&
+			parsed.rcode == dns::rcode_nxdomain &&
+			!parsed.query.question.empty();
+	};
+	const auto looked_up = [](const char *name, std::uint16_t type) {
+		return dns::parse_query(query(6, name, type)).disposition ==
+			dns::Disposition::resolve;
+	};
+	/* A type, the list of types, an instance and what lies under a type,
+	 * whatever is asked and in any case. */
+	require(refused("_ipp._tcp.local.", 12));
+	require(refused("_IPP._TCP.LOCAL.", 12));
+	require(refused("_services._dns-sd._udp.Local.", 12));
+	require(refused("Front\\032Desk._ipp._tcp.local.", 33));
+	require(refused("Front\\032Desk._ipp._tcp.local.", 16));
+	for (const std::uint16_t type : {1, 28, 65, 255})
+		require(refused("_ipp._tcp.local.", type));
+	/* A host name of the link, and names that only look alike. */
+	for (const std::uint16_t type : {1, 28, 65})
+		require(looked_up("nas.local.", type));
+	require(looked_up("NAS.Local.", 1));
+	require(looked_up("my_nas.local.", 1));
+	require(looked_up("local.", 1));
+	require(looked_up("_ipp._tcp.example.com", 12));
+	require(looked_up("_ipp.notlocal", 12));
+	require(looked_up("_ipp.local.example", 12));
+}
+
 void udpLimitsFollowTheGuestsAdvertisement()
 {
 	require(dns::udp_limit(dns::parse_query(query(1, "a.example", 1)).query) ==
@@ -893,6 +925,7 @@ void onlyAnAnswerWithoutAnErrorCodeIsChecked()
 int main()
 {
 	messagesAreParsedAsTheGuestSentThem();
+	serviceNamesOfTheLinkAreNoSuchName();
 	udpLimitsFollowTheGuestsAdvertisement();
 	messagesThatAreNotQueriesAreRefusedOrDropped();
 	malformedQuestionsAreFormatErrors();

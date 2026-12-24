@@ -158,6 +158,10 @@ Parsed parse_query(std::span<const std::uint8_t> message)
 		result.rcode = rcode_notimp;
 		return result;
 	}
+	if (link_service_name(query.name)) {
+		result.rcode = rcode_nxdomain;
+		return result;
+	}
 	result.disposition = Disposition::resolve;
 	result.rcode = rcode_noerror;
 	return result;
@@ -332,6 +336,27 @@ bool same_name(std::span<const std::uint8_t> left,
 		if (ascii_lower(left[index]) != ascii_lower(right[index]))
 			return false;
 	return true;
+}
+
+bool link_service_name(std::span<const std::uint8_t> wire) noexcept
+{
+	constexpr std::array<std::uint8_t, 5> local{'l', 'o', 'c', 'a', 'l'};
+	bool underscore = false;
+	std::size_t offset = 0;
+	while (offset < wire.size() && wire[offset] != 0) {
+		const std::size_t length = wire[offset];
+		const std::size_t next = offset + 1 + length;
+		if (next >= wire.size())
+			return false;
+		const auto label = wire.subspan(offset + 1, length);
+		if (wire[next] == 0)
+			return underscore &&
+				std::ranges::equal(label, local, {},
+						   ascii_lower);
+		underscore = underscore || label.front() == '_';
+		offset = next;
+	}
+	return false;
 }
 
 std::optional<std::vector<std::uint8_t>> cname_target(

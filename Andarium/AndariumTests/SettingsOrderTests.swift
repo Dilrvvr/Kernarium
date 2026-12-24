@@ -33,7 +33,8 @@ struct SettingsOrderTests {
     }
 
     private func model(
-        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal, portForwarding: Bool = false
+        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal,
+        portForwarding: Bool = false
     ) -> AppModel {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,

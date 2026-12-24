@@ -28,7 +28,8 @@ extension AppModel {
     private var noticesUp: [Bool] {
         let opening = androidApps.open.pending.map { $0.stage == .opening || $0.stage == .launching } ?? false
         return [
-            networkDenialShowing != nil, graphicsNotice.isShowing, edgesNoticeShowing, thermalNotice.isShowing,
+            networkDenialShowing != nil, graphicsNotice.isShowing, edgesNoticeShowing, guideButtonNoticeShowing,
+            thermalNotice.isShowing,
             cameraNoticeShowing, opening, androidApps.open.banner != nil, locationBanner != nil,
             locationConfirmationShowing, clipboardSettingsNotice != nil, clipboardNotice != nil, clipboardOffer != nil,
             FaceIDPromptSlot.showing(self),
