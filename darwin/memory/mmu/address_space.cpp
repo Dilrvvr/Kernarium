@@ -2851,6 +2851,10 @@ private:
 			if (held != code_holders::none &&
 			    !code_holders::holds_only(held, slot)) {
 				others.begin_take(in_flight);
+				/* Test variant only: where a test holds a take that has
+				 * read the word and not yet exchanged it. */
+				UML_MEMORY_ALLOCATION_CHECKPOINT(
+					testing::AllocationSite::holder_take);
 				code_holders::count(
 					&code_holders::detail::CounterStore::exchanges);
 				if (kernel)

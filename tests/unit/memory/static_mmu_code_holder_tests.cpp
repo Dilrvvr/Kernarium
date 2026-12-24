@@ -740,6 +740,76 @@ void test_a_registration_after_an_unfinished_take_does_not_narrow()
 	destroy(first);
 }
 
+/* A generation's synchronization reads a word that names another generation
+ * too, and so takes it. Before its exchange another publisher empties the
+ * word and the generation registers its page again: the exchange reads one
+ * page of the generation's, and consumes that registration, so the generation
+ * is told everywhere. */
+thread_local bool holds_at_take;
+
+void hold_the_take(memory_testing::AllocationSite site) noexcept
+{
+	if (site != memory_testing::AllocationSite::holder_take ||
+	    !holds_at_take)
+		return;
+	publisher_paused.store(true, std::memory_order_release);
+	const auto limit =
+		std::chrono::steady_clock::now() + std::chrono::seconds{30};
+	while (!publisher_released.load(std::memory_order_acquire)) {
+		if (std::chrono::steady_clock::now() > limit)
+			uml::testing::fail("the held take was never released");
+		std::this_thread::yield();
+	}
+}
+
+void test_an_exchange_leaves_no_page_to_narrow_by()
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long reader = 1391, other = 1392, first = 1393;
+	map_code(reader, backing);
+	map(reader, writer_address, backing, PROT_READ | PROT_WRITE, 0);
+	map_code(other, backing);
+	map_writer(first, backing);
+	auto memory = std::make_unique<StaticGuestMemory>();
+	(void)fetch_at(*memory, reader, code_address);
+	(void)fetch(other);
+
+	publisher_paused.store(false);
+	publisher_released.store(false);
+	memory_testing::set_allocation_observer(&hold_the_take);
+	std::thread own_writer{[&] {
+		holds_at_take = true;
+		backing.put32(0, new_word);
+		synchronize(reader);
+	}};
+	const auto limit =
+		std::chrono::steady_clock::now() + std::chrono::seconds{30};
+	while (!publisher_paused.load(std::memory_order_acquire)) {
+		if (std::chrono::steady_clock::now() > limit) {
+			publisher_released.store(true);
+			own_writer.join();
+			uml::testing::fail("the synchronization never took the word");
+		}
+		std::this_thread::yield();
+	}
+	synchronize(first);
+	(void)fetch_at(*memory, reader, code_address);
+	const bool registered = word_of(reader).load() ==
+		holders::one(reader, code_address / page);
+	const auto changes_before = code_changes(reader);
+	publisher_released.store(true, std::memory_order_release);
+	own_writer.join();
+	memory_testing::set_allocation_observer(nullptr);
+	require(registered, "the generation did not register its page again");
+	require(told_of_the_whole_space(
+			changes_after(reader, changes_before)),
+		"an exchange consumed a registration and named its page");
+	destroy(reader);
+	destroy(other);
+	destroy(first);
+}
+
 /* A reader held after it copied a second page's bytes, while its generation
  * synchronizes: the registration came before the copy, so the synchronization
  * meets it. `filled` has both pages in the memory's table already, so that the
@@ -1280,6 +1350,7 @@ int main()
 	test_a_frame_written_elsewhere_is_published_at_both_pages();
 	test_a_frame_written_where_it_was_fetched_is_published_once();
 	test_a_registration_after_an_unfinished_take_does_not_narrow();
+	test_an_exchange_leaves_no_page_to_narrow_by();
 	test_a_page_is_on_record_before_its_bytes_are_read();
 	test_a_page_returns_after_two_generations_shared_the_word();
 	test_a_holder_that_is_gone_is_replaced_by_one_with_a_page();
