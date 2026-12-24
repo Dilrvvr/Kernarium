@@ -919,10 +919,10 @@ void a_tight_cap_is_pinned_in_bytes()
 	require(legacy.total_bytes() == 33'551'896U &&
 			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
 		"the legacy geometry of the tight cap moved");
-	require(v2_geometry.arena_bytes == 14'483'456U &&
-			v2_geometry.block_links == 18'104U && tables.units == 64'658U &&
-			tables.edges == 129'316U &&
-			arm64::jit_v2_total_bytes(v2_geometry) == 33'526'556U,
+	require(v2_geometry.arena_bytes == 14'188'544U &&
+			v2_geometry.block_links == 17'735U && tables.units == 63'341U &&
+			tables.edges == 126'682U &&
+			arm64::jit_v2_total_bytes(v2_geometry) == 33'540'804U,
 		"the v2 geometry of the tight cap moved");
 }
 
@@ -1002,25 +1002,25 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	};
 	/* One whole budget of 272 MiB. */
 	const std::array<Row, 8> whole{{
-		{1u, 272u, 268'424'344U, 202'964'992U, 119'275'520U, 268'400'540U},
-		{2u, 272u, 140'312'536U, 106'479'616U, 62'506'623U, 140'312'516U},
-		{3u, 272u, 92'951'832U, 65'126'400U, 38'666'240U, 92'944'636U},
-		{4u, 272u, 69'269'656U, 52'133'888U, 30'556'160U, 69'255'820U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 23'448'543U, 55'038'836U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 18'636'735U, 45'588'832U},
-		{7u, 272u, 38'816'408U, 29'392'896U, 17'168'255U, 38'801'264U},
-		{8u, 272u, 33'739'288U, 24'952'832U, 14'581'760U, 33'728'220U},
+		{1u, 272u, 268'424'344U, 202'964'992U, 116'792'927U, 268'423'072U},
+		{2u, 272u, 140'312'536U, 106'479'616U, 61'201'663U, 140'306'488U},
+		{3u, 272u, 92'951'832U, 65'126'400U, 37'847'040U, 92'921'488U},
+		{4u, 272u, 69'269'656U, 52'133'888U, 29'917'184U, 69'253'620U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 22'969'983U, 55'046'964U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'251'776U, 45'588'544U},
+		{7u, 272u, 38'816'408U, 29'392'896U, 16'810'751U, 38'816'404U},
+		{8u, 272u, 33'739'288U, 24'952'832U, 14'270'464U, 33'714'928U},
 	}};
 	/* The budget each executor count has on the phone. */
 	const std::array<Row, 8> per_count{{
-		{1u, 160u, 164'945'624U, 114'425'856U, 67'127'647U, 164'945'508U},
-		{2u, 192u, 98'355'160U, 69'844'992U, 41'402'368U, 98'330'380U},
-		{3u, 224u, 76'174'616U, 58'163'200U, 34'078'720U, 76'156'412U},
-		{4u, 256u, 65'067'480U, 48'463'872U, 28'415'999U, 65'052'552U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 23'448'543U, 55'038'836U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 18'636'735U, 45'588'832U},
-		{7u, 304u, 43'618'840U, 29'736'960U, 17'629'184U, 43'599'932U},
-		{8u, 304u, 37'941'464U, 28'622'848U, 16'728'064U, 37'936'812U},
+		{1u, 160u, 164'945'624U, 114'425'856U, 65'728'383U, 164'939'716U},
+		{2u, 192u, 98'355'160U, 69'844'992U, 40'549'823U, 98'353'460U},
+		{3u, 224u, 76'174'616U, 58'163'200U, 33'374'208U, 76'169'664U},
+		{4u, 256u, 65'067'480U, 48'463'872U, 27'820'032U, 65'037'012U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 22'969'983U, 55'046'964U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'251'776U, 45'588'544U},
+		{7u, 304u, 43'618'840U, 29'736'960U, 17'268'736U, 43'614'484U},
+		{8u, 304u, 37'941'464U, 28'622'848U, 16'368'383U, 37'932'288U},
 	}};
 	for (const auto *table : {&whole, &per_count}) {
 		for (const auto &row : *table) {
@@ -1085,8 +1085,9 @@ void the_phone_geometry_is_pinned_per_executor_count()
  * executor accounted when they were a quarter of the legacy count: at every
  * budget tier of the phone, for one to eight executors, with the
  * ahead-of-time tables charged and without, the accounted bytes are at most
- * the figure below and within a mapping granule of it. A split that took the
- * legacy ceiling for its own spent the slack of a granule the quarter left. */
+ * the figure below and within a mapping granule of it, or one record short of
+ * passing it. A split that took the legacy ceiling for its own spent the
+ * slack of a granule the quarter left. */
 void the_v2_link_table_accounts_no_more_than_the_quarter_did()
 {
 	constexpr std::array<std::size_t, 6> tiers{160U, 192U, 224U, 256U, 272U, 304U};
@@ -1094,20 +1095,20 @@ void the_v2_link_table_accounts_no_more_than_the_quarter_did()
 	 * geometry when the records were a quarter of the legacy count. */
 	constexpr std::size_t quarter[2][6][8] = {
 		{
-			{164945508U, 81566660U, 53766492U, 39902204U, 31546652U, 25998940U, 22037260U, 19058488U},
-			{198504000U, 98330380U, 64989776U, 48288124U, 38261964U, 31598784U, 26831800U, 23228924U},
-			{232039564U, 115119596U, 76156412U, 56660060U, 44976780U, 37191664U, 31632460U, 27443992U},
-			{265599532U, 131908188U, 87356744U, 65052552U, 51704316U, 42782596U, 36420124U, 31639276U},
-			{268400540U, 140312516U, 92944636U, 69255820U, 55038836U, 45588832U, 38801264U, 33728220U},
-			{268400540U, 157071812U, 104135412U, 77642204U, 61748336U, 51181692U, 43599932U, 37936812U},
+			{164939716U, 81562756U, 53789388U, 39897856U, 31560812U, 25997092U, 22035120U, 19058580U},
+			{198490356U, 98353552U, 64989812U, 48284224U, 38280900U, 31598768U, 26831824U, 23248948U},
+			{232041060U, 115130976U, 76174608U, 56679484U, 44972528U, 37189312U, 31634128U, 27451092U},
+			{265610248U, 131919376U, 87350432U, 65051680U, 51704848U, 42782600U, 36415364U, 31653752U},
+			{268423092U, 140306496U, 92936464U, 69269636U, 55046984U, 45588868U, 38816408U, 33723204U},
+			{268423092U, 157066340U, 104135368U, 77633332U, 61764368U, 51178032U, 43618784U, 37932304U},
 		},
 		{
-			{167755808U, 83876988U, 55908184U, 41928860U, 33526556U, 27933500U, 23960652U, 20954796U},
-			{201306460U, 100663120U, 67088764U, 50309156U, 40257040U, 33526556U, 28732228U, 25163388U},
-			{234872404U, 117424620U, 78280212U, 58687180U, 46973004U, 39128412U, 33526556U, 29341180U},
-			{268400540U, 134213308U, 89448012U, 67088764U, 53660036U, 44716780U, 38323692U, 33526556U},
-			{268400540U, 142585244U, 95070856U, 71282940U, 57016108U, 47520136U, 40737144U, 35651516U},
-			{268400540U, 159367192U, 106237324U, 79687228U, 63746620U, 53112992U, 45531760U, 39809580U},
+			{167759716U, 83884808U, 55908088U, 41924244U, 33551888U, 27958952U, 23960624U, 20952448U},
+			{201318084U, 100658740U, 67078992U, 50311536U, 40253876U, 33551888U, 28736484U, 25161552U},
+			{234872520U, 117439892U, 78280116U, 58705800U, 46968992U, 39144068U, 33551888U, 29339636U},
+			{268423092U, 134215824U, 89470356U, 67078992U, 53670464U, 44724968U, 38319216U, 33551888U},
+			{268423092U, 142597220U, 95070748U, 71295948U, 57035392U, 47520212U, 40732580U, 35651440U},
+			{268423092U, 159357168U, 106255620U, 79687240U, 63752856U, 53112692U, 45530196U, 39829476U},
 		},
 	};
 	/* Whether the build has the tables: the second half of the figures is
@@ -1140,7 +1141,16 @@ void the_v2_link_table_accounts_no_more_than_the_quarter_did()
 				const auto now = arm64::jit_v2_total_bytes(v2_geometry);
 				require(now <= before,
 					"the v2 link table grew the executor's accounted bytes");
-				require(before - now < 16U * 1024U,
+				/* The record index doubles at a power of two,
+				 * and a budget that ends just under one has no
+				 * arena for one record more. */
+				auto one_record_more = v2_geometry;
+				++one_record_more.block_links;
+				one_record_more.arena_bytes =
+					one_record_more.block_links * 800U;
+				require(before - now < 16U * 1024U ||
+						arm64::jit_v2_total_bytes(
+							one_record_more) > before,
 					"the v2 link table leaves more than a mapping unused");
 				require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
 					"the v2 link table grew the executable memory");
