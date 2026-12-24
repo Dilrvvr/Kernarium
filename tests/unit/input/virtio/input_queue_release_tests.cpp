@@ -59,87 +59,68 @@ constexpr std::uint16_t buttonRight = 0x111;
 constexpr std::uint16_t keyA = 30;
 constexpr std::uint16_t keyB = 48;
 
-constexpr protocol::InputEvent synchronize()
-{
+constexpr protocol::InputEvent synchronize() {
     return {protocol::eventSynchronize, protocol::synchronizeReport, 0};
 }
 
-constexpr protocol::InputEvent key(std::uint16_t code, std::int32_t value)
-{
+constexpr protocol::InputEvent key(std::uint16_t code, std::int32_t value) {
     return {protocol::eventKey, code, value};
 }
 
-constexpr protocol::InputEvent absolute(
-    std::uint16_t code, std::int32_t value)
-{
+constexpr protocol::InputEvent absolute(std::uint16_t code, std::int32_t value) {
     return {protocol::eventAbsolute, code, value};
 }
 
-constexpr protocol::InputEvent slot(std::int32_t index)
-{
+constexpr protocol::InputEvent slot(std::int32_t index) {
     return absolute(protocol::absoluteMtSlot, index);
 }
 
-constexpr protocol::InputEvent lift()
-{
+constexpr protocol::InputEvent lift() {
     return absolute(protocol::absoluteMtTrackingId, -1);
 }
 
-Events concat(std::initializer_list<Events> parts)
-{
+Events concat(std::initializer_list<Events> parts) {
     Events all;
     for (const auto& part : parts)
         all.insert(all.end(), part.begin(), part.end());
     return all;
 }
 
-Events touchEvents(const uml::input::virtio::TouchscreenReport& report)
-{
+Events touchEvents(const uml::input::virtio::TouchscreenReport& report) {
     return Events(report.span().begin(), report.span().end());
 }
 
-std::string describe(const protocol::InputEvent& event)
-{
+std::string describe(const protocol::InputEvent& event) {
     char text[64];
-    std::snprintf(
-        text, sizeof(text), "{type %u code %u value %d}",
-        static_cast<unsigned>(event.type),
-        static_cast<unsigned>(event.code),
+    std::snprintf(text, sizeof(text), "{type %u code %u value %d}",
+        static_cast<unsigned>(event.type), static_cast<unsigned>(event.code),
         static_cast<int>(event.value));
     return text;
 }
 
 // Compares two event streams and names the first difference.
-void requireStream(
-    const Events& got,
-    const Events& want,
-    const std::source_location where = std::source_location::current())
-{
+void requireStream(const Events& got, const Events& want,
+    const std::source_location where = std::source_location::current()) {
     const auto common = std::min(got.size(), want.size());
     for (std::size_t index = 0; index < common; ++index) {
         if (std::memcmp(&got[index], &want[index], sizeof(got[index])) != 0) {
-            uml::testing::fail(
-                "event " + std::to_string(index) + " is " +
-                    describe(got[index]) + ", wanted " +
-                    describe(want[index]),
+            uml::testing::fail("event " + std::to_string(index) + " is " + describe(got[index]) +
+                    ", wanted " + describe(want[index]),
                 where);
         }
     }
     if (got.size() != want.size()) {
-        uml::testing::fail(
-            "the stream has " + std::to_string(got.size()) +
-                " events, wanted " + std::to_string(want.size()),
+        uml::testing::fail("the stream has " + std::to_string(got.size()) + " events, wanted " +
+                std::to_string(want.size()),
             where);
     }
 }
 
 // Whether a stream ends with `tail`.
-bool sameStreamEnd(const Events& got, const Events& tail)
-{
+bool sameStreamEnd(const Events& got, const Events& tail) {
     if (got.size() < tail.size())
         return false;
-    return std::memcmp(
-               got.data() + (got.size() - tail.size()), tail.data(),
+    return std::memcmp(got.data() + (got.size() - tail.size()), tail.data(),
                tail.size() * sizeof(protocol::InputEvent)) == 0;
 }
 
@@ -147,31 +128,27 @@ bool sameStreamEnd(const Events& got, const Events& tail)
 struct Guest final {
     std::bitset<0x300> keys;
     std::bitset<16> contacts;
-    std::int32_t slot {};
+    std::int32_t slot{};
 
-    void apply(const protocol::InputEvent& event)
-    {
+    void apply(const protocol::InputEvent& event) {
         if (event.type == protocol::eventKey && event.code < keys.size()) {
             keys.set(event.code, event.value != 0);
         } else if (event.type == protocol::eventAbsolute &&
-                   event.code == protocol::absoluteMtSlot) {
+            event.code == protocol::absoluteMtSlot) {
             slot = event.value;
         } else if (event.type == protocol::eventAbsolute &&
-                   event.code == protocol::absoluteMtTrackingId &&
-                   slot >= 0 &&
-                   static_cast<std::size_t>(slot) < contacts.size()) {
+            event.code == protocol::absoluteMtTrackingId && slot >= 0 &&
+            static_cast<std::size_t>(slot) < contacts.size()) {
             contacts.set(static_cast<std::size_t>(slot), event.value != -1);
         }
     }
 
-    void apply(const Events& events)
-    {
+    void apply(const Events& events) {
         for (const auto& event : events)
             apply(event);
     }
 
-    [[nodiscard]] bool idle() const
-    {
+    [[nodiscard]] bool idle() const {
         return keys.none() && contacts.none();
     }
 };
@@ -183,31 +160,27 @@ public:
     EventQueue queue;
 
     // A report the queue has room for.
-    void send(const Events& events)
-    {
+    void send(const Events& events) {
         require(events.size() <= queueCapacity - queued_);
         queue.enqueue(events);
         queued_ += events.size();
     }
 
     // A report the queue has no room for: it is dropped.
-    void reject(const Events& events)
-    {
+    void reject(const Events& events) {
         require(events.size() > queueCapacity - queued_);
         queue.enqueue(events);
     }
 
     // Fills the queue with empty reports, up to its capacity.
-    void fill()
-    {
+    void fill() {
         while (queued_ < queueCapacity)
-            send(Events {synchronize()});
+            send(Events{synchronize()});
     }
 
-    Events take(std::size_t count)
-    {
+    Events take(std::size_t count) {
         Events taken;
-        protocol::InputEvent event {};
+        protocol::InputEvent event{};
         while (taken.size() < count && queue.take(event))
             taken.push_back(event);
         require(taken.size() == count);
@@ -215,32 +188,27 @@ public:
         return taken;
     }
 
-    Events drainAll()
-    {
+    Events drainAll() {
         Events taken;
-        protocol::InputEvent event {};
+        protocol::InputEvent event{};
         while (queue.take(event))
             taken.push_back(event);
         queued_ = 0;
         return taken;
     }
 
-    void forget()
-    {
+    void forget() {
         queued_ = 0;
     }
 
 private:
-    std::size_t queued_ {};
+    std::size_t queued_{};
 };
 
 // Standard error, captured for the test's duration.
 class CapturedStderr final {
 public:
-    CapturedStderr()
-        : file_(std::tmpfile())
-        , saved_(::dup(STDERR_FILENO))
-    {
+    CapturedStderr() : file_(std::tmpfile()), saved_(::dup(STDERR_FILENO)) {
         require(file_ != nullptr && saved_ >= 0);
         std::fflush(stderr);
         require(::dup2(::fileno(file_), STDERR_FILENO) >= 0);
@@ -249,17 +217,15 @@ public:
     CapturedStderr(const CapturedStderr&) = delete;
     CapturedStderr& operator=(const CapturedStderr&) = delete;
 
-    std::string finish()
-    {
+    std::string finish() {
         std::fflush(stderr);
         require(::dup2(saved_, STDERR_FILENO) >= 0);
         ::close(saved_);
         std::string text;
         std::rewind(file_);
-        std::array<char, 256> buffer {};
+        std::array<char, 256> buffer{};
         std::size_t count = 0;
-        while ((count = std::fread(buffer.data(), 1, buffer.size(), file_)) !=
-               0) {
+        while ((count = std::fread(buffer.data(), 1, buffer.size(), file_)) != 0) {
             text.append(buffer.data(), count);
         }
         std::fclose(file_);
@@ -271,27 +237,23 @@ private:
     int saved_;
 };
 
-std::size_t occurrences(const std::string& text, const char* needle)
-{
+std::size_t occurrences(const std::string& text, const char* needle) {
     std::size_t count = 0;
-    for (auto at = text.find(needle); at != std::string::npos;
-         at = text.find(needle, at + 1)) {
+    for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
         ++count;
     }
     return count;
 }
 
 // The report that lifts a lone contact in slot 0 and nothing else.
-Events liftOfSlotZero()
-{
+Events liftOfSlotZero() {
     return {key(protocol::buttonTouch, 0), slot(0), lift(), synchronize()};
 }
 
 // A guest that reads part of a full queue leaves room without draining it.
 // Then the host sends `next`. The guest must go on to read what was queued
 // before, then `release`, then `next`. Returns what was queued before.
-Events readAround(Harness& h, const Events& release, const Events& next)
-{
+Events readAround(Harness& h, const Events& release, const Events& next) {
     constexpr std::size_t readBefore = 64;
     auto all = h.take(readBefore);
     h.send(next);
@@ -303,8 +265,7 @@ Events readAround(Harness& h, const Events& release, const Events& next)
     return Events(all.begin(), all.end() - tail.size());
 }
 
-void aDroppedLiftIsReleasedBeforeTheNextReport()
-{
+void aDroppedLiftIsReleasedBeforeTheNextReport() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -325,8 +286,7 @@ void aDroppedLiftIsReleasedBeforeTheNextReport()
     require(guest.contacts.test(0));
 }
 
-void aDroppedMoveStillReleasesTheContactItHeld()
-{
+void aDroppedMoveStillReleasesTheContactItHeld() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(1, 100, 200, true)));
@@ -336,8 +296,7 @@ void aDroppedMoveStillReleasesTheContactItHeld()
     // The contact stays down on the host. The guest is told it lifted
     // before the report that follows, which moves it.
     const auto move = touchEvents(screen.touch(1, 500, 600, true));
-    const Events released {
-        key(protocol::buttonTouch, 0), slot(1), lift(), synchronize()};
+    const Events released{key(protocol::buttonTouch, 0), slot(1), lift(), synchronize()};
     Guest guest;
     guest.apply(readAround(h, released, move));
     require(guest.contacts.test(1));
@@ -355,8 +314,7 @@ void aDroppedMoveStillReleasesTheContactItHeld()
     require(guest.contacts.test(1));
 }
 
-void severalContactsAreAllReleasedInSlotOrder()
-{
+void severalContactsAreAllReleasedInSlotOrder() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 100, true)));
@@ -371,10 +329,12 @@ void severalContactsAreAllReleasedInSlotOrder()
     // BTN_TOUCH is held until the last contact lifts. The slot the guest
     // had selected is selected again, so the report that follows reads as
     // it was written.
-    const Events releases {
+    const Events releases{
         key(protocol::buttonTouch, 0),
-        slot(0), lift(),
-        slot(7), lift(),
+        slot(0),
+        lift(),
+        slot(7),
+        lift(),
         slot(3),
         synchronize(),
     };
@@ -391,37 +351,32 @@ void severalContactsAreAllReleasedInSlotOrder()
     require(guest.slot == 3);
 }
 
-void aDroppedKeyReleaseReachesTheGuestThroughTheDevice()
-{
+void aDroppedKeyReleaseReachesTheGuestThroughTheDevice() {
     auto queue = std::make_shared<EventQueue>();
     VirtioInputDevice device(DeviceKind::keyboard, queue);
     // Reads up to `limit` events, as many as the guest posts buffers for.
     const auto read = [&device](std::size_t limit) {
         Events events;
         while (events.size() < limit) {
-            const auto result =
-                device.processQueue(protocol::eventQueue, 1, {}, 8);
+            const auto result = device.processQueue(protocol::eventQueue, 1, {}, 8);
             if (result.action != uml::virtio::VhostUserQueueAction::complete)
                 break;
-            events.push_back(
-                uml::testing::loadExact<protocol::InputEvent>(
-                    result.response));
+            events.push_back(uml::testing::loadExact<protocol::InputEvent>(result.response));
         }
         return events;
     };
 
-    queue->enqueue(Events {key(keyA, 1), synchronize()});
+    queue->enqueue(Events{key(keyA, 1), synchronize()});
     for (std::size_t queued = 2; queued < queueCapacity; ++queued)
-        queue->enqueue(Events {synchronize()});
-    queue->enqueue(Events {key(keyA, 0), synchronize()}); // dropped
+        queue->enqueue(Events{synchronize()});
+    queue->enqueue(Events{key(keyA, 0), synchronize()}); // dropped
 
     auto all = read(64);
     require(all.size() == 64);
-    queue->enqueue(Events {key(keyB, 1), synchronize()});
+    queue->enqueue(Events{key(keyB, 1), synchronize()});
     const auto rest = read(queueCapacity);
     all.insert(all.end(), rest.begin(), rest.end());
-    const Events tail {
-        key(keyA, 0), synchronize(), key(keyB, 1), synchronize()};
+    const Events tail{key(keyA, 0), synchronize(), key(keyB, 1), synchronize()};
     require(all.size() == queueCapacity + tail.size());
     requireStream(Events(all.end() - tail.size(), all.end()), tail);
 
@@ -432,8 +387,7 @@ void aDroppedKeyReleaseReachesTheGuestThroughTheDevice()
     require(guest.idle());
 }
 
-void aDroppedMouseButtonReleaseIsReleasedWithoutTouchKnowledge()
-{
+void aDroppedMouseButtonReleaseIsReleasedWithoutTouchKnowledge() {
     // A mouse sends relative motion and buttons, and no contacts.
     Harness h;
     h.send({key(buttonLeft, 1), synchronize()});
@@ -443,16 +397,14 @@ void aDroppedMouseButtonReleaseIsReleasedWithoutTouchKnowledge()
     h.fill();
     h.reject({key(buttonLeft, 0), synchronize()});
 
-    const Events motion {{eventRelative, relativeX, -3}, synchronize()};
+    const Events motion{{eventRelative, relativeX, -3}, synchronize()};
     Guest guest;
-    guest.apply(readAround(
-        h, Events {key(buttonLeft, 0), synchronize()}, motion));
+    guest.apply(readAround(h, Events{key(buttonLeft, 0), synchronize()}, motion));
     require(guest.keys.test(buttonLeft));
     require(!guest.keys.test(buttonRight));
 }
 
-void everyHeldKeyIsReleasedInCodeOrder()
-{
+void everyHeldKeyIsReleasedInCodeOrder() {
     Harness h;
     h.send({key(keyB, 1), synchronize()});
     h.send({key(keyA, 1), synchronize()});
@@ -463,16 +415,12 @@ void everyHeldKeyIsReleasedInCodeOrder()
     h.fill();
     h.reject({key(keyB, 0), synchronize()});
 
-    const Events next {key(keyA, 0), synchronize()};
+    const Events next{key(keyA, 0), synchronize()};
     (void)readAround(
-        h,
-        Events {
-            key(keyA, 0), key(keyB, 0), key(buttonLeft, 0), synchronize()},
-        next);
+        h, Events{key(keyA, 0), key(keyB, 0), key(buttonLeft, 0), synchronize()}, next);
 }
 
-void nothingIsSynthesizedWithoutAnOverflow()
-{
+void nothingIsSynthesizedWithoutAnOverflow() {
     Harness h;
     Touchscreen screen;
     Events sent;
@@ -480,9 +428,7 @@ void nothingIsSynthesizedWithoutAnOverflow()
         h.send(events);
         sent.insert(sent.end(), events.begin(), events.end());
     };
-    const auto pushReport = [&](const auto& report) {
-        push(touchEvents(report));
-    };
+    const auto pushReport = [&](const auto& report) { push(touchEvents(report)); };
     pushReport(screen.touch(0, 100, 200, true));
     pushReport(screen.touch(0, 110, 210, true));
     pushReport(screen.touch(1, 300, 400, true));
@@ -496,8 +442,7 @@ void nothingIsSynthesizedWithoutAnOverflow()
     requireStream(h.drainAll(), sent);
 }
 
-void anOverflowWithNothingHeldSynthesizesNothing()
-{
+void anOverflowWithNothingHeldSynthesizesNothing() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -508,13 +453,12 @@ void anOverflowWithNothingHeldSynthesizesNothing()
     h.reject({{eventRelative, relativeX, 1}, synchronize()});
     require(h.drainAll().size() == queueCapacity);
 
-    const Events next {key(keyB, 1), synchronize()};
+    const Events next{key(keyB, 1), synchronize()};
     h.send(next);
     requireStream(h.drainAll(), next);
 }
 
-void theReleaseWaitsForRoomForItAndTheReport()
-{
+void theReleaseWaitsForRoomForItAndTheReport() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -523,7 +467,7 @@ void theReleaseWaitsForRoomForItAndTheReport()
 
     // The release is four events and the report two, so six must be free.
     // A queue that kept the report alone would take it at four.
-    const Events report {absolute(protocol::absoluteX, 77), synchronize()};
+    const Events report{absolute(protocol::absoluteX, 77), synchronize()};
     (void)h.take(4);
     h.queue.enqueue(report);
     (void)h.take(1);
@@ -533,13 +477,10 @@ void theReleaseWaitsForRoomForItAndTheReport()
 
     const auto rest = h.drainAll();
     require(rest.size() == queueCapacity);
-    requireStream(
-        Events(rest.end() - 6, rest.end()),
-        concat({liftOfSlotZero(), report}));
+    requireStream(Events(rest.end() - 6, rest.end()), concat({liftOfSlotZero(), report}));
 }
 
-void clearForgetsAPendingRelease()
-{
+void clearForgetsAPendingRelease() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -554,8 +495,7 @@ void clearForgetsAPendingRelease()
     requireStream(h.drainAll(), next);
 }
 
-void clearForgetsWhatTheGuestHeld()
-{
+void clearForgetsWhatTheGuestHeld() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -566,13 +506,12 @@ void clearForgetsWhatTheGuestHeld()
     h.fill();
     h.reject({synchronize()});
     require(h.drainAll().size() == queueCapacity);
-    const Events next {key(keyB, 1), synchronize()};
+    const Events next{key(keyB, 1), synchronize()};
     h.send(next);
     requireStream(h.drainAll(), next);
 }
 
-void theOverflowIsReportedOnce()
-{
+void theOverflowIsReportedOnce() {
     CapturedStderr captured;
     Harness h;
     Touchscreen screen;
@@ -589,13 +528,10 @@ void theOverflowIsReportedOnce()
     h.reject(touchEvents(screen.touch(0, 300, 400, false)));
     h.reject(touchEvents(screen.touch(1, 300, 400, true)));
     const auto text = captured.finish();
-    require(occurrences(
-                text,
-                "dropping input because the virtio queue is full") == 1);
+    require(occurrences(text, "dropping input because the virtio queue is full") == 1);
 }
 
-void aDroppedFinalLiftIsReleasedAtDrainWithoutAFurtherReport()
-{
+void aDroppedFinalLiftIsReleasedAtDrainWithoutAFurtherReport() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -614,12 +550,11 @@ void aDroppedFinalLiftIsReleasedAtDrainWithoutAFurtherReport()
     guest.apply(release);
     require(guest.idle());
 
-    protocol::InputEvent event {};
+    protocol::InputEvent event{};
     require(!h.queue.take(event));
 }
 
-void everyDroppedFinalReleaseIsReleasedAtDrain()
-{
+void everyDroppedFinalReleaseIsReleasedAtDrain() {
     // Two contacts and a button: the guest holds all three when the queue
     // fills, and the lifts are dropped.
     Harness h;
@@ -633,10 +568,13 @@ void everyDroppedFinalReleaseIsReleasedAtDrain()
     h.reject({key(buttonLeft, 0), synchronize()});
 
     const auto all = h.drainAll();
-    const Events release {
-        key(buttonLeft, 0), key(protocol::buttonTouch, 0),
-        slot(2), lift(),
-        slot(5), lift(),
+    const Events release{
+        key(buttonLeft, 0),
+        key(protocol::buttonTouch, 0),
+        slot(2),
+        lift(),
+        slot(5),
+        lift(),
         synchronize(),
     };
     require(all.size() == queueCapacity + release.size());
@@ -646,8 +584,7 @@ void everyDroppedFinalReleaseIsReleasedAtDrain()
     require(guest.idle());
 }
 
-void aDrainWithNothingHeldEmitsNothing()
-{
+void aDrainWithNothingHeldEmitsNothing() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -658,19 +595,18 @@ void aDrainWithNothingHeldEmitsNothing()
     h.reject({{eventRelative, relativeX, 1}, synchronize()});
 
     require(h.drainAll().size() == queueCapacity);
-    protocol::InputEvent event {};
+    protocol::InputEvent event{};
     require(!h.queue.take(event));
 
     // The drop is forgotten with nothing owed, so the next report goes
     // alone, as does a drain after it.
-    const Events next {key(keyB, 1), synchronize()};
+    const Events next{key(keyB, 1), synchronize()};
     h.send(next);
     requireStream(h.drainAll(), next);
     require(!h.queue.take(event));
 }
 
-void aReleaseAtDrainIsNotFollowedByASecondOne()
-{
+void aReleaseAtDrainIsNotFollowedByASecondOne() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -683,8 +619,7 @@ void aReleaseAtDrainIsNotFollowedByASecondOne()
     requireStream(h.drainAll(), next);
 }
 
-void aReleaseWithTheNextReportIsNotFollowedByASecondOneAtDrain()
-{
+void aReleaseWithTheNextReportIsNotFollowedByASecondOneAtDrain() {
     Harness h;
     Touchscreen screen;
     h.send(touchEvents(screen.touch(0, 100, 200, true)));
@@ -695,12 +630,11 @@ void aReleaseWithTheNextReportIsNotFollowedByASecondOneAtDrain()
     // empties the queue adds nothing.
     const auto next = touchEvents(screen.touch(0, 300, 400, true));
     (void)readAround(h, liftOfSlotZero(), next);
-    protocol::InputEvent event {};
+    protocol::InputEvent event{};
     require(!h.queue.take(event));
 }
 
-void aReaderRacingTheHostEndsWithNothingHeld()
-{
+void aReaderRacingTheHostEndsWithNothingHeld() {
     // The host moves one or two contacts at full rate and lifts them; the
     // reader pauses now and then, so the queue overflows at times, whatever
     // report the last drop takes. When the host has lifted everything and the
@@ -708,19 +642,17 @@ void aReaderRacingTheHostEndsWithNothingHeld()
     // from the reader's drain and from the host's next report taken in turn
     // under one lock.
     EventQueue queue;
-    std::atomic<bool> finished {false};
+    std::atomic<bool> finished{false};
     Guest guest;
     std::size_t read = 0;
     std::thread reader([&] {
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(60);
-        protocol::InputEvent event {};
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        protocol::InputEvent event{};
         for (;;) {
             if (queue.take(event)) {
                 guest.apply(event);
                 if (++read % 4096 == 0) {
-                    std::this_thread::sleep_for(
-                        std::chrono::milliseconds(2));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 }
                 continue;
             }
@@ -734,8 +666,7 @@ void aReaderRacingTheHostEndsWithNothingHeld()
     });
 
     Touchscreen screen;
-    const auto send = [&queue](
-                          const uml::input::virtio::TouchscreenReport& r) {
+    const auto send = [&queue](const uml::input::virtio::TouchscreenReport& r) {
         queue.enqueue(r.span());
     };
     for (unsigned cycle = 0; cycle < 400; ++cycle) {
@@ -755,56 +686,59 @@ void aReaderRacingTheHostEndsWithNothingHeld()
     reader.join();
 
     require(guest.idle());
-    protocol::InputEvent event {};
+    protocol::InputEvent event{};
     require(!queue.take(event));
 }
 
-Events releaseOf(HeldInput& held)
-{
+Events releaseOf(HeldInput& held) {
     std::deque<protocol::InputEvent> events;
     held.appendRelease(events);
     return Events(events.begin(), events.end());
 }
 
-constexpr protocol::InputEvent track(std::int32_t id)
-{
+constexpr protocol::InputEvent track(std::int32_t id) {
     return absolute(protocol::absoluteMtTrackingId, id);
 }
 
-void heldInputReleasesOnlyWhatWasToldHeld()
-{
+void heldInputReleasesOnlyWhatWasToldHeld() {
     HeldInput held;
     require(!held.any());
     require(held.releaseSize() == 0);
     require(releaseOf(held).empty());
 
-    held.observe(Events {
-        key(keyA, 1), synchronize(),
-        key(keyB, 1), synchronize(),
-        key(keyA, 0), synchronize(),
-        slot(2), track(41), synchronize(),
-        slot(5), track(42), synchronize(),
-        slot(2), track(-1), synchronize(),
+    held.observe(Events{
+        key(keyA, 1),
+        synchronize(),
+        key(keyB, 1),
+        synchronize(),
+        key(keyA, 0),
+        synchronize(),
+        slot(2),
+        track(41),
+        synchronize(),
+        slot(5),
+        track(42),
+        synchronize(),
+        slot(2),
+        track(-1),
+        synchronize(),
     });
     require(held.any());
     require(held.releaseSize() == 1 + 2 + 1 + 1);
     // The guest selected slot 2 last, and slot 5 is the one released last.
-    requireStream(
-        releaseOf(held),
-        {key(keyB, 0), slot(5), lift(), slot(2), synchronize()});
+    requireStream(releaseOf(held), {key(keyB, 0), slot(5), lift(), slot(2), synchronize()});
     require(!held.any());
     require(releaseOf(held).empty());
 }
 
-void heldInputReleaseSizeIsTheEventsAppended()
-{
-    const std::array<Events, 7> histories {{
+void heldInputReleaseSizeIsTheEventsAppended() {
+    const std::array<Events, 7> histories{{
         {key(keyA, 1), synchronize()},
         {slot(0), track(1), synchronize()},
         {slot(3), track(1), synchronize()},
         {slot(1), track(1), slot(4), track(2), slot(1), synchronize()},
-        {slot(9), track(1), slot(8), track(2), key(protocol::buttonTouch, 1),
-         key(keyB, 1), key(buttonLeft, 1), synchronize()},
+        {slot(9), track(1), slot(8), track(2), key(protocol::buttonTouch, 1), key(keyB, 1),
+            key(buttonLeft, 1), synchronize()},
         // A slot the guest selects beyond the tracked range is restored, and
         // a contact in it is not tracked.
         {slot(2), track(1), slot(40), track(2), synchronize()},
@@ -820,14 +754,15 @@ void heldInputReleaseSizeIsTheEventsAppended()
     }
 }
 
-void heldInputIgnoresWhatAGuestDoesNotTake()
-{
+void heldInputIgnoresWhatAGuestDoesNotTake() {
     HeldInput held;
-    held.observe(Events {
+    held.observe(Events{
         key(HeldInput::keyCount, 1),
         key(0xffff, 1),
-        slot(static_cast<std::int32_t>(HeldInput::slotCount)), track(7),
-        slot(-1), track(7),
+        slot(static_cast<std::int32_t>(HeldInput::slotCount)),
+        track(7),
+        slot(-1),
+        track(7),
         // A position or a tool type does not hold a contact.
         slot(0),
         absolute(protocol::absoluteMtPositionX, 5),
@@ -838,71 +773,58 @@ void heldInputIgnoresWhatAGuestDoesNotTake()
     require(!held.any());
 
     // The highest tracked key code and slot are held.
-    held.observe(Events {
+    held.observe(Events{
         key(HeldInput::keyCount - 1, 1),
-        slot(static_cast<std::int32_t>(HeldInput::slotCount) - 1), track(1),
+        slot(static_cast<std::int32_t>(HeldInput::slotCount) - 1),
+        track(1),
         synchronize(),
     });
-    requireStream(
-        releaseOf(held),
-        {key(HeldInput::keyCount - 1, 0),
-         slot(static_cast<std::int32_t>(HeldInput::slotCount) - 1), lift(),
-         synchronize()});
+    requireStream(releaseOf(held),
+        {key(HeldInput::keyCount - 1, 0), slot(static_cast<std::int32_t>(HeldInput::slotCount) - 1),
+            lift(), synchronize()});
 }
 
-void heldInputResetForgetsEverythingAndSelectsTheFirstSlot()
-{
+void heldInputResetForgetsEverythingAndSelectsTheFirstSlot() {
     HeldInput held;
-    held.observe(Events {
-        key(keyA, 1), slot(6), track(1), synchronize()});
+    held.observe(Events{key(keyA, 1), slot(6), track(1), synchronize()});
     held.reset();
     require(!held.any());
 
     // Slot 0 is selected again, not slot 6 where the guest was.
-    held.observe(Events {slot(1), track(1), slot(0), synchronize()});
-    requireStream(
-        releaseOf(held),
-        {slot(1), lift(), slot(0), synchronize()});
-    held.observe(Events {track(1), synchronize()});
+    held.observe(Events{slot(1), track(1), slot(0), synchronize()});
+    requireStream(releaseOf(held), {slot(1), lift(), slot(0), synchronize()});
+    held.observe(Events{track(1), synchronize()});
     requireStream(releaseOf(held), {slot(0), lift(), synchronize()});
 }
-
 
 // ---- The devices the host plugs and unplugs.
 
 constexpr std::uint32_t hidUsageA = 0x04;
 constexpr std::uint32_t hidUsageB = 0x05;
 
-constexpr protocol::InputEvent registration(std::int32_t registered)
-{
-    return {
-        protocol::statusNotice, protocol::noticeRegistration, registered};
+constexpr protocol::InputEvent registration(std::int32_t registered) {
+    return {protocol::statusNotice, protocol::noticeRegistration, registered};
 }
 
 // Reads up to `limit` events from a device, as a guest that posts that many
 // buffers does.
 Events readEvents(
-    VirtioInputDevice& device,
-    std::size_t limit = std::numeric_limits<std::size_t>::max())
-{
+    VirtioInputDevice& device, std::size_t limit = std::numeric_limits<std::size_t>::max()) {
     Events events;
     while (events.size() < limit) {
-        const auto result =
-            device.processQueue(protocol::eventQueue, 1, {}, 8);
+        const auto result = device.processQueue(protocol::eventQueue, 1, {}, 8);
         if (result.action != uml::virtio::VhostUserQueueAction::complete)
             break;
-        events.push_back(
-            uml::testing::loadExact<protocol::InputEvent>(result.response));
+        events.push_back(uml::testing::loadExact<protocol::InputEvent>(result.response));
     }
     return events;
 }
 
 // Fills a queue that holds `queued` events with empty reports up to its
 // capacity.
-void fillQueue(EventQueue& queue, std::size_t queued)
-{
+void fillQueue(EventQueue& queue, std::size_t queued) {
     for (; queued < queueCapacity; ++queued)
-        queue.enqueue(Events {synchronize()});
+        queue.enqueue(Events{synchronize()});
 }
 
 // A guest that reads part of a full queue of a plugged device, after the host
@@ -910,10 +832,7 @@ void fillQueue(EventQueue& queue, std::size_t queued)
 // events the guest read after the 64 it read first, in the order it read
 // them, which must end with `tail`.
 Events readAroundDevice(
-    VirtioInputDevice& device,
-    const Events& tail,
-    const std::function<void()>& send)
-{
+    VirtioInputDevice& device, const Events& tail, const std::function<void()>& send) {
     auto all = readEvents(device, 64);
     require(all.size() == 64);
     send();
@@ -924,8 +843,7 @@ Events readAroundDevice(
     return Events(all.begin(), all.end() - tail.size());
 }
 
-void aDroppedKeyReleaseOnTheHardwareKeyboardIsReleased()
-{
+void aDroppedKeyReleaseOnTheHardwareKeyboardIsReleased() {
     Rig rig;
     rig.plugEverything();
     (void)rig.input.keyUsage(hidUsageA, true);
@@ -933,11 +851,9 @@ void aDroppedKeyReleaseOnTheHardwareKeyboardIsReleased()
     // The release of A is dropped: the host believes the key is up.
     (void)rig.input.keyUsage(hidUsageA, false);
 
-    const Events tail {
-        key(keyA, 0), synchronize(), key(keyB, 1), synchronize()};
-    const auto stale = readAroundDevice(rig.keyboardDevice, tail, [&] {
-        (void)rig.input.keyUsage(hidUsageB, true);
-    });
+    const Events tail{key(keyA, 0), synchronize(), key(keyB, 1), synchronize()};
+    const auto stale = readAroundDevice(
+        rig.keyboardDevice, tail, [&] { (void)rig.input.keyUsage(hidUsageB, true); });
     Guest guest;
     guest.apply(stale);
     require(guest.keys.test(keyA));
@@ -945,8 +861,7 @@ void aDroppedKeyReleaseOnTheHardwareKeyboardIsReleased()
     require(guest.idle());
 }
 
-void aDroppedButtonReleaseOnTheMouseIsReleased()
-{
+void aDroppedButtonReleaseOnTheMouseIsReleased() {
     Rig rig;
     rig.plugEverything();
     (void)rig.input.mouse(0, 0, 0b11, 0, 0);
@@ -955,12 +870,10 @@ void aDroppedButtonReleaseOnTheMouseIsReleased()
 
     // The guest holds both buttons, and the host believes only the right one
     // is down, so the release ends both ahead of the motion.
-    const Events tail {
-        key(buttonLeft, 0), key(buttonRight, 0), synchronize(),
+    const Events tail{key(buttonLeft, 0), key(buttonRight, 0), synchronize(),
         {eventRelative, relativeX, 4}, synchronize()};
-    const auto stale = readAroundDevice(rig.mouseDevice, tail, [&] {
-        (void)rig.input.mouse(4, 0, 0b10, 0, 0);
-    });
+    const auto stale =
+        readAroundDevice(rig.mouseDevice, tail, [&] { (void)rig.input.mouse(4, 0, 0b10, 0, 0); });
     Guest guest;
     guest.apply(stale);
     require(guest.keys.test(buttonLeft) && guest.keys.test(buttonRight));
@@ -968,8 +881,7 @@ void aDroppedButtonReleaseOnTheMouseIsReleased()
     require(guest.idle());
 }
 
-void aDroppedLeaveOnThePointerReleasesTheContactAndTheButton()
-{
+void aDroppedLeaveOnThePointerReleasesTheContactAndTheButton() {
     Rig rig;
     rig.plugEverything();
     (void)rig.input.pointer(100, 200, 1U, true, 1000, 2000);
@@ -978,11 +890,12 @@ void aDroppedLeaveOnThePointerReleasesTheContactAndTheButton()
     fillQueue(*rig.pointerQueue, 8);
     (void)rig.input.pointer(0, 0, 0, false, 1000, 2000); // dropped
 
-    const Events release {
+    const Events release{
         key(buttonLeft, 0),
         key(protocol::buttonToolMouse, 0),
         key(protocol::buttonTouch, 0),
-        slot(0), lift(),
+        slot(0),
+        lift(),
         synchronize(),
     };
     Events stale;
@@ -1005,8 +918,7 @@ void aDroppedLeaveOnThePointerReleasesTheContactAndTheButton()
     require(guest.idle());
 }
 
-void nothingIsInjectedAfterAnUnplug()
-{
+void nothingIsInjectedAfterAnUnplug() {
     Rig rig;
     rig.plugEverything();
     (void)rig.input.keyUsage(hidUsageA, true);
@@ -1018,19 +930,17 @@ void nothingIsInjectedAfterAnUnplug()
     rig.input.setKeyboardConnected(false);
     const auto all = readEvents(rig.keyboardDevice);
     require(all.size() == queueCapacity);
-    require(sameStreamEnd(all, Events {synchronize()}));
+    require(sameStreamEnd(all, Events{synchronize()}));
 
     // The device is plugged and registered again, and nothing is owed for
     // the key of the first session.
     rig.input.setKeyboardConnected(true);
     Rig::registers(rig.keyboardDevice);
     (void)rig.input.keyUsage(hidUsageB, true);
-    requireStream(
-        readEvents(rig.keyboardDevice), Events {key(keyB, 1), synchronize()});
+    requireStream(readEvents(rig.keyboardDevice), Events{key(keyB, 1), synchronize()});
 }
 
-void nothingIsInjectedWhileTheGuestHasNoInputDevice()
-{
+void nothingIsInjectedWhileTheGuestHasNoInputDevice() {
     Rig rig;
     rig.plugEverything();
     (void)rig.input.keyUsage(hidUsageA, true);
@@ -1042,7 +952,7 @@ void nothingIsInjectedWhileTheGuestHasNoInputDevice()
     Rig::status(rig.keyboardDevice, registration(0));
     const auto all = readEvents(rig.keyboardDevice);
     require(all.size() == queueCapacity);
-    require(sameStreamEnd(all, Events {synchronize()}));
+    require(sameStreamEnd(all, Events{synchronize()}));
     require(readEvents(rig.keyboardDevice).empty());
 
     // A report for the device that is not there is held for the one that
@@ -1050,12 +960,10 @@ void nothingIsInjectedWhileTheGuestHasNoInputDevice()
     (void)rig.input.keyUsage(hidUsageB, true);
     require(readEvents(rig.keyboardDevice).empty());
     Rig::registers(rig.keyboardDevice);
-    requireStream(
-        readEvents(rig.keyboardDevice), Events {key(keyB, 1), synchronize()});
+    requireStream(readEvents(rig.keyboardDevice), Events{key(keyB, 1), synchronize()});
 }
 
-void aReportHeldForTheRegistrationIsHeldByTheGuestAfterIt()
-{
+void aReportHeldForTheRegistrationIsHeldByTheGuestAfterIt() {
     Rig rig;
     rig.input.setKeyboardConnected(true); // plugged, not registered
     (void)rig.input.keyUsage(hidUsageA, true);
@@ -1066,29 +974,26 @@ void aReportHeldForTheRegistrationIsHeldByTheGuestAfterIt()
     Rig::registers(rig.keyboardDevice);
     fillQueue(*rig.keyboardQueue, 2);
     (void)rig.input.keyUsage(hidUsageA, false); // dropped
-    const Events tail {
-        key(keyA, 0), synchronize(), key(keyB, 1), synchronize()};
-    const auto stale = readAroundDevice(rig.keyboardDevice, tail, [&] {
-        (void)rig.input.keyUsage(hidUsageB, true);
-    });
+    const Events tail{key(keyA, 0), synchronize(), key(keyB, 1), synchronize()};
+    const auto stale = readAroundDevice(
+        rig.keyboardDevice, tail, [&] { (void)rig.input.keyUsage(hidUsageB, true); });
     Guest guest;
     guest.apply(stale);
     require(guest.keys.test(keyA));
 }
 
-void aResetOfTheDeviceForgetsWhatTheGuestHeld()
-{
+void aResetOfTheDeviceForgetsWhatTheGuestHeld() {
     // A fixed device stays registered through a reset, so the reset alone
     // decides what the queue still owes.
     EventQueue fixed;
-    fixed.enqueue(Events {key(keyA, 1), synchronize()});
+    fixed.enqueue(Events{key(keyA, 1), synchronize()});
     fillQueue(fixed, 2);
-    fixed.enqueue(Events {key(keyA, 0), synchronize()}); // dropped
+    fixed.enqueue(Events{key(keyA, 0), synchronize()}); // dropped
     fixed.reset();
-    const Events next {key(keyB, 1), synchronize()};
+    const Events next{key(keyB, 1), synchronize()};
     fixed.enqueue(next);
     Events got;
-    protocol::InputEvent event {};
+    protocol::InputEvent event{};
     while (fixed.take(event))
         got.push_back(event);
     requireStream(got, next);
@@ -1097,9 +1002,9 @@ void aResetOfTheDeviceForgetsWhatTheGuestHeld()
     EventQueue plugged(EventQueue::Attachment::pluggable);
     require(plugged.setConnected(true));
     plugged.guestStatus(registration(1));
-    plugged.enqueue(Events {key(keyA, 1), synchronize()});
+    plugged.enqueue(Events{key(keyA, 1), synchronize()});
     fillQueue(plugged, 2);
-    plugged.enqueue(Events {key(keyA, 0), synchronize()}); // dropped
+    plugged.enqueue(Events{key(keyA, 0), synchronize()}); // dropped
     plugged.reset();
     plugged.guestStatus(registration(1));
     plugged.enqueue(next);
@@ -1109,13 +1014,12 @@ void aResetOfTheDeviceForgetsWhatTheGuestHeld()
     requireStream(got, next);
 }
 
-void anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued()
-{
+void anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued() {
     EventQueue queue(EventQueue::Attachment::pluggable);
     require(queue.setConnected(true));
     queue.guestStatus(registration(1));
-    queue.enqueue(Events {key(keyA, 1), synchronize()});
-    protocol::InputEvent event {};
+    queue.enqueue(Events{key(keyA, 1), synchronize()});
+    protocol::InputEvent event{};
     while (queue.take(event)) {
     }
     // The guest read the key, then the device went away and came back. The
@@ -1124,7 +1028,7 @@ void anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued()
     require(queue.setConnected(true));
     queue.guestStatus(registration(1));
     fillQueue(queue, 0);
-    queue.enqueue(Events {key(keyB, 1), synchronize()}); // dropped
+    queue.enqueue(Events{key(keyB, 1), synchronize()}); // dropped
     std::size_t count = 0;
     while (queue.take(event))
         ++count;
@@ -1133,82 +1037,73 @@ void anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued()
     require(!queue.take(event));
 
     // What the new input device is still to read is held by it once read.
-    queue.enqueue(Events {key(keyA, 1), synchronize()});
+    queue.enqueue(Events{key(keyA, 1), synchronize()});
     require(queue.setConnected(false));
     require(queue.setConnected(true));
     queue.guestStatus(registration(1));
     fillQueue(queue, 2);
-    queue.enqueue(Events {key(keyB, 1), synchronize()}); // dropped
+    queue.enqueue(Events{key(keyB, 1), synchronize()}); // dropped
     Events got;
     while (queue.take(event))
         got.push_back(event);
     require(got.size() == queueCapacity + 2);
-    requireStream(
-        Events(got.end() - 2, got.end()),
-        Events {key(keyA, 0), synchronize()});
+    requireStream(Events(got.end() - 2, got.end()), Events{key(keyA, 0), synchronize()});
 }
 
 } // namespace
 
-int main(int argc, char** argv)
-{
-    const std::array<uml::testing::NamedTest, 30> tests {{
+int main(int argc, char** argv) {
+    const std::array<uml::testing::NamedTest, 30> tests{{
         {"a-dropped-lift-is-released-before-the-next-report",
-         aDroppedLiftIsReleasedBeforeTheNextReport},
+            aDroppedLiftIsReleasedBeforeTheNextReport},
         {"a-dropped-move-still-releases-the-contact-it-held",
-         aDroppedMoveStillReleasesTheContactItHeld},
+            aDroppedMoveStillReleasesTheContactItHeld},
         {"several-contacts-are-all-released-in-slot-order",
-         severalContactsAreAllReleasedInSlotOrder},
+            severalContactsAreAllReleasedInSlotOrder},
         {"a-dropped-key-release-reaches-the-guest-through-the-device",
-         aDroppedKeyReleaseReachesTheGuestThroughTheDevice},
+            aDroppedKeyReleaseReachesTheGuestThroughTheDevice},
         {"a-dropped-mouse-button-release-is-released-without-touch-knowledge",
-         aDroppedMouseButtonReleaseIsReleasedWithoutTouchKnowledge},
-        {"every-held-key-is-released-in-code-order",
-         everyHeldKeyIsReleasedInCodeOrder},
-        {"nothing-is-synthesized-without-an-overflow",
-         nothingIsSynthesizedWithoutAnOverflow},
+            aDroppedMouseButtonReleaseIsReleasedWithoutTouchKnowledge},
+        {"every-held-key-is-released-in-code-order", everyHeldKeyIsReleasedInCodeOrder},
+        {"nothing-is-synthesized-without-an-overflow", nothingIsSynthesizedWithoutAnOverflow},
         {"an-overflow-with-nothing-held-synthesizes-nothing",
-         anOverflowWithNothingHeldSynthesizesNothing},
+            anOverflowWithNothingHeldSynthesizesNothing},
         {"the-release-waits-for-room-for-it-and-the-report",
-         theReleaseWaitsForRoomForItAndTheReport},
+            theReleaseWaitsForRoomForItAndTheReport},
         {"clear-forgets-a-pending-release", clearForgetsAPendingRelease},
         {"clear-forgets-what-the-guest-held", clearForgetsWhatTheGuestHeld},
         {"the-overflow-is-reported-once", theOverflowIsReportedOnce},
         {"a-dropped-final-lift-is-released-at-drain-without-a-further-report",
-         aDroppedFinalLiftIsReleasedAtDrainWithoutAFurtherReport},
+            aDroppedFinalLiftIsReleasedAtDrainWithoutAFurtherReport},
         {"every-dropped-final-release-is-released-at-drain",
-         everyDroppedFinalReleaseIsReleasedAtDrain},
-        {"a-drain-with-nothing-held-emits-nothing",
-         aDrainWithNothingHeldEmitsNothing},
+            everyDroppedFinalReleaseIsReleasedAtDrain},
+        {"a-drain-with-nothing-held-emits-nothing", aDrainWithNothingHeldEmitsNothing},
         {"a-release-at-drain-is-not-followed-by-a-second-one",
-         aReleaseAtDrainIsNotFollowedByASecondOne},
+            aReleaseAtDrainIsNotFollowedByASecondOne},
         {"a-release-with-the-next-report-is-not-followed-by-a-second-one-at-drain",
-         aReleaseWithTheNextReportIsNotFollowedByASecondOneAtDrain},
+            aReleaseWithTheNextReportIsNotFollowedByASecondOneAtDrain},
         {"a-reader-racing-the-host-ends-with-nothing-held",
-         aReaderRacingTheHostEndsWithNothingHeld},
-        {"held-input-releases-only-what-was-told-held",
-         heldInputReleasesOnlyWhatWasToldHeld},
-        {"held-input-release-size-is-the-events-appended",
-         heldInputReleaseSizeIsTheEventsAppended},
-        {"held-input-ignores-what-a-guest-does-not-take",
-         heldInputIgnoresWhatAGuestDoesNotTake},
+            aReaderRacingTheHostEndsWithNothingHeld},
+        {"held-input-releases-only-what-was-told-held", heldInputReleasesOnlyWhatWasToldHeld},
+        {"held-input-release-size-is-the-events-appended", heldInputReleaseSizeIsTheEventsAppended},
+        {"held-input-ignores-what-a-guest-does-not-take", heldInputIgnoresWhatAGuestDoesNotTake},
         {"held-input-reset-forgets-everything-and-selects-the-first-slot",
-         heldInputResetForgetsEverythingAndSelectsTheFirstSlot},
+            heldInputResetForgetsEverythingAndSelectsTheFirstSlot},
         {"a-dropped-key-release-on-the-hardware-keyboard-is-released",
-         aDroppedKeyReleaseOnTheHardwareKeyboardIsReleased},
+            aDroppedKeyReleaseOnTheHardwareKeyboardIsReleased},
         {"a-dropped-button-release-on-the-mouse-is-released",
-         aDroppedButtonReleaseOnTheMouseIsReleased},
+            aDroppedButtonReleaseOnTheMouseIsReleased},
         {"a-dropped-leave-on-the-pointer-releases-the-contact-and-the-button",
-         aDroppedLeaveOnThePointerReleasesTheContactAndTheButton},
+            aDroppedLeaveOnThePointerReleasesTheContactAndTheButton},
         {"nothing-is-injected-after-an-unplug", nothingIsInjectedAfterAnUnplug},
         {"nothing-is-injected-while-the-guest-has-no-input-device",
-         nothingIsInjectedWhileTheGuestHasNoInputDevice},
+            nothingIsInjectedWhileTheGuestHasNoInputDevice},
         {"a-report-held-for-the-registration-is-held-by-the-guest-after-it",
-         aReportHeldForTheRegistrationIsHeldByTheGuestAfterIt},
+            aReportHeldForTheRegistrationIsHeldByTheGuestAfterIt},
         {"a-reset-of-the-device-forgets-what-the-guest-held",
-         aResetOfTheDeviceForgetsWhatTheGuestHeld},
+            aResetOfTheDeviceForgetsWhatTheGuestHeld},
         {"an-unplug-forgets-what-the-guest-held-but-not-what-is-still-queued",
-         anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued},
+            anUnplugForgetsWhatTheGuestHeldButNotWhatIsStillQueued},
     }};
     // A name on the command line runs only that case.
     if (argc > 1) {
