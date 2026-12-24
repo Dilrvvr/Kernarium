@@ -507,6 +507,15 @@ void require_other_windows_do_not_rest() {
     require(typist.letters(keys, text), "typed");
     require(part_sizes(keys.events) == std::vector<int>{32, 32, 32, 32, 32, 32, 8}, "whole parts");
     require(longest_run(keys.events) == 200, "and no rest");
+
+    // Nor right after a full run into Steam's window.
+    keys.steam = true;
+    require(typist.letters(keys, text.substr(0, burstLimit)), "typed");
+    keys.steam = false;
+    keys.events.clear();
+    const Clock::time_point began = clock.time;
+    require(typist.letters(keys, text), "typed");
+    require(keys.events.front().time == began, "another window's text does not wait");
 }
 
 void require_the_run_counts_across_texts() {
