@@ -145,6 +145,10 @@ void EventQueue::queueLocked(std::span<const protocol::InputEvent> events) noexc
     guestHolds_.observe(events);
 }
 
+std::size_t EventQueue::roomLocked() const noexcept {
+    return maximumQueuedEvents - std::min(events_.size(), maximumQueuedEvents);
+}
+
 void EventQueue::queueSwitchLocked() noexcept {
     if (!switch_ || pluggable_)
         return;
@@ -273,7 +277,7 @@ bool EventQueue::enqueue(std::span<const protocol::InputEvent> events) noexcept 
         /* After a drop, the guest first gets the release of what it holds,
          * so the room needed is the release's and the report's. */
         const auto release = dropped_ ? guestHolds_.releaseSize() : 0;
-        const auto room = maximumQueuedEvents - events_.size();
+        const auto room = roomLocked();
         if (release > room || events.size() > room - release) {
             dropped_ = true;
             if (!reportedOverflow_) {
@@ -375,11 +379,11 @@ void EventQueue::disconnect(std::span<const protocol::InputEvent> finalEvents) n
         if (!pluggable_ || !connected_)
             return;
         /* What still waits, for a registration or for the settle time after
-         * it, has nothing to release: the guest was given none of it. */
-        if (registered_ && !settling_ &&
-            finalEvents.size() <= maximumQueuedEvents - events_.size()) {
+         * it, has nothing to release: the guest was given none of it. The
+         * releases need no room: the next input device can be given what is
+         * still queued, and would keep a key whose release was dropped. */
+        if (registered_ && !settling_)
             queueLocked(finalEvents);
-        }
         (void)setConnectedLocked(false);
     }
     wake();
