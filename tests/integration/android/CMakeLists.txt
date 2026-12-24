@@ -713,6 +713,29 @@ target_compile_options(uml_audio_hold PRIVATE -Wall -Wextra -Werror)
 target_compile_features(uml_audio_hold PRIVATE cxx_std_20)
 add_dependencies(integration-test-binaries uml_audio_hold)
 
+# A sound device that answers late (run_android_late_audio.py): with the thread
+# that serves it stopped, the image's music player opens a track, and the output
+# must go on to play at the rate of audio. It boots the release once.
+set(UML_ANDROID_LATE_AUDIO_RELEASE
+    ""
+    CACHE PATH
+    "Installed Android release directory that the android-late-audio test boots"
+)
+if(UML_ANDROID_LATE_AUDIO_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-late-audio
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_late_audio.py
+            --release ${UML_ANDROID_LATE_AUDIO_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+            --audio-hold-library $<TARGET_FILE:uml_audio_hold>
+        LABELS guest;boot;android;audio
+        TIMEOUT 1800
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4
+    )
+endif()
+
 # The host's cameras (routes p0030 and p0031 and the camera layouts): the runner
 # boots the release with the launcher's synthetic camera and a camera layout on the
 # vendor SKU, and checks the layout's features and media profiles, the cameras

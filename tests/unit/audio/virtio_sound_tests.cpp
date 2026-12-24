@@ -10,6 +10,7 @@
 #include "wire_bytes.hpp"
 
 #include <poll.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -24,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -47,6 +49,8 @@ public:
     {
         ++configureCount;
         configured = parameters;
+        if (onConfigure)
+            onConfigure();
         return configureResult;
     }
 
@@ -105,6 +109,8 @@ public:
     unsigned dropped {};
     bool quiet {true};
     bool configureResult {true};
+    // What the set-up takes, as the test's clock sees it.
+    std::function<void()> onConfigure;
     bool prepareResult {true};
     bool startResult {true};
     uml::audio::PlaybackEnqueueResult enqueueResult {
@@ -4055,6 +4061,54 @@ void theSecondOutputIsMadeWhenItsStreamIsFirstSetUp()
     require(*fixture.made == 2 && fixture.second->configureCount == 3);
 }
 
+/* What `operation` writes to the standard error; a few short lines, which the
+ * pipe holds until they are read. */
+std::string standardErrorOf(const std::function<void()>& operation)
+{
+    int channel[2];
+    require(::pipe(channel) == 0);
+    std::fflush(stderr);
+    const auto saved = ::dup(STDERR_FILENO);
+    require(saved >= 0 && ::dup2(channel[1], STDERR_FILENO) == STDERR_FILENO);
+    ::close(channel[1]);
+    operation();
+    std::fflush(stderr);
+    require(::dup2(saved, STDERR_FILENO) == STDERR_FILENO);
+    ::close(saved);
+
+    std::string output;
+    char buffer[256];
+    for (;;) {
+        const auto count = ::read(channel[0], buffer, sizeof(buffer));
+        require(count >= 0);
+        if (count == 0)
+            break;
+        output.append(buffer, static_cast<std::size_t>(count));
+    }
+    ::close(channel[0]);
+    return output;
+}
+
+// The guest waits for the answer: a late one is named, from 300 ms on.
+void aControlMessageAnsweredLateIsNamed()
+{
+    Fixture fixture;
+    const auto setUp = [&](std::chrono::milliseconds taking) {
+        fixture.sink->onConfigure = [&, taking] {
+            fixture.clock->time += taking;
+        };
+        return standardErrorOf([&] {
+            require(responseStatus(control(*fixture.device,
+                        bytes(parameters()))) == protocol::Status::ok);
+        });
+    };
+    require(setUp(299ms).empty());
+    require(setUp(300ms) ==
+        "Audio: control message 0x0101 answered after 300 ms\n");
+    require(setUp(1503ms) ==
+        "Audio: control message 0x0101 answered after 1503 ms\n");
+}
+
 int main()
 {
     const char* const only = std::getenv("UML_TEST_ONLY");
@@ -4147,6 +4201,7 @@ int main()
     RUN(silentPreparedPeriodsAreNotAMinuteWhenTheOutputSoundedBeforeTheStart);
     RUN(aSilentStreamThatStartsWhileTheOutputSoundsStartsAFreshCount);
     RUN(theSecondOutputIsMadeWhenItsStreamIsFirstSetUp);
+    RUN(aControlMessageAnsweredLateIsNamed);
 #undef RUN
     return EXIT_SUCCESS;
 }

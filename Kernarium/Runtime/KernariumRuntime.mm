@@ -51,6 +51,7 @@
 
 #include "audio/audio_background.hpp"
 #include "audio/in_process_service.hpp"
+#include "audio/message_timeout.hpp"
 #include "audio/microphone_switch.hpp"
 #include "platform/apple/autorelease_scope.hpp"
 #include "platform/background_figures.hpp"
@@ -2488,6 +2489,9 @@ private:
             arguments.emplace_back("plymouth.enable=0");
         }
 #endif
+        /* Last, so that a release's own command line, added above, keeps
+         * the value it states. */
+        uml::audio::appendMessageTimeout(arguments);
         boot->pointers.reserve(arguments.size());
         for (const auto& argument : arguments)
             boot->pointers.push_back(argument.c_str());
