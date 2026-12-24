@@ -29,6 +29,12 @@
  * does not mean its readers are told: HolderList counts such a publisher, and
  * a publisher that meets the count publishes to every generation.
  *
+ * A word that names one generation also keeps the guest page it fetched the
+ * frame at. A code synchronization by that generation, which names the frame
+ * through an address of its own, then publishes the fetched page and the one
+ * it named, not its whole space. A word that says less (two pages, two
+ * generations, or a registration an exchange consumed) means the whole space.
+ *
  * The two sides are a store and then a load of the other's variable (the
  * translator stores its registration and loads the bytes, the writer stores
  * the bytes and loads the word), so each side puts a sequentially consistent
@@ -44,9 +50,22 @@ inline constexpr std::uint64_t none = 0;
 /* Any generation may have. */
 inline constexpr std::uint64_t all = ~std::uint64_t{0};
 /* A slot holds 0 (empty) or a generation in [1, max_generation]. A kernel
- * generation is a 32-bit counter. */
+ * generation is a counter; one past the maximum registers as `all`.
+ *
+ * A word is two slots (join()), or one generation and the guest page it
+ * fetched (one()): bit 63 set, the page's number in bits 62..28, the
+ * generation in bits 27..0. No join has bit 63, as a generation has 28 bits,
+ * and no `one` is `all`, as the maximum leaves the field's top value free. */
+inline constexpr unsigned generation_bits = 28;
+inline constexpr unsigned page_bits = 35;
+static_assert(generation_bits + page_bits == 63);
+inline constexpr std::uint64_t one_bit = std::uint64_t{1} << 63;
+inline constexpr std::uint64_t generation_mask =
+	(std::uint64_t{1} << generation_bits) - 1U;
+inline constexpr std::uint64_t page_mask =
+	(std::uint64_t{1} << page_bits) - 1U;
 inline constexpr std::uint32_t slot_all = ~std::uint32_t{0};
-inline constexpr std::uint64_t max_generation = slot_all - 1U;
+inline constexpr std::uint64_t max_generation = generation_mask - 1U;
 /* One leaf of a backing's table covers this many frames: 4 KiB of words. */
 inline constexpr std::size_t leaf_frames = 512;
 using Leaf = std::array<Word, leaf_frames>;
@@ -59,14 +78,32 @@ using Leaf = std::array<Word, leaf_frames>;
 		static_cast<std::uint32_t>(generation) : slot_all;
 }
 
+[[nodiscard]] constexpr bool is_one(std::uint64_t word) noexcept
+{
+	return (word & one_bit) != 0 && word != all;
+}
+
+[[nodiscard]] constexpr std::uint64_t one(
+	std::uint32_t slot, std::uint64_t page) noexcept
+{
+	return one_bit | page << generation_bits | slot;
+}
+
+/* The page number of a `one` word. */
+[[nodiscard]] constexpr std::uint64_t page_of(std::uint64_t word) noexcept
+{
+	return word >> generation_bits & page_mask;
+}
+
 [[nodiscard]] constexpr std::uint32_t low(std::uint64_t word) noexcept
 {
-	return static_cast<std::uint32_t>(word);
+	return static_cast<std::uint32_t>(
+		is_one(word) ? word & generation_mask : word);
 }
 
 [[nodiscard]] constexpr std::uint32_t high(std::uint64_t word) noexcept
 {
-	return static_cast<std::uint32_t>(word >> 32);
+	return is_one(word) ? 0 : static_cast<std::uint32_t>(word >> 32);
 }
 
 [[nodiscard]] constexpr std::uint64_t join(
@@ -90,6 +127,37 @@ using Leaf = std::array<Word, leaf_frames>;
 	return word != all && slot != slot_all &&
 		(low(word) == 0 || low(word) == slot) &&
 		(high(word) == 0 || high(word) == slot);
+}
+
+/* Whether a word can keep the page number: zero stands for unknown. */
+[[nodiscard]] constexpr bool page_known(std::uint64_t page) noexcept
+{
+	return page != 0 && page <= page_mask;
+}
+
+/* The word of one generation that fetched at `page`, alone. */
+[[nodiscard]] constexpr std::uint64_t single(
+	std::uint32_t slot, std::uint64_t page) noexcept
+{
+	return page_known(page) ? one(slot, page) : join(slot, 0);
+}
+
+/* Whether a fetch of `page` by `slot` is already on record: a word that
+ * names one page is not enough for a fetch at another. */
+[[nodiscard]] constexpr bool on_record(
+	std::uint64_t word, std::uint32_t slot, std::uint64_t page) noexcept
+{
+	return is_one(word) ?
+		slot != slot_all && word == single(slot, page) :
+		holds(word, slot);
+}
+
+/* The page `slot` is known to have fetched at, or zero: only a word that
+ * names it alone, with one page, says so. */
+[[nodiscard]] constexpr std::uint64_t own_page(
+	std::uint64_t word, std::uint32_t slot) noexcept
+{
+	return is_one(word) && low(word) == slot ? page_of(word) : 0;
 }
 
 /* The generations a publication goes to, or every one. A word names two, so

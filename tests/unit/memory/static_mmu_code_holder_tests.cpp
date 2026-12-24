@@ -7,6 +7,12 @@
  * in each generation the word named (mmu/code_holders.hpp).
  *
  * The rows:
+ *   page         a generation that alone fetched a frame at one page is told of
+ *                that page and the one it synchronized, one record when they
+ *                are one; two pages, another generation, a consumed word or an
+ *                unfinished publisher make it the whole space; the highest
+ *                page and generation survive the word, and page zero is not
+ *                kept.
  *   words        a frame's word fills two slots, then reads "every generation";
  *                a generation that is gone is dropped on the way; a generation
  *                a slot cannot hold registers as every one.
@@ -88,6 +94,8 @@ constexpr std::string_view backing_name = "uml-code-holder-XXXXXX";
 constexpr unsigned long page = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr unsigned long code_address = 0x4a00'0000;
 constexpr unsigned long writer_address = 0x4b00'0000;
+/* A second executable view of a frame. */
+constexpr unsigned long other_code_address = 0x4c00'0000;
 constexpr std::uint32_t old_word = 0xd280'0020U; // movz x0, #1
 constexpr std::uint32_t new_word = 0xd280'0040U; // movz x0, #2
 constexpr std::uint32_t third_word = 0xd280'0060U; // movz x0, #3
@@ -112,14 +120,20 @@ void destroy(unsigned long generation)
 
 /* What a vCPU's fetch does: this generation's memory, registering, reads the
  * instruction at the page's first word. */
-std::uint32_t fetch(StaticGuestMemory &memory, unsigned long generation)
+std::uint32_t fetch_at(StaticGuestMemory &memory, unsigned long generation,
+	unsigned long address)
 {
 	memory.set_code_holder_registration(true);
 	memory.prepare(generation, darwin_uml_static_vm_changes(generation));
 	std::uint32_t word = 0;
-	require(memory.fetch(code_address,
+	require(memory.fetch(address,
 		std::as_writable_bytes(std::span{&word, 1})));
 	return word;
+}
+
+std::uint32_t fetch(StaticGuestMemory &memory, unsigned long generation)
+{
+	return fetch_at(memory, generation, code_address);
 }
 
 std::uint32_t fetch(unsigned long generation)
@@ -128,12 +142,13 @@ std::uint32_t fetch(unsigned long generation)
 	return fetch(*memory, generation);
 }
 
-/* The holder word of the frame that `generation` maps at the code address. */
-holders::Word &word_of(unsigned long generation)
+/* The holder word of the frame that `generation` maps at `address`. */
+holders::Word &word_of(
+	unsigned long generation, unsigned long address = code_address)
 {
 	void *host = nullptr;
 	void *holder = nullptr;
-	require(darwin_uml_static_vm_translate_execute(generation, code_address,
+	require(darwin_uml_static_vm_translate_execute(generation, address,
 		&host, &holder) == DARWIN_UML_STATIC_TRANSLATED);
 	require(holder != nullptr);
 	return *static_cast<holders::Word *>(holder);
@@ -182,12 +197,36 @@ bool told_of_the_view(const std::vector<darwin_uml_static_code_change> &changes)
 	return false;
 }
 
-/* A guest code synchronization by `writer` at its own view of the frame. */
-void synchronize(unsigned long writer)
+/* Whether the changes are one page each at `pages`, in any order. */
+bool told_of_the_pages(
+	const std::vector<darwin_uml_static_code_change> &changes,
+	std::initializer_list<unsigned long> pages)
+{
+	if (changes.size() != pages.size())
+		return false;
+	for (const auto address : pages) {
+		bool found = false;
+		for (const auto &change : changes)
+			found = found || (change.address == address &&
+				change.length == page);
+		if (!found)
+			return false;
+	}
+	return true;
+}
+
+/* A guest code synchronization by `writer` at `address`. */
+void synchronize_at(unsigned long writer, unsigned long address)
 {
 	require(darwin_uml_static_vm_activate(writer) == 0);
 	std::atomic_thread_fence(std::memory_order_seq_cst);
-	require(darwin_uml_static_vm_synchronize_code(writer_address) == 0);
+	require(darwin_uml_static_vm_synchronize_code(address) == 0);
+}
+
+/* A guest code synchronization by `writer` at its own view of the frame. */
+void synchronize(unsigned long writer)
+{
+	synchronize_at(writer, writer_address);
 }
 
 /* A writer's mappings: a writable view of the frame, the way another
@@ -223,10 +262,10 @@ void test_the_word_fills_two_slots_then_reads_every_generation()
 
 	require(fetch(first) == old_word);
 	auto &word = word_of(first);
-	require(word.load() == holders::join(first, 0));
+	require(word.load() == holders::one(first, code_address / page));
 	/* The same generation again changes nothing. */
 	require(fetch(first) == old_word);
-	require(word.load() == holders::join(first, 0));
+	require(word.load() == holders::one(first, code_address / page));
 	require(fetch(second) == old_word);
 	require(word.load() == holders::join(first, second));
 	require(fetch(third) == old_word);
@@ -364,14 +403,14 @@ void test_a_frame_held_by_its_writer_alone_is_published_without_an_exchange()
 	map_code(reader, backing);
 	(void)fetch(writer);
 	auto &word = word_of(writer);
-	require(word.load() == holders::join(writer, 0));
+	require(word.load() == holders::one(writer, code_address / page));
 
 	/* The word is empty or the writer's own: nothing is taken. */
 	auto before = holders::counters();
 	synchronize(writer);
 	synchronize(writer);
 	require(since(before).exchanges == 0 && since(before).publications == 0);
-	require(word.load() == holders::join(writer, 0),
+	require(word.load() == holders::one(writer, code_address / page),
 		"the writer's own registration was taken");
 
 	/* Another generation holds it too: the first publication takes the word
@@ -583,6 +622,315 @@ void test_a_kernel_write_reaches_the_holders_whatever_the_target_maps()
 	kernel_write(true, 1091);
 }
 
+/* A generation that fetched the frame at two addresses: its word holds one
+ * page, so it is told of the whole space. */
+void test_a_frame_fetched_at_two_pages_is_published_everywhere()
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long reader = 1301;
+	map_code(reader, backing);
+	map(reader, other_code_address, backing, PROT_READ | PROT_EXEC, 1);
+	map(reader, writer_address, backing, PROT_READ | PROT_WRITE, 0);
+	auto memory = std::make_unique<StaticGuestMemory>();
+	(void)fetch_at(*memory, reader, code_address);
+	(void)fetch_at(*memory, reader, other_code_address);
+	require(word_of(reader).load() == holders::join(reader, 0),
+		"a second page did not make the page unknown");
+	require(darwin_uml_static_vm_activate(reader) == 0);
+	const auto before = code_changes(reader);
+	backing.put32(0, new_word);
+	synchronize(reader);
+	require(told_of_the_whole_space(changes_after(reader, before)),
+		"a generation that fetched two pages was told of less than the "
+		"whole space");
+	destroy(reader);
+}
+
+/* The frame is fetched at one page and written through a third view: both are
+ * published, and the word stays for the next synchronization. */
+void test_a_frame_written_elsewhere_is_published_at_both_pages()
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long writer = 1311;
+	map_code(writer, backing);
+	map(writer, writer_address, backing, PROT_READ | PROT_WRITE, 0);
+	(void)fetch(writer);
+	require(darwin_uml_static_vm_activate(writer) == 0);
+	for (int round = 0; round < 2; ++round) {
+		const auto before = code_changes(writer);
+		const auto counted = holders::counters();
+		backing.put32(0, new_word);
+		synchronize(writer);
+		require(told_of_the_pages(changes_after(writer, before),
+			{code_address, writer_address}),
+			"the fetched page and the written one were not both "
+			"published");
+		require(since(counted).exchanges == 0 &&
+			word_of(writer).load() ==
+				holders::one(writer, code_address / page),
+			"the writer's own word was taken");
+	}
+	destroy(writer);
+}
+
+/* A frame fetched and written at one page is published once. */
+void test_a_frame_written_where_it_was_fetched_is_published_once()
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long writer = 1321;
+	map(writer, code_address, backing, PROT_READ | PROT_WRITE | PROT_EXEC, 1);
+	(void)fetch(writer);
+	require(darwin_uml_static_vm_activate(writer) == 0);
+	const auto before = code_changes(writer);
+	backing.put32(0, new_word);
+	synchronize_at(writer, code_address);
+	require(told_of_the_pages(changes_after(writer, before), {code_address}),
+		"one page was not published exactly once");
+	destroy(writer);
+}
+
+/* A publisher takes the word of a generation that fetched at A, and is held
+ * before it publishes; the generation then fetches at B and synchronizes. The
+ * word it reads names B, but A is not yet told: the whole space. */
+void test_a_registration_after_an_unfinished_take_does_not_narrow()
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long reader = 1331, first = 1332;
+	map_code(reader, backing);
+	map(reader, other_code_address, backing, PROT_READ | PROT_EXEC, 1);
+	map(reader, writer_address, backing, PROT_READ | PROT_WRITE, 0);
+	map_writer(first, backing);
+	auto memory = std::make_unique<StaticGuestMemory>();
+	(void)fetch_at(*memory, reader, code_address);
+	const auto changes_before = code_changes(reader);
+
+	publisher_paused.store(false);
+	publisher_released.store(false);
+	memory_testing::set_allocation_observer(&hold_the_publisher);
+	std::thread first_writer{[&] {
+		holds_at_publication = true;
+		backing.put32(0, new_word);
+		synchronize(first);
+	}};
+	const auto limit =
+		std::chrono::steady_clock::now() + std::chrono::seconds{30};
+	while (!publisher_paused.load(std::memory_order_acquire)) {
+		if (std::chrono::steady_clock::now() > limit) {
+			publisher_released.store(true);
+			first_writer.join();
+			uml::testing::fail("the first publisher never took the word");
+		}
+		std::this_thread::yield();
+	}
+	(void)fetch_at(*memory, reader, other_code_address);
+	backing.put32(0, third_word);
+	synchronize(reader);
+	const bool everywhere = told_of_the_whole_space(
+		changes_after(reader, changes_before));
+	publisher_released.store(true, std::memory_order_release);
+	first_writer.join();
+	memory_testing::set_allocation_observer(nullptr);
+	require(everywhere,
+		"a publisher that had consumed the generation left it a page");
+	destroy(reader);
+	destroy(first);
+}
+
+/* A reader held after it copied a second page's bytes, while its generation
+ * synchronizes: the registration came before the copy, so the synchronization
+ * meets it. `filled` has both pages in the memory's table already, so that the
+ * fetch takes the table's path, and another publisher consumed the word. */
+void page_registered_before_the_copy(bool filled, unsigned long base)
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	const unsigned long reader = base, other = base + 1;
+	map_code(reader, backing);
+	map(reader, other_code_address, backing, PROT_READ | PROT_EXEC, 1);
+	map(reader, writer_address, backing, PROT_READ | PROT_WRITE, 0);
+	map_writer(other, backing);
+	require(darwin_uml_static_vm_activate(reader) == 0);
+	auto memory = std::make_unique<StaticGuestMemory>();
+	(void)fetch_at(*memory, reader, code_address);
+	if (filled) {
+		(void)fetch_at(*memory, reader, other_code_address);
+		synchronize(other);
+		require(word_of(reader).load() == holders::none);
+	}
+	const auto changes_before = code_changes(reader);
+
+	reader_copied.store(false);
+	writer_done.store(false);
+	memory_testing::set_fetch_observer(&hold_the_reader);
+	std::uint32_t copied = 0;
+	std::thread fetching{[&] {
+		copied = fetch_at(*memory, reader, other_code_address);
+	}};
+	const auto limit =
+		std::chrono::steady_clock::now() + std::chrono::seconds{30};
+	while (!reader_copied.load(std::memory_order_acquire)) {
+		require(std::chrono::steady_clock::now() < limit,
+			"the reader never copied the frame");
+		std::this_thread::yield();
+	}
+	backing.put32(0, new_word);
+	synchronize(reader);
+	const auto changes = changes_after(reader, changes_before);
+	writer_done.store(true, std::memory_order_release);
+	fetching.join();
+	memory_testing::set_fetch_observer(nullptr);
+
+	require(copied == old_word, "the reader copied after the write");
+	if (filled)
+		require(told_of_the_pages(changes,
+			{other_code_address, writer_address}),
+			"a fetch through the table did not leave the page it read");
+	else
+		require(told_of_the_whole_space(changes),
+			"a second page fetched and not yet read was not on record");
+	destroy(reader);
+	destroy(other);
+}
+
+void test_a_page_is_on_record_before_its_bytes_are_read()
+{
+	page_registered_before_the_copy(false, 1341);
+	page_registered_before_the_copy(true, 1351);
+}
+
+/* Two generations fetch one page: the first synchronization tells both of the
+ * whole space, and a fetch after it gives the next one the page again. */
+void test_a_page_returns_after_two_generations_shared_the_word()
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long writer = 1361, reader = 1362;
+	map_code(writer, backing);
+	map(writer, writer_address, backing, PROT_READ | PROT_WRITE, 0);
+	map_code(reader, backing);
+	(void)fetch(writer);
+	(void)fetch(reader);
+	require(darwin_uml_static_vm_activate(reader) == 0);
+	require(darwin_uml_static_vm_activate(writer) == 0);
+	auto before = code_changes(writer);
+	const auto reader_before = code_changes(reader);
+	synchronize(writer);
+	require(told_of_the_whole_space(changes_after(writer, before)) &&
+		told_of_the_whole_space(changes_after(reader, reader_before)),
+		"two holders were not told of the whole space");
+
+	(void)fetch(writer);
+	before = code_changes(writer);
+	const auto reader_after = code_changes(reader);
+	synchronize(writer);
+	require(told_of_the_pages(changes_after(writer, before),
+		{code_address, writer_address}),
+		"the sole holder again was not told of its page");
+	require(code_changes(reader) == reader_after,
+		"a generation that no longer holds the frame was told");
+	destroy(writer);
+	destroy(reader);
+}
+
+/* A generation that is gone is replaced by the one that fetches next, which
+ * then has a page: a single slot, a slot with the page unknown, and two
+ * slots. */
+void test_a_holder_that_is_gone_is_replaced_by_one_with_a_page()
+{
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long dead = 1371, dead_too = 1372, next = 1373,
+		after = 1374, last = 1375;
+	const auto expected = [](unsigned long generation) {
+		return holders::one(generation, code_address / page);
+	};
+	map_code(dead, backing);
+	map_code(next, backing);
+	(void)fetch(dead);
+	destroy(dead);
+	(void)fetch(next);
+	require(word_of(next).load() == expected(next),
+		"a dead sole holder stayed in the word");
+
+	map(next, other_code_address, backing, PROT_READ | PROT_EXEC, 1);
+	auto memory = std::make_unique<StaticGuestMemory>();
+	(void)fetch_at(*memory, next, other_code_address);
+	require(word_of(next).load() == holders::join(next, 0));
+	map_code(after, backing);
+	destroy(next);
+	(void)fetch(after);
+	require(word_of(after).load() == expected(after),
+		"a dead holder of two pages stayed in the word");
+
+	map_code(dead_too, backing);
+	(void)fetch(dead_too);
+	require(word_of(after).load() == holders::join(after, dead_too));
+	map_code(last, backing);
+	destroy(after);
+	destroy(dead_too);
+	(void)fetch(last);
+	require(word_of(last).load() == expected(last),
+		"two dead holders stayed in the word");
+	destroy(last);
+}
+
+/* The word keeps the highest page and generation a word can name, and page
+ * zero is not a page it keeps. */
+void test_the_highest_page_and_generation_survive_the_word()
+{
+	constexpr std::uint64_t top_page =
+		(DARWIN_UML_GUEST_ADDRESS_LIMIT / page) - 1U;
+	constexpr std::uint32_t widest =
+		static_cast<std::uint32_t>(holders::max_generation);
+	constexpr auto word = holders::one(widest, top_page);
+	static_assert(holders::is_one(word) && word != holders::all);
+	static_assert(holders::low(word) == widest && holders::high(word) == 0);
+	static_assert(holders::page_of(word) == top_page);
+	static_assert(holders::holds(word, widest) &&
+		holders::holds_only(word, widest));
+	static_assert(!holders::is_one(holders::join(widest, widest)) &&
+		!holders::is_one(holders::all));
+	static_assert(!holders::page_known(0));
+	static_assert(holders::slot_of(holders::max_generation + 1U) ==
+		holders::slot_all);
+
+	ScratchBacking backing{backing_name, page};
+	backing.put32(0, old_word);
+	constexpr unsigned long top = top_page * page;
+	map(widest, top, backing, PROT_READ | PROT_EXEC, 1);
+	map(widest, writer_address, backing, PROT_READ | PROT_WRITE, 0);
+	auto memory = std::make_unique<StaticGuestMemory>();
+	(void)fetch_at(*memory, widest, top);
+	require(word_of(widest, top).load() == holders::one(widest, top_page),
+		"the highest page was not kept");
+	require(darwin_uml_static_vm_activate(widest) == 0);
+	const auto before = code_changes(widest);
+	synchronize(widest);
+	require(told_of_the_pages(changes_after(widest, before),
+		{top, writer_address}), "the highest page was not published");
+	destroy(widest);
+
+	constexpr unsigned long zero = 1381;
+	ScratchBacking low_backing{backing_name, page};
+	low_backing.put32(0, old_word);
+	map(zero, 0, low_backing, PROT_READ | PROT_EXEC, 1);
+	map(zero, writer_address, low_backing, PROT_READ | PROT_WRITE, 0);
+	auto low_memory = std::make_unique<StaticGuestMemory>();
+	(void)fetch_at(*low_memory, zero, 0);
+	require(word_of(zero, 0).load() == holders::join(zero, 0),
+		"page zero was kept as a page");
+	require(darwin_uml_static_vm_activate(zero) == 0);
+	const auto zero_before = code_changes(zero);
+	synchronize(zero);
+	require(told_of_the_whole_space(changes_after(zero, zero_before)),
+		"a generation whose page is unknown was not told everywhere");
+	destroy(zero);
+}
+
 /* How a change reaches the generation: the reader's own code
  * synchronization, the kernel's write naming the address, or the kernel's
  * write naming the frame it holds. */
@@ -594,7 +942,9 @@ enum class Route { code_sync, kernel_address, kernel_frame };
  * or (for the kernel's write only, which its software page table may not
  * hold yet) none. A reader that fetched the frame holds it, and its
  * translation stands at the executable view's address, which a range of the
- * written view does not name: it is told of the whole space. A generation that
+ * written view does not name: a kernel write tells it of the whole space, and
+ * its own code synchronization of the page it fetched and the written one.
+ * A generation that
  * maps the frame and never fetched it holds nothing, and is told of the view
  * it wrote or of nothing. A write that names no address-table entry but names
  * the frame (the unmapped view) is told of the whole space when the generation
@@ -630,7 +980,13 @@ void write_through_own_view(Route route, bool executable_view,
 	const auto changes = changes_after(reader, before);
 	const bool nothing_published = unmapped_view &&
 		route == Route::kernel_frame && !holds;
-	if (holds || (unmapped_view && route == Route::kernel_address)) {
+	if (holds && route == Route::code_sync) {
+		/* The reader alone fetched the frame, at one page, so it is told of
+		 * that page and of the one it synchronized. */
+		require(told_of_the_pages(changes, {code_address, writer_address}),
+			"a generation that fetched the frame at one page was not told "
+			"of that page and the one it synchronized");
+	} else if (holds || (unmapped_view && route == Route::kernel_address)) {
 		/* A page the table does not map names no frame, and every
 		 * generation hears of it; so does a holder of the frame. */
 		require(told_of_the_whole_space(changes), holds ?
@@ -920,6 +1276,14 @@ void test_a_named_kernel_write_reaches_an_arm64_reader_and_an_x86_holder()
 
 int main()
 {
+	test_a_frame_fetched_at_two_pages_is_published_everywhere();
+	test_a_frame_written_elsewhere_is_published_at_both_pages();
+	test_a_frame_written_where_it_was_fetched_is_published_once();
+	test_a_registration_after_an_unfinished_take_does_not_narrow();
+	test_a_page_is_on_record_before_its_bytes_are_read();
+	test_a_page_returns_after_two_generations_shared_the_word();
+	test_a_holder_that_is_gone_is_replaced_by_one_with_a_page();
+	test_the_highest_page_and_generation_survive_the_word();
 	test_the_word_fills_two_slots_then_reads_every_generation();
 	test_a_generation_that_is_gone_is_dropped_on_the_way_to_every_one();
 	test_a_generation_a_slot_cannot_hold_registers_as_every_one();
