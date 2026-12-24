@@ -726,10 +726,10 @@ void aTextureTheGpuHasNotWrittenIsNotReady(Env& env)
         "the texture was not named after the writer's fence retired");
 }
 
-/* The host segments of `bytes` bytes that this process holds mapped: untagged
- * regions of exactly that size that are shared memory. A segment the renderer made for
- * a coherent buffer or an exported texture is one for as long as the renderer
- * keeps its pages mapped, which is until the last reference to it is dropped
+/* The host segments of `bytes` bytes that this process holds mapped: untagged,
+ * writable regions of exactly that size that are shared memory. A segment the
+ * renderer made for a coherent buffer or an exported texture is one for as long
+ * as the renderer keeps its pages mapped, until the last reference is dropped
  * (its descriptor is closed with its resource, long before that); the case
  * that counts them picks a size that nothing else in the process uses. */
 [[nodiscard]] unsigned segmentsOfSize(std::uint64_t bytes)
@@ -743,8 +743,11 @@ void aTextureTheGpuHasNotWrittenIsNotReady(Env& env)
         if (got != static_cast<int>(sizeof(region)))
             return count;
         /* A mapping of a segment carries no memory tag; the drivers' own
-         * allocations of the same size do. */
+         * allocations of the same size do. The renderer maps a segment for
+         * writing; the tables that the system shares with every process, whose
+         * sizes change with its version, are read-only. */
         if (region.pri_size == bytes && region.pri_user_tag == 0 &&
+            (region.pri_protection & VM_PROT_WRITE) != 0 &&
             (region.pri_share_mode == SM_SHARED ||
                 region.pri_share_mode == SM_TRUESHARED))
             ++count;

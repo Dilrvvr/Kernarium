@@ -525,7 +525,10 @@ void StaticGuestMemory::register_holder(
 	if (word == nullptr)
 		return;
 	const auto slot = code_holders::slot_of(generation_);
-	const auto held = word->load(std::memory_order_relaxed);
+	/* Another vCPU of this generation may have made the registration found
+	 * here: the bytes are read after the word, or a publisher that read the
+	 * word before that registration would have told of neither. */
+	const auto held = word->load(std::memory_order_acquire);
 	if (code_holders::on_record(held, slot, page))
 		return;
 	register_holder_slow(*word, slot, held, page);
@@ -585,7 +588,7 @@ void StaticGuestMemory::register_holder_slow(code_holders::Word &word,
 			}
 		}
 		if (word.compare_exchange_weak(held, desired,
-			    std::memory_order_seq_cst, std::memory_order_relaxed)) {
+			    std::memory_order_seq_cst, std::memory_order_acquire)) {
 			using code_holders::detail::CounterStore;
 			code_holders::count(&CounterStore::registrations);
 			if (desired == all)
