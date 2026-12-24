@@ -105,13 +105,16 @@ struct GuestLayer: View {
 
     /// Android's screen for VoiceOver while the session shows it; the boot
     /// screen covers it before. Touches go straight through while Android's
-    /// screen reader is on, which then speaks instead of VoiceOver.
+    /// screen reader is on, which then speaks instead of VoiceOver, or about to
+    /// be.
     private var accessibility: GuestDisplayAccessibility? { Self.accessibility(of: model) }
 
     /// How the display reads for VoiceOver, from the model: the state of the
     /// screen reader as its value, a hint that says what touching does and
-    /// how to come back, and direct touch exactly while the screen reader is on.
-    /// Its label is all it has where VoiceOver has just spoken the rest.
+    /// how to come back, and direct touch while the screen reader is on, and
+    /// while it is about to be turned on, when the display takes no touch for
+    /// Android yet. Its label is all it has where VoiceOver has just spoken the
+    /// rest.
     static func accessibility(of model: AppModel) -> GuestDisplayAccessibility? {
         guard case .running = model.phase else { return nil }
         let reader = model.session.reader
@@ -123,10 +126,10 @@ struct GuestLayer: View {
             hint: speaks
                 ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil)
                 : nil,
-            directTouch: reader.isOn,
-            takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
+            directTouch: reader.displayIsTouchArea,
+            takesFocus: reader.displayIsTouchArea && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
             focusRequests: model.session.displayFocusRequests,
-            actionName: action?.name)
+            actionName: action?.name, holdsTouches: reader.handingOver)
     }
 
     private var showsGuest: Bool { model.phase.showsGuestDisplay }

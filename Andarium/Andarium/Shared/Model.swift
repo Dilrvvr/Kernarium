@@ -1637,6 +1637,10 @@ final class AppModel {
     /// How long a change waits for the end of those words, all of them together, before it goes on without it: they
     /// take about eight seconds at VoiceOver's default rate.
     @ObservationIgnored var handOverBound: Duration = .seconds(15)
+    /// How long the display is the touch area before the reader is turned on, once those words are spoken: iOS'
+    /// words for a direct-touch area end a few seconds after VoiceOver lands there, and Android's reader speaks its
+    /// first words some four seconds after the change.
+    @ObservationIgnored var handOverWait: Duration = .milliseconds(2500)
     /// How long the display says no more than its name to VoiceOver after a reader was turned on, once the way back
     /// has been spoken: Android's reader speaks its first words three to five seconds after the change.
     @ObservationIgnored var handOverQuiet: Duration = .seconds(10)

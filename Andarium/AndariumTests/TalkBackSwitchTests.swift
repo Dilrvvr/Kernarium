@@ -42,6 +42,8 @@ struct TalkBackSwitchTests {
         }
         model.runStartAnnouncer = { _, finished in finished(true) }
         model.handBackPause = .zero
+        // The hand-over before a turn-on under VoiceOver is passed at once; a test of the order waits it.
+        model.handOverWait = .zero
         model.refreshPlan()
         model.start(mode)
         model.finishBoot(model.bootKind(mode))
@@ -1936,6 +1938,8 @@ struct TalkBackSwitchTests {
 
     @Test func withoutVoiceOverAChangeWaitsForNoWords() async throws {
         let (model, driver) = started(voiceOver: false)
+        // Nor for the hand-over: a wait of it would outlast what this test waits.
+        model.handOverWait = .seconds(30)
         let spoken = handOver(of: model)
         _ = await read(model)
         model.setScreenReader(true)
@@ -2037,6 +2041,148 @@ struct TalkBackSwitchTests {
         let landing = try #require(GuestLayer.accessibility(of: model))
         #expect(landing.value == ScreenReaderWords.displayValue(model.session.reader))
         #expect(landing.hint?.hasSuffix(ScreenReaderWords.wayBack(model.session.keysEdge)) == true)
+    }
+
+    // MARK: The hand-over
+
+    /// What Android's display is told of itself for VoiceOver now.
+    private func display(of model: AppModel) throws -> GuestDisplayAccessibility {
+        try #require(GuestLayer.accessibility(of: model))
+    }
+
+    /// Turn On on the card under VoiceOver, with the notice spoken at once, up to where the display is the touch area
+    /// and the change waits `wait`.
+    private func handingOver(wait: Duration) async throws -> (AppModel, StubDriver) {
+        let (model, driver) = started(voiceOver: true)
+        model.handOverWait = wait
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { model.session.reader.handingOver }
+        return (model, driver)
+    }
+
+    /// The notice, to its end; then the display is the touch area and takes no touch for Android; then, the wait after,
+    /// the reader is turned on. A notice whose end is not reported is handed over the same way.
+    @Test(arguments: [true, false])
+    func theDisplayIsTheTouchAreaForAWhileBeforeTheReaderIsTurnedOn(_ heard: Bool) async throws {
+        let (model, driver) = started(voiceOver: true)
+        model.followVoiceOver()
+        let spoken = handOver(of: model)
+        model.handOverWait = .milliseconds(500)
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { !spoken.lines.isEmpty }
+        // While VoiceOver speaks, nothing of the display changes.
+        #expect(try !display(of: model).directTouch && !display(of: model).holdsTouches)
+        #expect(!model.session.reader.handingOver && model.session.reader.card == .ask)
+        let spokenAt = ContinuousClock.now
+        spoken.finish?(heard)
+        try await settle { model.session.reader.handingOver }
+        #expect(driver.screenReaderChanges.isEmpty)
+        #expect(model.session.reader.card == nil)
+        let area = try display(of: model)
+        #expect(area.directTouch && area.holdsTouches && area.takesFocus)
+        #expect(area.label == ScreenReaderWords.displayLabel)
+        #expect(area.value == nil && area.hint == nil && area.actionName == nil)
+        #expect(model.screenReaderRow == .switching(turningOn: true))
+        #expect(!model.screenReaderCanChange)
+        // Pressed again, on the switch, on the card or with VoiceOver's action: no second change begins.
+        model.setScreenReader(true)
+        model.setScreenReader(false)
+        model.switchScreenReaderFromAction(true)
+        model.turnOnScreenReaderFromCard()
+        try await settle { !driver.screenReaderChanges.isEmpty }
+        #expect(ContinuousClock.now - spokenAt >= .milliseconds(500))
+        try await settle { model.session.reader.isOn && model.session.reader.changing == nil }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: talkBack)])
+        let on = try display(of: model)
+        #expect(on.directTouch && !on.holdsTouches)
+        #expect(!model.session.reader.handingOver && model.session.reader.card == nil)
+    }
+
+    @Test(arguments: RunsEnd.allCases)
+    func aRunThatEndsInTheWaitTurnsNothingOn(_ how: RunsEnd) async throws {
+        let (model, driver) = try await handingOver(wait: .seconds(30))
+        let said = listen(to: model)
+        let old = model.session.reader
+        end(model, how)
+        #expect(old.outstandingOperations == 0 && !old.handingOver)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(driver.screenReaderChanges.isEmpty)
+        #expect(!model.session.reader.handingOver)
+        expectNothingCarriedOver(model, said)
+    }
+
+    /// Turned off in the wait, VoiceOver is given no reader in Android that the person did not get to hear of: the
+    /// change is given up, at once where the system says so, else as the wait ends.
+    @Test(arguments: [true, false])
+    func voiceOverTurnedOffInTheWaitTurnsNothingOn(_ told: Bool) async throws {
+        let (model, driver) = try await handingOver(wait: told ? .seconds(30) : .milliseconds(300))
+        let said = listen(to: model)
+        var running = false
+        model.voiceOverRunning = { running }
+        if told { model.voiceOverStatusChanged() }
+        try await settle { model.session.reader.changing == nil }
+        let reader = model.session.reader
+        #expect(!reader.handingOver && reader.card == nil && reader.failure == nil && !reader.declined)
+        #expect(model.screenReaderRow == .off)
+        let after = try display(of: model)
+        #expect(!after.directTouch && !after.holdsTouches)
+        #expect(driver.screenReaderChanges.isEmpty)
+        #expect(said.lines.isEmpty)
+        // VoiceOver back on: the card asks again, and Turn On turns it on.
+        running = true
+        model.handOverWait = .zero
+        model.voiceOverStatusChanged()
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { model.session.reader.isOn }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: talkBack)])
+    }
+
+    @Test func aChangeThatFailsAfterTheWaitGivesBackTheCardAndTheDisplay() async throws {
+        let (model, driver) = try await handingOver(wait: .milliseconds(200))
+        #expect(model.session.reader.card == nil)
+        let reason = "The virtual machine couldn\u{2019}t change Android\u{2019}s screen reader."
+        driver.screenReaderError = AdbFailure(message: reason)
+        try await settle { model.session.reader.changing == nil }
+        let reader = model.session.reader
+        #expect(reader.card == .ask && reader.cardFailure == reason && !reader.handingOver)
+        let after = try display(of: model)
+        #expect(!after.directTouch && !after.holdsTouches && !after.takesFocus)
+    }
+
+    @Test func aTransferThatBeginsInTheWaitLeavesTheReaderOffAndSaysWhy() async throws {
+        let (model, driver) = try await handingOver(wait: .milliseconds(200))
+        model.busy = BusyState(title: "Working", detail: "Detail", progress: 0)
+        try await settle { model.session.reader.changing == nil }
+        #expect(driver.screenReaderChanges.isEmpty)
+        #expect(model.session.reader.card == .ask)
+        #expect(model.session.reader.cardFailure == ScreenReaderWords.waitsForTransfer)
+        #expect(!model.session.reader.handingOver)
+    }
+
+    @Test func aReaderThatIsGoneLeavesTheCardAskingAboutTalkBackAfterTheWait() async throws {
+        let (model, driver) = started(voiceOver: true)
+        model.handOverWait = .milliseconds(100)
+        driver.screenReaderUninstalled = ["com.example.reader"]
+        model.guest?.screenReader.lastReaders = [other]
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { !driver.screenReaderChanges.isEmpty && model.session.reader.changing == nil }
+        #expect(model.session.reader.card == .ask && !model.session.reader.handingOver)
+        #expect(model.screenReaderChoices.lastReaders.isEmpty)
+        #expect(try !display(of: model).directTouch)
+    }
+
+    /// The display is the touch area while the reader is on: turning it off hands nothing over.
+    @Test func turningItOffWaitsForNoHandOver() async throws {
+        let (model, driver) = started(voiceOver: true, guestState: reading([talkBack]))
+        model.handOverWait = .seconds(30)
+        try await settle { model.session.reader.isOn }
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && !model.session.reader.isOn }
+        #expect(driver.screenReaderChanges == [.init(on: false, service: talkBack)])
     }
 
     // MARK: A start where the screen reader is on already

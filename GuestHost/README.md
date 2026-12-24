@@ -135,7 +135,8 @@ team IDs.
   (one VoiceOver child element, which yields to the application's views over
   the display, or a direct-touch one with `allowsDirectInteraction` and
   `silentOnTouch` so gestures reach a guest screen reader, whose frame keeps
-  clear of them; it may carry one VoiceOver action); Kernarium passes neither.
+  clear of them; it may carry one VoiceOver action, and keep the touches that
+  begin on it from the guest); Kernarium passes neither.
   The application answers where those views are (`accessibilityCovers`, asked
   each time VoiceOver wants to know): iOS 26's public hit test finds the display
   under SwiftUI's views too, so it cannot tell.

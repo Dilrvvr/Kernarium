@@ -163,9 +163,10 @@ extension AppModel {
             startScreenReaderWatch()
         } else {
             session.reader.stop()
-            session.reader.card = nil
-            // Nothing is being spoken: a change that waits for its words goes on.
-            session.reader.speechEnded?()
+            session.reader.dropCard()
+            // Nothing is being spoken: a change that waits for its words goes
+            // on, and one that waits out the hand-over is given up.
+            session.reader.endWait?()
         }
     }
 
@@ -197,7 +198,9 @@ extension AppModel {
     /// VoiceOver and Android's reader do not speak at once: what VoiceOver has
     /// to say, `words` and the news that the reader is on, comes before the
     /// change (`speakBeforeChange`), and that it is off after the reader's own
-    /// last words.
+    /// last words. A turn-on that VoiceOver was told of makes the display the
+    /// touch area (`ScreenReaderSession.handingOver`) and waits `handOverWait`
+    /// more; VoiceOver turned off in that wait gives the change up.
     func setScreenReader(_ on: Bool, fromCard: Bool = false, saying words: String? = nil) {
         guard offersScreenReader, spacePause == nil, !screenReaderChannelBusy else { return }
         let current = session
@@ -236,6 +239,18 @@ extension AppModel {
             guard let self, session === current, !Task.isCancelled else { return }
             let told = await speakBeforeChange(turningOn: on, words, in: reader)
             guard session === current, !Task.isCancelled else { return }
+            // VoiceOver lands on the direct-touch area and iOS says how to use
+            // it, and reports no end of that: the display is the area first,
+            // so that Android's reader does not speak over it.
+            if on, told != .nothing, voiceOverRunning() {
+                reader.beginHandOver()
+                let waited = await waitOutHandOver(in: reader)
+                guard session === current, !Task.isCancelled else { return }
+                guard waited, voiceOverRunning() else {
+                    reader.abandonChange()
+                    return
+                }
+            }
             // What the press was checked for may have changed while VoiceOver spoke.
             if let reason = reasonNotToChangeScreenReader {
                 failScreenReader(reader, turningOn: on, reason: reason)
@@ -253,6 +268,7 @@ extension AppModel {
                         // Nothing was turned on: the card goes on, asking about
                         // TalkBack now.
                         reader.finishChange(state)
+                        reader.restoreHandOverCard()
                         announce(screenReaderCardTitle)
                         return
                     }
@@ -389,8 +405,8 @@ extension AppModel {
         _ text: String, by deadline: ContinuousClock.Instant, in reader: ScreenReaderSession
     ) async -> Bool {
         let (ends, end) = AsyncStream<Bool>.makeStream()
-        reader.speechEnded = { end.yield(false) }
-        defer { reader.speechEnded = nil }
+        reader.endWait = { end.yield(false) }
+        defer { reader.endWait = nil }
         handOverAnnouncer(text) { end.yield($0) }
         let limit = Task {
             try? await Task.sleep(until: deadline, clock: .continuous)
@@ -398,6 +414,22 @@ extension AppModel {
         }
         defer { limit.cancel() }
         for await heard in ends { return heard }
+        return false
+    }
+
+    /// Waits `handOverWait`; false where VoiceOver was turned off or the
+    /// session ended meanwhile.
+    private func waitOutHandOver(in reader: ScreenReaderSession) async -> Bool {
+        let (ends, end) = AsyncStream<Bool>.makeStream()
+        reader.endWait = { end.yield(false) }
+        defer { reader.endWait = nil }
+        let wait = handOverWait
+        let limit = Task {
+            try? await Task.sleep(for: wait)
+            end.yield(true)
+        }
+        defer { limit.cancel() }
+        for await waited in ends { return waited }
         return false
     }
 
