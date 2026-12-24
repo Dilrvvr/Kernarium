@@ -28,15 +28,13 @@ struct SettingsOrderTests {
         case performance = "When hot"
         case developer = "ADB over network"
         case portForwarding = "Port forwarding"
-        case localDiscovery = "Find devices on Wi-Fi"
         case diagnostics = "Create bug report"
         case recoveryLog = "Save recovery log"
     }
 
     private func model(
         capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal,
-        portForwarding: Bool = false,
-        localDiscovery: Bool = false
+        portForwarding: Bool = false
     ) -> AppModel {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
@@ -45,7 +43,6 @@ struct SettingsOrderTests {
         )
         model.driver = StubDriver(plan: .normal)
         if portForwarding { model.scriptedPortForwarding = ScriptedPortForwarding() }
-        if localDiscovery { model.scriptedLocalDiscovery = ScriptedLocalDiscovery() }
         model.refreshPlan()
         if browser {
             model.fileBrowser = FileBrowserModel(backend: FileBrowserModelTests.ScriptedBackend(), center: NotificationCenter())
@@ -178,24 +175,6 @@ struct SettingsOrderTests {
         noAdb.adbOverNetwork = false
         let alone = try await rows(of: model(capabilities: noAdb, portForwarding: true))
         #expect(alone.contains(.portForwarding) && !alone.contains(.developer), "Settings draws \(alone)")
-    }
-
-    /// The device search's switch stands below port forwarding in the developer
-    /// options' second group, and only where the run's runtime carries the
-    /// search.
-    @Test func theDeviceSearchStandsBelowPortForwardingWhereTheRuntimeCarriesIt() async throws {
-        let offered = try await rows(of: model(portForwarding: true, localDiscovery: true))
-        #expect(
-            offered == [
-                .install, .files, .stats, .performance, .developer, .portForwarding, .localDiscovery, .diagnostics,
-            ],
-            "Settings draws \(offered)")
-        let none = try await rows(of: model(portForwarding: true))
-        #expect(!none.contains(.localDiscovery), "a runtime without the search is offered none: \(none)")
-        var noAdb = Capabilities.device
-        noAdb.adbOverNetwork = false
-        let alone = try await rows(of: model(capabilities: noAdb, localDiscovery: true))
-        #expect(alone.contains(.localDiscovery) && !alone.contains(.developer), "Settings draws \(alone)")
     }
 
     /// ADB over network, on, shows the command for an app on the device itself

@@ -228,22 +228,25 @@ struct CapabilitiesFlowTests {
     // MARK: The order of the rows
 
     /// Location sits above Microphone, Camera follows Microphone, Clipboard
-    /// follows Camera and Haptics comes last; the section draws its rows in
-    /// this order, which VoiceOver reads.
-    @Test func capabilitiesAreListedLocationMicrophoneCameraClipboardHaptics() {
-        #expect(CapabilitiesSection.Row.allCases == [.location, .microphone, .camera, .clipboard, .haptics])
+    /// follows Camera, the device search follows Clipboard and Haptics comes
+    /// last; the section draws its rows in this order, which VoiceOver reads.
+    @Test func capabilitiesAreListedLocationMicrophoneCameraClipboardWiFiHaptics() {
+        #expect(
+            CapabilitiesSection.Row.allCases
+                == [.location, .microphone, .camera, .clipboard, .localDiscovery, .haptics])
         #expect(
             CapabilitiesSection.rows(hapticsAvailable: true)
-                == [.location, .microphone, .camera, .haptics])
+                == [.location, .microphone, .camera, .localDiscovery, .haptics])
         #expect(
             CapabilitiesSection.rows(hapticsAvailable: true, clipboardOffered: true)
-                == [.location, .microphone, .camera, .clipboard, .haptics])
+                == [.location, .microphone, .camera, .clipboard, .localDiscovery, .haptics])
     }
 
     /// An iPad, a Mac and the Simulator have no Taptic Engine: nothing to
     /// switch, so no row (and no disabled one).
     @Test func hapticsHasNoRowWithoutADeviceThatHasThem() {
-        #expect(CapabilitiesSection.rows(hapticsAvailable: false) == [.location, .microphone, .camera])
+        #expect(
+            CapabilitiesSection.rows(hapticsAvailable: false) == [.location, .microphone, .camera, .localDiscovery])
         #expect(!setup().model.hapticsAvailable)
     }
 

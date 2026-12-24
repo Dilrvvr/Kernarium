@@ -128,6 +128,9 @@ enum PermissionPrompt: Identifiable, Equatable {
     /// The location is refused, restricted, off or approximate; the words
     /// follow the access (`LocationWords.alert`).
     case location
+    /// The local network is refused, which only the person can change in
+    /// Settings.
+    case localNetwork
 
     var id: Self { self }
 }

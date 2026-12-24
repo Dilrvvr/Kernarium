@@ -5,11 +5,13 @@ import AndariumCoreTestSupport
 import Foundation
 import Network
 import os
+import SwiftUI
 import Testing
+import UIKit
 @testable import Andarium
 
-/// The switch for finding devices on the Wi-Fi as the model plays it, with a
-/// played stand-in for the runtime's half: off hands the runtime no service type
+/// The switch for finding devices on the Wi-Fi, in Home's Capabilities and as
+/// the model plays it, with a played stand-in for the runtime's half: off hands the runtime no service type
 /// and looks for nothing, on hands it the list of the Info.plist, the choice is
 /// saved and handed over at the next start, and a refusal of the local network
 /// is what the row shows. That an empty list runs nothing in the runtime, and
@@ -27,17 +29,101 @@ struct LocalDiscoveryModelTests {
         AppModel(guest: guest, host: host, system: system, capabilities: .device, createRequirementBytes: 1)
     }
 
-    /// A session that runs, with the played runtime half.
-    private func running(on: Bool = false) -> (AppModel, StubDriver, ScriptedLocalDiscovery) {
+    /// Home, before a start, with the played runtime half.
+    private func home(on: Bool = false) -> (AppModel, StubDriver, ScriptedLocalDiscovery) {
         var guest = Guest.fresh(on: host)
         guest.localDiscovery = on
         let model = model(guest)
         let driver = StubDriver(plan: .normal)
         model.driver = driver
-        model.phase = .running(.normal)
         let source = ScriptedLocalDiscovery()
         model.scriptedLocalDiscovery = source
         return (model, driver, source)
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
+    private func switches(in view: UIView) -> [UISwitch] {
+        var found: [UISwitch] = []
+        if let control = view as? UISwitch { found.append(control) }
+        for child in view.subviews { found += switches(in: child) }
+        return found
+    }
+
+    /// Home's Capabilities section on the application's window at a phone's
+    /// width, once it has drawn `count` switches.
+    private func capabilities(_ model: AppModel, switches count: Int, in lease: HostWindow.Lease) async throws
+        -> UIViewController
+    {
+        let controller = UIHostingController(rootView: CapabilitiesSection().environment(model).frame(width: 390))
+        lease.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        let drawn = await eventually {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            return switches(in: controller.view).count == count
+        }
+        try #require(drawn, "the section drew \(switches(in: controller.view).count) switches, not \(count)")
+        return controller
+    }
+
+    private func flip(_ toggle: UISwitch, _ on: Bool) {
+        toggle.setOn(on, animated: false)
+        toggle.sendActions(for: .valueChanged)
+    }
+
+    /// Location, Microphone, Camera, Clipboard where the release offers it,
+    /// this switch, then Haptics.
+    @Test(arguments: [false, true])
+    func homeHasTheSwitchOffBetweenClipboardAndHaptics(clipboard: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, driver, source) = home()
+        model.hapticsAvailable = true
+        model.clipboardOffered = clipboard
+        model.clipboardSyncOffered = clipboard
+        let count = clipboard ? 6 : 5
+        let controller = try await capabilities(model, switches: count, in: lease)
+        let toggle = switches(in: controller.view)[count - 2]
+        #expect(!toggle.isOn, "a new guest has it off")
+        #expect(source.watched.isEmpty, "iOS is not asked for the local network")
+        flip(toggle, true)
+        #expect(await eventually { model.guest?.localDiscovery == true })
+        #expect(driver.savedGuest?.localDiscovery == true)
+        #expect(source.handed == [LocalDiscovery.serviceTypes], "with no run yet")
+        #expect(await eventually { source.watching }, "Home asks iOS, with no runtime loaded")
+        #expect(model.permissionPrompt == nil, "iOS's own question is the only one")
+        lease.window.rootViewController = UIViewController()
+        #expect(await eventually { !source.watching }, "nothing is looked for once Home is gone")
+    }
+
+    @Test func aRefusalShowsTheSwitchOffSaysSoAndOffersSettings() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _, source) = home(on: true)
+        source.refuses = true
+        let controller = try await capabilities(model, switches: 4, in: lease)
+        let toggle = switches(in: controller.view)[3]
+        #expect(await eventually { !toggle.isOn }, "off, as the neighbours are once iOS refuses")
+        let spoken = "\(LocationWords.denied), \(LocalDiscoveryWords.title)"
+        #expect(await eventually { ScreenTree.labels(in: controller.view).contains(spoken) })
+        #expect(model.permissionPrompt == nil)
+        flip(toggle, true)
+        #expect(await eventually { model.permissionPrompt != nil }, "the tap offers Settings")
+        #expect(model.guest?.localDiscovery == true, "the choice stays for when iOS allows it")
+        // Allowed in Settings, then back.
+        source.answer(refused: false)
+        #expect(await eventually { toggle.isOn })
+    }
+
+    @Test func theLineUnderTheNameIsTheApprovedOne() {
+        #expect(LocalDiscoveryWords.about == "Android apps can find printers, speakers and more on your Wi-Fi.")
     }
 
     @Test func theListIsTheApplicationsOwnBonjourServices() {
@@ -48,21 +134,8 @@ struct LocalDiscoveryModelTests {
                 == (Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]))
     }
 
-    @Test func settingsOffersTheSwitchInANormalRunWhoseRuntimeCarriesTheSearch() {
-        let (model, driver, source) = running()
-        #expect(model.offersLocalDiscovery)
-        model.scriptedLocalDiscovery = nil
-        #expect(!model.offersLocalDiscovery, "a driver without the search offers none")
-        driver.localDiscovery = source
-        #expect(model.offersLocalDiscovery)
-        model.phase = .running(.recovery)
-        #expect(!model.offersLocalDiscovery, "Recovery has no network for it")
-        model.phase = .home
-        #expect(!model.offersLocalDiscovery)
-    }
-
     @Test func offHandsTheRuntimeNoServiceTypeAndLooksForNothing() {
-        let (model, _, source) = running()
+        let (model, _, source) = home()
         #expect(!model.findsLocalDevices, "a new guest has it off")
         model.handLocalDiscoveryToRuntime()
         model.localDiscoveryRowAppeared()
@@ -72,7 +145,7 @@ struct LocalDiscoveryModelTests {
     }
 
     @Test func onSavesTheChoiceHandsTheListedTypesAndLooksForTheFirstOfThem() {
-        let (model, driver, source) = running()
+        let (model, driver, source) = home()
         model.localDiscoveryRowAppeared()
         model.setLocalDiscovery(true)
         #expect(model.findsLocalDevices && driver.savedGuest?.localDiscovery == true)
@@ -82,7 +155,7 @@ struct LocalDiscoveryModelTests {
     }
 
     @Test func offAgainHandsNoneAndEndsTheWatchAndTheRefusal() {
-        let (model, driver, source) = running(on: true)
+        let (model, driver, source) = home(on: true)
         source.refuses = true
         model.localDiscoveryRowAppeared()
         #expect(model.session.localNetworkRefused)
@@ -93,7 +166,7 @@ struct LocalDiscoveryModelTests {
     }
 
     @Test func aRefusalStaysOnTheRowAndGoesWhenTheAccessIsGiven() {
-        let (model, _, source) = running(on: true)
+        let (model, _, source) = home(on: true)
         model.localDiscoveryRowAppeared()
         source.answer(refused: true)
         #expect(model.session.localNetworkRefused)
@@ -194,7 +267,7 @@ struct LocalDiscoveryModelTests {
     }
 
     @Test func nothingIsWatchedInTheBackgroundAndTheRowTellsTheTruthOnTheReturn() {
-        let (model, _, source) = running(on: true)
+        let (model, _, source) = home(on: true)
         source.refuses = true
         model.localDiscoveryRowAppeared()
         #expect(model.session.localNetworkRefused)

@@ -6,7 +6,8 @@ import Foundation
 /// The switch for finding devices on the local network in the model. The
 /// guest's record holds the choice; the runtime is handed the listed service
 /// types while it is on and none otherwise. iOS's permission is watched only
-/// while the switch is on and its row shows, and never in the background.
+/// while the switch is on and its row on Home shows, and never in the
+/// background.
 extension AppModel {
     /// Where the search goes: the runtime, or the source a preview or a test plays.
     var localDiscoverySource: (any LocalDiscoverySource)? {
@@ -16,18 +17,21 @@ extension AppModel {
         return driver?.localDiscovery
     }
 
-    /// Settings offers the switch: a normal run, whose runtime carries the
-    /// search. Recovery has no network for it.
-    var offersLocalDiscovery: Bool {
-        guard case .running(.normal) = phase else { return false }
-        return localDiscoverySource != nil
-    }
-
     var findsLocalDevices: Bool { guest?.localDiscovery ?? false }
 
-    /// The switch. It applies at once, to the Android that runs too.
+    /// The switch as Home shows it: the guest's choice is on and iOS has not
+    /// refused the local network.
+    var localDiscoveryShownOn: Bool { findsLocalDevices && !session.localNetworkRefused }
+
+    /// The switch. Turning it on is where iOS asks for the local network. Once
+    /// iOS has refused it there is nothing to ask: the person is offered
+    /// Andarium's page in Settings, and the choice stays for when it is allowed.
     func setLocalDiscovery(_ on: Bool) {
         guard guest != nil, localDiscoverySource != nil else { return }
+        if on, session.localNetworkRefused {
+            permissionPrompt = .localNetwork
+            return
+        }
         guest?.localDiscovery = on
         persistNow()
         handLocalDiscoveryToRuntime()
