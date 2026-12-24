@@ -30,7 +30,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  6 files changed, 41 insertions(+), 14 deletions(-)
 
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index 5b283e8ea19307206015181c23bf1df95bddc821..56c0b35dc21163bfc5c514742572f94725fe0ca5 100644
+index 89ec060c90b16acccc38231712d8f4b5d4cf465b..5fe168cfaf5e7c42f430c576460cecd153352303 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 @@ -153,7 +153,6 @@ std::unique_ptr<V4l2FrameSource> V4l2FrameSource::Create(const LogicalCharacteri

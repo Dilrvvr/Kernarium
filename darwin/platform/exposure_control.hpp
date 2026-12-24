@@ -62,6 +62,18 @@ struct ExposureDuration {
     return nanosecondsHeld(__int128(duration.value) * 1'000'000'000 / duration.timescale);
 }
 
+// The longest exposure a camera states: the interval of a whole number of frames a second where the format's longest is
+// within a tenth of a percent above it, else the format's. The guest's HAL takes the slowest rate as the whole number of
+// frames a second that the longest exposure leaves, and a format of 333 348 667 ns would leave two, not three.
+[[nodiscard]] constexpr std::uint64_t exposureLongestStated(std::uint64_t nanoseconds) noexcept
+{
+    if (nanoseconds == 0) return 0;
+    constexpr std::uint64_t second = 1'000'000'000;
+    const std::uint64_t rate = second / nanoseconds + (second % nanoseconds != 0 ? 1 : 0);
+    const std::uint64_t interval = second / rate;
+    return nanoseconds - interval <= interval / 1000 ? interval : nanoseconds;
+}
+
 // A sensitivity a device states as a float, as the whole number the camera states: the nearest (a device's 54.999996 is
 // the 55 that was asked), the ceiling for the lowest a format takes and the floor for its highest, so that a range stays
 // inside the device's. Zero is no sensitivity: a value that is not finite or is not above zero (below one for the floor, and
@@ -133,7 +145,9 @@ struct ExposureWrite {
 
 [[nodiscard]] inline bool exposureBiasChanged(const CameraSettings& held, const CameraSettings& wanted, bool applied, bool force) noexcept
 {
-    return force || !applied || wanted.exposureBiasStops != held.exposureBiasStops;
+    // A manual exposure takes no bias, so one the guest set under it was not written and is, once it is not manual.
+    return force || !applied || wanted.exposureBiasStops != held.exposureBiasStops ||
+           (held.exposureMode == CameraExposureMode::manual && wanted.exposureMode != CameraExposureMode::manual);
 }
 
 [[nodiscard]] inline bool exposureChanged(const CameraSettings& held, const CameraSettings& wanted, bool applied, bool force) noexcept
@@ -152,6 +166,149 @@ struct ExposureWrite {
 struct ExposureReading {
     std::uint64_t nanoseconds {};
     std::uint32_t iso {};
+};
+
+// A manual exposure longer than the longest frame lengthens it, and it stays so when the exposure shortens or is manual no
+// more: a stream of another exposure mode runs at its own frame again. The longest frame to write, none where it stays.
+[[nodiscard]] inline std::optional<ExposureDuration> exposureFrameRestored(CameraExposureMode mode, ExposureDuration stream,
+                                                                            ExposureDuration longest) noexcept
+{
+    if (mode == CameraExposureMode::manual || !exposureDurationUsable(stream) || !exposureDurationUsable(longest) ||
+        compareExposureDurations(longest, stream) <= 0)
+        return std::nullopt;
+    return stream;
+}
+
+// The exposure of a camera with manual exposure under a lock whose bias the guest moves. A locked device takes a bias
+// without moving the exposure it holds, so the backend writes the lock's exposure moved by the bias as a custom one: the
+// sensitivity takes the change first and the time what the sensitivity cannot, within what the running format takes and
+// no longer than the longest frame. The lock's exposure is the one the device held at the lock's first write, and every
+// move is from that one. The bias is written to the device too, and once more with the unlock: the automatic exposure that
+// follows a custom one does not meter with the bias written under it (seen on an iPhone 15 Pro Max). iOS draws a biased
+// automatic exposure partly in its tone curve, which a custom exposure cannot: the picture under a lock moves less than
+// the same bias does unlocked, and nothing is calibrated to that drawing, which is the device's and its iOS version's own.
+// Kept per camera, for the life of one lock.
+class ExposureLock {
+public:
+    // What the device holds and takes as a write is made.
+    struct Device {
+        ExposureDuration duration;  // of the exposure it holds
+        float iso {};
+        float biasStops {};  // the bias it meters with
+        bool custom {};      // it holds a custom exposure, which its bias does not move
+        ExposureDuration shortest, longest;  // of the running format
+        float lowestIso {}, highestIso {};
+        ExposureDuration longestFrame;  // the frame to fit: a stream's own, else the longest it runs at (unusable: none stated)
+    };
+    struct Custom {
+        ExposureWrite write;
+        ExposureReading asked;  // what its frames read
+        double stops {};        // how far it moves the exposure the device holds
+    };
+    // What one apply under the lock writes.
+    struct Writes {
+        bool lock {};                  // the locked mode
+        std::optional<Custom> custom;  // or a custom exposure in its place
+        std::optional<float> bias;
+    };
+
+    // The guest holds no lock. True where a custom exposure held: the backend then writes the bias with what follows.
+    bool release() noexcept
+    {
+        const bool custom = written_.has_value();
+        kept_.reset();
+        written_.reset();
+        waits_ = false;
+        return custom;
+    }
+
+    // A write found no exposure to keep, as before the session delivers: it wrote no lock, and the backend writes it again
+    // once the device states one.
+    [[nodiscard]] bool waits() const noexcept { return waits_; }
+
+    // Whether a custom exposure holds, which a change of the frames may have to write again (retime).
+    [[nodiscard]] bool holdsCustom() const noexcept { return written_.has_value(); }
+
+    // The writes of one apply under the lock, with `biasStops` the guest's bias as the device takes it (`modeChanges`,
+    // `biasChanges`: exposureModeChanged, exposureBiasChanged). `forced`: what the device holds is not known, so the
+    // lock's exposure is written out and not left to the locked mode.
+    [[nodiscard]] Writes write(const Device& device, float biasStops, bool modeChanges, bool biasChanges, bool forced) noexcept
+    {
+        Writes writes;
+        if (biasChanges) writes.bias = biasStops;
+        biasStops_ = biasStops;
+        // A custom exposure from before the lock was moved by no bias: the guest's is the lock's own.
+        if (!kept_ && exposureDurationUsable(device.duration) && device.iso > 0.0f)
+            kept_ = Kept {device.duration, device.iso, device.custom ? biasStops : device.biasStops};
+        waits_ = !kept_;
+        if (waits_) return writes;
+        // A lock at its own bias is the locked device's to hold, unless its exposure is longer than the frame (a manual one):
+        // the frame cuts its time, and the sensitivity has to make up for it.
+        const bool outlasts =
+            exposureDurationUsable(device.longestFrame) && compareExposureDurations(kept_->duration, device.longestFrame) > 0;
+        if (written_ || forced || outlasts || std::abs(biasStops - kept_->biasStops) >= sameBiasStops) writes.custom = moved(device);
+        if (writes.custom) written_ = writes.custom->write;
+        else writes.lock = modeChanges;
+        return writes;
+    }
+
+    // The frames the device runs at changed: the lock's custom exposure, worked out within them again. None where no
+    // custom exposure holds, or the one written stays.
+    [[nodiscard]] std::optional<Custom> retime(const Device& device) noexcept
+    {
+        if (!written_) return std::nullopt;
+        std::optional<Custom> custom = moved(device);
+        if (!custom || (compareExposureDurations(custom->write.duration, written_->duration) == 0 && custom->write.iso == written_->iso))
+            return std::nullopt;
+        written_ = custom->write;
+        return custom;
+    }
+
+private:
+    static constexpr float sameBiasStops = 0.01f;
+
+    struct Kept {
+        ExposureDuration duration;
+        float iso {};
+        float biasStops {};
+    };
+
+    static double secondsOf(ExposureDuration duration) noexcept { return double(duration.value) / double(duration.timescale); }
+
+    // The lock's exposure moved by the bias: the product of time and sensitivity is the lock's times two to the stops from
+    // the lock's bias, as near as the limits let it be.
+    [[nodiscard]] std::optional<Custom> moved(const Device& device) const noexcept
+    {
+        ExposureDuration longest = device.longest;
+        if (exposureDurationUsable(device.longestFrame) && exposureDurationUsable(longest) &&
+            compareExposureDurations(device.longestFrame, longest) < 0)
+            longest = device.longestFrame;
+        // A format that states no usable range leaves the exposure unwritten.
+        if (!exposureWriteWithin(0, 0.0f, device.shortest, longest, device.lowestIso, device.highestIso)) return std::nullopt;
+        const double light = secondsOf(kept_->duration) * kept_->iso * std::exp2(double(biasStops_) - double(kept_->biasStops));
+        ExposureDuration time = kept_->duration;
+        if (compareExposureDurations(time, longest) > 0) time = longest;
+        if (compareExposureDurations(time, device.shortest) < 0) time = device.shortest;
+        const float iso = std::clamp(float(light / secondsOf(time)), device.lowestIso, device.highestIso);
+        ExposureWrite write {time, iso};
+        // The time stays in the device's own units where the sensitivity has taken the whole change.
+        const double seconds = light / iso;
+        if (std::abs(seconds / secondsOf(time) - 1.0) > 1e-4) {
+            const auto other = exposureWriteWithin(std::uint64_t(std::llround(seconds * 1e9)), iso, device.shortest, longest,
+                                                   device.lowestIso, device.highestIso);
+            if (!other) return std::nullopt;
+            write = *other;
+        }
+        Custom custom {write, {exposureNanosecondsFloor(write.duration), exposureIsoNearest(write.iso)}, 0.0};
+        if (exposureDurationUsable(device.duration) && device.iso > 0.0f)
+            custom.stops = std::log2(secondsOf(write.duration) * write.iso / (secondsOf(device.duration) * device.iso));
+        return custom;
+    }
+
+    std::optional<Kept> kept_;              // the exposure of the lock, and the bias it was metered with
+    std::optional<ExposureWrite> written_;  // the custom exposure written for it
+    float biasStops_ {};                    // the guest's bias
+    bool waits_ {};
 };
 
 // A frame's own attachment states the exposure of that frame in the camera's standard steps (a time as 1/N of a second
@@ -226,6 +383,10 @@ public:
     // What frame times round short by: three frames at 30 a second are 1 ns short of 100 ms.
     static constexpr std::uint64_t roundingNanoseconds = 1'000'000;
 
+    RestingRun() = default;
+    // A run that has to last `span`, not `leastNanoseconds`.
+    explicit RestingRun(std::uint64_t span) noexcept : span_(span) {}
+
     // A reading taken at `at`; whether the run is at rest with it.
     [[nodiscard]] bool add(std::uint64_t at, const RestValues& values) noexcept
     {
@@ -236,7 +397,7 @@ public:
             return false;
         }
         if (count_ < leastReadings) ++count_;
-        return count_ >= leastReadings && at >= since_ && at - since_ >= leastNanoseconds - roundingNanoseconds;
+        return count_ >= leastReadings && at >= since_ && at - since_ >= span_ - roundingNanoseconds;
     }
 
     void end() noexcept { count_ = 0; }
@@ -245,6 +406,7 @@ private:
     RestValues first_ {};
     std::uint64_t since_ {};
     unsigned count_ {};
+    std::uint64_t span_ {leastNanoseconds};
 };
 
 // A device's flag that it is adjusting (its exposure, its white balance) is a run of frames. The flag is waited for to a bound
@@ -315,6 +477,8 @@ struct ExposureDecision {
     std::uint64_t frameDurationNanoseconds {};
     // The frame is not to be shown: one of the first of a video that waits for its manual exposure.
     bool held {};
+    // A lock waits for an exposure to keep (ExposureTracker::lockWaits), and the device states one at this frame.
+    bool lockReadable {};
 };
 
 // What the guest is told of a camera's exposure, from its own writes and what the device and its frames say: one model
@@ -336,9 +500,11 @@ struct ExposureDecision {
 //     at the first settled frame and holds it for the life of the target: a frame taken while an output is added, or a
 //     sensor step of a few percent, is the same lock's. A lock that comes with a bias moves the locked exposure by it (the
 //     device does not say it adjusts under a lock): it is settled only where the readings have reached the exposure the bias
-//     moves to, or the wait has run out. The exposure it moves from is the newest frame strictly before the sync time, which
-//     is kept while the answer is awaited (the frames come on their own thread, and may come first), by the device's exact
-//     reading where it was read before the change applied, and not by the standard step of a frame's attachment.
+//     moves to, or have stayed short of it for `staysNanoseconds` (a limit of the device), or the wait has run out. Where
+//     the backend writes that exposure (ExposureLock: a custom one, which the device holds in its manual mode), it is the
+//     one asked. Else the exposure it moves from is the newest frame strictly before the sync time, which is kept while the
+//     answer is awaited (the frames come on their own thread, and may come first), by the device's exact reading where it
+//     was read before the change applied, and not by the standard step of a frame's attachment.
 //   - A photo reads the target in force at its own capture time and changes nothing of it. A photo taken before the lock
 //     was latched states its own exposure unless that is the one the lock holds.
 // An application that follows a face writes the metering region many times a second, and a wait begun by each write would
@@ -373,6 +539,9 @@ public:
     // A lock that a bias moves: a phone's ramps over two or three stops took 1.9 to 2.65 s, and a latch before the end of
     // one holds an exposure on the way.
     static constexpr std::uint64_t lockedMoveNanoseconds = 3'000'000'000;
+    // A device that clamps the bias leaves the exposure short of it: readings that have stayed this long are the ones the
+    // lock holds. A ramp starts within a few frames of its sync time and pauses for about two at a step.
+    static constexpr std::uint64_t staysNanoseconds = 1'000'000'000;
     static constexpr std::size_t targetsKept = 8;
     // A bias of less than this many stops moves nothing worth waiting for; a locked exposure has reached the one a bias moves
     // it to when its product of time and sensitivity is within this many stops of it.
@@ -446,7 +615,7 @@ public:
     }
 
     // The guest's exposure is about to be written anew: a target of `kind` begins (before the first call, so that no
-    // handler comes first). `asked` is the manual exposure that the device is told to hold.
+    // handler comes first). `asked` is the exposure that the device is told to hold: a manual one, or a lock's custom one.
     void begin(CameraExposureMode kind, std::uint64_t nowNanoseconds, std::optional<ExposureReading> asked = std::nullopt)
     {
         std::lock_guard lock(mutex_);
@@ -460,6 +629,14 @@ public:
     {
         std::lock_guard lock(mutex_);
         movesByLocked(stops);
+    }
+
+    // Whether a lock waits for an exposure to keep (ExposureLock::waits): none is held meanwhile, so the exposure is searching,
+    // and a frame whose device states one says so (ExposureDecision::lockReadable).
+    void lockWaits(bool waits)
+    {
+        std::lock_guard lock(mutex_);
+        lockWaits_ = waits;
     }
 
     // A device call of the target that has begun is about to be made, which moves the exposure by `stops` (movesBy); the
@@ -550,6 +727,7 @@ public:
         starting_ = false;
         resumePending_ = false;
         heldSince_.reset();
+        lockWaits_ = false;
         opened_ = false;
         openedAt_.reset();
         regionMoves_ = 0;
@@ -652,6 +830,7 @@ private:
         bool placed {};                       // the exposure the bias moves from is chosen: no frame of before is kept after it
         double moveStops {};                  // the stops the bias moves it by
         RestingRun rest;                      // the readings that may be at rest
+        RestingRun stays {staysNanoseconds};  // those short of the bias, which may be where the device stops
         bool settled {};
     };
 
@@ -686,6 +865,11 @@ private:
     {
         const ExposureReading current = reconcileExposure(in.attachment, in.device);
         if (!in.deviceAdjusting) adjusting_.end();
+        if (lockWaits_) {
+            ExposureDecision decision = decided(in, current, CameraControlState::searching);
+            decision.lockReadable = in.device.nanoseconds != 0 && in.device.iso != 0;
+            return decision;
+        }
         if (targets_.empty()) {
             const CameraControlState rest =
                 in.deviceMode == CameraExposureMode::locked ? CameraControlState::locked : CameraControlState::converged;
@@ -713,10 +897,12 @@ private:
             // is the device's reading.
             return decided(in, latest.pending.empty() && latest.answered > 0 ? askedWithin(latest, current) : current,
                            CameraControlState::converged);
-        if (latest.kind == CameraExposureMode::locked && in.deviceMode == CameraExposureMode::locked) {
+        // A lock is a locked device's, or one that holds the custom exposure a bias moved it to.
+        if (latest.kind == CameraExposureMode::locked && in.deviceMode != CameraExposureMode::continuousAuto) {
             if (latest.held) return decided(in, *latest.held, CameraControlState::locked);
             if (in.deviceAdjusting) {
                 latest.rest.end();
+                latest.stays.end();
                 return decided(in, current, CameraControlState::searching);
             }
             movedFrom(latest);
@@ -729,6 +915,7 @@ private:
             // A device that goes on adjusting with nothing moving has settled, once the wait for it has run out.
             if (!adjustingPastBound(in, current)) {
                 latest.rest.end();
+                latest.stays.end();
                 latest.settled = false;
                 return decided(in, current, CameraControlState::searching);
             }
@@ -819,16 +1006,20 @@ private:
         return adjusting_.pastBound(in.nowNanoseconds, waitBound(0, in.frameDurationNanoseconds), restValuesOf(current));
     }
 
-    // Whether a locked target that a bias moves has moved to the exposure it moves to: the product of time and sensitivity
-    // is the baseline's moved by the stops of the bias. A target with no bias, or no exposure to move from, has; an automatic
-    // one is waited for by the device's own flag that it adjusts, which a lock does not have.
+    // Whether a locked target has moved to the exposure it moves to: the product of time and sensitivity is that of the
+    // exposure asked, or else the baseline's moved by the stops of the bias. A target with neither has; an automatic one is
+    // waited for by the device's own flag that it adjusts, which a lock does not have.
     static bool movedTo(const Target& target, ExposureReading current) noexcept
     {
-        if (target.kind != CameraExposureMode::locked || target.moveStops == 0.0 || !target.baseline) return true;
-        const double from = double(target.baseline->reading.nanoseconds) * double(target.baseline->reading.iso);
+        if (target.kind != CameraExposureMode::locked) return true;
+        double aim = 0.0;
+        if (target.asked)
+            aim = double(target.asked->nanoseconds) * double(target.asked->iso);
+        else if (target.moveStops != 0.0 && target.baseline)
+            aim = double(target.baseline->reading.nanoseconds) * double(target.baseline->reading.iso) * std::exp2(target.moveStops);
         const double now = double(current.nanoseconds) * double(current.iso);
-        if (from <= 0.0 || now <= 0.0) return true;
-        return std::abs(std::log2(now / from) - target.moveStops) <= reachedWithinStops;
+        if (aim <= 0.0 || now <= 0.0) return true;
+        return std::abs(std::log2(now / aim)) <= reachedWithinStops;
     }
 
     // A frame the target has not reached keeps what its own attachment states, and the device's reading only for a part
@@ -861,13 +1052,19 @@ private:
     bool settle(Target& target, const ExposureFrameInput& in, ExposureReading current, bool givenUp) const noexcept
     {
         const std::uint64_t at = in.captureNanoseconds.value_or(in.nowNanoseconds);
-        // Still short of the exposure the bias moves to, or too early to be at rest: the run does not begin.
+        // Too early to be at rest: no run begins.
         const bool opening = target.kind == CameraExposureMode::continuousAuto && openedAt_ && passedOver(*openedAt_, at);
-        if (!movedTo(target, current) || opening ||
-            (target.passOver && passedOver(target.sync, at))) {
+        if (opening || (target.passOver && passedOver(target.sync, at))) {
             target.rest.end();
+            target.stays.end();
             return givenUp;
         }
+        // Short of the exposure the bias moves to.
+        if (!movedTo(target, current)) {
+            target.rest.end();
+            return target.stays.add(at, restValuesOf(current)) || givenUp;
+        }
+        target.stays.end();
         return target.rest.add(at, restValuesOf(current)) || givenUp;
     }
 
@@ -896,7 +1093,16 @@ private:
     std::uint64_t regionMovedAt_ {};    // the last of them
     std::uint64_t regionWaitAt_ {};     // the last of them that began a target
     std::optional<std::uint64_t> searchedAt_;     // the clock at the last delivered frame, where it was searching
+    bool lockWaits_ {};                           // a lock waits for an exposure to keep
 };
+
+// The open of a camera ends (its input leaves the session): nothing of its exposure is waited for afterwards, and no lock's
+// exposure is carried to the next open.
+inline void exposureOpenEnds(ExposureTracker& tracker, ExposureLock& lock)
+{
+    tracker.reset();
+    lock.release();
+}
 
 // The white balance a camera states: a device that says it adjusts it is searching for the wait of a write, and has
 // converged past it where its gains stay at rest (a flag that never goes out would hold the guest's state searching for

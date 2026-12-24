@@ -84,6 +84,23 @@ void theRangeStatedToTheGuestLiesInsideTheDevicesOwn()
     require(exposureNanosecondsCeiling({0, 1000}) == 0 && exposureNanosecondsFloor({1, 0}) == 0, "no duration, no nanoseconds");
 }
 
+// A longest exposure a hair over a whole frame rate's interval is stated as the interval, so that the slowest rate is the
+// rate the format is for (a whole number of frames a second), and every other one is stated as the format has it.
+void aLongestExposureJustOverAFrameIntervalIsStatedAsTheInterval()
+{
+    struct Row {
+        std::uint64_t format, stated;
+    };
+    const Row rows[] = {
+        {333'348'667, 333'333'333}, {500'020'000, 500'000'000}, {1'000'046'000, 1'000'000'000}, {66'667'000, 66'666'666},
+        {333'666'666, 333'333'333}, {333'666'667, 333'666'667},  // a tenth of a percent over, and more
+        {333'333'333, 333'333'333}, {400'000'000, 400'000'000}, {1'000'000'000, 1'000'000'000}, {2'000'000'000, 2'000'000'000},
+        {0, 0},
+    };
+    for (const Row& row : rows) require(exposureLongestStated(row.format) == row.stated, "the longest exposure stated");
+    require(1'000'000'000 / exposureLongestStated(333'348'667) == 3, "three frames a second where the format is for them");
+}
+
 void aSensitivityOutsideTheFormatsRangeIsBroughtInside()
 {
     require(within(10'000'000, 25.0f)->iso == lowestIso, "a lower sensitivity is the lowest");
@@ -1021,7 +1038,7 @@ void aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved()
 {
     BiasedLock lockedByBias;
     lockedByBias.lock(-1.0);
-    for (int step = 0; step < 5; ++step)
+    for (int step = 0; step < 27; ++step)
         require(lockedByBias.next(lockedByBias.settled).ae == CameraControlState::searching, "frames still at the old exposure latch nothing");
     // The exposure goes down to half of it (one stop), as the device ramps; the ramp is not latched on its way.
     const std::uint32_t ramp[] = {380, 340, 300, 270, 240, 220};
@@ -1035,22 +1052,58 @@ void aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved()
     require(lockedByBias.next({20'000'000, 400}).reading.iso == 201, "and the lock holds it");
 }
 
-// The device's own limits can leave the exposure short of where the bias moves it: the lock is latched at the end of the wait.
-void aLockWhoseBiasTheDeviceCannotReachIsLatchedAtTheBound()
+// The device's own limits can leave the exposure short of where the bias moves it: readings that have stayed for a second
+// are what the lock holds, and one that never stays is held at the end of the wait.
+void aLockWhoseBiasTheDeviceCannotReachIsLatchedWhereItStays()
 {
-    BiasedLock lockedByBias;
-    // +2 stops of 20 ms and ISO 400, with a time and a sensitivity that stop at 33 ms and ISO 640 (1.07 stops).
-    lockedByBias.lock(2.0);
+    // +2 stops of 20 ms and ISO 400, with a time and a sensitivity that stop at 33 ms and ISO 640 (1.4 stops).
     const ExposureReading limit {33'333'333, 640};
-    for (int step = 0; step < 6; ++step)
-        require(lockedByBias.next(limit).ae == CameraControlState::searching, "at the device's limit, short of the exposure asked");
-    // A lock that a bias moves is waited for longer than other writes: a phone ramps over seconds.
+    BiasedLock stopped;
+    stopped.lock(2.0);
+    for (int step = 0; step < 31; ++step)
+        require(stopped.next(limit).ae == CameraControlState::searching, "at the device's limit for less than a second, short of the exposure asked");
+    const auto held = stopped.next(limit);
+    require(held.ae == CameraControlState::locked && held.reading.iso == 640, "readings that have stayed a second latch");
+    require(stopped.next({20'000'000, 400}).reading.iso == 640, "and the lock holds them");
+
+    // A ramp that stops partway: the second is counted from where it stops.
+    BiasedLock partway;
+    partway.lock(2.0);
+    for (const auto iso : {440u, 480u, 520u, 560u, 600u})
+        require(partway.next({20'000'000, iso}).ae == CameraControlState::searching, "a ramp on its way");
+    for (int step = 0; step < 31; ++step) require(partway.next(limit).ae == CameraControlState::searching, "stopped for less than a second");
+    require(partway.next(limit).ae == CameraControlState::locked, "stopped for a second");
+
+    // A device whose readings never stay is waited for longer than other writes: a phone ramps over seconds.
+    BiasedLock wandering;
+    wandering.lock(2.0);
     const std::uint64_t usual = ExposureTracker::waitBound(0, 33'333'333), wait = ExposureTracker::lockedMoveNanoseconds;
     require(wait == 3 * second && wait > usual, "longer than the wait of another write");
-    require(lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + usual + 1, limit, locked)).ae == CameraControlState::searching, "past that wait");
-    require(lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + wait, limit, locked)).ae == CameraControlState::searching, "within its own");
-    const auto held = lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + wait + 1, limit, locked));
-    require(held.ae == CameraControlState::locked && held.reading.iso == 640, "the wait ends it, at what the device holds");
+    const auto reads = [&](std::uint64_t at, std::uint32_t iso) {
+        return wandering.tracker.resolveFrame(frame(wandering.written + at, {20'000'000, iso}, locked)).ae;
+    };
+    require(reads(100 * millisecond, 500) == CameraControlState::searching, "at the start");
+    for (std::uint64_t at = 133 * millisecond; at <= wait; at += 33 * millisecond)
+        require(reads(at, (at / (33 * millisecond)) % 2 != 0 ? 640 : 500) == CameraControlState::searching, "within the wait");
+    require(reads(wait + 1, 640) == CameraControlState::locked, "the wait ends it, at what the device holds");
+}
+
+// A device that goes on adjusting ends the run of readings that stay short of the bias, as of those that are at rest: the
+// second is counted again from where it stops.
+void anAdjustingDeviceEndsTheRunOfReadingsThatStay()
+{
+    const ExposureReading limit {33'333'333, 640};
+    BiasedLock late;
+    late.lock(2.0);
+    const auto reads = [&](bool adjusting) {
+        const auto shown = late.tracker.resolveFrame(frame(late.at, limit, automatic, adjusting));
+        late.at += 33 * millisecond;
+        return shown.ae;
+    };
+    // The device has not taken the lock's mode yet: two frames begin a run, and then it adjusts for nearly a second.
+    for (int step = 0; step < 2; ++step) require(reads(false) == CameraControlState::searching, "short of the exposure asked");
+    for (int step = 0; step < 30; ++step) require(reads(true) == CameraControlState::searching, "adjusting");
+    require(late.next(limit).ae == CameraControlState::searching, "the readings have not stayed a second since");
 }
 
 // What the bias moves from is the exposure of the last frames before the sync time, where the preview had not settled before
@@ -2449,6 +2502,528 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     require(again.resolveFrame(frame(start + 3 * second + bound - 1, {33'333'333, 5000}, manual)).held, "for the whole bound");
 }
 
+// A device's format as a write of a lock's custom exposure reads it, and the exposure its automatic mode meters the
+// scene at with no bias. Another make's limits are other rows.
+struct PhoneFormat {
+    ExposureDuration shortest {1, 30000}, longest {1, 3};
+    float lowestIso {56.0f}, highestIso {5280.0f};
+    ExposureDuration frame {1, 30};
+};
+
+// A phone's camera as the backend drives it (writeSettingsOnQueue): an automatic exposure meters the scene with the
+// bias, a locked one holds what it has and takes a bias without moving, a custom one holds what was written. A change
+// applies from the second frame after its write, and the device says so.
+class PhoneCamera {
+public:
+    PhoneCamera(PhoneFormat takes, ExposureDuration sceneTime, float sceneIso, bool manualCamera = true)
+        : format(takes), manualExposure(manualCamera), sceneDuration(sceneTime), sceneSensitivity(sceneIso), duration(sceneTime),
+          iso(sceneIso), longestRun(takes.frame)
+    {
+    }
+
+    PhoneFormat format;
+    bool manualExposure;
+    ExposureDuration sceneDuration;  // what the automatic mode meters the scene at, with no bias
+    float sceneSensitivity;
+    ExposureTracker tracker;
+    ExposureLock lock;
+    CameraExposureMode mode {automatic};  // what the device holds; a custom exposure is `manual`
+    ExposureDuration duration;
+    float iso;
+    ExposureDuration longestRun;  // the longest frame the device runs at; the format's is the stream's
+    float bias {};
+    float metered {};  // the bias the automatic exposure meters with
+    std::uint64_t at {start};
+    unsigned writes {};  // custom exposures written
+    unsigned retimed {};  // the device configured for a change of the frames
+    bool delivers {true};  // the session delivers frames: before that the device states no exposure
+    CameraSettings held;
+    bool applied {};
+
+    [[nodiscard]] ExposureLock::Device device() const
+    {
+        return {delivers ? duration : ExposureDuration {0, 1}, delivers ? iso : 0.0f, bias, mode == manual, format.shortest,
+                format.longest, format.lowestIso, format.highestIso, format.frame};
+    }
+
+    [[nodiscard]] double light() const { return secondsOf(duration) * iso; }
+
+    void apply(const CameraSettings& wanted, bool force = false)
+    {
+        const bool hostLock = wanted.exposureMode == locked && manualExposure;
+        const bool leavesCustom = !hostLock && lock.release();
+        const bool lockDue = lock.waits();
+        const bool modeChanges = lockDue || exposureModeChanged(held, wanted, applied, force);
+        const bool biasChanges = lockDue || leavesCustom || exposureBiasChanged(held, wanted, applied, force);
+        if (modeChanges || biasChanges) {
+            const float stops = wanted.exposureBiasStops;
+            ExposureLock::Writes underLock;
+            if (hostLock) underLock = lock.write(device(), stops, modeChanges, biasChanges, force);
+            if (const auto restored = exposureFrameRestored(wanted.exposureMode, format.frame, longestRun)) longest(*restored);
+            bool begun = false;
+            const auto expect = [&](std::optional<ExposureReading> asked, double moves) {
+                const auto ticket = begun ? tracker.call(moves) : tracker.beginCall(wanted.exposureMode, at, asked, moves);
+                begun = true;
+                return ticket;
+            };
+            if (modeChanges && !(wanted.exposureMode == locked && hostLock && !underLock.lock)) {
+                tracker.reached(expect(std::nullopt, 0.0), at + 100 * millisecond);
+                // As an iPhone: what was written under a custom exposure is not metered with after it.
+                if (mode == manual && wanted.exposureMode == automatic) metered = 0.0f;
+                mode = wanted.exposureMode;
+            }
+            if (underLock.custom) custom(*underLock.custom, expect(underLock.custom->asked, underLock.custom->stops));
+            const std::optional<float> written = hostLock ? underLock.bias
+                : biasChanges && wanted.exposureMode != manual ? std::optional(stops) : std::nullopt;
+            if (written) {
+                const double moves = hostLock ? 0.0 : double(*written) - double(bias);
+                tracker.reached(expect(std::nullopt, moves), at + 66 * millisecond);
+                bias = metered = *written;
+            }
+        }
+        tracker.lockWaits(lock.waits());
+        held = wanted;
+        applied = true;
+    }
+
+    // The frames the device runs at change: it shortens an exposure longer than a frame, and the lock is retimed.
+    void runsFrames(ExposureDuration frame)
+    {
+        format.frame = frame;
+        longest(frame);
+        if (!lock.holdsCustom()) return;
+        ++retimed;
+        if (const auto moved = lock.retime(device())) custom(*moved, tracker.beginCall(locked, at, moved->asked, moved->stops));
+    }
+
+    ExposureDecision next()
+    {
+        if (pending && at >= pendingFrom) {
+            duration = pending->duration;
+            iso = pending->iso;
+            mode = manual;
+            pending.reset();
+        }
+        if (mode == automatic) {
+            duration = sceneDuration;
+            iso = std::clamp(sceneSensitivity * std::exp2(metered), format.lowestIso, format.highestIso);
+        }
+        const ExposureReading reading {exposureNanosecondsFloor(duration), exposureIsoNearest(iso)};
+        const auto shown = tracker.resolveFrame(frame(at, reading, mode));
+        at += 33 * millisecond;
+        // The backend writes a waiting lock on its queue (writeWaitingLock).
+        if (shown.lockReadable && lock.waits()) apply(held);
+        return shown;
+    }
+
+    // Runs until the state is `state`, at most `frames`: the frame it is at, or the last one.
+    ExposureDecision until(CameraControlState state, unsigned frames = 12)
+    {
+        ExposureDecision shown = next();
+        for (unsigned count = 1; count < frames && shown.ae != state; ++count) shown = next();
+        return shown;
+    }
+
+    // The guest's two writes of a lock that comes with a bias: the lock, then the bias (as the HAL writes them).
+    void lockWith(float stops)
+    {
+        CameraSettings wanted = held;
+        wanted.exposureMode = locked;
+        apply(wanted);
+        biasTo(stops);
+    }
+
+    void biasTo(float stops)
+    {
+        CameraSettings wanted = held;
+        wanted.exposureBiasStops = stops;
+        apply(wanted);
+    }
+
+    void unlock()
+    {
+        CameraSettings wanted = held;
+        wanted.exposureMode = automatic;
+        apply(wanted);
+    }
+
+    // A manual exposure, which lengthens the longest frame where it is longer.
+    void manualOf(ExposureDuration time, float sensitivity)
+    {
+        CameraSettings wanted = held;
+        wanted.exposureMode = manual;
+        wanted.exposureNanoseconds = exposureNanosecondsFloor(time);
+        wanted.iso = std::uint32_t(sensitivity);
+        apply(wanted);
+        duration = time;
+        iso = sensitivity;
+        if (compareExposureDurations(time, longestRun) > 0) longestRun = time;
+    }
+
+    // The camera is left and opened again: the open ends, and the admission writes the settings it holds again.
+    void reopen()
+    {
+        exposureOpenEnds(tracker, lock);
+        pending.reset();
+        apply(held, true);
+        tracker.configured(at);
+    }
+
+private:
+    // The longest frame is written: the device cuts an exposure that is longer.
+    void longest(ExposureDuration frame)
+    {
+        longestRun = frame;
+        if (compareExposureDurations(duration, frame) > 0) duration = frame;
+    }
+
+    void custom(const ExposureLock::Custom& written, ExposureTracker::Ticket ticket)
+    {
+        pending = written.write;
+        pendingFrom = at + 66 * millisecond;
+        tracker.reached(ticket, pendingFrom);
+        ++writes;
+    }
+
+    std::optional<ExposureWrite> pending;
+    std::uint64_t pendingFrom {};
+};
+
+double productOf(ExposureReading reading) { return double(reading.nanoseconds) * double(reading.iso); }
+
+bool within1Percent(double value, double expected) { return std::abs(value / expected - 1.0) <= 0.01; }
+
+// A settled preview of `camera`, then a lock: the exposure of the lock.
+ExposureReading lockedPreview(PhoneCamera& camera)
+{
+    CameraSettings wanted;
+    camera.apply(wanted);
+    require(camera.until(CameraControlState::converged, 40).ae == CameraControlState::converged, "the preview settles");
+    camera.lockWith(0.0f);
+    const auto shown = camera.until(CameraControlState::locked);
+    require(shown.ae == CameraControlState::locked && camera.mode == locked && camera.writes == 0, "a lock with no bias is the device's locked mode");
+    return shown.reading;
+}
+
+// The brightness slider of a camera app under a locked exposure: the guest's bias moves the exposure by as many stops, the
+// sensitivity first, and the state is locked again, with a photo stated as the preview is.
+void aBiasUnderALockMovesTheExposureByIt()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    const ExposureReading lockedAt = lockedPreview(camera);
+    require(lockedAt.nanoseconds == 10'000'000 && lockedAt.iso == 200, "the exposure of the lock");
+    for (const float stops : {2.0f, -2.0f, 1.0f}) {
+        camera.biasTo(stops);
+        require(camera.next().ae == CameraControlState::searching, "the frames before the change are searching");
+        const auto shown = camera.until(CameraControlState::locked);
+        require(shown.ae == CameraControlState::locked, "the lock is settled at the moved exposure");
+        require(camera.mode == manual, "as a custom exposure");
+        require(within1Percent(productOf(shown.reading), productOf(lockedAt) * std::exp2(stops)), "moved by the bias's stops");
+        require(shown.reading.nanoseconds == 10'000'000 || stops == -2.0f, "the sensitivity takes the change first");
+        const auto photo = camera.tracker.resolvePhoto(frame(camera.at, shown.reading, manual));
+        require(photo.ae == CameraControlState::locked && photo.reading.iso == shown.reading.iso, "a photo states the lock's");
+        for (int step = 0; step < 30; ++step) require(camera.next().ae == CameraControlState::locked, "and it stays locked");
+    }
+}
+
+// The exposure of the lock is the one that every move starts from: a slider at a far end and back gives the lock's own.
+void everyMoveOfTheBiasStartsFromTheExposureOfTheLock()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    const ExposureReading lockedAt = lockedPreview(camera);
+    for (const float stops : {1.0f, 2.0f, 8.0f, -8.0f, 3.0f}) {
+        camera.biasTo(stops);
+        const auto moved = camera.until(CameraControlState::locked);
+        require(!within1Percent(productOf(moved.reading), productOf(lockedAt)), "each move moves the exposure");
+    }
+    camera.biasTo(0.0f);
+    const auto back = camera.until(CameraControlState::locked);
+    require(back.ae == CameraControlState::locked && back.reading.nanoseconds == lockedAt.nanoseconds && back.reading.iso == lockedAt.iso,
+            "back at the lock's own bias it is the lock's exposure");
+}
+
+// Each format takes what it takes: a move past its limits, or past the frame, is as far as they let it go, and the lock is
+// settled there at once, with no wait for an exposure that cannot be.
+void aBiasPastTheLimitsIsSettledWhereTheyLeaveIt()
+{
+    struct Row {
+        const char* what;
+        PhoneFormat format;
+        ExposureDuration sceneTime;
+        float sceneIso, stops;
+        std::uint64_t nanoseconds;
+        std::uint32_t iso;
+    };
+    const PhoneFormat phone;
+    const PhoneFormat other {{1, 8000}, {1, 2}, 100.0f, 800.0f, {1, 30}};
+    const PhoneFormat fast {{1, 30000}, {1, 3}, 56.0f, 5280.0f, {1, 60}};
+    const PhoneFormat shortFormat {{1, 30000}, {1, 100}, 56.0f, 5280.0f, {1, 30}};
+    const Row rows[] = {
+        {"up within the limits", phone, {1, 100}, 200.0f, 2.0f, 10'000'000, 800},
+        {"down past the lowest sensitivity, the time shortens", phone, {1, 100}, 200.0f, -2.0f, 8'928'571, 56},
+        {"up past the highest sensitivity, the time lengthens to the frame", other, {1, 60}, 400.0f, 2.0f, 33'333'333, 800},
+        {"past the frame, the frame's", other, {1, 60}, 400.0f, 3.0f, 33'333'333, 800},
+        {"a dim lock at the top stays", phone, {1, 30}, 5280.0f, 2.0f, 33'333'333, 5280},
+        {"a bright lock at the bottom stays", phone, {1, 30000}, 56.0f, -2.0f, 33'333, 56},
+        {"down past the shortest, the shortest", other, {1, 4000}, 100.0f, -3.0f, 125'000, 100},
+        {"a faster frame cuts the time", fast, {1, 100}, 5280.0f, 2.0f, 16'666'666, 5280},
+        {"a format shorter than the frame", shortFormat, {1, 200}, 5280.0f, 3.0f, 10'000'000, 5280},
+    };
+    for (const Row& row : rows) {
+        PhoneCamera camera(row.format, row.sceneTime, row.sceneIso);
+        (void)lockedPreview(camera);
+        camera.biasTo(row.stops);
+        const auto shown = camera.until(CameraControlState::locked);
+        require(shown.ae == CameraControlState::locked, row.what);
+        require(within1Percent(double(shown.reading.nanoseconds), double(row.nanoseconds)) && shown.reading.iso == row.iso, row.what);
+        require(compareExposureDurations(camera.duration, row.format.longest) <= 0 && camera.iso >= row.format.lowestIso &&
+                    camera.iso <= row.format.highestIso,
+                row.what);
+    }
+}
+
+// The unlock goes back to the automatic mode with the guest's bias, so the exposure does not jump, and a lock taken again
+// at that bias holds it as it is.
+void anUnlockKeepsTheBiasAndTheExposure()
+{
+    PhoneCamera camera({}, {1, 100}, 400.0f);
+    (void)lockedPreview(camera);
+    camera.biasTo(-2.0f);
+    const auto under = camera.until(CameraControlState::locked);
+    camera.unlock();
+    const auto after = camera.until(CameraControlState::converged, 40);
+    require(camera.mode == automatic && camera.metered == -2.0f, "the device is automatic and meters with the bias");
+    require(after.ae == CameraControlState::converged && within1Percent(productOf(after.reading), productOf(under.reading)),
+            "the exposure the lock held");
+    camera.lockWith(-2.0f);
+    const auto again = camera.until(CameraControlState::locked);
+    require(again.ae == CameraControlState::locked && camera.mode == locked && within1Percent(productOf(again.reading), productOf(under.reading)),
+            "a lock at that bias holds it, and does not apply the bias again");
+    camera.biasTo(-1.0f);
+    require(within1Percent(productOf(camera.until(CameraControlState::locked).reading), 2 * productOf(under.reading)),
+            "a move from there is the difference");
+}
+
+// A lock and a bias in one write (the first of a camera) move the exposure the device held by the difference.
+void aLockAndABiasInOneWriteMoveTheExposureTheDeviceHeld()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    const auto preview = camera.until(CameraControlState::converged, 40);
+    CameraSettings wanted = camera.held;
+    wanted.exposureMode = locked;
+    wanted.exposureBiasStops = 1.0f;
+    camera.apply(wanted);
+    const auto shown = camera.until(CameraControlState::locked);
+    require(shown.ae == CameraControlState::locked && within1Percent(productOf(shown.reading), 2 * productOf(preview.reading)), "one stop up");
+}
+
+// A manual exposure that the guest locks: the bias it set while it was manual moved nothing, and the lock holds that exposure.
+void aLockAfterAManualExposureDoesNotJump()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    (void)camera.until(CameraControlState::converged, 40);
+    CameraSettings wanted = camera.held;
+    wanted.exposureMode = manual;
+    camera.apply(wanted);
+    camera.duration = {1, 50};
+    camera.iso = 100.0f;
+    (void)camera.next();
+    wanted.exposureBiasStops = 2.0f;
+    camera.apply(wanted);
+    wanted.exposureMode = locked;
+    camera.apply(wanted);
+    const auto shown = camera.until(CameraControlState::locked);
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 20'000'000 && shown.reading.iso == 100,
+            "the manual exposure, and no bias on top of it");
+}
+
+// A bias set while the exposure is manual is written when the exposure is automatic again: the device never had it.
+void aBiasSetUnderAManualExposureIsWrittenWhenTheExposureIsAutomaticAgain()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    const auto preview = camera.until(CameraControlState::converged, 40);
+    CameraSettings wanted = camera.held;
+    wanted.exposureMode = manual;
+    camera.apply(wanted);
+    wanted.exposureBiasStops = 2.0f;
+    camera.apply(wanted);
+    require(camera.bias == 0.0f, "a manual exposure takes no bias");
+    wanted.exposureMode = automatic;
+    camera.apply(wanted);
+    const auto shown = camera.until(CameraControlState::converged, 40);
+    require(camera.bias == 2.0f && within1Percent(productOf(shown.reading), 4 * productOf(preview.reading)),
+            "the automatic exposure meters with it");
+}
+
+// A rate that changes under a lock moves the frame the time must fit: the exposure stays as bright within it.
+void aRateChangeKeepsTheBrightnessOfTheLock()
+{
+    PhoneCamera camera({}, {1, 30}, 400.0f);
+    (void)lockedPreview(camera);
+    camera.runsFrames({1, 60});
+    require(camera.writes == 0, "a lock at its own bias writes nothing");
+    camera.runsFrames({1, 30});
+    camera.biasTo(1.0f);
+    const auto before = camera.until(CameraControlState::locked);
+    require(before.reading.nanoseconds == 33'333'333 && before.reading.iso == 800, "a stop up at thirty frames");
+    camera.runsFrames({1, 60});
+    const auto faster = camera.until(CameraControlState::locked);
+    require(faster.ae == CameraControlState::locked && faster.reading.nanoseconds == 16'666'666 && faster.reading.iso == 1600,
+            "the time the frame takes, and the rest in sensitivity");
+    require(camera.writes == 2, "one write for the faster rate");
+    camera.runsFrames({1, 30});
+    const auto back = camera.until(CameraControlState::locked);
+    require(back.reading.nanoseconds == 33'333'333 && back.reading.iso == 800 && camera.writes == 3, "and back");
+    camera.runsFrames({1, 24});
+    require(camera.writes == 3, "a frame the exposure fits writes nothing");
+}
+
+// A rewrite of settings that the device may have lost (a format or a rate, an interruption) puts the lock's exposure
+// back, also where the device has gone automatic and at another one.
+void aRewriteOfLostSettingsPutsTheLocksExposureBack()
+{
+    for (const float stops : {0.0f, 1.0f}) {
+        PhoneCamera camera({}, {1, 100}, 200.0f);
+        const auto lockedAt = lockedPreview(camera);
+        camera.biasTo(stops);
+        (void)camera.until(CameraControlState::locked);
+        camera.mode = automatic;
+        camera.sceneSensitivity = 1600.0f;
+        (void)camera.next();
+        camera.apply(camera.held, true);
+        const auto shown = camera.until(CameraControlState::locked);
+        require(shown.ae == CameraControlState::locked && within1Percent(productOf(shown.reading), productOf(lockedAt) * std::exp2(stops)),
+                "the lock's exposure, moved by its bias");
+    }
+}
+
+// Under a lock, a region alone is written to no exposure, and a camera without manual exposure keeps the locked mode, which a
+// bias does not move.
+void aRegionUnderALockAndACameraWithoutManualExposureWriteNoCustomExposure()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    (void)lockedPreview(camera);
+    camera.biasTo(1.0f);
+    const auto held = camera.until(CameraControlState::locked);
+    CameraSettings wanted = camera.held;
+    wanted.aeRegion = CameraRegion {0.1f, 0.1f, 0.2f, 0.2f, 1};
+    camera.apply(wanted);
+    const auto after = camera.next();
+    require(after.ae == CameraControlState::locked && after.reading.iso == held.reading.iso && camera.writes == 1, "a region alone is no write");
+
+    PhoneCamera zoom({}, {1, 100}, 200.0f, false);
+    const auto lockedAt = lockedPreview(zoom);
+    zoom.biasTo(1.0f);
+    const auto shown = zoom.until(CameraControlState::locked, 60);
+    require(zoom.writes == 0 && zoom.mode == locked && shown.reading.iso == lockedAt.iso, "a locked mode that a bias does not move");
+}
+
+// A camera that is left and opened again keeps no lock's exposure: the lock its settings hold is taken from what the camera
+// meters then, moved by the bias.
+void aCameraOpenedAgainTakesItsLockAnew()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    (void)lockedPreview(camera);
+    camera.biasTo(1.0f);
+    (void)camera.until(CameraControlState::locked);
+    // Left, and pointed at a darker scene, which the device meters.
+    camera.mode = automatic;
+    camera.sceneSensitivity = 1600.0f;
+    (void)camera.next();
+    camera.reopen();
+    const auto shown = camera.until(CameraControlState::locked);
+    require(shown.ae == CameraControlState::locked && within1Percent(productOf(shown.reading), 2.0 * 1600.0 * 10'000'000),
+            "the new scene, moved by the bias");
+}
+
+// A lock with a bias that is written before the session delivers, when the device states no exposure, is written once it
+// does, with its bias, whether the guest wrote the two at once or one after the other; an unlock before that leaves nothing
+// waiting.
+void aLockBeforeTheSessionDeliversIsWrittenWhenItDoes()
+{
+    for (const bool twoWrites : {false, true}) {
+        PhoneCamera camera({}, {1, 100}, 200.0f);
+        camera.delivers = false;
+        if (twoWrites) {
+            camera.lockWith(1.0f);
+        } else {
+            CameraSettings wanted;
+            wanted.exposureMode = locked;
+            wanted.exposureBiasStops = 1.0f;
+            camera.apply(wanted);
+        }
+        require(camera.mode == automatic && camera.writes == 0, "no lock of an exposure that no frame has shown");
+        camera.delivers = true;
+        require(camera.next().ae == CameraControlState::searching, "not locked yet");
+        const auto shown = camera.until(CameraControlState::locked);
+        require(shown.ae == CameraControlState::locked && camera.mode == locked &&
+                    within1Percent(productOf(shown.reading), 2.0 * 200.0 * 10'000'000),
+                "the lock, with its bias");
+        camera.biasTo(0.0f);
+        const auto back = camera.until(CameraControlState::locked);
+        require(within1Percent(productOf(back.reading), 200.0 * 10'000'000), "and the slider moves from it");
+    }
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.delivers = false;
+    camera.lockWith(1.0f);
+    camera.unlock();
+    camera.delivers = true;
+    require(camera.until(CameraControlState::converged, 40).ae == CameraControlState::converged && camera.mode == automatic,
+            "an unlock leaves nothing waiting");
+}
+
+// A manual exposure longer than a frame lengthens the frames, and they stay so: whatever is not manual runs at the stream's
+// again, and a lock of that manual exposure keeps its brightness within it, also as the bias moves it up.
+void aLockAfterALongManualExposureKeepsTheStreamsFrame()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    (void)camera.until(CameraControlState::converged, 40);
+    camera.manualOf({1, 5}, 100.0f);
+    camera.lockWith(0.0f);
+    const auto shown = camera.until(CameraControlState::locked);
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 33'333'333 && shown.reading.iso == 600 &&
+                compareExposureDurations(camera.longestRun, {1, 30}) == 0,
+            "the manual exposure's brightness in the stream's frame");
+    camera.biasTo(1.0f);
+    const auto up = camera.until(CameraControlState::locked);
+    require(up.reading.nanoseconds == 33'333'333 && up.reading.iso == 1200, "a stop up in the sensitivity alone");
+
+    PhoneCamera automatics({}, {1, 100}, 200.0f);
+    automatics.apply(CameraSettings {});
+    automatics.manualOf({1, 5}, 100.0f);
+    require(compareExposureDurations(automatics.longestRun, {1, 5}) == 0, "a long manual exposure lengthens the frames");
+    automatics.unlock();
+    require(compareExposureDurations(automatics.longestRun, {1, 30}) == 0, "which the automatic exposure does not keep");
+}
+
+// A change of the frames configures the device only for a lock's custom exposure: not for an automatic exposure, for a lock
+// at its own bias or for a camera without manual exposure.
+void aRateChangeConfiguresNothingWhereNothingIsWritten()
+{
+    PhoneCamera camera({}, {1, 100}, 200.0f);
+    camera.apply(CameraSettings {});
+    camera.runsFrames({1, 60});
+    (void)lockedPreview(camera);
+    camera.runsFrames({1, 30});
+    require(camera.retimed == 0, "no custom exposure, nothing to configure");
+    camera.biasTo(1.0f);
+    camera.runsFrames({1, 60});
+    require(camera.retimed == 1, "a custom one is worked out again");
+    camera.unlock();
+    camera.runsFrames({1, 30});
+    require(camera.retimed == 1, "and none after the unlock");
+
+    PhoneCamera zoom({}, {1, 100}, 200.0f, false);
+    (void)lockedPreview(zoom);
+    zoom.biasTo(1.0f);
+    zoom.runsFrames({1, 60});
+    require(zoom.retimed == 0, "nothing of a camera without manual exposure");
+}
+
 }  // namespace
 
 int main()
@@ -2457,6 +3032,7 @@ int main()
     aDurationOutsideTheFormatsRangeIsBroughtInside();
     aDurationJustUnderAFormatsShortestIsTheShortest();
     theRangeStatedToTheGuestLiesInsideTheDevicesOwn();
+    aLongestExposureJustOverAFrameIntervalIsStatedAsTheInterval();
     aSensitivityOutsideTheFormatsRangeIsBroughtInside();
     aFormatThatStatesNoRangeLeavesTheExposureUnwritten();
     aWriteOfTheExposureIsMadeOnlyWhenTheExposureChanges();
@@ -2498,7 +3074,8 @@ int main()
     aWaitThatEndsWithoutAnAnswerStatesNothingAsAsked();
     aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt();
     aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved();
-    aLockWhoseBiasTheDeviceCannotReachIsLatchedAtTheBound();
+    aLockWhoseBiasTheDeviceCannotReachIsLatchedWhereItStays();
+    anAdjustingDeviceEndsTheRunOfReadingsThatStay();
     theExposureABiasMovesFromIsTheOneOfTheFramesBeforeTheSyncTime();
     aBiasThatMovesNothingIsNotWaitedFor();
     aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag();
@@ -2538,5 +3115,19 @@ int main()
     anInterruptedStartStartsItsTimeAgain();
     aStartWithNoManualExposureHoldsNothing();
     aStartWaitsForEveryPartOfTheManualExposure();
+    aBiasUnderALockMovesTheExposureByIt();
+    everyMoveOfTheBiasStartsFromTheExposureOfTheLock();
+    aBiasPastTheLimitsIsSettledWhereTheyLeaveIt();
+    anUnlockKeepsTheBiasAndTheExposure();
+    aLockAndABiasInOneWriteMoveTheExposureTheDeviceHeld();
+    aLockAfterAManualExposureDoesNotJump();
+    aBiasSetUnderAManualExposureIsWrittenWhenTheExposureIsAutomaticAgain();
+    aRateChangeKeepsTheBrightnessOfTheLock();
+    aRewriteOfLostSettingsPutsTheLocksExposureBack();
+    aRegionUnderALockAndACameraWithoutManualExposureWriteNoCustomExposure();
+    aCameraOpenedAgainTakesItsLockAnew();
+    aLockBeforeTheSessionDeliversIsWrittenWhenItDoes();
+    aLockAfterALongManualExposureKeepsTheStreamsFrame();
+    aRateChangeConfiguresNothingWhereNothingIsWritten();
     return 0;
 }

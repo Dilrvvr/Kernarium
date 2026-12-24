@@ -37,8 +37,17 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-CHECKS = 45
+CHECKS = 49
 SUMMARY = f"PASS: {CHECKS} checks, 0 failed\n"
+# The fixtures of the images before a CPU-only buffer was kept name the check they had in its place, and end before
+# the checks that came after it.
+LATER_CHECKS = ("front-buffer-refused", "cpu-reaches-host", "cpu-planes", "cpu-width-limit")
+EARLIER_CHECKS = [
+    name.replace("cpu-only-lockable", "cpu-only-unsupported")
+    for name in runner.required_checks()
+    if name not in LATER_CHECKS
+]
+EARLIER = len(EARLIER_CHECKS)
 
 
 def fixture(name: str) -> str:
@@ -94,14 +103,14 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(
             by_name["texture-format-240x400"].notes[0].split(" by ")[0], "internal format 0x8051"
         )
-        self.assertEqual(len(by_name["gpu-cpu-refused"].notes), 4)
-        self.assertEqual(len(by_name["cpu-only-unsupported"].notes), 3)
+        self.assertEqual(len(by_name["gpu-cpu-refused"].notes), 5)
+        self.assertEqual(len(by_name["cpu-only-lockable"].notes), 5)
         self.assertEqual(by_name["supported-240x400"].notes, [])
 
     def test_the_accepted_release_fails_where_it_did(self) -> None:
         """The accepted release as a guest ran it: no GPU-only buffer, and a CPU-only buffer reported supported."""
         report = runner.parse(fixture("accepted-image.txt"))
-        self.assertEqual(report.final, ("FAIL", CHECKS, CHECKS - 4))
+        self.assertEqual(report.final, ("FAIL", EARLIER, EARLIER - 4))
         self.assertEqual(report.exit_status, 1)
         verdicts = {check.name: check.verdict for check in report.checks}
         # The baseline outcomes of the global checks, as observed: every combination with the CPU is refused
@@ -123,7 +132,7 @@ class FixtureTests(unittest.TestCase):
                 self.assertEqual(
                     verdicts[f"{check}-{width}x{height}"], "FAIL", (check, width, height)
                 )
-        problems = runner.evaluate(report)
+        problems = runner.evaluate(report, EARLIER_CHECKS)
         self.assertIn(
             "allocated-240x400 FAIL: AHardwareBuffer_allocate -> -2147483648 (0x80000000)", problems
         )
@@ -139,18 +148,19 @@ class FixtureTests(unittest.TestCase):
         self.assertFalse(
             any(problem.startswith("gpu-cpu-refused") for problem in problems), problems
         )
-        self.assertIn(f"4 of {CHECKS} checks passed ({CHECKS} required)", runner.summary(report))
+        self.assertIn(f"4 of {EARLIER} checks passed ({CHECKS} required)", runner.summary(report))
+        self.assertIn("the check cpu-only-lockable has no line", runner.evaluate(report))
 
     def test_the_image_that_refuses_the_query_but_leaves_the_output_is_not_a_proof(self) -> None:
         """The second proof image: the Vulkan driver refuses the 24-bit buffer (the query, the properties and the
         import) and accepts the four-byte controls, but the refused query leaves the limits of the query that was
         accepted before it in the caller's output, where the specification says zeros."""
         report = runner.parse(fixture("uncleared-image.txt"))
-        self.assertEqual(report.final, ("FAIL", CHECKS, 1))
+        self.assertEqual(report.final, ("FAIL", EARLIER, 1))
         self.assertEqual(report.exit_status, 1)
         failed = sorted(check.name for check in report.checks if check.verdict != "PASS")
         self.assertEqual(failed, ["vulkan-query-refused"])
-        problems = runner.evaluate(report)
+        problems = runner.evaluate(report, EARLIER_CHECKS)
         self.assertEqual(len(problems), 2, problems)
         self.assertEqual(problems[0], "the last line says FAIL")
         self.assertTrue(
@@ -300,12 +310,12 @@ class FixtureTests(unittest.TestCase):
             problems,
         )
         text = replacing(
-            fixture("accepted-image.txt"), "FAIL: ", f"FAIL: {CHECKS} checks, 3 failed"
+            fixture("accepted-image.txt"), "FAIL: ", f"FAIL: {EARLIER} checks, 3 failed"
         )
         problems = runner.evaluate(runner.parse(text))
         self.assertTrue(
             any(
-                f"counts {CHECKS} checks and 3 failed, the lines hold {CHECKS} and {CHECKS - 4}"
+                f"counts {EARLIER} checks and 3 failed, the lines hold {EARLIER} and {EARLIER - 4}"
                 in problem
                 for problem in problems
             ),

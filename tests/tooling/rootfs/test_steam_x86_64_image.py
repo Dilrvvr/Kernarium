@@ -2342,7 +2342,7 @@ class SealedAudit(unittest.TestCase):
             mock.patch.object(
                 image.package_files,
                 "expected",
-                lambda given: (asked.append(given), pinned_files(root))[1],
+                lambda given, ours=None: (asked.append(given), pinned_files(root))[1],
             ),
             mock.patch.object(
                 sys,

@@ -192,7 +192,7 @@ bool perform_crossing_access(::uml::memory::Tlb &tlb, std::uint64_t first,
 	if (code == nullptr)
 		return false;
 	std::uint32_t word;
-	std::memcpy(&word, code, sizeof(word));
+	::uml::memory::load_from_guest(&word, code, sizeof(word));
 	Form form;
 	if (!decode(word, form) || form.load == write ||
 	    bytes != (form.pair ? 2U * form.size : form.size))

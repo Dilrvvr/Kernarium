@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* A guest's aligned access is one host access: another vCPU that runs at the
  * same time sees the old value or the new one, never bytes of both. The copy
- * rule is checked over every alignment and length, and the paths that use it
- * against a second thread. Each row is bounded by count and by time. */
+ * rule is checked over every alignment and length, and against a second thread
+ * through the engine's fetch, read and write and through a kernel's write to
+ * user memory. Each row is bounded by count and by time. */
 #include "memory/guest_copy.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "require.hpp"
@@ -107,6 +108,139 @@ template <typename Check> [[nodiscard]] std::uint64_t hunt(const char* what, Che
     return word == first_word ? 1U : word == second_word ? 2U : 0U;
 }
 
+/* Two patterns of which every byte differs, for runs of up to 16 bytes. */
+using Run = std::array<std::byte, 16>;
+
+[[nodiscard]] constexpr Run run_from(unsigned first) noexcept {
+    Run run{};
+    for (unsigned index = 0; index < run.size(); ++index)
+        run[index] = static_cast<std::byte>(first + index);
+    return run;
+}
+
+constexpr Run first_run = run_from(0x10);
+constexpr Run second_run = run_from(0xa0);
+
+/* 1 and 2 for the first `length` bytes of the two patterns, 0 otherwise. */
+[[nodiscard]] unsigned which_run(const std::byte* got, std::size_t length) noexcept {
+    return std::memcmp(got, first_run.data(), length) == 0 ? 1U
+        : std::memcmp(got, second_run.data(), length) == 0 ? 2U
+                                                           : 0U;
+}
+
+/* The other side of a race is one access of the test's own, as a vCPU's store
+ * or load of 2, 4 or 16 bytes is. */
+void store_once(std::byte* at, const Run& run, std::size_t length) noexcept {
+    std::array<std::uint64_t, 2> value{};
+    std::memcpy(value.data(), run.data(), length);
+    if (length == 2)
+        __asm__ volatile("strh %w1, [%0]" : : "r"(at), "r"(value[0]) : "memory");
+    else if (length == 4)
+        __asm__ volatile("str %w1, [%0]" : : "r"(at), "r"(value[0]) : "memory");
+    else
+        __asm__ volatile("stp %1, %2, [%0]" : : "r"(at), "r"(value[0]), "r"(value[1]) : "memory");
+}
+
+[[nodiscard]] Run load_once(const std::byte* at, std::size_t length) noexcept {
+    std::array<std::uint64_t, 2> value{};
+    if (length == 2)
+        __asm__ volatile("ldrh %w0, [%1]" : "=r"(value[0]) : "r"(at) : "memory");
+    else if (length == 4)
+        __asm__ volatile("ldr %w0, [%1]" : "=r"(value[0]) : "r"(at) : "memory");
+    else
+        __asm__ volatile("ldp %0, %1, [%2]" : "=r"(value[0]), "=r"(value[1]) : "r"(at) : "memory");
+    Run run{};
+    std::memcpy(run.data(), value.data(), length);
+    return run;
+}
+
+/* Hunts `check` while a second thread writes the two patterns in turn. */
+template <typename Write, typename Check>
+[[nodiscard]] std::uint64_t race(const char* what, Write write, Check check) {
+    std::atomic<bool> done{false};
+    std::thread writer{[&] {
+        while (!done.load(std::memory_order_relaxed)) {
+            write(second_run);
+            write(first_run);
+        }
+    }};
+    const auto torn = hunt(what, check);
+    done = true;
+    writer.join();
+    return torn;
+}
+
+/* 16 bytes, and 2 and 4 bytes that cross 8 but not 16, in both directions;
+ * then a kernel's write to user memory against the engine's fetch. `view` is
+ * another mapping of the page at `base`. */
+[[nodiscard]] std::uint64_t hunt_runs(
+    StaticGuestMemory& memory, std::byte* view, unsigned long generation, unsigned long base) {
+    std::uint64_t torn = 0;
+    const struct {
+        const char* read;
+        const char* write;
+        std::size_t offset;
+        std::size_t length;
+    } shapes[] = {
+        {"read of 16 bytes", "write of 16 bytes", 32, 16},
+        {"read of 2 unaligned bytes", "write of 2 unaligned bytes", 39, 2},
+        {"read of 4 unaligned bytes", "write of 4 unaligned bytes", 38, 4},
+    };
+    for (const auto& shape : shapes) {
+        std::byte* const at = view + shape.offset;
+        store_once(at, first_run, shape.length);
+        torn += race(
+            shape.read, [&](const Run& run) { store_once(at, run, shape.length); },
+            [&] {
+                Run got{};
+                require(memory.read(base + shape.offset, std::span{got}.first(shape.length)));
+                return which_run(got.data(), shape.length);
+            });
+        torn += race(
+            shape.write,
+            [&](const Run& run) {
+                require(memory.write(base + shape.offset, std::span{run}.first(shape.length)));
+            },
+            [&] { return which_run(load_once(at, shape.length).data(), shape.length); });
+    }
+    const struct {
+        const char* what;
+        std::size_t offset;
+        std::size_t length;
+    } kernel_writes[] = {
+        {"kernel write of one word", 8, 4},
+        {"kernel write of three words", 0, 12},
+    };
+    for (const auto& shape : kernel_writes) {
+        const auto write = [&](const Run& run) {
+            require(darwin_uml_static_vm_copy_kernel_write(
+                        base + shape.offset, run.data(), shape.length) == 0);
+        };
+        require(darwin_uml_static_vm_activate(generation) == 0);
+        write(first_run);
+        torn += race(
+            shape.what,
+            [&](const Run& run) {
+                require(darwin_uml_static_vm_activate(generation) == 0);
+                write(run);
+            },
+            [&] {
+                Run got{};
+                require(memory.fetch(base + shape.offset, std::span{got}.first(shape.length)));
+                /* Each word is whole; different words may differ in age. */
+                unsigned age = 0;
+                for (std::size_t word = 0; word < shape.length; word += 4) {
+                    const bool old = std::memcmp(&got[word], &first_run[word], 4) == 0;
+                    if (!old && std::memcmp(&got[word], &second_run[word], 4) != 0)
+                        return 0U;
+                    age |= old ? 1U : 2U;
+                }
+                return age;
+            });
+    }
+    return torn;
+}
+
 void test_a_second_thread_never_sees_a_torn_word() {
     constexpr unsigned long generation = 611;
     constexpr unsigned long base = 0x1000'0000;
@@ -182,6 +316,7 @@ void test_a_second_thread_never_sees_a_torn_word() {
         done = true;
         writer.join();
     }
+    torn += hunt_runs(memory, reinterpret_cast<std::byte*>(view), generation, base);
     require(torn == 0);
     require(munmap(view, page) == 0);
     require(darwin_uml_static_vm_destroy(generation) == 0);

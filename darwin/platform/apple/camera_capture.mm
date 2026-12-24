@@ -347,7 +347,8 @@ std::optional<VideoFormatFacts> factsOf(AVCaptureDeviceFormat* format, float zoo
     facts.isoMinimum = exposureIsoCeiling(format.minISO);
     facts.isoMaximum = exposureIsoFloor(format.maxISO);
     facts.exposureMinimumNanoseconds = exposureNanosecondsCeiling({format.minExposureDuration.value, format.minExposureDuration.timescale});
-    facts.exposureMaximumNanoseconds = exposureNanosecondsFloor({format.maxExposureDuration.value, format.maxExposureDuration.timescale});
+    facts.exposureMaximumNanoseconds =
+        exposureLongestStated(exposureNanosecondsFloor({format.maxExposureDuration.value, format.maxExposureDuration.timescale}));
 #endif
     return facts;
 }
@@ -649,7 +650,7 @@ std::vector<Entry> discover()
         info.isoMaximum = isoMaximum;
         // The range the guest is told lies inside the device's: its shortest rounded up, its longest rounded down.
         info.exposureMinimumNanoseconds = exposureNanosecondsCeiling(shortestExposure);
-        info.exposureMaximumNanoseconds = exposureNanosecondsFloor(longestExposure);
+        info.exposureMaximumNanoseconds = exposureLongestStated(exposureNanosecondsFloor(longestExposure));
         info.aperture = device.lensAperture;
         info.minimumFocusDistanceMillimetres = device.minimumFocusDistance > 0 ? float(device.minimumFocusDistance) : 0.0f;
         info.maximumWhiteBalanceGain = device.maxWhiteBalanceGain;
@@ -797,6 +798,8 @@ struct RunningCamera : StreamCache {
     VideoStabilizationHeld stabilization;
     // What the guest last asked of it, as the applies of the camera's settings said (also those that left the rest alone).
     StabilizationWish stabilizationWish;
+    // The exposure of a lock whose bias the guest moves.
+    ExposureLock exposureLock;
 };
 
 // The rate a stream runs at while the system's pressure caps it, and how it is
@@ -917,6 +920,30 @@ TimingSteps timingStepsOf(AVCaptureDevice* device)
 }
 
 #if TARGET_OS_IOS
+ExposureDuration exposureDurationOf(CMTime time)
+{
+    return {time.value, time.timescale};
+}
+
+// What a write of a lock's custom exposure reads of the device (ExposureLock). `streams`: the device runs a video's rate.
+ExposureLock::Device lockedDeviceOf(AVCaptureDevice* device, bool streams)
+{
+    AVCaptureDeviceFormat* format = device.activeFormat;
+    ExposureLock::Device held;
+    held.duration = exposureDurationOf(device.exposureDuration);
+    held.iso = device.ISO;
+    held.biasStops = device.exposureTargetBias;
+    held.custom = device.exposureMode == AVCaptureExposureModeCustom;
+    held.shortest = exposureDurationOf(format.minExposureDuration);
+    held.longest = exposureDurationOf(format.maxExposureDuration);
+    held.lowestIso = format.minISO;
+    held.highestIso = format.maxISO;
+    // A custom exposure longer than the longest frame duration lengthens the frames. A stream's own is its shortest (activate
+    // sets both), which a manual exposure's lengthening leaves.
+    held.longestFrame = exposureDurationOf(streams ? device.activeVideoMinFrameDuration : device.activeVideoMaxFrameDuration);
+    return held;
+}
+
 // What activating a device did about its dynamic aspect ratio, for the record: the one pinned, the one the device
 // reports afterwards and the output dimensions it reports.
 struct RatioFacts {
@@ -1363,8 +1390,14 @@ public:
         // alone does not write the mode, so that neither undoes the other. A region alone under a lock is not written (the
         // device meters nothing then, and the lock written again would begin a target that has lost the bias under way): the
         // settings kept here hold it, and the write of the mode that unlocks carries it.
-        const bool modeChanges = exposureModeChanged(running.settings, settings, running.applied, force);
-        const bool biasChanges = exposureBiasChanged(running.settings, settings, running.applied, force);
+        // A locked device takes a bias without moving the exposure it holds: a camera with manual exposure writes the
+        // lock's exposure moved by the bias instead.
+        const bool hostLock = settings.exposureMode == CameraExposureMode::locked && info.manualExposure;
+        const bool leavesCustom = !hostLock && running.exposureLock.release();
+        // A lock that found no exposure to keep (ExposureLock::waits) is written anew, its mode and its bias.
+        const bool lockDue = running.exposureLock.waits();
+        const bool modeChanges = lockDue || exposureModeChanged(running.settings, settings, running.applied, force);
+        const bool biasChanges = lockDue || leavesCustom || exposureBiasChanged(running.settings, settings, running.applied, force);
         // A region among moves that go on is written with no new wait (beginsSettling).
         const bool settles = (modeChanges || biasChanges) &&
                              entry.exposureTracker->beginsSettling(running.settings, settings, running.applied, force, settleNow());
@@ -1386,6 +1419,17 @@ public:
             };
             const CameraExposureMode kind = settings.exposureMode == CameraExposureMode::manual && !info.manualExposure
                 ? CameraExposureMode::continuousAuto : settings.exposureMode;
+            const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
+            // Read before anything is written: the exposure of the lock is the one the device holds now.
+            ExposureLock::Writes underLock;
+            if (hostLock)
+                underLock = running.exposureLock.write(lockedDeviceOf(device, running.video), bias, modeChanges, biasChanges, force);
+            // After the lock has read the exposure: a stream's frame put back after a long manual one cuts it.
+            if (running.video) each([&] {
+                if (const auto frame = exposureFrameRestored(kind, exposureDurationOf(device.activeVideoMinFrameDuration),
+                                                             exposureDurationOf(device.activeVideoMaxFrameDuration)))
+                    device.activeVideoMaxFrameDuration = CMTimeMake(frame->value, frame->timescale);
+            });
             bool begun = false;
             const auto expect = [&](std::optional<ExposureReading> asked, double moves, auto&& call) {
                 // The target begins with its first call, and the stops a bias moves the exposure by are known before the
@@ -1421,7 +1465,7 @@ public:
                                });
                     }
                 } else if (settings.exposureMode == CameraExposureMode::locked) {
-                    if ([device isExposureModeSupported:AVCaptureExposureModeLocked]) {
+                    if ((!hostLock || underLock.lock) && [device isExposureModeSupported:AVCaptureExposureModeLocked]) {
                         expect(std::nullopt, 0.0, [&](ExposureTracker::Ticket ticket) {
                             device.exposureMode = AVCaptureExposureModeLocked;
                             tracker->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
@@ -1434,16 +1478,29 @@ public:
                     });
                 }
             }
-            if (biasChanges && settings.exposureMode != CameraExposureMode::manual) {
-                const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
+            // A custom exposure that is refused must not cost the bias, which the unlock goes back to.
+            if (underLock.custom) each([&] {
+                const ExposureLock::Custom& custom = *underLock.custom;
+                expect(custom.asked, custom.stops, [&](ExposureTracker::Ticket ticket) {
+                    [device setExposureModeCustomWithDuration:CMTimeMake(custom.write.duration.value, custom.write.duration.timescale)
+                                                          ISO:custom.write.iso
+                                            completionHandler:settledBy(ticket)];
+                });
+            });
+            const std::optional<float> written = hostLock ? underLock.bias
+                : biasChanges && settings.exposureMode != CameraExposureMode::manual ? std::optional(bias) : std::nullopt;
+            if (written) {
                 // The bias moves the exposure the device holds, a locked one too, which a locked device does not call an
-                // adjustment: the tracker waits for the frames to reach it (exposure_control.hpp).
-                const double moves = double(bias) - double(device.exposureTargetBias);
+                // adjustment: the tracker waits for the frames to reach it (exposure_control.hpp). Under a host lock it moves
+                // nothing: the custom exposure is what moves.
+                const double moves = hostLock ? 0.0 : double(*written) - double(device.exposureTargetBias);
                 expect(std::nullopt, moves, [&](ExposureTracker::Ticket ticket) {
-                    [device setExposureTargetBias:bias completionHandler:settledBy(ticket)];
+                    [device setExposureTargetBias:*written completionHandler:settledBy(ticket)];
                 });
             }
         });
+        // A frame says when the device states an exposure for a lock that waits for one (writeWaitingLock).
+        entry.exposureTracker->lockWaits(running.exposureLock.waits());
         // Focus. The point of interest comes first: the device takes it up when the
         // focus mode is set. A new trigger runs one scan in any mode (the device
         // locks where it ends), and a stop ends a scan that is under way, the lens
@@ -1524,6 +1581,48 @@ public:
         running.focusStopSerial = settings.focusStopSerial;
         running.focusDistanceSerial = settings.focusDistanceSerial;
         running.applied = true;
+    }
+
+    // A lock that found no exposure to keep is written, now that a frame has said the device states one, or that the session
+    // of a camera that delivers no frames has started.
+    void writeWaitingLock(std::size_t camera)
+    {
+        const auto found = cameras_.find(camera);
+        if (stopped_ || found == cameras_.end() || found->second.input == nil || !found->second.exposureLock.waits()) return;
+        writeSettingsOnQueue(camera, found->second.settings, false);
+    }
+
+    // The frames the device runs at have changed (a rate, or what the system's pressure leaves of one): the custom exposure
+    // of a lock is worked out within them again (ExposureLock::retime). Nothing else is written.
+    void retimeExposureLock(std::size_t camera)
+    {
+#if TARGET_OS_IOS
+        const auto found = cameras_.find(camera);
+        if (found == cameras_.end() || found->second.input == nil || !found->second.exposureLock.holdsCustom()) return;
+        RunningCamera& running = found->second;
+        AVCaptureDevice* device = entries_[camera].device;
+        NSError* error = nil;
+        if (![device lockForConfiguration:&error]) return;
+        if (const auto custom = running.exposureLock.retime(lockedDeviceOf(device, running.video))) {
+            const std::shared_ptr<ExposureTracker> tracker = entries_[camera].exposureTracker;
+            const std::shared_ptr<const void> from = deviceClockOf(running);
+            const std::shared_ptr<const void> to = heldClock(session_.synchronizationClock);
+            const ExposureTracker::Ticket ticket =
+                tracker->beginCall(CameraExposureMode::locked, settleNow(), custom->asked, custom->stops);
+            @try {
+                [device setExposureModeCustomWithDuration:CMTimeMake(custom->write.duration.value, custom->write.duration.timescale)
+                                                      ISO:custom->write.iso
+                                        completionHandler:uml::platform::apple::ownedBlock<CMTime>([tracker, ticket, from, to](CMTime syncTime) {
+                                            tracker->reached(ticket, exposureSettledAt(syncTime, from.get(), to.get()));
+                                        })];
+            } @catch (NSException*) {
+                tracker->reached(ticket, 0);
+            }
+        }
+        [device unlockForConfiguration];
+#else
+        (void)camera;
+#endif
     }
 
     bool takeStill(std::size_t camera, const CameraStillRequest& request) override
@@ -1860,7 +1959,11 @@ public:
         // own stand-in frames bridge the gap as they do at a session's start.
         if (!ratioAdmitsSample(camera, nanosecondsOf(presentation), CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))) return;
         bool held = false;
-        const CameraExposure exposure = exposureOf(camera, sample, held);
+        bool lockReadable = false;
+        const CameraExposure exposure = exposureOf(camera, sample, held, lockReadable);
+        // The session's queue writes it. This runs under the state's mutex while the session lives, and stop() waits for the
+        // queue after clearing that state, so the block runs before the session can end (as in deliverStill).
+        if (lockReadable) dispatch_async(queue_, ^{ writeWaitingLock(camera); });
         // A video that starts shows no frame without the manual exposure the guest set.
         if (held) return;
         // A frame of the session that is shown, in the foreground: a departure from now on has video to lose.
@@ -2028,8 +2131,9 @@ public:
 #endif
     }
 
-    // `held` is set where the frame is not to be shown (exposure_control.hpp).
-    CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample, bool& held) const
+    // `held` is set where the frame is not to be shown, `lockReadable` where a lock that waits can be written
+    // (exposure_control.hpp).
+    CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample, bool& held, bool& lockReadable) const
     {
         DeviceExposureState state;
         CameraExposure exposure = deviceExposureOf(camera, &state);
@@ -2065,11 +2169,13 @@ public:
         exposure.ae = decision.ae;
         exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
         held = decision.held;
+        lockReadable = decision.lockReadable;
         // A frame that is held back is shown to nothing: the white balance is not watched on it either.
         if (held) return exposure;
         exposure.awb = whiteBalanceStateOf(camera, exposure);
 #else
         (void)held;
+        (void)lockReadable;
         exposure.exposureNanoseconds = attachment.nanoseconds;
         exposure.iso = attachment.iso;
 #endif
@@ -2479,13 +2585,13 @@ private:
 #endif
 
     // A camera's input left the session, or the admission that added it was undone: the open of the camera is over. Nothing
-    // of its exposure is waited for afterwards, and the next admission adds its input and writes its settings again
-    // (settingsWrittenAgain). The one place, called exactly where the input goes: a video that stops while a still is on its
-    // way leaves the input, and what the still reports of its exposure, in place.
+    // of its exposure is waited for afterwards, nor is a lock's exposure kept (exposureOpenEnds), and the next admission adds
+    // its input and writes its settings again (settingsWrittenAgain). The one place, called exactly where the input goes: a
+    // video that stops while a still is on its way leaves the input, and what the still reports of its exposure, in place.
     void cameraInputLeft(std::size_t camera)
     {
         forgetRatio(camera);
-        entries_[camera].exposureTracker->reset();
+        exposureOpenEnds(*entries_[camera].exposureTracker, cameras_[camera].exposureLock);
         entries_[camera].whiteBalanceWatch->reset();
     }
 
@@ -2861,7 +2967,7 @@ private:
             running.width = width;
             running.height = height;
             running.frameRate = frameRate;
-            beginPressureWatch(entry, running, anchors_[camera], frameRate);
+            beginPressureWatch(camera, entry, running, anchors_[camera], frameRate);
         }
         refusals_.reset(camera);
         // A format change reverts some settings of the device: put them back.
@@ -2871,6 +2977,8 @@ private:
         if (plan.addInput || plan.addVideo || activeBefore != anchor->format) entry.exposureTracker->configured(settleNow());
         logJoin(camera);
         startSession();
+        // A camera that takes stills alone delivers no frame that would say a waiting lock can be written.
+        if (!running.video) writeWaitingLock(camera);
         armRatioWatch(camera);
         return true;
     }
@@ -2924,6 +3032,7 @@ private:
         refusals_.reset(camera);
         // Durations that were not known are written again, so are the settings the shorter ones may have cut.
         if (running.timingWritten() && running.applied) applyOnQueue(camera, running.settings, true);
+        if (rateChanges) retimeExposureLock(camera);
         // A change of the rate alone leaves the exposure as it is.
         if (sizeChanges) entry.exposureTracker->configured(settleNow());
         return true;
@@ -3184,7 +3293,8 @@ private:
     // from locals: a block that named a parameter or a member by reference would
     // reach what the session may have freed by the time it runs), and the work
     // does nothing once the watch has ended.
-    void beginPressureWatch(const Entry& entry, RunningCamera& running, std::shared_ptr<const Anchor> anchor, std::uint32_t frameRate)
+    void beginPressureWatch(std::size_t camera, const Entry& entry, RunningCamera& running, std::shared_ptr<const Anchor> anchor,
+                            std::uint32_t frameRate)
     {
         if (running.watch) return;
         auto watch = std::make_shared<PressureWatch>(anchor->facts, anchor->rates);
@@ -3194,6 +3304,7 @@ private:
         AVCaptureDevice* device = entry.device;
         dispatch_queue_t queue = queue_;
         const std::shared_ptr<ExposureTracker> tracker = entry.exposureTracker;
+        const std::shared_ptr<SessionState> owner = state_;
         // The device's system pressure (heat, mostly) as it changes.
         running.pressure = [[UMLKeyPathObserver alloc] initWithObject:device
                                                               keyPath:@"systemPressureState"
@@ -3207,12 +3318,22 @@ private:
                      [level isEqualToString:AVCaptureSystemPressureLevelShutdown])
                 cap = 15;
             if (!watch->pressure(cap)) return;
-            // The frame durations alone: the device is in its anchor already.
+            // The frame durations alone: the device is in its anchor already. A lock's custom exposure is worked out within
+            // them again.
             dispatch_async(queue, ^{
-                if (const auto rate = watch->programmed()) (void)activate(device, *anchor, rate, false, {}, tracker);
+                const auto rate = watch->programmed();
+                if (!rate) return;
+                (void)activate(device, *anchor, rate, false, {}, tracker);
+                AppleSession* session = nullptr;
+                {
+                    std::lock_guard lock(owner->mutex);
+                    session = static_cast<AppleSession*>(owner->session);
+                }
+                if (session != nullptr) session->retimeExposureLock(camera);
             });
         }];
 #else
+        (void)camera;
         (void)entry;
 #endif
     }

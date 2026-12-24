@@ -244,7 +244,7 @@ uml_add_unit_test(NAME static-guest-memory-stamp
 )
 
 # A second thread never sees a guest word half old and half new, through a
-# fetch, a read or a write.
+# fetch, a read, a write or a kernel's write.
 add_executable(
     uml_static_guest_memory_single_copy_tests
     static_guest_memory_single_copy_tests.cpp

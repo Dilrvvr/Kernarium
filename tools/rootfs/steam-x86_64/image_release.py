@@ -650,6 +650,21 @@ def check_i386_inventory(release_root: Path, provenance: dict) -> None:
         fail("the binary inventory does not list the i386 runtime's libraries as i386")
 
 
+def check_own_packages(release_root: Path, provenance: dict) -> None:
+    """Every package the image built itself is in the package inventory at the version the build recorded."""
+    record = provenance.get("own_packages")
+    if record is None:
+        return
+    try:
+        rows = licences.read_tsv(release_root / "inventory/packages.tsv", licences.PACKAGE_HEADER, 3)
+        built = {(name, file["version"]) for entry in record["packages"] for name, file in entry["files"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        fail(f"cannot compare the image's own packages with the package inventory: {exc}")
+    missing = sorted(built - {(name, version) for name, version, _ in rows})
+    if missing:
+        fail(f"the package inventory lacks {missing[0][0]} {missing[0][1]}, which the image built itself")
+
+
 def verify_licence_inventory(release_root: Path, manifest: dict, receipt: dict, provenance: dict,
                              repository: Path | None) -> None:
     if receipt["schema"] != AUDIT_SCHEMA:
@@ -725,6 +740,7 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
             graphics_inputs.check_provenance(provenance)
         except graphics_inputs.BindingError as exc:
             fail(f"invalid release graphics provenance: {exc}")
+    check_own_packages(release_root, provenance)
     if repository is not None:
         # A candidate or a release of this tree; an accepted release is what its descriptor names.
         check_graphics_records(provenance, repository)

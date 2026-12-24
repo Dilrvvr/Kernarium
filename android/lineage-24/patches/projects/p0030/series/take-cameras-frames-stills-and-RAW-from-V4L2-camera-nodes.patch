@@ -77,21 +77,21 @@ lens stays locked for a few frames after a cancel). The result's colour correcti
 longer overwritten by the host's white balance: the camera lists no colour correction key.
 
 A request that changes a camera's manual exposure holds its buffers until the host's records say the exposure is in
-(ExposureHold, camera_controls.hpp): iOS reaches a custom exposure some frames after the write, and an
-application that takes a single manual capture beside its repeating automatic request would be given an old frame,
-and the automatic request behind it would write the automatic mode back before any frame had the exposure. The wait
-is bounded (a second and two frames of the exposure), needs a running video stream (which brings the records) and
-ends at once with a flush or a close (V4l2MetaReader::WaitUntil and Wake). A request that writes no manual
-exposure is never held. The frame rate is set before the controls and, for a manual exposure, rounds down and
-follows the exposure (frame_rate_of): a rate set after a long exposure shortened it. The request's budget grows
-by two exposures of a long one, as the planner writes it (a camera without the sensor controls adds none),
-and starts after the hold. The hold ends on a record of the exposure asked (exposure_time_is and
-sensitivity_is), not on an automatic search that ended on its own values just before the write was applied, and
-not at all while the host's newest record says the camera is black. A flush or a close that comes during the
-hold ends the request: none of its buffers is queued, so no still is fired and no running stream is reset. The
-result and the Exif data of a JPEG state one record, a still's when the request has one (RequestRecord): a
-preview collected after the JPEG no longer replaces the record that the results are built from, and a
-picture that is not made brings none.
+(ExposureHold, camera_controls.hpp): iOS reaches a custom exposure some frames after the write, and an application
+that takes a single manual capture beside its repeating automatic request would be given an old frame, and the
+automatic request behind it would write the automatic mode back before any frame had the exposure. The wait is
+bounded (a second and two frames at the rate the camera runs at), needs a running video stream (which brings the
+records) and ends at once with a flush or a close (V4l2MetaReader::WaitUntil and Wake). A request that writes no
+manual exposure is never held. The frame rate is set before the controls and, for a manual exposure, rounds down and
+follows the exposure (frame_rate_of; a rate just under a whole one counts as it): a rate set after a long exposure
+shortened it. The request's budget grows by two exposures of a long one, as the planner writes it (a camera without
+the sensor controls adds none), and starts after the hold. The hold ends on a record of the exposure asked
+(exposure_time_is and sensitivity_is), not on an automatic search that ended on its own values just before the write
+was applied, and not at all while the host's newest record says the camera is black. A flush or a close that comes
+during the hold ends the request: none of its buffers is queued, so no still is fired and no running stream is
+reset. The result and the Exif data of a JPEG state one record, a still's when the request has one (RequestRecord):
+a preview collected after the JPEG no longer replaces the record that the results are built from, and a picture that
+is not made brings none.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
@@ -879,7 +879,7 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c90a2a1d04d428900a173d35c5118fd6d8e73efd
+index 0000000000000000000000000000000000000000..8baf24fe4868c7bf647b3c9e9f69e147f8a465ca
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 @@ -0,0 +1,1113 @@
@@ -1330,10 +1330,10 @@ index 0000000000000000000000000000000000000000..c90a2a1d04d428900a173d35c5118fd6
 +  hold.begin(exposure_ns, sensitivity, newest);
 +  const nsecs_t started = systemTime(SYSTEM_TIME_MONOTONIC);
 +  const bool settled = camera->meta->WaitUntil(
-+      newest, andarium::camera::ExposureHold::bound_ns(exposure_ns), &interrupted_,
++      newest, andarium::camera::ExposureHold::bound_ns(exposure_ns, camera->fps), &interrupted_,
 +      [&hold](const abi::Meta& meta) { return hold.settled(meta); });
-+  ALOGV("%s: the exposure %lld ns ISO %lld %s after %lld ms", __FUNCTION__,
-+        static_cast<long long>(exposure_ns), static_cast<long long>(sensitivity),
++  ALOGI("%s: the exposure %lld ns ISO %lld at %u fps %s after %lld ms", __FUNCTION__,
++        static_cast<long long>(exposure_ns), static_cast<long long>(sensitivity), camera->fps,
 +        settled ? "is in" : "was not confirmed",
 +        static_cast<long long>((systemTime(SYSTEM_TIME_MONOTONIC) - started) / 1000000));
 +}

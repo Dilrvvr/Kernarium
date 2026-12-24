@@ -12,6 +12,7 @@
 #include <numbers>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "camera_controls.hpp"
@@ -338,9 +339,16 @@ void check_the_hold_ends_by_the_records_of_the_host()
     }
 
     // The bound: the host's own limit, and two frames of a long exposure; never negative or unlimited.
-    require(ExposureHold::bound_ns(0) == 1'000'000'000, "a second");
-    require(ExposureHold::bound_ns(667'000'000) == 1'000'000'000 + 2 * std::int64_t(667'000'000), "and two frames of the exposure");
-    require(ExposureHold::bound_ns(-5) == 1'000'000'000 && ExposureHold::bound_ns(std::numeric_limits<std::int64_t>::max()) == 5'000'000'000,
+    // Two frames are two intervals of the rate the camera runs at, which is longer than the exposure where the rate rounds
+    // down: a 400 ms exposure runs at two frames a second, a 510 ms one at one.
+    require(ExposureHold::bound_ns(0, 0) == 1'000'000'000, "a second");
+    require(ExposureHold::bound_ns(8'333'333, 30) == 1'000'000'000 + 2 * std::int64_t(33'333'333), "two frames of the rate");
+    require(ExposureHold::bound_ns(400'000'000, 2) == 2'000'000'000, "two frames of 500 ms");
+    require(ExposureHold::bound_ns(510'000'000, 1) == 3'000'000'000, "two frames of a second");
+    require(ExposureHold::bound_ns(667'000'000, 0) == 1'000'000'000 + 2 * std::int64_t(667'000'000), "no rate: the exposure's");
+    require(ExposureHold::bound_ns(1'000'000'000, 2) == 3'000'000'000, "never shorter than the exposure");
+    require(ExposureHold::bound_ns(-5, 0) == 1'000'000'000 &&
+                ExposureHold::bound_ns(std::numeric_limits<std::int64_t>::max(), 1) == 5'000'000'000,
             "within limits");
 }
 
@@ -793,6 +801,21 @@ void check_the_frame_rate_of_an_exposure()
     require(frame_rate_of(29.97, true, 0) == 29, "29.97 is 29");
     require(frame_rate_of(1e9 / 33'333'334.0, true, 0) == 30, "a duration that Android rounded up to the nanosecond is 30");
     require(frame_rate_of(1e9 / 33'333'333.0, true, 0) == 30, "and the one it rounded down");
+    // A rate within five in ten thousand of a whole one is that one. The third step of an exposure range of 23 us to 1 s is
+    // 333'348'667 ns, 2.99987 frames a second: at two the camera runs 500 ms frames and the hold is over before the exposure
+    // is in. The device shortens such an exposure to the 333 ms of three frames, by less than 0.005 percent.
+    require(frame_rate_of(30.0, true, 333'348'667) == 3, "a third step of the range is three");
+    require(frame_rate_of(1e9 / 333'348'667.0, true, 333'348'667) == 3, "and with a frame duration of the exposure");
+    // The third step of other ranges: their minimum over their maximum is the offset (2 min / max).
+    for (const auto& [low, high] : {std::pair<std::int64_t, std::int64_t>{22'000, 333'333'333}, {100'000, 1'000'000'000},
+                                    {30'000, 500'000'000}}) {
+        for (std::int64_t step = 1; step <= 2; ++step) {
+            const std::int64_t exposure = low + step * ((high - low) / 3);
+            const double whole = 1e9 / double(step * high / 3);
+            require(frame_rate_of(240.0, true, exposure) == std::uint32_t(std::max(1.0, std::floor(whole + 1e-9))),
+                    "a third step runs at the whole rate of the step");
+        }
+    }
     // And never faster than the exposure: a 667 ms exposure on a 2 fps stream is shortened to 500 ms by the device.
     require(frame_rate_of(1e9 / 666'675'000.0, true, 666'675'000) == 1, "666 ms: one frame a second");
     require(frame_rate_of(30.0, true, 500'000'000) == 2, "500 ms: two a second");
@@ -1894,6 +1917,40 @@ void check_the_precapture_ends_when_the_exposure_stops()
     require(still.next(reading(searching, false, 3)) == precapture && still.next(reading(searching, false, 4)) == precapture &&
                 still.next(reading(searching, false, 5)) == converged,
             "and does not end the run of the preview's records");
+    // Nor does a still's LOCKED, perhaps of a lock of before, end a sequence that waits for the host's.
+    AeRun held;
+    held.next(reading(searching, true, 1, start));
+    auto locked_shot = reading(locked, true, 2);
+    locked_shot.flags = abi::frame_flag::still;
+    require(held.next(locked_shot) == precapture, "a still's LOCKED is no answer");
+    require(held.next(reading(locked, true, 3)) == locked && held.legal, "the preview's is");
+    // A still's CONVERGED is no answer, and its record takes no place among the preview's: the preview record that
+    // was passed over before it is still passed over when another result carries it.
+    AeRun answered;
+    for (std::uint64_t sequence = 1; sequence <= 3; ++sequence) answered.next(reading(converged, false, sequence));
+    auto change = reading(converged, false, 4, start);
+    change.compensation = 3;
+    answered.next(change);
+    for (std::uint64_t sequence = 5; sequence <= 9; ++sequence) {
+        auto one = reading(converged, false, sequence);
+        one.compensation = 3;
+        require(answered.next(one) == precapture, "passed over for 200 ms");
+    }
+    auto shot = reading(converged, false, 10);
+    shot.compensation = 3;
+    shot.flags = abi::frame_flag::still;
+    require(answered.next(shot) == precapture, "a still's state is no answer, after the 200 ms too");
+    auto late = reading(converged, false, 9);
+    late.compensation = 3;
+    require(answered.next(late) == precapture, "and the record before it is still passed over");
+    auto searched = reading(searching, false, 11);
+    searched.compensation = 3;
+    require(answered.next(searched) == precapture, "a preview record past the 200 ms, not converged");
+    shot.sequence = 12;
+    require(answered.next(shot) == precapture, "a still's CONVERGED does not answer for it");
+    auto live = reading(converged, false, 13);
+    live.compensation = 3;
+    require(answered.next(live) == converged, "until a later preview record answers");
 
     // A write that moves the exposure: the records after it are of the old one, or of a device that has not begun to move.
     for (int write = 0; write < 3; ++write) {
@@ -1992,6 +2049,17 @@ void check_the_ae_states_follow_the_table()
                     States({converged, locked, locked, locked, locked, searching, searching, locked, searching, locked, locked, locked, locked}) &&
                     stale.legal,
                 "a LOCKED of before the change, even three, or a lone one between SEARCHING results, does not hold the lock again");
+        // Nor do stills' LOCKED, as many as confirm, after the host has searched.
+        AeRun shots;
+        auto shot = under_lock(locked, 3);
+        shot.flags = abi::frame_flag::still;
+        shots.run({{converged}, {locked, idle, true}, under_lock(searching, 3), shot, shot, shot});
+        require(shots.next(under_lock(searching, 3)) == searching && shots.legal, "a still's LOCKED confirms no compensation");
+        // They do not break a run of the preview's either.
+        AeRun between;
+        between.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(locked, 3), under_lock(locked, 3), shot,
+                     under_lock(locked, 3)});
+        require(between.next(under_lock(searching, 3)) == locked && between.legal, "three of the preview's confirm it, a still among them");
         AeRun flicker;
         require(flicker.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3),
                              under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3)}) ==

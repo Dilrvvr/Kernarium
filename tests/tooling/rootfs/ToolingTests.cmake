@@ -191,6 +191,16 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# The packages the image builds itself: the table's pins, the recipes, each row's
+# outcome and the receipt, with a stand-in for makepkg.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-own-packages
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_own_packages.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 60
+)
+
 # The manifest of the pinned packages' files that the image audit compares the tree with.
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-package-files
