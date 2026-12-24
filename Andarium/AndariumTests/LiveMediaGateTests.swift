@@ -69,6 +69,31 @@ struct LiveMediaGateTests {
         return Rig(model: model, runtime: runtime)
     }
 
+    /// What the host knows of Android's media changes through `mediaChanged`, which has the mix decided again.
+    @Test func aChangeOfTheMediaDecidesTheMixAgain() throws {
+        let rig = try rig()
+        let driver = StubDriver(plan: nil)
+        rig.model.driver = driver
+        rig.model.voiceOverRunning = { true }
+        let talkBack = ScreenReader.services[0]
+        let reader = rig.model.session.reader
+        reader.apply(
+            read: ScreenReaderState(installedService: talkBack, enabledServices: [talkBack]), reader.beginRead())
+        #expect(reader.isOn && driver.outputMixes.isEmpty)
+        rig.runtime.mediaChanged()
+        #expect(driver.outputMixes == [.on])
+        driver.androidMediaPlays = true
+        rig.runtime.mediaChanged()
+        #expect(driver.outputMixes == [.on, .offNow])
+    }
+
+    /// The runtime is given the mix as its number (`KERNARIUM_RUNTIME_AUDIO_MIX_*`).
+    @Test func theMixValuesAreTheRuntimes() {
+        #expect(AudioOutputMix.off.rawValue == Int(KERNARIUM_RUNTIME_AUDIO_MIX_OFF))
+        #expect(AudioOutputMix.on.rawValue == Int(KERNARIUM_RUNTIME_AUDIO_MIX_ON))
+        #expect(AudioOutputMix.offNow.rawValue == Int(KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW))
+    }
+
     @Test func anImageWithoutTheMediaBridgeMakesNothingWhateverThePersonChose() throws {
         let rig = try rig(background: .media)
         var asked = 0

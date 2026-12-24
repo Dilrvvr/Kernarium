@@ -42,6 +42,11 @@ struct GuestDisplayAccessibility: Equatable {
     /// The name of an action VoiceOver offers on the element, beside its own
     /// gestures; nil for none. `GuestDisplayView.accessibilityAction` runs it.
     var actionName: String?
+    /// Whether the touches that begin on the display are kept from the guest,
+    /// each to its end: the display is the direct-touch area already and the
+    /// screen reader that is to take its touches is not on yet. A touch that
+    /// began before is the guest's still.
+    var holdsTouches = false
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
@@ -391,6 +396,9 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// mouse: the rest of such a touch is the mouse's whatever the routing
     /// became meanwhile, and a touch that began as a finger stays one.
     private var pointerTouchIDs = Set<ObjectIdentifier>()
+    /// The touches that began while the display held them back
+    /// (`GuestDisplayAccessibility.holdsTouches`).
+    private var heldTouchIDs = Set<ObjectIdentifier>()
     private var windowObserver: NSObjectProtocol?
     /// Which touches are the stylus's; see `stylus`.
     private var stylusRouting = GuestStylusRouting<ObjectIdentifier>()
@@ -695,7 +703,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         reclaimHardwareFocus()
         // A Pencil's touch is the stylus's before it can be a finger's or the
         // mouse's, whatever the application gives the display.
-        let (stylusTouches, others) = splitStylus(touches, beginning: true)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: true), beginning: true)
         for touch in stylusTouches { stylusTouchBegan(touch) }
         let (pointerTouches, fingers) = split(others, beginning: true)
         for touch in fingers where touch.type == .indirectPointer {
@@ -714,7 +722,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: false), beginning: false)
         for touch in stylusTouches { stylusTouchMoved(touch, event) }
         let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
@@ -735,7 +743,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: false), beginning: false)
         for touch in stylusTouches {
             stylusTouchEnded(touch)
             stylusRouting.finish(ObjectIdentifier(touch))
@@ -749,7 +757,10 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             ))
         }
         forward(pointerTouches, .ended, event)
-        for touch in touches { pointerTouchIDs.remove(ObjectIdentifier(touch)) }
+        for touch in touches {
+            pointerTouchIDs.remove(ObjectIdentifier(touch))
+            heldTouchIDs.remove(ObjectIdentifier(touch))
+        }
     }
 
     override func touchesCancelled(
@@ -757,7 +768,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         with event: UIEvent?
     ) {
         super.touchesCancelled(touches, with: event)
-        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: false), beginning: false)
         for touch in stylusTouches {
             stylusTouchCancelled(touch)
             stylusRouting.finish(ObjectIdentifier(touch))
@@ -767,7 +778,26 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             sendTouchEvents(touchContacts.cancel(ObjectIdentifier(touch)))
         }
         forward(pointerTouches, .cancelled, event)
-        for touch in touches { pointerTouchIDs.remove(ObjectIdentifier(touch)) }
+        for touch in touches {
+            pointerTouchIDs.remove(ObjectIdentifier(touch))
+            heldTouchIDs.remove(ObjectIdentifier(touch))
+        }
+    }
+
+    /// The touches of `touches` that are the guest's: none of one that began
+    /// while the display held touches back.
+    private func guestTouches(_ touches: Set<UITouch>, beginning: Bool) -> Set<UITouch> {
+        if beginning {
+            let holds = appliedAccessibility?.holdsTouches == true
+            for touch in touches {
+                if holds {
+                    heldTouchIDs.insert(ObjectIdentifier(touch))
+                } else {
+                    heldTouchIDs.remove(ObjectIdentifier(touch))
+                }
+            }
+        }
+        return touches.filter { !heldTouchIDs.contains(ObjectIdentifier($0)) }
     }
 
     /// The touches of the system pointer's buttons go to the guest's mouse

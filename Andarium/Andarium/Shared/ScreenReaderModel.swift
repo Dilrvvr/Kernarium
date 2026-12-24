@@ -135,11 +135,22 @@ final class ScreenReaderSession {
     /// VoiceOver has just spoken that the screen reader is on and how to come
     /// back, and Android's reader is about to speak: the display, where
     /// VoiceOver lands now, says its name alone.
-    var displayQuiet: Bool { keepsDisplayQuiet && isOn }
+    var displayQuiet: Bool { handingOver || (keepsDisplayQuiet && isOn) }
     private var keepsDisplayQuiet = false
     @ObservationIgnored private var displayQuietTask: Task<Void, Never>?
-    /// Lets the change that waits for VoiceOver's words go on without their end.
-    @ObservationIgnored var speechEnded: (@MainActor () -> Void)?
+    /// The display is Android's touch area already, and the reader that is to
+    /// take its touches is not on yet (`AppModel.setScreenReader`): what iOS
+    /// says of that area is over before Android's reader speaks. The display
+    /// takes no touch for Android meanwhile.
+    private(set) var handingOver = false
+    /// The card that was up as the hand-over began, which a change that does
+    /// not happen puts back.
+    @ObservationIgnored private var handOverCard: Card?
+    /// Whether the display is a direct-touch area.
+    var displayIsTouchArea: Bool { isOn || handingOver }
+    /// Ends the wait of the change under way, for VoiceOver's words or for the
+    /// hand-over, as VoiceOver is turned off.
+    @ObservationIgnored var endWait: (@MainActor () -> Void)?
     /// Which announcement of the run's start `runStartAnnouncing` is for: the
     /// end of an earlier one does not release a later one.
     @ObservationIgnored var runStartGeneration = 0
@@ -199,6 +210,7 @@ final class ScreenReaderSession {
     /// that nothing queued reaches the run that follows.
     func end() {
         ended = true
+        handingOver = false
         stop()
         displayQuietTask?.cancel()
         let outstanding = operations.values
@@ -246,13 +258,41 @@ final class ScreenReaderSession {
         changing = on
         failure = nil
         cardFailure = nil
+        handOverCard = nil
         return true
+    }
+
+    /// The display becomes the touch area before the change under way, and the
+    /// card goes.
+    func beginHandOver() {
+        handingOver = true
+        handOverCard = card
+        card = nil
+    }
+
+    /// Gives back the card the hand-over took: nothing was turned on.
+    func restoreHandOverCard() {
+        if let handOverCard { card = handOverCard }
+        handOverCard = nil
+    }
+
+    /// VoiceOver was turned off: no card, neither the one that shows nor the
+    /// one a hand-over took.
+    func dropCard() {
+        card = nil
+        handOverCard = nil
+    }
+
+    /// The display takes touches again while the change goes on.
+    func endHandOver() {
+        handingOver = false
     }
 
     /// The change ended with the state Android reported.
     func finishChange(_ after: ScreenReaderState) {
         generation += 1
         changing = nil
+        handingOver = false
         state = after
         readFailed = false
         answered = true
@@ -275,6 +315,8 @@ final class ScreenReaderSession {
     func failChange(turningOn on: Bool, reason: String) {
         generation += 1
         changing = nil
+        handingOver = false
+        restoreHandOverCard()
         failure = Failure(turningOn: on, reason: reason)
         cardFailure = card == nil ? nil : reason
     }

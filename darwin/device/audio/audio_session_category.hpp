@@ -32,8 +32,10 @@ struct CategoryPlan final {
         default;
 };
 
-/* Playback alone is the playback category with no options: Bluetooth stays on
- * A2DP, the profile for music, whatever headset is connected.
+/* Playback alone is the playback category with no options, so that other apps'
+ * audio stops; with `mixes`, it mixes with theirs, and that is the one option.
+ * Bluetooth stays on A2DP, the profile for music, whatever headset is
+ * connected.
  *
  * While the guest records with the Microphone setting on, the category is
  * play-and-record, and `bluetoothInput` lets a connected Bluetooth headset be
@@ -45,10 +47,10 @@ struct CategoryPlan final {
  * category keeps the built-in microphone and A2DP, which is also what a session
  * that refused the Bluetooth options falls back to. */
 [[nodiscard]] constexpr CategoryPlan categoryPlan(
-    bool recording, bool bluetoothInput = true) noexcept
+    bool recording, bool bluetoothInput = true, bool mixes = false) noexcept
 {
     if (!recording)
-        return {Category::playback, 0};
+        return {Category::playback, mixes ? option::mixWithOthers : 0U};
     std::uint32_t options = option::mixWithOthers | option::defaultToSpeaker |
         option::allowBluetoothA2DP;
     if (bluetoothInput) {

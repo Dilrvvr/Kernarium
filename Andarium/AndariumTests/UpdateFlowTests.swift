@@ -154,6 +154,13 @@ final class StubDriver: RuntimeDriver {
     /// What Settings' "When hot" told the driver, in order.
     private(set) var heatLimits: [Bool] = []
     func setHeatLimit(_ on: Bool) { heatLimits.append(on) }
+    var androidMediaPlays = false
+    private(set) var outputMixes: [AudioOutputMix] = []
+    var onOutputMix: ((AudioOutputMix) -> Void)?
+    func setAudioOutputMix(_ mix: AudioOutputMix) {
+        outputMixes.append(mix)
+        onOutputMix?(mix)
+    }
     /// How often the choice in force changed while a guest could be running.
     private(set) var backgroundModeChanges = 0
     func backgroundModeChanged() { backgroundModeChanges += 1 }

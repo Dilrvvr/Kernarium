@@ -328,7 +328,7 @@ private extension View {
             offered
             ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) ?? ""
             : ""
-        if reader.isOn {
+        if reader.displayIsTouchArea {
             accessibilityHidden(true)
                 .overlay {
                     Color.clear

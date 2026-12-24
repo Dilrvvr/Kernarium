@@ -32,6 +32,26 @@ void playbackOnlyKeepsA2dp()
     }
 }
 
+// Mixing is the one thing the application's word changes, and only for
+// playback alone: a recording mixes either way.
+void playbackMixesExactlyWithTheLevel()
+{
+    for (const bool bluetoothInput : {true, false}) {
+        const auto mixing = categoryPlan(false, bluetoothInput, true);
+        require(mixing.category == Category::playback &&
+                mixing.options == option::mixWithOthers,
+            "playback with the level mixes, and sets nothing else");
+        require(categoryPlan(false, bluetoothInput, false) ==
+                categoryPlan(false, bluetoothInput),
+            "playback without the level is the plan it was");
+        require(categoryPlan(true, bluetoothInput, true) ==
+                categoryPlan(true, bluetoothInput, false),
+            "a recording's plan does not depend on the level");
+    }
+    require(idlePlan() == categoryPlan(false, true, true),
+        "the idle plan is what a client that mixes would ask for");
+}
+
 // While the guest records, a Bluetooth headset may be the input: the
 // hands-free profile, and full bandwidth where the headset supports it.
 void recordingAllowsTheHeadsetMicrophone()
@@ -104,6 +124,7 @@ void masksAreTheSystemsValues()
 int main()
 {
     playbackOnlyKeepsA2dp();
+    playbackMixesExactlyWithTheLevel();
     recordingAllowsTheHeadsetMicrophone();
     recordingKeepsTheRestOfTheConfiguration();
     recordingWithoutBluetoothInputKeepsTheBuiltInMicrophone();

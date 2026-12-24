@@ -880,6 +880,13 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without a graphics programs entry was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_audio_output_mix);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table truncated before the output mix entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_audio_output_mix = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no output mix entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without the output mix entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
@@ -978,6 +985,17 @@ int fakeSetAudioBackground(int mode)
 
 /* What the fake runtime was told about the media session. */
 int fakeMediaPaused = -1;
+
+/* What the fake runtime was told about the output's mix. */
+int fakeOutputMix = -1;
+
+int fakeSetAudioOutputMix(int mix)
+{
+    if (mix < KERNARIUM_RUNTIME_AUDIO_MIX_OFF || mix > KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW)
+        return -EINVAL;
+    fakeOutputMix = mix;
+    return 0;
+}
 
 int fakeSetAudioMediaPaused(int paused)
 {
@@ -1343,6 +1361,7 @@ void audioTests()
     table.set_audio_activity_callback = fakeSetAudioActivity;
     table.set_audio_background = fakeSetAudioBackground;
     table.set_audio_media_paused = fakeSetAudioMediaPaused;
+    table.set_audio_output_mix = fakeSetAudioOutputMix;
     table.get_audio_activity = fakeGetAudioActivity;
 
     /* No runtime: the mode has nowhere to go, the query has nothing to read
@@ -1351,6 +1370,9 @@ void audioTests()
         "a mode was accepted with no runtime");
     check(kernarium_runtime_loader_set_audio_media_paused(1) == -ENODEV && fakeMediaPaused == -1,
         "the media session's state was accepted with no runtime");
+    check(kernarium_runtime_loader_set_audio_output_mix(KERNARIUM_RUNTIME_AUDIO_MIX_ON) == -ENODEV &&
+            fakeOutputMix == -1,
+        "the output's mix was accepted with no runtime");
     int stream = -1;
     int silence = -1;
     check(kernarium_runtime_loader_audio_activity(&stream, &silence) == -ENODEV,
@@ -1418,6 +1440,17 @@ void audioTests()
     check(kernarium_runtime_loader_set_audio_background(9) == -EINVAL &&
             fakeAudio.mode == KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED,
         "a mode the runtime refuses was not reported or changed the setting");
+
+    /* The output's mix reaches the runtime as the caller gave it, and the
+     * runtime's refusal comes back. */
+    for (const int mix : {KERNARIUM_RUNTIME_AUDIO_MIX_ON, KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW,
+             KERNARIUM_RUNTIME_AUDIO_MIX_OFF}) {
+        check(kernarium_runtime_loader_set_audio_output_mix(mix) == 0 && fakeOutputMix == mix,
+            "the output's mix did not reach the runtime");
+    }
+    check(kernarium_runtime_loader_set_audio_output_mix(3) == -EINVAL &&
+            fakeOutputMix == KERNARIUM_RUNTIME_AUDIO_MIX_OFF,
+        "a mix the runtime refuses was not reported or changed the setting");
 
     /* The media session's state reaches the runtime as the caller gave it. */
     check(kernarium_runtime_loader_set_audio_media_paused(1) == 0 && fakeMediaPaused == 1,

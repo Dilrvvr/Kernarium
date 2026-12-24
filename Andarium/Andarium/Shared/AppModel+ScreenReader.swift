@@ -103,6 +103,7 @@ extension AppModel {
         }
         guard session === current, offersScreenReader else { return }
         if reader.apply(read: answer, ticket) {
+            updateOutputMix()
             if let answer { rememberScreenReader(answer, previous: previous) }
             evaluateScreenReaderCard()
         }
@@ -163,10 +164,27 @@ extension AppModel {
             startScreenReaderWatch()
         } else {
             session.reader.stop()
-            session.reader.card = nil
-            // Nothing is being spoken: a change that waits for its words goes on.
-            session.reader.speechEnded?()
+            session.reader.dropCard()
+            // Nothing is being spoken: a change that waits, for its words or
+            // out the hand-over, goes on.
+            session.reader.endWait?()
         }
+        updateOutputMix()
+    }
+
+    /// Whether the guest's playback is to mix with other audio has been
+    /// decided again (`AudioOutputMix`); the runtime is told when it changed.
+    /// Every change of its inputs calls this, the hand-over's before
+    /// Android's reader is turned on.
+    func updateOutputMix() {
+        guard let driver else { return }
+        let reader = session.reader
+        let mix = AudioOutputMix(
+            voiceOver: voiceOverRunning(), reader: reader.isOn, handingOver: reader.handingOver,
+            mediaPlays: driver.androidMediaPlays)
+        guard mix != toldOutputMix, toldOutputMix != nil || mix == .on else { return }
+        toldOutputMix = mix
+        driver.setAudioOutputMix(mix)
     }
 
     /// The first thing a run does about the screen reader: nothing without
@@ -197,7 +215,10 @@ extension AppModel {
     /// VoiceOver and Android's reader do not speak at once: what VoiceOver has
     /// to say, `words` and the news that the reader is on, comes before the
     /// change (`speakBeforeChange`), and that it is off after the reader's own
-    /// last words.
+    /// last words. A turn-on that VoiceOver was told of makes the display the
+    /// touch area (`ScreenReaderSession.handingOver`) and waits `handOverWait`
+    /// more; VoiceOver turned off ends that wait, and the display takes
+    /// touches again at once.
     func setScreenReader(_ on: Bool, fromCard: Bool = false, saying words: String? = nil) {
         guard offersScreenReader, spacePause == nil, !screenReaderChannelBusy else { return }
         let current = session
@@ -236,6 +257,22 @@ extension AppModel {
             guard let self, session === current, !Task.isCancelled else { return }
             let told = await speakBeforeChange(turningOn: on, words, in: reader)
             guard session === current, !Task.isCancelled else { return }
+            // VoiceOver lands on the direct-touch area and iOS says how to use
+            // it, and reports no end of that: the display is the area first,
+            // so that Android's reader does not speak over it.
+            if on, told != .nothing, voiceOverRunning() {
+                reader.beginHandOver()
+                updateOutputMix()
+                await waitOutHandOver(in: reader)
+                guard session === current, !Task.isCancelled else { return }
+                // VoiceOver was turned off: the person was told that Android's
+                // reader is on, so it is turned on, with no card left.
+                if !voiceOverRunning() {
+                    reader.dropCard()
+                    reader.endHandOver()
+                    updateOutputMix()
+                }
+            }
             // What the press was checked for may have changed while VoiceOver spoke.
             if let reason = reasonNotToChangeScreenReader {
                 failScreenReader(reader, turningOn: on, reason: reason)
@@ -253,6 +290,8 @@ extension AppModel {
                         // Nothing was turned on: the card goes on, asking about
                         // TalkBack now.
                         reader.finishChange(state)
+                        reader.restoreHandOverCard()
+                        updateOutputMix()
                         announce(screenReaderCardTitle)
                         return
                     }
@@ -293,6 +332,7 @@ extension AppModel {
                 // half-made change is not one.
                 guard (after.isOn == on || leftOn), after.isConsistent else {
                     reader.finishChange(after)
+                    updateOutputMix()
                     // The reader on record did not bind: the next turn-on is
                     // TalkBack's, so that a person who cannot see is not left
                     // asking for it.
@@ -311,6 +351,7 @@ extension AppModel {
                 // Before the display becomes a direct-touch element, where VoiceOver lands.
                 if on, told == .heard { reader.keepDisplayQuiet(for: handOverQuiet) }
                 reader.finishChange(after)
+                updateOutputMix()
                 // What a turn-on made is the reader in use, or TalkBack; a turn-off
                 // leaves nothing to learn that a later reading would not.
                 if on { rememberScreenReader(after) }
@@ -389,8 +430,8 @@ extension AppModel {
         _ text: String, by deadline: ContinuousClock.Instant, in reader: ScreenReaderSession
     ) async -> Bool {
         let (ends, end) = AsyncStream<Bool>.makeStream()
-        reader.speechEnded = { end.yield(false) }
-        defer { reader.speechEnded = nil }
+        reader.endWait = { end.yield(false) }
+        defer { reader.endWait = nil }
         handOverAnnouncer(text) { end.yield($0) }
         let limit = Task {
             try? await Task.sleep(until: deadline, clock: .continuous)
@@ -399,6 +440,21 @@ extension AppModel {
         defer { limit.cancel() }
         for await heard in ends { return heard }
         return false
+    }
+
+    /// Waits `handOverWait`, or until VoiceOver is turned off or the session
+    /// ends.
+    private func waitOutHandOver(in reader: ScreenReaderSession) async {
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        reader.endWait = { end.yield() }
+        defer { reader.endWait = nil }
+        let wait = handOverWait
+        let limit = Task {
+            try? await Task.sleep(for: wait)
+            end.yield()
+        }
+        defer { limit.cancel() }
+        for await _ in ends { return }
     }
 
     /// A fresh read of Android's state, through the runtime or, in the
@@ -423,6 +479,7 @@ extension AppModel {
 
     private func failScreenReader(_ reader: ScreenReaderSession, turningOn on: Bool, reason: String) {
         reader.failChange(turningOn: on, reason: reason)
+        updateOutputMix()
         announce(ScreenReaderWords.changeFailure(turningOn: on, reason: reason))
     }
 

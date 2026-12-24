@@ -121,6 +121,42 @@ void aSettingWakesTheOutputThatRegistered()
     require(waker->count == 4);
 }
 
+/* How the playback category shares the session: off at the start, and the
+ * output is woken by a change only. */
+void theOutputMixIsOffAtTheStartAndWakesOnAChange()
+{
+    using uml::audio::OutputMix;
+    AudioBackground background;
+    const auto waker = std::make_shared<CountingWaker>();
+    background.setWaker(waker);
+    require(background.outputMix() == OutputMix::off);
+    background.setOutputMix(OutputMix::off);
+    require(waker->count == 0);
+    background.setOutputMix(OutputMix::on);
+    require(background.outputMix() == OutputMix::on && waker->count == 1);
+    background.setOutputMix(OutputMix::on);
+    require(waker->count == 1);
+    background.setOutputMix(OutputMix::offNow);
+    require(background.outputMix() == OutputMix::offNow && waker->count == 2);
+    // The mode's own word is not touched by it.
+    require(background.modeWord().sets == 0 &&
+        background.mode() == BackgroundMode::front);
+}
+
+/* Behind the screen nothing mixes: an output that keeps the session there for
+ * media gives it back to other apps at once, a paused one holds none. */
+void onlyTheFrontMixes()
+{
+    using uml::audio::OutputMix;
+    using uml::audio::outputMixIn;
+    for (const auto asked :
+        {OutputMix::off, OutputMix::on, OutputMix::offNow}) {
+        require(outputMixIn(BackgroundMode::front, asked) == asked);
+        require(outputMixIn(BackgroundMode::media, asked) == OutputMix::offNow);
+        require(outputMixIn(BackgroundMode::paused, asked) == OutputMix::off);
+    }
+}
+
 void reportsReachTheObserverInOrder()
 {
     AudioBackground background;
@@ -1533,6 +1569,8 @@ int main()
     theBackgroundStartsInFrontAndKeepsTheModeInForce();
     aHoldHasGenerations();
     aSettingWakesTheOutputThatRegistered();
+    theOutputMixIsOffAtTheStartAndWakesOnAChange();
+    onlyTheFrontMixes();
     reportsReachTheObserverInOrder();
     replacingTheObserverWaitsForACallInProgress();
     aHoldIsSettledOnlyWithTheDeviceIdleAndAcknowledged();

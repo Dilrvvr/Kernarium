@@ -581,6 +581,14 @@ int kernarium_runtime_loader_set_audio_background(int mode);
  * later, but a call made before a runtime is selected is not kept: the caller
  * repeats it after the selection. */
 int kernarium_runtime_loader_set_audio_media_paused(int paused);
+/* Says how the guest's sound shares the audio session with other audio, a
+ * KERNARIUM_RUNTIME_AUDIO_MIX_ value (runtime API 76; see
+ * kernarium_runtime_set_audio_output_mix_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for another value. The
+ * runtime keeps it for a guest that starts later, but a call made before a
+ * runtime is selected is not kept: the caller repeats it after the
+ * selection. */
+int kernarium_runtime_loader_set_audio_output_mix(int mix);
 /* Sets how much sound the output may hold for the guest's media behind the
  * screen, in milliseconds, 0 for none (runtime API 57; see
  * kernarium_runtime_set_audio_cushion_function). Returns 0, or a negated

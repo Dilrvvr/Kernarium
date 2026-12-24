@@ -2799,6 +2799,13 @@ final class LiveRuntime: RuntimeDriver {
         updateThermal()
     }
 
+    var androidMediaPlays: Bool { pause.mediaState.sessionPlaysMedia }
+
+    func setAudioOutputMix(_ mix: AudioOutputMix) {
+        let result = kernarium_runtime_loader_set_audio_output_mix(Int32(mix.rawValue))
+        if result != 0 { print("Andarium: guest sound could not be told its mix \(mix) (\(result))") }
+    }
+
     /// Android starts to lower its frame rate: the first time in the run that
     /// the device is hot enough and the HAL has heard of it.
     private func thermalCapStarted() {

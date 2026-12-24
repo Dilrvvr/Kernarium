@@ -243,6 +243,7 @@ extension LiveRuntime {
         updateNowPlaying()
         updateMediaSync()
         #endif
+        model?.updateOutputMix()
         updateSpaceWatch()
     }
 
