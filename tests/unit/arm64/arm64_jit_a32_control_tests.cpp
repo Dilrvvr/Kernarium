@@ -323,12 +323,17 @@ void run_as_one_chain(unsigned long generation, const ChainProgram &program) {
   };
   require(executor.begin_execution(generation, base));
   std::size_t executed = 0;
+  /* The executor keeps a pointer to the state it ran last until it stops
+   * executing, so every state outlives end_execution(). */
+  std::vector<arm64::CpuState> states;
+  states.reserve(program.starts.size() + 1);
   for (auto start = program.starts.rbegin(); start != program.starts.rend();
        ++start) {
-    auto cpu = entry(*start);
-    (void)executor.run_a32_block(cpu, memory, generation, executed);
+    states.push_back(entry(*start));
+    (void)executor.run_a32_block(states.back(), memory, generation, executed);
   }
-  auto cpu = entry(0);
+  states.push_back(entry(0));
+  auto &cpu = states.back();
   const auto event = executor.run_a32_block(cpu, memory, generation, executed);
   require(event == ::uml::cpu::EngineEvent::system_call);
   require(executed == program.retired);

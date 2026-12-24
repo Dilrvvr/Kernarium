@@ -1278,14 +1278,17 @@ void allocationWaitsForEndingContexts() {
     virgl_renderer_context_destroy(2);
     requireAllEnded();
 
-    /* an old context that stays: the host is asked after the bound */
+    /* an old context that stays: the host is asked after the bound, which
+     * outlasts the time a held command is given here */
+    const auto usualHoldLimit = holdLimit;
+    holdLimit = std::chrono::seconds{45};
     startEndingContext(3, 3);
     const auto start = Clock::now();
     memory = startNew(4, 4);
     require(waitFor([] { return waitedFor.load() == 4; }), "the wait had no bound");
     const double waited = millisecondsSince(start);
     std::printf("  the host was asked after %.0f ms\n", waited);
-    require(waited >= 9500.0 && waited < 16000.0, "the wait's bound is not ten seconds");
+    require(waited >= 24500.0 && waited < 31000.0, "the wait's bound is not 25 seconds");
 
     /* and one whose ring is to stop while it waits */
     memory = startNew(5, 5);
@@ -1296,6 +1299,7 @@ void allocationWaitsForEndingContexts() {
     require(ending() == 1, "a ring that was to stop went on waiting");
     releaseCommands();
     requireAllEnded();
+    holdLimit = usualHoldLimit;
     allocationLimit = INT_MAX;
 }
 

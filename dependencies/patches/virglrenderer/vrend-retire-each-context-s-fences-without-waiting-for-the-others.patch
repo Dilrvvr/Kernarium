@@ -40,7 +40,7 @@ index 67939c7dd35b8410ec418045e248e56bdbfb3ff3..3a7fe6b41e26b8fd6360ed0e89f2b108
                                       struct vrend_resource *dst,
                                       enum vrend_yuv_extract mode,
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index b67c7481e79a3efd0d390d93c94b13bbe5884f39..99f7618aaa45e28f1067f432c80efba2a4ec4b1c 100644
+index ba7e7278d1214e4f7cd508e09b4b32219226636e..752f20bb3dca610bb9210649612f0da475737728 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -103,6 +103,14 @@ static const uint32_t fake_occlusion_query_samples_passed_default = 1024;

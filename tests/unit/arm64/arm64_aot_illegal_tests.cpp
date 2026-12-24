@@ -178,26 +178,18 @@ void install_displaced(Kind kind)
 	code_pointer(reinterpret_cast<std::uintptr_t>(uml_aot_blob) + host)();
 }
 
-void unblock_sigill()
-{
-	sigset_t mask;
-	sigemptyset(&mask);
-	sigaddset(&mask, SIGILL);
-	require(pthread_sigmask(SIG_UNBLOCK, &mask, nullptr) == 0);
-}
-
-/* Runs `fault`. A plain displaced handler leaves it by a jump that does not
- * restore the signal mask (the handler's own SIGILL block stays), so the
- * mask is put right by the caller. */
+/* Runs `fault`. A plain displaced handler leaves it by a jump, which restores
+ * the signal mask and, with it, Darwin's mark of running on the signal stack:
+ * a thread that keeps the mark cannot take the sanitizer's stack away when it
+ * ends. */
 template <typename Fault> void faulted(bool plain, const Fault &fault)
 {
 	if (plain) {
-		if (sigsetjmp(jump, 0) == 0) {
+		if (sigsetjmp(jump, 1) == 0) {
 			jump_set.store(true);
 			fault();
 		}
 		jump_set.store(false);
-		unblock_sigill();
 	} else {
 		fault();
 	}

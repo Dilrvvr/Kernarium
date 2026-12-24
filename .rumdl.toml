@@ -39,6 +39,7 @@ exclude = [
     "tools/rootfs/steam-x86_64/overlay/**",
     "tools/rootfs/steam-x86_64/packages/**",
     "tools/rootfs/steam-x86_64/relay/**",
+    "tools/rootfs/steam-x86_64/text/**",
     "tools/rootfs/vulkan/patches/**",
     "tools/rootfs/vulkan/patches/mesa/**",
     "tools/rootfs/vulkan/patches/venus-protocol/**",

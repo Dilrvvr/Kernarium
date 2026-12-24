@@ -2,6 +2,7 @@
 #include "cpu/arm64/aot/aot_cross_access.hpp"
 
 #include "cpu/arm64/aot/aot_frame.h"
+#include "memory/guest_copy.hpp"
 
 #include <array>
 #include <cstddef>
@@ -222,11 +223,13 @@ bool perform_crossing_access(::uml::memory::Tlb &tlb, std::uint64_t first,
 				std::memcpy(at, &regs.x(r), form.size);
 			}
 		}
-		std::memcpy(head_host, buffer.data(), head);
-		std::memcpy(tail_host, buffer.data() + head, bytes - head);
+		::uml::memory::store_to_guest(head_host, buffer.data(), head);
+		::uml::memory::store_to_guest(
+			tail_host, buffer.data() + head, bytes - head);
 	} else {
-		std::memcpy(buffer.data(), head_host, head);
-		std::memcpy(buffer.data() + head, tail_host, bytes - head);
+		::uml::memory::load_from_guest(buffer.data(), head_host, head);
+		::uml::memory::load_from_guest(
+			buffer.data() + head, tail_host, bytes - head);
 		for (unsigned i = 0; i < (form.pair ? 2U : 1U); ++i) {
 			const unsigned r = i == 0U ? form.rt : form.rt2;
 			const std::byte *const at = buffer.data() + i * form.size;

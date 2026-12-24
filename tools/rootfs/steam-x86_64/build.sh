@@ -233,6 +233,15 @@ sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-battery > "$work_dir/ker
 if grep -q 'not found' "$work_dir/kernarium-battery.ldd"; then
 	fail "the battery service needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-battery.ldd" | tr -d '\t' | tr -d '\n')"
 fi
+sudo -n cp -a "$here/text" "$builder/text"
+sudo -n rm -rf "$builder/text/build"
+"$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
+	'cd /text; cmake --preset steam-sdk -B /text-build; cmake --build /text-build'
+sudo -n install -m 0755 "$builder/text-build/kernarium-text" "$root/usr/local/libexec/kernarium-text"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-text > "$work_dir/kernarium-text.ldd"
+if grep -q 'not found' "$work_dir/kernarium-text.ldd"; then
+	fail "the text service needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-text.ldd" | tr -d '\t' | tr -d '\n')"
+fi
 sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# KWin gives its fake input only to a program that a file like this one names.
+[Desktop Entry]
+Type=Application
+Name=Text of the host's keyboard
+Exec=/usr/local/libexec/kernarium-text
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input
