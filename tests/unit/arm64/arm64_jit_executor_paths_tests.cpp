@@ -639,11 +639,13 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 	 * both stay in execution throughout. */
 	require(first.begin_execution(generation, code_base));
 	require(second.begin_execution(generation, code_base));
+	/* An executor keeps a pointer to the state it ran last until it stops
+	 * executing, so this one outlives both of the second vCPU's steps. */
+	auto second_cpu = cpu_at(0x40);
 	if (intervening) {
 		/* The second vCPU's TLB holds the data page before the reservation
 		 * exists, so its store is the executor's own, not the helper that
 		 * a TLB miss runs (which ends reservations by itself). */
-		auto second_cpu = cpu_at(0x40);
 		require(step_once(second, second_memory, generation, isa,
 			second_cpu) == EngineEvent::continued);
 	}
@@ -652,7 +654,7 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 		EngineEvent::continued);
 	require(first_cpu.exclusive_size != 0);
 	if (intervening) {
-		auto second_cpu = cpu_at(0x40);
+		second_cpu = cpu_at(0x40);
 		require(step_once(second, second_memory, generation, isa,
 			second_cpu) == EngineEvent::continued);
 	}

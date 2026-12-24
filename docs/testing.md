@@ -96,7 +96,11 @@ Full sanitizer suites run separately (`macos-unit-asan-ubsan`/`unit-asan-ubsan`
 and `macos-unit-tsan`/`unit-tsan`, instrumenting Objective-C++ too). Sanitized
 tests take a free native window via
 `tests/unit/memory/native_window_test_support.hpp`; AddressSanitizer ignores
-`mlock()`, so wired-RAM cases report unsupported there.
+`mlock()`, so wired-RAM cases report unsupported there. It also serves the
+nothrow `operator new` itself and gives every thread a signal stack of its own:
+a test that replaces `operator new` replaces the nothrow form too, one that
+sets a signal stack puts the previous one back, and one that leaves a handler
+by a jump restores the signal mask with it, so the thread can end.
 
 Unit tests that open hardware video sessions (the video encoder and decoder
 tests and the other users that

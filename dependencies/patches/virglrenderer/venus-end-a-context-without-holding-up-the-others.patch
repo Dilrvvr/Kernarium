@@ -22,8 +22,9 @@ memory under the client's number while its key is open, and under 0 once
 the client has closed it, so the number can be given again at once.
 
 An allocation on a ring's thread that finds no room is tried again as each
-ending context goes, for up to ten seconds in all, before the host is
-asked. A ring's wait for fences or semaphores of more than a second is made
+ending context goes, for up to 25 seconds in all, before the host is
+asked; a program that maps a buffer behind it keeps the host's device
+thread, and so the guest's other programs, waiting as long. A ring's wait for fences or semaphores of more than a second is made
 in slices, and ends when the ring is told to stop, which the destroy of its
 context does at once by closing the context's key: the command then ends,
 and a thread of the context's that waits for the ring goes on. Such a ring
@@ -55,7 +56,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  src/venus/vkr_context.c       |  43 ++++++--
  src/venus/vkr_context.h       |  12 +++
  src/venus/vkr_device.c        |   5 +-
- src/venus/vkr_device_memory.c | 112 +++++++++++++++++----
+ src/venus/vkr_device_memory.c | 115 ++++++++++++++++++----
  src/venus/vkr_device_memory.h |   2 +-
  src/venus/vkr_queue.c         |  36 ++++++-
  src/venus/vkr_renderer.c      | 125 +++++++++++++++++++++++-
@@ -65,7 +66,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  src/venus/vkr_transport.c     |  10 +-
  src/virglrenderer.c           |  10 ++
  src/virglrenderer.h           |  10 ++
- 27 files changed, 844 insertions(+), 128 deletions(-)
+ 27 files changed, 847 insertions(+), 128 deletions(-)
 
 diff --git a/server/render_client.c b/server/render_client.c
 index 605268d662ac20cdf45b798772f0afda3bc553bd..7b360192cd40b93676ab73361fed83e41062a114 100644
@@ -1377,7 +1378,7 @@ index e83c074d82681e922ec6538c95957f20d103bde9..1009dc3fe4c0698a88f632a465769a23
        vkr_queue_destroy(ctx, queue);
  
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb6b7d3c58 100644
+index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..d192bc1f11beba68296535fc32305eb115bb17f6 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
 @@ -13,6 +13,7 @@
@@ -1388,7 +1389,7 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb
  
  static bool
  vkr_get_fd_info_from_resource(const struct vkr_resource *res,
-@@ -238,6 +239,79 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
+@@ -238,6 +239,82 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
  
  #endif /* ENABLE_GBM_ALLOCATION */
  
@@ -1396,9 +1397,12 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb
 + * command it still runs has ended, a shader compile for one, so a program
 + * started then, the same one again for one, may be refused only for that. Its
 + * allocation first waits for those contexts, for at most this long, and only
-+ * then asks the host, which may end another program to make room.
++ * then asks the host, which may end another program to make room.  The bound
++ * is short because a program that maps a buffer behind the allocation holds up
++ * the host's device thread, so every program of the guest stands still for as
++ * long, which the guest's watchdog may take for a hang.
 + */
-+#define VKR_ENDING_WAIT_NS (10ull * 1000 * 1000 * 1000)
++#define VKR_ENDING_WAIT_NS (25ull * 1000 * 1000 * 1000)
 +
 +static uint64_t
 +vkr_device_memory_now(void)
@@ -1468,7 +1472,7 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb
  /* vkr_device_memory_create, but an allocation whose heap the driver could not
   * charge to the host's pool is asked for again for as long as the host waits
   * for room. The arguments are translated once, and every attempt passes the
-@@ -260,17 +334,18 @@ vkr_device_memory_create_waiting(struct vkr_context *ctx,
+@@ -260,17 +337,18 @@ vkr_device_memory_create_waiting(struct vkr_context *ctx,
  
     /* handles in args are replaced */
     vn_replace_vkAllocateMemory_args_handle(args);
@@ -1493,7 +1497,7 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb
     if (args->ret != VK_SUCCESS) {
        free(mem);
        return NULL;
-@@ -464,17 +539,21 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+@@ -464,17 +542,21 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
         * counts them once the driver has made a Metal buffer over them.
         */
        const VkDeviceSize charge = align(alloc_info->allocationSize, getpagesize());
@@ -1522,7 +1526,7 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb
        *reserved = charge;
  
        host_shm = virgl_host_shm_alloc(
-@@ -622,11 +701,10 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+@@ -622,11 +704,10 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
     /* The host learns which context holds the memory the driver made for it.
      * Pages the driver imports are the renderer's or another resource's.
      */
@@ -1536,7 +1540,7 @@ index c78977cbfaaa98c7f92a42bc78fa82b629e35d1d..74d2bf5236850b299fe767226339a4bb
     }
  
     vkr_device_add_object(ctx, dev, &mem->base);
-@@ -795,7 +873,7 @@ void
+@@ -795,7 +876,7 @@ void
  vkr_device_memory_release(struct vkr_device_memory *mem)
  {
     if (mem->accounted_size) {

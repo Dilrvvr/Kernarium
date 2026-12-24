@@ -11,6 +11,7 @@
 #include "jit_sme_support.hpp"
 
 #include "cpu/arm64/fp_environment.hpp"
+#include "memory/guest_copy.hpp"
 
 #include <algorithm>
 #include <array>
@@ -80,9 +81,11 @@ void materialize(CpuState &cpu) noexcept {
   std::array<JitStoreRange, 2> stored{};
   for (std::size_t page = 0; page < pages; ++page) {
     if (load) {
-      std::memcpy(file + completed, host[page], lengths[page]);
+      ::uml::memory::load_from_guest(file + completed, host[page],
+                                     lengths[page]);
     } else {
-      std::memcpy(host[page], file + completed, lengths[page]);
+      ::uml::memory::store_to_guest(host[page], file + completed,
+                                    lengths[page]);
       stored[page] = {reinterpret_cast<std::uintptr_t>(host[page]),
                       lengths[page]};
     }
@@ -140,9 +143,9 @@ public:
       const auto index = slot(page);
       auto *const host = hosts_[index] + offset;
       if (load_) {
-        std::memcpy(data + done, host, length);
+        ::uml::memory::load_from_guest(data + done, host, length);
       } else {
-        std::memcpy(host, data + done, length);
+        ::uml::memory::store_to_guest(host, data + done, length);
         for (auto slot = offset / granule; slot <= (offset + length - 1U) / granule;
              ++slot)
           written_[index].set(slot);

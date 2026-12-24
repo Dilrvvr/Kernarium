@@ -610,6 +610,58 @@ is connected there is no battery. Nothing in the image is set to act on a low
 battery: the service answers `Ignore` as UPower's critical action, and
 `/etc/xdg/powerdevilrc` turns PowerDevil's off.
 
+## Text of the host's keyboard
+
+The key codes of a device's keyboard reach a guest one key at a time, so a word
+with letters that no US key has cannot be typed that way. [`text/`](text), which
+the builder root compiles into `kernarium-text`, types such text into the window
+that has the focus, in both sessions. `kernarium-text.socket` listens on vsock
+port 5560 and serves the host CID only; the service runs as the person's user,
+writes no log, leaves no core file and overwrites a text's buffers when the text
+is done. The requests are in [`text_protocol.hpp`](text/text_protocol.hpp): text,
+presses of backspace and of Enter, and a request that gives the usual key map back
+before the host presses a key of its own.
+
+The service lends the ordinary letter and digit key codes of the X server to the
+letters of a text (`XChangeKeyboardMapping`), asks the window that has the focus
+twice whether it has caught up (`_NET_WM_PING`; a window that takes no such
+question gets 0.3 seconds instead), presses the codes and, after five seconds
+without text, gives the usual map back. In the gaming session it presses them
+through XTEST, on the X server gamescope names as the one with the keyboard; in
+the desktop session through KWin's fake input, which KWin offers it because of
+[its desktop entry](overlay/usr/share/applications/kernarium-text.desktop)
+(XTEST raises a permission dialog there), and a Wayland program there takes the
+keysyms without any map.
+
+A text goes in parts of at most 32 letters. Before each the service asks again
+who would get it, and ends the text, with the answer that it was refused, when
+another window or the other way has the focus, or when Control, Alt or Super is
+held. A part of it may then have arrived. A Wayland program is asked for once
+per text, because the question waits for Xwayland, which is busy for seconds
+with the keysyms: a switch of windows while such a text arrives (about a second
+for 100 letters), or Control, Alt or Super pressed then, is not seen, and the
+rest of the text goes to the window that has the focus, also an X program's.
+From one Wayland program to another is a change it never sees. One press of
+backspace or Enter that follows such a text asks nothing while Xwayland is still
+behind with it, so Control, Alt or Super held then make a command of it; a text,
+or two or more presses of backspace in one request, waits for Xwayland first.
+Caps Lock is off while a text of letters is typed; where Xwayland is still behind
+with a Wayland program's text, or is gone, the Caps Lock key is pressed back
+through KWin without asking it. A text also ends when the host closes the
+connection, or only its sending side, when a newer connection waits and when the
+service stops. A step that X or KWin does not answer within 15 seconds ends the
+service, and while Xwayland is behind with a Wayland program's keysyms it gets up
+to two minutes more; a stop of the service waits as long, so that the note of
+Caps Lock is read.
+
+The usual map and Caps Lock are noted on the X server while they are changed,
+and come back when the service stops or dies (`--restore`). Steam's page loses a
+key when about 50 reach it without a pause, so to a window of Steam (by its
+`WM_CLASS`) at most 40 keys go together, and the next ones wait 2.5 seconds.
+
+A game that has no text field takes a letter that is not on a US key for the key
+it was lent, and may act on it.
+
 ## Video decode
 
 Valve's x86-64 CEF has no stateful V4L2 decoder, so its only hardware path is

@@ -47,6 +47,7 @@ input	tools/rootfs/steam-x86_64/prepare-inputs.py	fetches and verifies the build
 input	tools/rootfs/steam-x86_64/provenance.py	writes the provenance the release carries
 input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields and assembles the release
 input	tools/rootfs/steam-x86_64/rebuilt_packages.py	reads the package table and holds the stage's receipt to it
+input	tools/rootfs/steam-x86_64/text	builds the text service; the application reads its entry as the image having the service
 input	tools/rootfs/steam-x86_64/relay	builds the controller relay with its Linux compatibility headers
 input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a root
 input	tools/rootfs/steam-x86_64/sources.json	the lock: the Arch archive day, its package lists, the keyring and the graphics source list

@@ -83,6 +83,7 @@ extend-exclude = [
     "tools/rootfs/steam-x86_64/rebuilt_packages.py",
     "tools/rootfs/steam-x86_64/relay/**",
     "tools/rootfs/steam-x86_64/steam_inputs.py",
+    "tools/rootfs/steam-x86_64/text/**",
     "tools/rootfs/steam-x86_64/verify-image.py",
     "tools/rootfs/vulkan/build-runtime.py",
     "tools/rootfs/vulkan/build_archives.py",
