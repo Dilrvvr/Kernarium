@@ -6934,8 +6934,15 @@ int main(int argc, char** argv)
             bool wanted = argc < 2 || test.run == firstOutputOfTheProcessComesUp;
             for (int index = 1; index < argc; ++index)
                 wanted = wanted || std::strcmp(argv[index], test.name) == 0;
-            if (wanted)
-                test.run();
+            if (!wanted)
+                continue;
+            const auto began = std::chrono::steady_clock::now();
+            test.run();
+            std::printf("CASE %s (%.1f s)\n", test.name,
+                std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - began)
+                    .count());
+            std::fflush(stdout);
         }
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL",

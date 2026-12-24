@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The interruption runner's reading of a simulator device's processes.
+"""The interruption runner's reading of a simulator device's processes, and its
+dealing of the interruption test's cases over its shards.
 
 A freshly booted device runs processes whose arguments span several lines, and
 `ps` prints the later lines as rows of their own text. The runner sums the
 device's CPU use over the rows that are processes and ignores the rest.
+
+Each case of ios_interruption_tests.mm, which stands beside the runner, is in
+one shard of any count, and in no other.
 """
 
 from __future__ import annotations
@@ -33,6 +37,45 @@ def fail(message: str) -> None:
     sys.exit(f"test_run_ios_interruption.py: {message}")
 
 
+def shards(module, source: str) -> None:
+    import re
+
+    try:
+        names = module.case_names(source)
+    except ValueError as error:
+        fail(str(error))
+    if len(names) < 2:
+        fail(f"the table of cases gave {names}")
+    for count in range(1, 9):
+        dealt = [name for index in range(count) for name in module.shard_names(names, index, count)]
+        if sorted(dealt) != sorted(names):
+            fail(f"{count} shards do not hold every case once")
+
+    # A case the table does not name is in no shard, and the compiler reports
+    # only those of the unnamed namespace. So every void function without
+    # parameters is used somewhere besides its definition.
+    code = re.sub(r"//[^\n]*", "", source)
+    defined = re.findall(r"^(?:static )?void (\w+)\(\)", code, re.MULTILINE)
+    for function in defined:
+        if len(re.findall(rf"\b{function}\b", code)) < 2:
+            fail(f"{function} is never run: a case is an entry of the table of cases")
+    unread = sorted(set(names) - set(defined))
+    if unread:
+        fail(f"the definitions of these cases were not read: {', '.join(unread)}")
+
+    # What the parser cannot read, or reads twice, it refuses.
+    table = "    static const Test tests[] = {{\n{}\n    }};\n"
+    for entries in (
+        '        {"a", a},\n        {"a", a},',
+        '        {"a", a},\n        Test {"b", b},',
+    ):
+        try:
+            module.case_names(table.format(entries))
+        except ValueError:
+            continue
+        fail(f"the table of cases was accepted: {entries!r}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runner", type=Path, required=True)
@@ -40,6 +83,7 @@ def main() -> int:
     spec = importlib.util.spec_from_file_location("run_ios_interruption_under_test", runner)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    shards(module, (runner.parent / "ios_interruption_tests.mm").read_text(encoding="utf-8"))
 
     def listing(stdout: str):
         return lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout, "")

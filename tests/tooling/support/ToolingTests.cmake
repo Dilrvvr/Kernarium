@@ -14,7 +14,8 @@ uml_add_tooling_test(
 # The interruption runner reads a booted Simulator device's processes from
 # `ps`, whose rows of a process with multi-line arguments include lines that
 # are no process; the runner ignores them rather than failing before it runs
-# either test binary.
+# either test binary. The same test holds every interruption case to one of the
+# runner's shards.
 uml_add_tooling_test(
     NAME apple-audio-interruption-runner
     COMMAND ${Python3_EXECUTABLE} -B
