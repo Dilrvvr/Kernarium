@@ -283,12 +283,9 @@ final class ScreenReaderSession {
         handOverCard = nil
     }
 
-    /// The change is given up before Android was asked anything.
-    func abandonChange() {
-        generation += 1
-        changing = nil
+    /// The display takes touches again while the change goes on.
+    func endHandOver() {
         handingOver = false
-        handOverCard = nil
     }
 
     /// The change ended with the state Android reported.

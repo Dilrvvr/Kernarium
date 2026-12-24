@@ -2113,31 +2113,33 @@ struct TalkBackSwitchTests {
         expectNothingCarriedOver(model, said)
     }
 
-    /// Turned off in the wait, VoiceOver is given no reader in Android that the person did not get to hear of: the
-    /// change is given up, at once where the system says so, else as the wait ends.
+    /// The person was told that Android's reader is on: VoiceOver turned off ends the wait, and the reader is turned
+    /// on, at once where the system says so, else as the wait ends.
     @Test(arguments: [true, false])
-    func voiceOverTurnedOffInTheWaitTurnsNothingOn(_ told: Bool) async throws {
+    func voiceOverTurnedOffInTheWaitEndsItAndTheReaderIsTurnedOn(_ told: Bool) async throws {
         let (model, driver) = try await handingOver(wait: told ? .seconds(30) : .milliseconds(300))
         let said = listen(to: model)
-        var running = false
-        model.voiceOverRunning = { running }
+        model.voiceOverRunning = { false }
         if told { model.voiceOverStatusChanged() }
-        try await settle { model.session.reader.changing == nil }
+        try await settle { model.session.reader.isOn && model.session.reader.changing == nil }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: talkBack)])
         let reader = model.session.reader
         #expect(!reader.handingOver && reader.card == nil && reader.failure == nil && !reader.declined)
-        #expect(model.screenReaderRow == .off)
-        let after = try display(of: model)
-        #expect(!after.directTouch && !after.holdsTouches)
-        #expect(driver.screenReaderChanges.isEmpty)
         #expect(said.lines.isEmpty)
-        // VoiceOver back on: the card asks again, and Turn On turns it on.
-        running = true
-        model.handOverWait = .zero
+    }
+
+    /// The display takes no touch for Android in the wait only: with VoiceOver off it takes them while Android is
+    /// still being asked.
+    @Test func voiceOverTurnedOffInTheWaitEndsTheTouchBlockWithIt() async throws {
+        let (model, driver) = try await handingOver(wait: .seconds(30))
+        driver.screenReaderChangeDelay = .milliseconds(500)
+        #expect(try display(of: model).holdsTouches)
+        model.voiceOverRunning = { false }
         model.voiceOverStatusChanged()
-        try await settle { model.session.reader.card == .ask }
-        model.turnOnScreenReaderFromCard()
-        try await settle { model.session.reader.isOn }
-        #expect(driver.screenReaderChanges == [.init(on: true, service: talkBack)])
+        try await settle { !model.session.reader.handingOver }
+        #expect(model.session.reader.changing == true)
+        #expect(try !display(of: model).holdsTouches && !display(of: model).directTouch)
+        try await settle { model.session.reader.isOn && model.session.reader.changing == nil }
     }
 
     @Test func aChangeThatFailsAfterTheWaitGivesBackTheCardAndTheDisplay() async throws {

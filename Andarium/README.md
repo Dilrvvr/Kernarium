@@ -874,10 +874,10 @@ authorized via `android_adb_public_key`.
   within a bound; the display, where VoiceOver then lands, says only its name for
   a few seconds. A turn-on that VoiceOver was told of makes the display the
   direct-touch area a moment first: it takes no touch for Android until the
-  reader is on, and VoiceOver turned off in that moment turns nothing on. The
-  display takes VoiceOver's focus only
-  while no screen, sheet, alert or question of Andarium's is over it and the
-  text message bar is closed. During Android's setup the display's hint
+  reader is on, and VoiceOver turned off in that moment ends it, with touches
+  taken again and the reader turned on at once. The display takes VoiceOver's
+  focus only while no screen, sheet, alert or question of Andarium's is over it
+  and the text message bar is closed. During Android's setup the display's hint
   says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed

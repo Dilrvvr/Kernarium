@@ -165,8 +165,8 @@ extension AppModel {
         } else {
             session.reader.stop()
             session.reader.dropCard()
-            // Nothing is being spoken: a change that waits for its words goes
-            // on, and one that waits out the hand-over is given up.
+            // Nothing is being spoken: a change that waits, for its words or
+            // out the hand-over, goes on.
             session.reader.endWait?()
         }
         updateOutputMix()
@@ -217,7 +217,8 @@ extension AppModel {
     /// change (`speakBeforeChange`), and that it is off after the reader's own
     /// last words. A turn-on that VoiceOver was told of makes the display the
     /// touch area (`ScreenReaderSession.handingOver`) and waits `handOverWait`
-    /// more; VoiceOver turned off in that wait gives the change up.
+    /// more; VoiceOver turned off ends that wait, and the display takes
+    /// touches again at once.
     func setScreenReader(_ on: Bool, fromCard: Bool = false, saying words: String? = nil) {
         guard offersScreenReader, spacePause == nil, !screenReaderChannelBusy else { return }
         let current = session
@@ -262,12 +263,14 @@ extension AppModel {
             if on, told != .nothing, voiceOverRunning() {
                 reader.beginHandOver()
                 updateOutputMix()
-                let waited = await waitOutHandOver(in: reader)
+                await waitOutHandOver(in: reader)
                 guard session === current, !Task.isCancelled else { return }
-                guard waited, voiceOverRunning() else {
-                    reader.abandonChange()
+                // VoiceOver was turned off: the person was told that Android's
+                // reader is on, so it is turned on, with no card left.
+                if !voiceOverRunning() {
+                    reader.dropCard()
+                    reader.endHandOver()
                     updateOutputMix()
-                    return
                 }
             }
             // What the press was checked for may have changed while VoiceOver spoke.
@@ -439,20 +442,19 @@ extension AppModel {
         return false
     }
 
-    /// Waits `handOverWait`; false where VoiceOver was turned off or the
-    /// session ended meanwhile.
-    private func waitOutHandOver(in reader: ScreenReaderSession) async -> Bool {
-        let (ends, end) = AsyncStream<Bool>.makeStream()
-        reader.endWait = { end.yield(false) }
+    /// Waits `handOverWait`, or until VoiceOver is turned off or the session
+    /// ends.
+    private func waitOutHandOver(in reader: ScreenReaderSession) async {
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        reader.endWait = { end.yield() }
         defer { reader.endWait = nil }
         let wait = handOverWait
         let limit = Task {
             try? await Task.sleep(for: wait)
-            end.yield(true)
+            end.yield()
         }
         defer { limit.cancel() }
-        for await waited in ends { return waited }
-        return false
+        for await _ in ends { return }
     }
 
     /// A fresh read of Android's state, through the runtime or, in the
