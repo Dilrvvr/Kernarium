@@ -736,9 +736,9 @@ wait).
   Each of these views is asked where it is at that moment (`TouchCovers`); none
   reports that it moved, as SwiftUI drops a report when several come in a frame.
   VoiceOver switches the display to a direct-touch element while Android's
-  screen reader is active and takes every touch in that element's frame, so the
-  frame keeps out of all these. What is beside a card gets no touches while it is
-  up.
+  screen reader is active, or about to be turned on, and takes every touch in
+  that element's frame, so the frame keeps out of all these. What is beside a
+  card gets no touches while it is up.
   VoiceOver's focus stays in the open side keys, which have a Close element of
   VoiceOver's own, close as a notice or card comes up, close after their
   Settings key switches the screen reader, and, with Android's screen reader on,
@@ -872,9 +872,12 @@ authorized via `android_adb_public_key`.
   VoiceOver do not speak at once: VoiceOver says that the reader is on before it
   is turned on, and that it is off after the reader's own last words, each wait
   within a bound; the display, where VoiceOver then lands, says only its name for
-  a few seconds. The display takes VoiceOver's focus only
-  while no screen, sheet, alert or question of Andarium's is over it and the
-  text message bar is closed. During Android's setup the display's hint
+  a few seconds. A turn-on that VoiceOver was told of makes the display the
+  direct-touch area a moment first: it takes no touch for Android until the
+  reader is on, and VoiceOver turned off in that moment ends it, with touches
+  taken again and the reader turned on at once. The display takes VoiceOver's
+  focus only while no screen, sheet, alert or question of Andarium's is over it
+  and the text message bar is closed. During Android's setup the display's hint
   says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed

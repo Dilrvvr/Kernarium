@@ -72,6 +72,16 @@ enum class Acquired : std::uint8_t {
     return acquire(client, {}) == Acquired::activated;
 }
 
+/* Whether the playback category mixes with other audio, for the process's one
+ * session, false at the start (audio_session_category.hpp has the plan; a
+ * recording mixes either way). A session that a client holds is set at once,
+ * with no activation, when `mixes` begins; its end waits for the next
+ * acquire() unless `atOnce`. A change the system refuses is made again at the
+ * next acquire(). It waits for no other thread: false where another's call
+ * holds the session, and the caller asks again; every plan made meanwhile has
+ * the level. Does nothing on macOS. */
+[[nodiscard]] bool mixPlayback(bool mixes, bool atOnce) noexcept;
+
 /* Takes back the client's need. The session is deactivated only when no client
  * is left, and then leaves the recording category if it is in it; while the
  * other client still needs it, release sets the category that client needs and

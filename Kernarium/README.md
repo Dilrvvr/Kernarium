@@ -117,10 +117,10 @@ response; neither application currently registers a callback.
 ## Audio background and activity
 
 The runtime API exposes background audio mode (`set_audio_background`),
-paused-media state (`set_audio_media_paused`), media cushion controls
-(`set_audio_cushion`, `audio_cushion_command`), and audio activity
-notifications/queries (`set_audio_activity_callback`, `get_audio_activity`,
-`get_audio_heard`).
+paused-media state (`set_audio_media_paused`), how the output shares the audio
+session (`set_audio_output_mix`), media cushion controls (`set_audio_cushion`,
+`audio_cushion_command`), and audio activity notifications/queries
+(`set_audio_activity_callback`, `get_audio_activity`, `get_audio_heard`).
 Kernarium sets none of these and keeps its mixing session; the device contract
 is in [`../darwin/device/audio/README.md`](../darwin/device/audio/README.md#background).
 

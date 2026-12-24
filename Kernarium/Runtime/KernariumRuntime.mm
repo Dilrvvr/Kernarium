@@ -480,6 +480,13 @@ static_assert(
         static_cast<int>(uml::audio::BackgroundMode::paused) &&
     KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA ==
         static_cast<int>(uml::audio::BackgroundMode::media));
+static_assert(
+    KERNARIUM_RUNTIME_AUDIO_MIX_OFF ==
+        static_cast<int>(uml::audio::OutputMix::off) &&
+    KERNARIUM_RUNTIME_AUDIO_MIX_ON ==
+        static_cast<int>(uml::audio::OutputMix::on) &&
+    KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW ==
+        static_cast<int>(uml::audio::OutputMix::offNow));
 
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 /* The application's way to the camera: the one receiver of the camera state
@@ -4245,6 +4252,14 @@ int runtimeSetAudioMediaPaused(int paused)
     return 0;
 }
 
+int runtimeSetAudioOutputMix(int mix)
+{
+    if (!uml::audio::validOutputMix(mix))
+        return -EINVAL;
+    audioBackground()->setOutputMix(static_cast<uml::audio::OutputMix>(mix));
+    return 0;
+}
+
 int runtimeSetAudioCushion(uint32_t milliseconds)
 {
     if (milliseconds > KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS)
@@ -4528,6 +4543,7 @@ const kernarium_runtime_api runtimeApi {
     .set_local_discovery = runtimeSetLocalDiscovery,
     .get_audio_heard = runtimeGetAudioHeard,
     .prepare_graphics_programs = runtimePrepareGraphicsPrograms,
+    .set_audio_output_mix = runtimeSetAudioOutputMix,
 };
 
 } // namespace

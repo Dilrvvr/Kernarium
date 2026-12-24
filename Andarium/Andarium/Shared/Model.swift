@@ -849,6 +849,7 @@ final class AppModel {
         didSet {
             statisticsGate.reset()
             if oldValue !== session { oldValue.reader.end() }
+            updateOutputMix()
         }
     }
     /// The release notes: Info's history and the ribbon above Start after an
@@ -1598,6 +1599,9 @@ final class AppModel {
     @ObservationIgnored var adbKeepAttempts = 30
     /// Settings, opened by an alert, scrolls to this section when it appears.
     var settingsScrollRequest: String?
+    /// What the runtime was last told of the mix (`updateOutputMix`); nil until
+    /// it was told to mix, and it is told nothing before that.
+    @ObservationIgnored var toldOutputMix: AudioOutputMix?
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// How long the bar's request for VoiceOver's focus on its Settings key may stay open, and what waits it out;
@@ -1637,6 +1641,10 @@ final class AppModel {
     /// How long a change waits for the end of those words, all of them together, before it goes on without it: they
     /// take about eight seconds at VoiceOver's default rate.
     @ObservationIgnored var handOverBound: Duration = .seconds(15)
+    /// How long the display is the touch area before the reader is turned on, once those words are spoken: iOS'
+    /// words for a direct-touch area end a few seconds after VoiceOver lands there, and Android's reader speaks its
+    /// first words some four seconds after the change.
+    @ObservationIgnored var handOverWait: Duration = .milliseconds(2500)
     /// How long the display says no more than its name to VoiceOver after a reader was turned on, once the way back
     /// has been spoken: Android's reader speaks its first words three to five seconds after the change.
     @ObservationIgnored var handOverQuiet: Duration = .seconds(10)

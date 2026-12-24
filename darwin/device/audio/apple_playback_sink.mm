@@ -1636,6 +1636,13 @@ private:
         return cameToFront_ && interrupted_.over() && shownInFront();
     }
 
+    // Another app that plays is a reason to stay muted, except while the
+    // output mixes with its sound and no interruption is open.
+    [[nodiscard]] bool yieldsToOtherAudio() const noexcept
+    {
+        return interrupted_ || mixGiven_ != OutputMix::on;
+    }
+
     /* What the last look read for the claim. A stream that runs muted has no
      * start to ask for the session: its poll does, at once when the
      * application comes to front or the end is heard there, then at its pace
@@ -1889,6 +1896,7 @@ private:
         const std::shared_ptr<AudioBackground> hub = background_;
         const std::uint64_t decided = decided_;
         const session::Client client = sessionClient(output_);
+        const bool asks = unadvised && yieldsToOtherAudio();
         dispatch_async(
             dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
               auto outcome = Resumption::Outcome::sessionRefused;
@@ -1901,10 +1909,9 @@ private:
                   const Claim::Decision decision {conditions, decided, also};
                   // An attempt from a wait looks for another app first, which
                   // spares the category change, and again in the guard.
-                  const ActivationGuard activation {decision, unadvised};
+                  const ActivationGuard activation {decision, asks};
                   const auto taken =
-                      mayActivate(unadvised,
-                          unadvised && session::otherAudioPlaying())
+                      mayActivate(asks, asks && session::otherAudioPlaying())
                       ? session::acquire(client, activation.guard())
                       : session::Acquired::refused;
                   if (taken == session::Acquired::superseded) {
@@ -2414,7 +2421,8 @@ private:
             .expired = routeWait_.expired(now),
             .pollDue = pollDue,
             .otherAudioPlaying =
-                pollDue && !claimed && session::otherAudioPlaying()});
+                pollDue && !claimed && yieldsToOtherAudio() &&
+                session::otherAudioPlaying()});
         if (action == PollAction::expire) {
             expireWait();
             return;
@@ -2467,7 +2475,8 @@ private:
                 const bool otherAudio = outcome == Resumption::Outcome::ready &&
                     !frontClaim() &&
                     guardsActivation(cushionStream(), routeWait_.retrying()) &&
-                    routeWait_.waiting() && session::otherAudioPlaying();
+                    routeWait_.waiting() && yieldsToOtherAudio() &&
+                    session::otherAudioPlaying();
                 switch (handback(
                     outcome, interruptedSince, changedSince, otherAudio)) {
                 case HandbackAction::play:
@@ -3092,6 +3101,22 @@ private:
         }
     }
 
+#if TARGET_OS_IPHONE
+    /* Gives the session the application's mix as the effective mode has it
+     * (outputMixIn), before the plan takes the session. A session that another
+     * thread holds is told again at the next look. */
+    void giveOutputMix() noexcept
+    {
+        const auto mix = outputMixIn(effective_,
+            background_ ? background_->outputMix() : OutputMix::off);
+        if (mixGiven_ == mix)
+            return;
+        const bool told = session::mixPlayback(
+            mix == OutputMix::on, mix == OutputMix::offNow);
+        mixGiven_ = told ? std::optional {mix} : std::nullopt;
+    }
+#endif
+
     /* What the output takes in at every entry of the device thread, and what
      * it does with it. Every input is read before anything is done: the
      * session's epoch (before the notifications are drained, so that the
@@ -3121,6 +3146,9 @@ private:
 #endif
             ackGeneration_ = hold.on ? hold.generation : 0;
             mediaPaused_ = background_ && background_->mediaPaused();
+#if TARGET_OS_IPHONE
+            giveOutputMix();
+#endif
 #if TARGET_OS_IPHONE
             if (began) {
                 // The interruption owns the mute now and has its own way
@@ -3806,6 +3834,10 @@ private:
     OutputRest rest_;
     dispatch_source_t __strong restTimer_ {};
     bool mediaPaused_ {};
+#if TARGET_OS_IPHONE
+    // What the session was last told of the application's mix, if it took it.
+    std::optional<OutputMix> mixGiven_;
+#endif
     // What the last look read: the mode in force (paused while the host
     // holds the guest), the session's epoch before the notifications were
     // drained, how many times the application had set the mode, and the
