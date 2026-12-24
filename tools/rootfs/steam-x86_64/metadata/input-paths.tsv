@@ -26,6 +26,7 @@ input	tools/rootfs/producer.sh	the helpers every rootfs producer shares
 input	tools/rootfs/steam-x86_64/arch_repo.py	reads the pinned repository lists and resolves the package lists against them
 input	tools/rootfs/steam-x86_64/battery	builds the battery service; the application reads its entry as the image having the service
 input	tools/rootfs/steam-x86_64/build-graphics.sh	builds the guest graphics runtime
+input	tools/rootfs/steam-x86_64/build-packages.sh	builds the image's own packages, without network
 input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and its images
 input	tools/rootfs/steam-x86_64/enabled-units.txt	the units the image enables
 input	tools/rootfs/steam-x86_64/graphics_inputs.py	binds the graphics runtime to the prepared roots it was built in
@@ -33,6 +34,7 @@ input	tools/rootfs/steam-x86_64/image_release.py	derives the manifest's tracked 
 input	tools/rootfs/steam-x86_64/licences.py	writes the licence inventory the release carries
 input	tools/rootfs/steam-x86_64/metadata/disk-policy.json	the data disk's layout version and capacity, shipped in the release as it is
 input	tools/rootfs/steam-x86_64/metadata/omitted.tsv	the packages, files and libraries the image leaves out of what its lists install
+input	tools/rootfs/steam-x86_64/metadata/rebuilt-packages.tsv	the packages the image builds itself: recipe commit, digest and setting
 input	tools/rootfs/steam-x86_64/metadata/required-lib32.txt	the 32-bit libraries the image must carry
 input	tools/rootfs/steam-x86_64/metadata/reviewed-licences.tsv	the licence terms read from the notices that declare no reviewed identifier
 input	tools/rootfs/steam-x86_64/omitted.py	applies and checks that list
@@ -40,9 +42,12 @@ input	tools/rootfs/steam-x86_64/overlay	the files the image carries
 input	tools/rootfs/steam-x86_64/packages	the Arch package lists of the image and its builder
 input	tools/rootfs/steam-x86_64/prepare-base.sh	builds the Arch roots from the pinned package files
 input	tools/rootfs/steam-x86_64/package_files.py	the files of the pinned packages the audit compares the tree with
+input	tools/rootfs/steam-x86_64/package_stage.py	fetches the recipes, sources and build tools of the image's own packages and builds them
 input	tools/rootfs/steam-x86_64/prepare-inputs.py	fetches and verifies the build's inputs
 input	tools/rootfs/steam-x86_64/provenance.py	writes the provenance the release carries
 input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields and assembles the release
+input	tools/rootfs/steam-x86_64/rebuilt_packages.py	reads the package table and holds the stage's receipt to it
+input	tools/rootfs/steam-x86_64/text	builds the text service; the application reads its entry as the image having the service
 input	tools/rootfs/steam-x86_64/relay	builds the controller relay with its Linux compatibility headers
 input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a root
 input	tools/rootfs/steam-x86_64/sources.json	the lock: the Arch archive day, its package lists, the keyring and the graphics source list

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Types text of any language into the window that has the focus, in the gaming and the desktop
+# session, as the person's own user; the socket unit starts it when the host connects. It writes no
+# log, leaves no core file, and gives the usual key map back when it stops, also when it was killed.
+[Unit]
+Description=Text of the host's keyboard
+# The socket unit holds the port; the service cannot run without it.
+Requires=kernarium-text.socket
+After=kernarium-text.socket
+
+[Service]
+User=deck
+ExecStart=/usr/local/libexec/kernarium-text
+ExecStopPost=/usr/local/libexec/kernarium-text --restore
+# Xwayland may be busy for two minutes after a long text, and both wait for it.
+TimeoutStopSec=150
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Restart=on-failure
+StandardOutput=null
+StandardError=null
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_VSOCK
+ProtectSystem=strict
+InaccessiblePaths=-/home -/root
+DevicePolicy=closed

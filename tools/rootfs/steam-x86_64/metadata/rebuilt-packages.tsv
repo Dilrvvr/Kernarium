@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The packages the image builds itself (build-packages.sh) instead of taking
+# Arch's signed files; rebuilt_packages.py reads and checks this list. A row names
+# a package base that the image's lists install, the commit of Arch's recipe at
+# the pinned version and the SHA-256 of its PKGBUILD (the one the `.BUILDINFO` of
+# Arch's signed package names, checked at every build), the flag setting
+# (rebuilt_packages.SETTINGS), the source files whose signature cannot be checked
+# because the recipe does not carry the signer's key (their strong checksum in the
+# recipe holds them alone), what the recipe needs to build without a network
+# (`meson:OPTION` passes an upstream option that leaves out what downloads,
+# `wraps:NAMES` has the fetch stage take those meson wraps at the commits the
+# recipe's sources name, `unseen:FILES` moves those files of the unpacked source
+# out of check()'s sight while it runs), and why a row is an exception (`-` for
+# none).
+base	commit	pkgbuild	setting	sums_only	offline	reason
+alsa-lib	b7c4f63e457401f54f4e050a1da8361b9eaf4443	f052590ae4062614ef56db5da9773bbe8fbfc41d00a0daa2ee1f648707b547fb	default	-	-	-
+bash	45f3f3f99f3211563f70fe8018429c90caaf9e03	0a3b824137ce9a3dfcf3c892b3b0568e89fab9366e443e584831fc1463966497	default	-	-	-
+breeze	947d5f7d5fdcaa7635ef808dd4e43a9a24279663	ba1be62f055ee7169e449e2dd92ac14d980405eda399bc26c4f4179aeadd630b	default	-	-	-
+coreutils	67c9b5e28295ac576db0bfc38aac77defc8c21b2	ef4bd0dc08ca7a48e2f767a5a4d756f742455a790f2e330203d25de9588abf83	default	-	-	-
+dbus	eb028ee21c6a09afe69d8d36aa23b75f88325f7c	0bdcf554f918074221ef10a7340a13d122f149c9b3ca38113e8208ca33d36f3d	default	-	-	-
+dbus-broker	007302346bc4e1bc878b208047f27d86d620f39b	095df191116444cb7377c05d3d5d5168e50237729c647dfcf99deca9bc842fed	default	-	-	-
+double-conversion	1d7674cf48928d21af3773dbf50d257409de92d6	2a7358c78d3e28662448ef52e0e9de04968338c602a349bfbc53b4bf5780335d	default	-	-	-
+duktape	6a6716487d895fa5c5691b82eda2c20e67891ef5	c9ac57e98053f903c530e4209fb41640ccf81a466cd1ba450c5203bfa021ad9b	default	-	-	-
+expat	dd89fa2ab694bf689f81fc8037d26a150a9514e8	47085fef4f837d5d1e0c35fe1b6927b51b646120bba9e72d1ac4a6294d2f8d77	default	-	-	-
+fontconfig	706dab9d404cc2286b8397fe1560de80d0e48463	0e4436d519314f768e42b460e85ac2d55de29d540636f4340d385aa7ebfc58ff	default	-	meson:tests-external-fonts=disabled	Its test fonts are downloaded; the checks test_crbug1004254 and test_issue431, which read them, are left out
+freetype2	612caf92c96f39464de579e12fc7498a0d1f4036	45a3db4218bf372dab89ffa86e296018b2fb29d7a39051e1bf9ad950e839f1a0	o3	-	-	the rasteriser is faster with -O3 in both guest engines
+gamescope	232eaab6a39da215c8fa23f41fdf668e52861352	5ee2316c023e9c27c87994c25adb995beb8a302ab8a9c5baed19565e6e669e8c	default	-	wraps:glm,stb	Its prepare() downloads the meson wraps glm and stb; the fetch stage takes them at the commits its pinned sources name
+glib2	5626f9be312d14c87e744184253b9060aa1e60a3	1519e624ccef91cbc38070996b709e48ef53d01c26576e6a5b1df379c8bc195e	default	-	-	-
+glibc	2d1fceaab454b56fe64092986109207839f63e4d	89fd80f7106a61cd5642ba8345f012b0880563a14b3ee944705d9304c684ed97	default	-	-	-
+grep	705f9fd546210053656dd632758bdf25cf1b266c	abcebc1d3dc2c5b57fde1bd69ed472997a1d1dd231d6dee49d3d1f52d5fc98c3	default	-	-	-
+harfbuzz	ace1e3f70d694634a499be56802bb498c8fac88f	8090c7685d6064e5e047d584f7416f1ea4b0c6dccd00a3d76acefa76538b72a2	default	-	-	-
+kconfig	ab62f8db027851c7c0a1ef4ba9bc7a40633f2d52	bf6f213b531b8cfc79a1cb3005ba04bf52f9fd6225daa45c1c3050f2d69d5e78	default	-	-	-
+kiconthemes	3d2fa5ccf3f77dbbd7259d803cd2a67762faa279	d4c332d57cd3b805994bbadf773e6172f24d6cc99aff5abc8ff4b3cfcc9a6702	default	-	-	-
+kio	add858072ed13ce04bb981f2f952624d47321792	ca04ede41400fa5d9e879ce68a7e29da084da7e8f976c3e65887bfb7693de223	default	-	-	-
+kirigami	700616543207c5773fa4665d5ddca2177c5f9a64	c4fd7213250c6b76ecb2671fac8231cc274e5582e4907eb032476c7891cd76bd	default	-	-	-
+ksvg	008e1f2710734a554ea775328a5c23be12bdc22f	e70ee82385e8152861c867a1bc8a6d272bc10b98d5a86bc7593733941ee68b80	default	-	-	-
+kwin	09bed0b8b1b3f935969bd42c476bd64b5874a89d	269c413f82ff4d951c61addcd62eae5085bb27cef97982547520e497630bc861	default	-	-	-
+lib32-expat	5cb5a77bac7cd890f7d2e8b8b18d57ae292edaeb	d49872435dce733d132ce325395afa9a0a4ead3c20a988ace797df99d249cdfa	default	-	-	-
+lib32-libx11	fef5b40153f2e5fc3d0f9a96bcf92903a044c9ba	91d656ce88fd518be7a5b2578b2fbeac2b4f38859e125699f2b9fcc6c5fe5389	default	-	-	-
+lib32-libxcb	cf17f31ec12893032443197008a863f1af15b174	60987677abeb37a058cce20f124c64e7733349e716b3a4690d14214d33ce4ae8	default	libxcb-1.17.0.tar.xz	-	Arch's recipe does not carry the key that signed the source; its sha512 holds it
+lib32-vulkan-icd-loader	a2cc6dc83bc69d2ad44d83e96e3f29cb599020b8	aedd71759b2f18447412df24f0f8aabb2eda17e1b2e42dbaad08c4bcf63bf1d0	default	-	-	-
+lib32-zstd	ee1a1babb97498cf35c2ebcdfc90803aa9d13c88	1a6fcfbc29269b0fbf2dc18540310828d960fc035a9ae5e5ab8ade9252759138	default	-	-	-
+libbpf	02f3639ed0fdc0dd6c8201708d1516bbf43fc189	415036adddfeffa95432333ed2d6480d10210ff93e7d1cf66216cb13becc690a	default	-	-	-
+libglvnd	92219f06b6d894e244f70dcafc615f3150de87a9	f9af0838a90c77e8f0f8be09c2c1ff33bc39ab259c1ae075aa76e745ad4f730a	default	-	-	-
+libplasma	befeb401703388a75244b040d43118c9029c0faa	54dda35a4336bec3e85c7b4e4cb093e35f630e11f83b4a33375381377cfbaa6e	default	-	-	-
+libpng	015cbc9960e56b5aff5884bac8470ba3351dbd83	9132e506e26e81e104c3231bd56a4b45871d5205b7c5937f2d674d5e13a25aa6	default	-	-	-
+libx11	dad22b8e1242d7a7d4f58e1ded139472cb66478e	f06628a441e48204c40c778f6ba91564271e64bcdbd0bb5b086df2dbea35be17	default	-	-	-
+libxcb	fbbd7b9cd0a0f2d1ccdffb5236baea677424f149	7fde6d49ca90bb52f7d5e3277899f66bf89acc36ee20357d718c634e9b133e58	default	libxcb-1.17.0.tar.xz	-	Arch's recipe does not carry the key that signed the source; its sha512 holds it
+libxkbcommon	292da933d36a1b42fb78f1e34f027b2e0c373bd5	308bcc311dd5b014458ac68dc09dd52896b85e9f9fc73709320bc44612b9666c	default	-	-	-
+lua	c2334b51b7103406f431582e5a060efc39fe6241	51e296fe0ed7fb9111e542dcfe2ce52a709f5aa2d096549aa132b9b06f0a9c57	o3	-	-	the interpreter is faster with -O3 in both guest engines
+luajit	86573df8852bc9ed4ba84e573654172685dc1490	15d8845810cce45323f607c6a225d386d1ba8e1e1dadf66beb037ebdab4a3d57	o3	-	-	the interpreter is faster with -O3 in both guest engines
+ncurses	d4793eded7e1af898845a294ea9e7df7617346fa	f422160ff1423d29823bea829f4e3e34d740f2775b33958751b826346120c8e1	default	-	-	-
+networkmanager	b44f0c3cb460131c93b22d903a63b72f1892bd1e	514f0d1564b55fc9e68a90bf00aa2eed95ac9994375355cf762870c5c32b38f3	default	-	-	-
+openssl	3a061524f65566ffe6cd71b93ef8ead610a39604	a6b1cdc9336a7f9fafc74f515a1193a1d5cc5df5cd7c7fb66896eb10491da9f6	default	-	-	-
+pcre2	c6f5054b2c806fde18d3604421d456a68b465f98	082c9e5fa697b414cea05bfaed01d9cb80e805a7548df440b7e9da2312b91888	default	-	-	-
+pipewire	850c1958c6adc0cf0a189d1c4528f5910e1069e4	4e155286f2df610bc2a7fe4db00e5264d7fd1fef1f260432d6ad5b2c8fd16143	default	-	-	-
+pixman	f6421bbef8b32a9ae77a37d97b7979f0dabaf57f	53201854e21e7a1c1a1684de1fe87b9edaccb81b445ff7be14b627f2db2b25a6	vect	-	-	its combiners vectorise only with these options
+plasma-workspace	3d16ebba638c410746e55d31d43e1287382b2199	56fa2eff61f0c6091f6499c31c756660ae90c33dcf6bac9441de047545e579d8	default	-	-	-
+python	7ee0848e07f195e3865494e22948ceee208be1e7	2e17c034d07b3cedcbbcb3bd5b3bf02c3c3100e024706b8d66cd6b94f2ddd6af	default	-	unseen:Lib/test/test_urllib2.py,Lib/test/test_urllibnet.py	Its tests test_urllib2 and test_urllibnet need a network and are left out
+qt6-base	070299bbd137a648d9da9d430eefb7ac47a55f1c	fa3c902bb00fb1f5a3b7021d5016d6ef6aa190d3944e261d5e2c6756abc9afc4	default	-	-	-
+qt6-declarative	bb7232937de2a57f38e6a997632e0a70ae31c520	2f7edb57331a49e9fba6751ad52523ce50e4b9bf3ea598013a4f8b7d4235373d	default	-	-	-
+qt6-shadertools	eab2e3c5441433ac4e093f3b1e687da9a68cc264	3c33676531d7a4a8443a1717082c111bd3dd431b71b21de6bcd345d6d64f6cf0	default	-	-	-
+qt6-svg	3cdd2656ab5f72b1806a750350ef764714da6fef	1d776512de2e1ec9e209264e75dd8c357f876f0231f6077582ff3d69ed81fe06	default	-	-	-
+sqlite	7373796279a6ba024a284dc65406e8dda5f61e22	4dbd1a8b725420cbdb81d288a10eb2f89d74d264ee556b35df6daca9b029630b	default	-	-	-
+sudo	169bfd01a1ad3fdc24c83335a9039a1369ca160b	b05d48113f72bf9b5f78ca2f1707b650281776bd3a68498172005094737fd915	default	-	-	-
+systemd	4749b653ee7b9210bcd46fe43065508aa58b779a	12ddf067afd6652e472f259d5fe62b8ac34d869fbb719284cad97e679e383a5d	default	-	-	-
+udisks2	1d5d0e16227924dc2aaaca7c3b6c2170b0f26c6d	b3e6119debf3c0a243817d1565af63419b1c96e65f526deb4d0dbe4d233b4f6e	default	-	-	-
+util-linux	1959b6ecef6b57acd92ca97b783553174b747f6a	bf6f0382d3ed8ab51c36b8cfcc8af238e60bd8a3cd7a6d4109dc4ba55b23b18c	default	-	-	-
+vulkan-icd-loader	6bbfb8629329cd8b4f100a70d23e8b85dce189e5	8991f1307755ba2812c8b20070dff0eef7480881ae845bb44fa8c453c2fd7e47	default	-	-	-
+wayland	2be98971506ae32d9e5087dc8382a2a707df6005	bb9e76795266d044127101fdd697cb42e417c4df35e7226790d5536703b54cf7	default	-	-	-
+wireplumber	9fab437c176cf9f72bb0876421d73dc217b1021a	bd1828e5968ec4b4cca17397831ce9062c55dd04362993cc8619932f1d33a931	default	-	-	-
+xorg-xwayland	1714b3cd557da5d35d308aea5f0cdd6de64861b4	56c5768b80c707453d594eb3747e6e8bdac20a9b671fbb35857205d73a22ddce	default	-	-	-
+zstd	954700db664044388cabc818d703bcfae97bfa1c	6e92a6cf64ab0b3e4b59d838f1cd762060915ad7f13ca721246b3ae45d6c1f1d	default	-	-	-

@@ -39,6 +39,7 @@ enum class AllocationSite : std::uint8_t {
 	immediate_change,
 	holder_leaf,
 	holder_publication,
+	holder_take,
 	reserve,
 	software_domain_registry,
 	native_after_mmap,

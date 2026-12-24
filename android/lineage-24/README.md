@@ -699,10 +699,12 @@ classic 3D resource; `VK_KHR_external_memory_fd` and
 
 `gralloc.minigbm` backs a GPU-only `R8G8B8_UNORM` hardware buffer (texture,
 render target or overlay usage) with the four-byte X format, since the host has
-no 24-bit pixel format, and reports every 24-bit buffer that the CPU, a camera
-or a video codec touches as unsupported (`kernarium_ahb_rgb888`). The guest
-Vulkan driver refuses such a buffer, since the renderer has no 24-bit image: its
-image-format query and its hardware-buffer format properties say so. The
+no 24-bit pixel format, and keeps one that only the CPU touches as three bytes a
+pixel, up to a third of the host's largest texture wide. It reports a 24-bit
+buffer that the CPU shares with the GPU, a camera or a video codec, and one for
+front rendering, as unsupported (`kernarium_ahb_rgb888`). The guest Vulkan driver refuses a 24-bit
+hardware buffer, since the renderer has no 24-bit image: its image-format query
+and its hardware-buffer format properties say so. The
 platform's Vulkan loader asks it that way before it lists a 24-bit surface
 format, and lists none to an instance that has no such query. Nor does it give a
 Vulkan 1.0 instance without `VK_KHR_get_physical_device_properties2` the queries

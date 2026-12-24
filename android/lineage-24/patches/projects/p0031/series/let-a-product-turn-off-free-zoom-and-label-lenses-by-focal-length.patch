@@ -379,7 +379,7 @@ index 0000000000000000000000000000000000000000..364736a6508c7b9ef84b18b030d2aee8
 +    }
 +}
 diff --git a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
-index 2fc11c2d11fde1771722fae5079ba8a42033a19a..bc83de246e4288742eb3a6288bd4e66623dbefc4 100644
+index 01d2461d0f83593c8331bee34f210775acda00aa..47a2329b77363fa7d263d410a750359c56f66a90 100644
 --- a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
 +++ b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
 @@ -78,6 +78,7 @@ import org.lineageos.aperture.models.DistortionCorrectionMode

@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import graphics_inputs  # noqa: E402
+import rebuilt_packages  # noqa: E402
 
 
 def digest(path: Path) -> str:
@@ -79,6 +80,7 @@ def main() -> None:
     parser.add_argument("--inputs-sample", type=Path, metavar="FILE", help="the file --sample-inputs wrote")
     parser.add_argument("--graphics-receipt", type=Path)
     parser.add_argument("--i386-graphics-receipt", type=Path, help="the receipt of the i386 runtime beside it")
+    parser.add_argument("--packages", type=Path, help="the package stage's output, when the image has one")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
@@ -118,6 +120,15 @@ def main() -> None:
         except (graphics_inputs.BindingError, OSError, ValueError) as error:
             raise SystemExit(f"provenance.py: {error}") from error
         recorded[graphics_inputs.PROVENANCE_KEY] = bound
+    if args.packages is not None:
+        # The packages the image built itself: the recipes, settings, source sums and outcome of each.
+        try:
+            stage, _ = rebuilt_packages.verified(args.inputs, args.packages)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"provenance.py: {error}") from error
+        recorded[rebuilt_packages.PROVENANCE_KEY] = stage
+        recorded[f"{rebuilt_packages.PROVENANCE_KEY}_receipt_sha256"] = digest(
+            args.packages / rebuilt_packages.RECEIPT)
     # What the image carries of Valve's, read from the tree rather than the lock.
     args.output.write_text(json.dumps(recorded, indent=2) + "\n")
 

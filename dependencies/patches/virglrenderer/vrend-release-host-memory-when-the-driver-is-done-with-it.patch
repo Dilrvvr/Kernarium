@@ -483,7 +483,7 @@ index 3a7fe6b41e26b8fd6360ed0e89f2b108bdabfcc8..ffc98679e188178baa9d5514edb938f3
   * geom is the image's width in texels, the picture's luma height, and for a
   * planar chroma plane the byte offset of the plane and the bytes of one of its
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 99f7618aaa45e28f1067f432c80efba2a4ec4b1c..89ba0a4a2265ce64ad43e76ff7b5bb0e23f55ce4 100644
+index 752f20bb3dca610bb9210649612f0da475737728..dd89ce0cf8b1e771810c427b32128c91ff6722dd 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -7711,6 +7711,7 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
@@ -1243,15 +1243,15 @@ index 99f7618aaa45e28f1067f432c80efba2a4ec4b1c..89ba0a4a2265ce64ad43e76ff7b5bb0e
   * then asks the host drivers to free what they cache for reuse: the buffers
   * they cache at any age, since taking one again allocates through the budget,
   * and their command storage only once it has gone unused for a while, since a
-@@ -13927,7 +14196,6 @@ static bool vrend_reclaim_host_memory(void)
-    vrend_for_each_gl_context(vrend_reclaim_flush);
+@@ -13932,7 +14201,6 @@ static bool vrend_reclaim_host_memory(void)
+     * that the call below empties.  Every context has finished its work by now,
+     * so this waits for that thread and never for the GPU. */
     vrend_for_each_gl_context(vrend_reclaim_finish);
-    vrend_for_each_gl_context(vrend_reclaim_trim);
 -   vrend_drain_retired_shm(true);
  #ifdef HAVE_EPOXY_EGL_H
     virgl_egl_release_cached_memory(egl);
  #endif
-@@ -15570,8 +15838,18 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
+@@ -15575,8 +15843,18 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
        glFinish();
     }
  

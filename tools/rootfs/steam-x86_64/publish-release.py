@@ -32,6 +32,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import graphics_inputs  # noqa: E402
+import rebuilt_packages  # noqa: E402
 import image_release as release  # noqa: E402
 from image_release import fail, release_inputs  # noqa: E402
 import steam_inputs  # noqa: E402
@@ -131,6 +132,16 @@ def check_provenance(provenance: dict, repository: Path) -> None:
         pins = steam_inputs.graphics_identity_errors(provenance[key], built, vulkan=repository / "tools/rootfs/vulkan")
         if pins:
             fail("the guest graphics runtime was not built from the pinned sources: " + "; ".join(pins[:3]))
+    table = repository / release.PRODUCER / "metadata/rebuilt-packages.tsv"
+    if table.is_file():
+        try:
+            errors = rebuilt_packages.record_errors(provenance.get(rebuilt_packages.PROVENANCE_KEY),
+                                                    rebuilt_packages.read_table(table),
+                                                    rebuilt_packages.table_digest(table))
+        except (OSError, ValueError, RuntimeError) as error:
+            fail(f"cannot read the image's package table: {error}")
+        if errors:
+            fail("the image's own packages do not hold for this commit's table: " + "; ".join(errors[:3]))
     if any(key.startswith("steam_installer") for key in provenance):
         fail("current provenance records a bundled installer")
 

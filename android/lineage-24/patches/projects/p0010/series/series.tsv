@@ -6,3 +6,4 @@ patch	Launcher-guard-early-taskbar-layout.patch
 patch	Launcher-add-new-items-from-the-first-screen.patch
 patch	Launcher-clear-the-taskbar-cutout-padding-when-the-cutout-goes.patch
 patch	Extend-the-swipe-region-to-follow-display-cutouts.patch
+patch	Launcher-keep-the-3-by-6-grid-out-of-the-defaults.patch

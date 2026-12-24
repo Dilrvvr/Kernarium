@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Seal the Deckarium image from prepared inputs in each compression variant.
+# Seal the Deckarium image from prepared inputs in each compression variant. --packages names the output of
+# build-packages.sh, whose packages replace Arch's in the root.
 # The sealed file is extracted and audited, and its receipt names its digest.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -12,16 +13,17 @@ fail()
 }
 usage()
 {
-	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --work ABSENT_PATH --output-dir ABSENT_PATH' \
-		'                [--variants "NAME ..."]'
+	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --packages PATH --work ABSENT_PATH' \
+		'                --output-dir ABSENT_PATH [--variants "NAME ..."]'
 	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: zstd15-64k)'
 }
 . "$here/../producer.sh"
-inputs= graphics= work_dir= output_dir= variants=zstd15-64k
+inputs='' graphics='' packages='' work_dir='' output_dir='' variants=zstd15-64k
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--inputs) inputs=$2; shift 2 ;;
 	--graphics) graphics=$2; shift 2 ;;
+	--packages) packages=$2; shift 2 ;;
 	--work) work_dir=$2; shift 2 ;;
 	--output-dir) output_dir=$2; shift 2 ;;
 	--variants) variants=$2; shift 2 ;;
@@ -29,7 +31,7 @@ while [ "$#" -gt 0 ]; do
 	*) usage >&2; exit 2 ;;
 	esac
 done
-case "$inputs:$graphics:$work_dir:$output_dir" in /*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
+case "$inputs:$graphics:$packages:$work_dir:$output_dir" in /*:/*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
 # One mkfs.erofs option string per variant: the compressor and its level, and the
 # size of a physical cluster, which a guest page fault decompresses whole.
 variant_options()
@@ -52,7 +54,10 @@ producer_require_absent "work path" "$work_dir"
 producer_require_absent "output directory" "$output_dir"
 inputs=$(realpath "$inputs")
 graphics=$(realpath "$graphics")
+packages=$(realpath "$packages")
 python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
+# The package stage's output holds for the table, the pinned day and its own receipt before anything is made.
+python3 -B "$here/rebuilt_packages.py" --inputs "$inputs" --packages "$packages"
 # A graphics runtime is imported only if it was built in these prepared roots: its sources being the pinned ones
 # says nothing of the toolchain and the base libraries it was built with.
 python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime.receipt.json"
@@ -64,9 +69,12 @@ python3 -B "$here/provenance.py" --sample-inputs "$work_dir/build-inputs.json"
 root=$work_dir/root
 mkdir -p "$root"
 sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/base.tar.zst" -C "$root"
+# Our own packages replace Arch's of the same version, with pkgrel .1.
+python3 -B "$here/rebuilt_packages.py" --inputs "$inputs" --packages "$packages" --install "$root" \
+	--work "$work_dir/packages"
 # What the image leaves out (metadata/omitted.tsv) goes before anything reads the root, so the package
 # database, the licence inventory and the audits all see the root without it.
-sudo -n python3 -B "$here/omitted.py" --root "$root" --apply
+sudo -n python3 -B "$here/omitted.py" --root "$root" --apply --inputs "$inputs" --packages "$packages"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
@@ -233,6 +241,15 @@ sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-battery > "$work_dir/ker
 if grep -q 'not found' "$work_dir/kernarium-battery.ldd"; then
 	fail "the battery service needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-battery.ldd" | tr -d '\t' | tr -d '\n')"
 fi
+sudo -n cp -a "$here/text" "$builder/text"
+sudo -n rm -rf "$builder/text/build"
+"$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
+	'cd /text; cmake --preset steam-sdk -B /text-build; cmake --build /text-build'
+sudo -n install -m 0755 "$builder/text-build/kernarium-text" "$root/usr/local/libexec/kernarium-text"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-text > "$work_dir/kernarium-text.ldd"
+if grep -q 'not found' "$work_dir/kernarium-text.ldd"; then
+	fail "the text service needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-text.ldd" | tr -d '\t' | tr -d '\n')"
+fi
 sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.
@@ -255,7 +272,7 @@ stage=$staging_dir
 mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
-sudo -n python3 -B "$here/verify-image.py" --root "$root" --inputs "$inputs" \
+sudo -n python3 -B "$here/verify-image.py" --root "$root" --inputs "$inputs" --packages "$packages" \
 	--output "$stage/common/binaries.tsv"
 python3 -B "$here/licences.py" --root "$root" --write-packages "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
@@ -275,7 +292,8 @@ open(sys.argv[1], "w").write(json.dumps(record, indent=2) + "\n")
 BUILDER
 python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" --inputs-sample "$work_dir/build-inputs.json" \
 	--graphics-receipt "$graphics/runtime.receipt.json" \
-	--i386-graphics-receipt "$graphics/runtime-i386.receipt.json" --output "$stage/common/provenance.json"
+	--i386-graphics-receipt "$graphics/runtime-i386.receipt.json" --packages "$packages" \
+	--output "$stage/common/provenance.json"
 # Audit the sealed file itself: extract exactly those bytes and run the audit on the
 # extraction. The receipt names the digest the file had before and after the audit.
 audit_sealed_image()
@@ -290,7 +308,7 @@ audit_sealed_image()
 		tail -n 5 "$work_dir/extract.log" >&2
 		fail "the sealed image could not be extracted: $image"
 	}
-	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --inputs "$inputs" \
+	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --inputs "$inputs" --packages "$packages" \
 		--output "$work_dir/sealed-binaries.tsv" \
 		--sealed-image "$image" --sealed-image-sha256 "$before" --extractor "$extractor" --receipt "$receipt"
 	cmp -s "$work_dir/sealed-binaries.tsv" "$stage/common/binaries.tsv" ||

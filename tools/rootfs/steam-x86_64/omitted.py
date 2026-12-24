@@ -103,15 +103,21 @@ def package_names(entries: list[Entry]) -> list[str]:
     return [entry.name for entry in entries if entry.kind == "package"]
 
 
-def check_pins(installed: list, entries: list[Entry]) -> None:
+def check_pins(installed: list, entries: list[Entry], ours: dict[str, str] | None = None) -> None:
     """Every row holds for the root's package database as it is before the removal: the package is installed
     at the pinned version, a file is one of its files, a library is a file of the package that provides it.
-    A package updated past its pin is read again by a person."""
+    A package updated past its pin is read again by a person. A package the image built itself (`ours`, name ->
+    version) is pinned at the same version with `.1`."""
     by_name = {package.name: package for package in installed}
     problems = []
     for entry in entries:
         package = by_name.get(entry.package)
-        if package is None or package.version != entry.version:
+        pin = entry.version
+        if ours and entry.package in ours:
+            import rebuilt_packages  # noqa: PLC0415 - it imports this module
+
+            pin = rebuilt_packages.rebuilt_version(entry.version)
+        if package is None or package.version != pin:
             have = "not installed" if package is None else package.version
             problems.append(f"{entry.package} {entry.version}: {have}")
         elif entry.kind == "file" and entry.name not in package.files:
@@ -144,9 +150,9 @@ def remove_package(root: Path, package, kept_directories: set[str]) -> None:
     shutil.rmtree(root / DATABASE / f"{package.name}-{package.version}")
 
 
-def apply(root: Path, installed: list, entries: list[Entry]) -> None:
+def apply(root: Path, installed: list, entries: list[Entry], ours: dict[str, str] | None = None) -> None:
     """Remove the omitted packages and files from the root, whose database is `installed`."""
-    check_pins(installed, entries)
+    check_pins(installed, entries, ours)
     leaving = set(package_names(entries))
     kept = {
         listed.rstrip("/")
@@ -269,12 +275,20 @@ def main() -> None:
     action.add_argument(
         "--check", action="store_true", help="check that the root holds none of them"
     )
+    parser.add_argument("--packages", type=Path, help="with --apply, the package stage's output")
+    parser.add_argument("--inputs", type=Path, help="with --packages, the prepared inputs")
     options = parser.parse_args()
     try:
         entries = read()
         installed = licences.installed_database(options.root)
         if options.apply:
-            apply(options.root, installed, entries)
+            ours = {}
+            if options.packages:
+                import rebuilt_packages  # noqa: PLC0415 - it imports this module
+
+                _, replaced = rebuilt_packages.verified(options.inputs, options.packages)
+                ours = {name: version for name, (_, version) in replaced.items()}
+            apply(options.root, installed, entries, ours)
             print(
                 f"Left out {len(package_names(entries))} packages and "
                 f"{sum(entry.kind == 'file' for entry in entries)} files"
@@ -286,7 +300,7 @@ def main() -> None:
                 if stat.S_ISREG(path.lstat().st_mode)
             ]
             check_tree(options.root, installed, entries, observed)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"omitted.py: {error}\n")
 
 

@@ -43,6 +43,65 @@ struct PatchTableInspector final {
 		return count;
 	}
 
+	/* The context lists and the index lists a unit is on. */
+	[[nodiscard]] static std::size_t active_places(const PatchTable &table,
+						       UnitId unit) noexcept
+	{
+		std::size_t places = 0;
+		for (const auto &context : table.contexts_) {
+			std::size_t steps = 0;
+			for (UnitId id = context.head;
+			     id != no_unit && steps <= table.unit_capacity_;
+			     id = table.unit_at(id).next_active, ++steps)
+				places += id == unit;
+		}
+		return places;
+	}
+
+	[[nodiscard]] static std::size_t index_places(const PatchTable &table,
+						      UnitId unit) noexcept
+	{
+		std::size_t places = 0;
+		for (std::size_t bucket = 0; bucket <= table.bucket_count_;
+		     ++bucket) {
+			std::size_t steps = 0;
+			for (UnitId id = table.buckets_[bucket];
+			     id != no_unit && steps <= table.unit_capacity_;
+			     id = table.unit_at(id).page_next, ++steps)
+				places += id == unit;
+		}
+		return places;
+	}
+
+	/* Whether every list's backward links match its forward ones. */
+	[[nodiscard]] static bool linked_both_ways(const PatchTable &table) noexcept
+	{
+		for (const auto &context : table.contexts_) {
+			UnitId previous = no_unit;
+			std::size_t steps = 0;
+			for (UnitId id = context.head; id != no_unit;
+			     id = table.unit_at(id).next_active) {
+				if (table.unit_at(id).prev_active != previous ||
+				    ++steps > table.unit_capacity_)
+					return false;
+				previous = id;
+			}
+		}
+		for (std::size_t bucket = 0; bucket <= table.bucket_count_;
+		     ++bucket) {
+			UnitId previous = no_unit;
+			std::size_t steps = 0;
+			for (UnitId id = table.buckets_[bucket]; id != no_unit;
+			     id = table.unit_at(id).page_next) {
+				if (table.unit_at(id).page_prev != previous ||
+				    ++steps > table.unit_capacity_)
+					return false;
+				previous = id;
+			}
+		}
+		return true;
+	}
+
 	[[nodiscard]] static std::size_t in_edges(const PatchTable &table,
 						  UnitId unit) noexcept
 	{

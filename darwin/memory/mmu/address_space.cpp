@@ -2,6 +2,7 @@
 #include "uml_darwin_static_mmu.h"
 #include "uml_darwin_guest.h"
 #include "../domain_contract.hpp"
+#include "../guest_copy.hpp"
 #include "../process_singleton.hpp"
 #include "address_layout.hpp"
 #include "address_space_types.hpp"
@@ -22,7 +23,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <limits>
 #include <memory>
@@ -1252,8 +1252,9 @@ public:
 		std::shared_lock lock{reference.state->mappings_mutex};
 		const auto word = reference.state->fill_index.lookup(page);
 		if (word != 0) {
-			std::memcpy(reinterpret_cast<void *>(
-					    (word & FillIndex::address_mask) + in_page),
+			::uml::memory::store_to_guest(
+				reinterpret_cast<std::byte *>(
+					(word & FillIndex::address_mask) + in_page),
 				buffer, length);
 		}
 		const bool code_write =
@@ -1610,7 +1611,8 @@ public:
 				} else {
 					step_stamp(*mapping);
 					const bool own = take_holders(*mapping, target,
-						others, holder_takes_in_flight_, true);
+						others, holder_takes_in_flight_, true)
+								 .holds;
 					whole_space = whole_space || own;
 #if DARWIN_UML_X86_64_GUEST
 					/* The page's frame may be translated at other
@@ -1731,7 +1733,8 @@ public:
 				 * for it: invalidate_code()'s page. */
 				step_stamp(*mapping);
 				const bool own = take_holders(*mapping, target,
-					others, holder_takes_in_flight_, true);
+					others, holder_takes_in_flight_, true)
+							 .holds;
 				whole_space = own;
 #if DARWIN_UML_X86_64_GUEST
 				if (x86_holders)
@@ -1747,7 +1750,8 @@ public:
 				 * read, and the frame's readers hear of the change. */
 				retire_written_frame(*backing, offset, x86_holders);
 				whole_space = take_holders(*backing, offset, target,
-					others, holder_takes_in_flight_, true);
+					others, holder_takes_in_flight_, true)
+							      .holds;
 				publish_target = whole_space;
 			}
 			/* A list that goes to every generation leaves the target out
@@ -2708,6 +2712,16 @@ private:
 		return true;
 	}
 
+	/* What a take found of the writer's own generation: whether it holds
+	 * the frame (its backing's holders are unknown, or the word read every
+	 * generation or named it), and the number of the one page it fetched
+	 * the frame at when the word names that and no exchange consumed the
+	 * word; zero is unknown. */
+	struct Holding final {
+		bool holds{};
+		std::uint64_t page{};
+	};
+
 	/* A code synchronization at `address` in `generation`, whose state is
 	 * `state`: the frame's stamp moves, the generation publishes the page, and
 	 * every other generation that translated the frame since its last
@@ -2719,7 +2733,7 @@ private:
 	static bool synchronize_code_in(GenerationState &state,
 		std::uint64_t generation, std::uint64_t address,
 		code_holders::HolderList &others,
-		std::atomic<std::uint64_t> &in_flight, bool &holds)
+		std::atomic<std::uint64_t> &in_flight, Holding &own)
 	{
 		const auto page = address & ~(page_size - 1);
 		std::shared_lock lock{state.mappings_mutex};
@@ -2728,7 +2742,7 @@ private:
 			return !AddressLayout::is_guest(page);
 		step_stamp(*mapping);
 		if (AddressLayout::is_guest(page))
-			holds = take_holders(*mapping, generation, others, in_flight,
+			own = take_holders(*mapping, generation, others, in_flight,
 				false);
 		return true;
 	}
@@ -2737,20 +2751,30 @@ private:
 		std::uint64_t address)
 	{
 		code_holders::HolderList others;
-		bool holds = false;
+		Holding own;
 		const bool found = synchronize_code_in(state, generation, address,
-			others, holder_takes_in_flight_, holds);
+			others, holder_takes_in_flight_, own);
 		/* The synchronizing view is not the only one the generation may
 		 * hold: a code synchronization names the physical address, so the
 		 * write may have gone through a view that cannot execute while the
 		 * frame runs, or was verified, at another address. A generation that
-		 * holds the frame (or whose list goes to every generation) hears of
-		 * the change at every address. */
-		if (holds || others.every())
+		 * holds the frame hears of the page it fetched it at, when the word
+		 * says which one that is, and of the change at every address
+		 * otherwise. The list is asked first: a publisher that took the word
+		 * and has not finished may have consumed this generation's
+		 * registration of another page. */
+		const auto written = address & ~(page_size - 1);
+		const auto fetched = own.page * page_size;
+		if (others.every() || (own.holds && own.page == 0)) {
 			::uml::memory::publish_code_change(state, 0, 0);
-		else
-			::uml::memory::publish_code_change(
-				state, address & ~(page_size - 1), page_size);
+		} else if (own.holds && fetched != written) {
+			const std::array ranges{
+				::uml::memory::CodeChangeRange{fetched, page_size},
+				::uml::memory::CodeChangeRange{written, page_size}};
+			::uml::memory::publish_code_changes(state, ranges);
+		} else {
+			::uml::memory::publish_code_change(state, written, page_size);
+		}
 		publish_to_holders(generation, others);
 		return found;
 	}
@@ -2790,8 +2814,7 @@ private:
 	 * frame, held by its writer alone, costs one load and no exchange. For a
 	 * holder of the writer's mapping lock; nothing here waits. `kernel` says
 	 * the take is a kernel write's, which the counters keep apart. Answers
-	 * whether `generation` holds the frame itself: its backing's holders are
-	 * unknown, or the word read every generation or named it.
+	 * what `generation` holds of the frame itself (Holding).
 	 *
 	 * An empty word says only that nobody has registered since a publisher
 	 * emptied it: that publisher may not have published yet. So whoever
@@ -2801,7 +2824,7 @@ private:
 	 * consumed are among them. The word is read before the counter, and its
 	 * emptying is ordered after the count, so a word read empty by a later
 	 * publisher comes with the count of the one that emptied it. */
-	static bool take_holders(const PageMapping &mapping,
+	static Holding take_holders(const PageMapping &mapping,
 		std::uint64_t generation, code_holders::HolderList &others,
 		std::atomic<std::uint64_t> &in_flight, bool kernel) noexcept
 	{
@@ -2811,23 +2834,28 @@ private:
 
 	/* The same for the frame at `offset` of `backing`, which a page of the
 	 * generation need not map. */
-	static bool take_holders(const MappedBacking &backing,
+	static Holding take_holders(const MappedBacking &backing,
 		std::uint64_t offset, std::uint64_t generation,
 		code_holders::HolderList &others,
 		std::atomic<std::uint64_t> &in_flight, bool kernel) noexcept
 	{
 		if (backing.holders_unknown()) {
 			others.add_every();
-			return true;
+			return {true, 0};
 		}
-		bool own = false;
+		Holding own;
 		if (auto *word = backing.find_holder_word(offset)) {
 			const auto slot = code_holders::slot_of(generation);
 			auto held = word->load(std::memory_order_acquire);
-			own = code_holders::holds(held, slot);
+			own = {code_holders::holds(held, slot),
+				code_holders::own_page(held, slot)};
 			if (held != code_holders::none &&
 			    !code_holders::holds_only(held, slot)) {
 				others.begin_take(in_flight);
+				/* Test variant only: where a test holds a take that has
+				 * read the word and not yet exchanged it. */
+				UML_MEMORY_ALLOCATION_CHECKPOINT(
+					testing::AllocationSite::holder_take);
 				code_holders::count(
 					&code_holders::detail::CounterStore::exchanges);
 				if (kernel)
@@ -2835,7 +2863,9 @@ private:
 						CounterStore::kernel_exchanges);
 				held = word->exchange(code_holders::none,
 					std::memory_order_acq_rel);
-				own = code_holders::holds(held, slot);
+				/* The registration is consumed, so no page is named:
+				 * the generation is told everywhere. */
+				own = {code_holders::holds(held, slot), 0};
 				others.add(held, slot);
 			}
 		}

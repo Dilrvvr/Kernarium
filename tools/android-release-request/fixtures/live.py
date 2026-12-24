@@ -538,7 +538,7 @@ class Live:
         for name in ("runs", "work", "authority", "keys"):
             H.D1(root / name)
         ledger = root / "authority/numbers"
-        H.D2(ledger, b"80\n")
+        H.D2(ledger, b"84\n")
         bindings = {
             "REMOTE_ALIAS": "fixture",
             "REMOTE_WORK": str(root / "work"),
@@ -680,7 +680,7 @@ class Live:
             )
         words = [
             ID,
-            "81",
+            "85",
             "a" * 64,
             "b" * 64,
             str(len(archive)),
@@ -883,7 +883,7 @@ class Live:
                 )
             words = [
                 ID,
-                "81",
+                "85",
                 "0" * 64,
                 "0" * 64,
                 str(len(archive)),
@@ -1046,7 +1046,7 @@ class Live:
         H.D1(sdk)
         for path, value in (
             (work / "stamp-prepared", b"new prepared fixture producer"),
-            (work / "u6-build.number", b"81\n"),
+            (work / "u6-build.number", b"85\n"),
             (work / "u6-prep.done", b"rc=0\n"),
             (work / "u6-build.done", b"rc=0\n"),
             (work / "prep-out/heads.txt", b"fixture\n"),
@@ -1093,11 +1093,11 @@ class Live:
                     if mutant:
                         argv = list(call.arguments["argv"])
                         argv[-7] = D.PIN["BASELINE_STAMP_SHA256"]
-                        argv[-2] = "79"
+                        argv[-2] = "81"
                         call.arguments["argv"] = argv
                     result = real_ssh(*call.args, **call.kwargs)
                     H.require(
-                        result == b"PASS published build-81 baseline and prepared sources\n",
+                        result == b"PASS published build-85 baseline and prepared sources\n",
                         "verify preflight missing builder evidence",
                     )
                     probes.append("verify-preflight")
@@ -1210,13 +1210,13 @@ class Live:
                 "requests/build-stage",
                 "requests/cmp-stage",
                 "requests/unit-kit",
-                "proof80",
+                "proof83",
             ):
                 (staged / folder).mkdir(parents=True, exist_ok=True)
             (staged / "requests/build-stage/SHA256SUMS").write_text("fixture seal\n")
             (staged / "host/preflight.sh").write_bytes(preflight_source)
-            (staged / "requests/cmp-stage/inventory-r42.py").write_text("fixture inventory\n")
-            (staged / "proof80/SHA256SUMS").write_text(f"{H.digest(b'fixture')}  ./image\n")
+            (staged / "requests/cmp-stage/inventory-r43.py").write_text("fixture inventory\n")
+            (staged / "proof83/SHA256SUMS").write_text(f"{H.digest(b'fixture')}  ./image\n")
             for script in ("local-lock.py", "reserve-number.py"):
                 shutil.copyfile(KIT / "host" / script, staged / "host" / script)
             shutil.copyfile(KIT / "requests/unit-kit/unit.py", staged / "requests/unit-kit/unit.py")
@@ -1250,8 +1250,8 @@ class Live:
                 elif words[-1] == "comparison-fetch":
                     assert kwargs["env"]["R38_RUN_TOKEN"] == token
                     assert [name for name in probes if name.startswith("cmp-")] == [
-                        "cmp-proof80",
-                        "cmp-r42",
+                        "cmp-proof83",
+                        "cmp-r43",
                     ]
                     probes.append("capture")
                     return f"capture-seal={H.digest(token.encode())}\n".encode()
@@ -1275,7 +1275,7 @@ class Live:
                 H.D2(destination / "image", b"fixture")
 
             def compare(step, words, probes=probes, token=token):
-                assert words[-1] == token and words[0] in ("proof80", "r42")
+                assert words[-1] == token and words[0] in ("proof83", "r43")
                 probes.append(step)
 
             with (
@@ -1303,8 +1303,8 @@ class Live:
                     "probe",
                     "verify-preflight",
                     "fetch",
-                    "cmp-proof80",
-                    "cmp-r42",
+                    "cmp-proof83",
+                    "cmp-r43",
                     "capture",
                 ]
             )
@@ -1469,7 +1469,7 @@ class Live:
         job.fifo = intent["fifo"]
         job.sign_words = [
             ID,
-            "81",
+            "85",
             "a" * 64,
             "b" * 64,
             intent["size"],
@@ -1856,7 +1856,7 @@ class Live:
             ident = f"rel-{ID}"
             H.D1(host.run / "stage" / ident)
             H.D2(host.run / "stage" / ident / "fixture", b"ready\n")
-            sealed = [ID, "81", "a" * 64, "b" * 64, "0", "c" * 64, "d" * 64]
+            sealed = [ID, "85", "a" * 64, "b" * 64, "0", "c" * 64, "d" * 64]
             holder = H.unit_name("sign", fixture.token, True)
             unit = H.unit_name("sign", fixture.token)
             with patch.dict(H.STEPS, {"sign": sign_timeout}):
@@ -2419,7 +2419,7 @@ class Live:
     def L17_host(self, mutant=False):
         fixture = self.driver_fixture("l17")
         host = fixture.host
-        H.D2(host.work / "u6-build.number", b"81\n")
+        H.D2(host.work / "u6-build.number", b"85\n")
         H.D2(host.work / "u6-build.done", b"rc=0\n")
         target = host.work / "target"
         H.D2(target, b"fixture target\n")
@@ -2479,10 +2479,10 @@ class Live:
                         return False
                     raise H.Refusal(f"L17 {tag} missing post-mutation directory sync")
         H.require(not lock.exists() and not retired.exists(), "L17 lock retirement")
-        fixture.ledger.write_bytes(b"80\n7")
+        fixture.ledger.write_bytes(b"84\n7")
         if mutant == "old-ledger":
             with fixture.ledger.open("ab") as legacy:
-                legacy.write(b"\n81 # reserved fixture\n")
+                legacy.write(b"\n85 # reserved fixture\n")
         observe = self.R(
             [
                 sys.executable,
@@ -2494,7 +2494,7 @@ class Live:
                 fixture.token,
             ]
         )
-        return observe.stdout == "invalid\n" and fixture.ledger.read_bytes() == b"80\n7"
+        return observe.stdout == "invalid\n" and fixture.ledger.read_bytes() == b"84\n7"
 
     def L22_closed(self, mutant=False):
         if not sys.platform.startswith("linux"):
@@ -2891,7 +2891,7 @@ class Live:
                         if (
                             os.WEXITSTATUS(code) != 73
                             or local_lock.exists()
-                            or fixture.ledger.read_bytes() != b"80\n"
+                            or fixture.ledger.read_bytes() != b"84\n"
                         ):
                             return False
                     else:
@@ -2903,8 +2903,8 @@ class Live:
                     later = lock_module.path_state(local_lock)
                     reserved = reserve_module.ledger(fixture.ledger.read_bytes(), fixture.token)[1]
                     if later != "absent" or reserved not in (
-                        "no-81",
-                        "81-by-token " + fixture.token,
+                        "no-85",
+                        "85-by-token " + fixture.token,
                     ):
                         return False
                 finally:
@@ -2945,7 +2945,7 @@ class Live:
         H.require(
             all(facts.get(f"P{number}") == "passed" for number in range(1, 12))
             and job.local_owner() == fixture.host.owner() == "absent"
-            and job.ledger() == "no-81"
+            and job.ledger() == "no-85"
             and H.path_state(fixture.run / "keys-intent") == "absent",
             "L26 production probe evidence or mutation outside PROBE",
         )
@@ -3042,7 +3042,7 @@ class Live:
         (stage / "fixture").unlink()
         release = stage / "releases" / f"lineage24-mainline6.18-4k-{ID}"
         release.mkdir(parents=True)
-        manifest = b'{"android":{"build_number":81},"root":{}}\n'
+        manifest = b'{"android":{"build_number":85},"root":{}}\n'
         H.D2(release / "release-manifest.json", manifest)
         H.D2(stage / "release.sha256", f"{H.digest(manifest)}  ./release-manifest.json\n".encode())
         sha = "a" * 64
@@ -3067,16 +3067,16 @@ class Live:
         job = fixture.job
         staged = fixture.root / "kit"
         compare = staged / "requests/cmp-stage"
-        proof = staged / "proof80"
+        proof = staged / "proof83"
         for path in (compare, proof, staged / "host"):
             path.mkdir()
         H.D2(
             compare / "u6b-cmp.sh",
-            b'[ -s "$2/SHA256SUMS" ] || [ "$1" = r42 ] || exit 1\n'
+            b'[ -s "$2/SHA256SUMS" ] || [ "$1" = r43 ] || exit 1\n'
             b'[ -s "$3/release-manifest.json" ] || exit 1\n'
             b'printf "PASS %s partition and file comparison captured\\n" "$1"\n',
         )
-        shutil.copyfile(KIT / "requests/cmp-stage/inventory-r42.py", compare / "inventory-r42.py")
+        shutil.copyfile(KIT / "requests/cmp-stage/inventory-r43.py", compare / "inventory-r43.py")
         shutil.copyfile(KIT / "host/comparison-archive.py", staged / "host/comparison-archive.py")
         H.D2(proof / "fixture", b"synthetic comparison input\n")
         self.stage_seal(compare)
@@ -3090,7 +3090,7 @@ class Live:
             H.canonical(
                 {
                     "release_id": baseline_id,
-                    "android": {"build_number": 79},
+                    "android": {"build_number": 81},
                     "acceptance": "accepted",
                 }
             )

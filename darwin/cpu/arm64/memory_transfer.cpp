@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "memory_transfer.hpp"
 
+#include "memory/guest_copy.hpp"
 #include "uml_darwin_guest.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 
 extern "C" std::uint32_t uml_arm64_memory_transfer(
 	::uml::memory::Tlb *tlb, std::uint64_t address,
@@ -41,9 +41,11 @@ extern "C" std::uint32_t uml_arm64_memory_transfer(
 	auto *bytes = static_cast<std::byte *>(data);
 	for (std::size_t index = 0; index < count; ++index) {
 		if (direction == Access::write)
-			std::memcpy(pages[index], bytes + completed, lengths[index]);
+			::uml::memory::store_to_guest(
+				pages[index], bytes + completed, lengths[index]);
 		else
-			std::memcpy(bytes + completed, pages[index], lengths[index]);
+			::uml::memory::load_from_guest(
+				bytes + completed, pages[index], lengths[index]);
 		completed += lengths[index];
 	}
 	return 1;
