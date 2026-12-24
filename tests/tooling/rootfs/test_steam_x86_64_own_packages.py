@@ -145,14 +145,17 @@ class Table(Case):
                 self.read(row)
 
     def test_a_change_to_build_without_a_network_is_one_of_the_known_kinds(self) -> None:
-        for offline, wraps, unseen in (
-            ("meson:a-b=disabled", [], []),
-            ("wraps:glm,stb", ["glm", "stb"], []),
-            ("unseen:Lib/test/test_a.py,b.py", [], ["Lib/test/test_a.py", "b.py"]),
+        for offline, wraps, unseen, renamed, without in (
+            ("meson:a-b=disabled", [], [], [], []),
+            ("wraps:glm,stb", ["glm", "stb"], [], [], []),
+            ("unseen:Lib/test/test_a.py,b.py", [], ["Lib/test/test_a.py", "b.py"], [], []),
+            ("rename:src/a.c:_s1=text", [], [], ["src/a.c", "_s1", "text"], []),
+            ("without:thing-doc,thing-tools=d.zip", [], [], [], ["thing-doc,thing-tools", "d.zip"]),
         ):
             with self.subTest(offline):
                 row = self.read(self.row(offline=offline, reason="why"))[0]
                 self.assertEqual((row.offline, row.wraps, row.unseen), (offline, wraps, unseen))
+                self.assertEqual((row.renamed, row.without), (renamed, without))
         for offline in (
             "meson:a=b c",
             "meson:a=$(x)",
@@ -164,6 +167,14 @@ class Table(Case):
             "unseen:a/../b",
             "unseen:a b",
             "unseen:test_*.py",
+            "rename:src/a.c",
+            "rename:src/a.c:a=b c",
+            "rename:/etc/a.c:a=b",
+            "rename:src/a.c:a=$(x)",
+            "without:thing-doc",
+            "without:thing-doc=a/b.zip",
+            "without:$(x)=a.zip",
+            "without:thing-doc=a.zip;x",
         ):
             with self.subTest(offline), self.assertRaisesRegex(own.RebuiltError, "offline value"):
                 self.read(self.row(offline=offline, reason="why"))
@@ -376,6 +387,25 @@ class Fetching(Case):
         elif argv[0] == "rm":
             shutil.rmtree(argv[-1], ignore_errors=True)
 
+    def test_a_package_left_out_is_left_out_of_the_fetch(self) -> None:
+        written = []
+        row = own.Row("thing", "a" * 40, "b" * 64, "default", "-", "without:thing-doc=d.zip", "why")
+        chroot = SimpleNamespace(
+            path=self.directory / "root",
+            run=lambda *_, **__: (0, ""),
+            clear=lambda: None,
+            put=lambda *_: None,
+            write=lambda name, text, append=False: written.append((name, text, append)),
+            directories=lambda *_: None,
+            sudo=self.sudo,
+        )
+        with mock.patch("builtins.print"):
+            package_stage.fetch_sources([row], chroot, self.directory, self.directory, fetch=True)
+        self.assertIn(
+            ("build/recipes/thing/PKGBUILD", package_stage.leave_out("thing-doc", "d.zip"), True),
+            written,
+        )
+
     def test_a_named_source_is_fetched_again_without_the_signature_check(self) -> None:
         record, commands = self.fetch("a.tar.xz", makepkg_log(SUMS, MISSING))
         self.assertEqual(record["sums_only"], ["a.tar.xz"])
@@ -528,6 +558,40 @@ class CleanRoot(Case):
         self.assertEqual((upper / "lib/private").stat().st_mode & 0o777, 0o700)
 
 
+class Entering(Case):
+    """ENTER, with stand-ins for the mounts and for chroot."""
+
+    def enter(self, mount: int = 0, command: int = 0) -> tuple[int, int, str]:
+        """(exit status, the entering shell's process, the parent of what it entered)."""
+        tools = self.directory / "tools"
+        tools.mkdir(exist_ok=True)
+        said = self.directory / "parent"
+        said.unlink(missing_ok=True)
+        for name, body in (
+            ("mount", f"exit {mount}"),
+            ("ip", "exit 0"),
+            ("chroot", f'echo "$PPID" > "{said}"; exit {command}'),
+        ):
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / name).chmod(0o755)
+        process = subprocess.Popen(
+            ["sh", "-c", package_stage.ENTER, "sh", str(self.directory), "no", "true", ""],
+            env={"PATH": f"{tools}:/usr/bin:/bin"},
+        )
+        status = process.wait(timeout=60)
+        return status, process.pid, said.read_text().strip() if said.is_file() else ""
+
+    def test_the_shell_stays_as_process_one_and_gives_the_commands_status(self) -> None:
+        for command in (0, 4, 137):
+            with self.subTest(command):
+                status, shell, parent = self.enter(command=command)
+                self.assertEqual((status, parent), (command, str(shell)))
+
+    def test_a_root_that_cannot_be_set_up_runs_no_command(self) -> None:
+        status, _, parent = self.enter(mount=1)
+        self.assertEqual((status, parent), (package_stage.NOT_SET_UP, ""))
+
+
 class Wraps(Case):
     """The meson wraps the table names: pinned by the recipe's sources, fetched once, used offline."""
 
@@ -627,6 +691,73 @@ class Wraps(Case):
             [(name, text) for name, text, append in written if append],
             [("build/recipes/thing/PKGBUILD", package_stage.check_without(["Lib/test/test_a.py"]))],
         )
+
+    def test_a_rename_and_a_package_left_out_are_appended_to_the_recipe(self) -> None:
+        for offline, appended in (
+            ("rename:a.c:_s1=text", package_stage.rename_in("a.c", "_s1", "text")),
+            ("without:thing-doc=doc.zip", package_stage.leave_out("thing-doc", "doc.zip")),
+        ):
+            with self.subTest(offline):
+                written, _ = self.make(offline)
+                self.assertEqual(
+                    [(name, text) for name, text, append in written if append],
+                    [("build/recipes/thing/PKGBUILD", appended)],
+                )
+
+    def run_recipe(self, text: str, script: str) -> tuple[int, str]:
+        """`script` after makepkg's way of reading a recipe `text`, with `srcdir`; its status and output."""
+        recipe = self.directory / "PKGBUILD"
+        recipe.write_text(text)
+        done = subprocess.run(
+            [
+                "bash",
+                "-e",
+                "-c",
+                f'srcdir=$2; cd "$srcdir"; . "$1"; {script}',
+                "-",
+                str(recipe),
+                str(self.directory),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout
+
+    def test_a_name_is_renamed_in_its_file_after_the_recipes_own_prepare(self) -> None:
+        source = self.directory / "Thing-1/a.c"
+        source.parent.mkdir()
+        rename = package_stage.rename_in("a.c", "_s1", "text")
+        for prepare in ('prepare() { echo "int _s1, a_s1;" >> Thing-1/a.c; }\n', ""):
+            with self.subTest(prepare):
+                source.write_text("" if prepare else "int _s1, a_s1;\n")
+                self.assertEqual(self.run_recipe(prepare + rename, "prepare")[0], 0)
+                self.assertEqual(source.read_text(), "int text, a_s1;\n")
+        source.write_text("int a_s1;\n")
+        self.assertNotEqual(self.run_recipe(rename, "prepare")[0], 0)
+
+    def test_a_package_is_left_out_with_its_source_and_that_sources_checksum(self) -> None:
+        recipe = (
+            "pkgname=(thing thing-doc thing-tools thing-gen)\n"
+            "_v=1\n"
+            "source=(https://example.invalid/thing-$_v.tar thing-doc-$_v.zip::https://example.invalid/d\n"
+            "        keep.zip::https://example.invalid/thing-doc-$_v.zip fix.patch)\n"
+            "sha256sums=(aaa bbb ccc ddd)\n"
+            "b2sums=(eee fff ggg hhh)\n"
+        )
+        said = 'echo "${pkgname[@]}|${source[@]##*/}|${sha256sums[@]}|${b2sums[@]}|${#md5sums[@]}"'
+        status, output = self.run_recipe(
+            recipe + package_stage.leave_out("thing-doc,thing-gen", "thing-doc-1.zip"), said
+        )
+        self.assertEqual(
+            (status, output),
+            (
+                0,
+                "thing thing-tools|thing-1.tar thing-doc-1.zip fix.patch|aaa ccc ddd|eee ggg hhh|0\n",
+            ),
+        )
+        status, _ = self.run_recipe(recipe + package_stage.leave_out("thing-doc", "gone.zip"), said)
+        self.assertNotEqual(status, 0)
 
     def check(self, *unseen: str) -> tuple[int, str]:
         """A recipe's check() under `unseen`, as makepkg runs it; its status and the tests it saw."""
@@ -1598,6 +1729,59 @@ class Outcomes(Case):
             with self.subTest(ours=ours, theirs=theirs):
                 self.assertTrue(own.compare_shapes(needs(*ours), needs(*theirs)))
 
+    def test_a_library_that_another_one_of_the_package_brings_in_may_go_unnamed(self) -> None:
+        def shape(*extension: str, core: tuple[str, ...] = ("libXau.so.6", "libc.so.6")) -> dict:
+            return {
+                "usr/lib32/libxcb-dbe.so.0": " ".join(("elf1+x", *extension)),
+                "usr/lib32/libxcb.so.1": "link libxcb.so.1.1.0",
+                "usr/lib32/libxcb.so.1.1.0": " ".join(("elf1+x", *core)),
+            }
+
+        arch = shape("libXau.so.6", "libc.so.6", "libxcb.so.1")
+        self.assertEqual(own.compare_shapes(shape("libc.so.6", "libxcb.so.1"), arch), [])
+        for ours, theirs in (
+            # Nothing that stays needed brings it in.
+            (shape("libc.so.6"), arch),
+            # What brings it in is Arch's library, not ours.
+            (shape("libc.so.6", "libxcb.so.1", core=("libc.so.6",)), arch),
+            # A library of ours alone is still a difference.
+            (shape("libc.so.6", "libxcb.so.1", "libz.so.1"), shape("libc.so.6", "libxcb.so.1")),
+        ):
+            with self.subTest(ours=ours):
+                said = own.compare_shapes(ours, theirs)
+                self.assertIn("usr/lib32/libxcb-dbe.so.0", [line.split(":")[0] for line in said])
+
+    def test_what_our_release_names_is_what_archs_release_names(self) -> None:
+        def shape(release: str) -> dict[str, str]:
+            return {
+                f"usr/lib/nm/{release}/plugin.so": "elf2 libc.so.6",
+                "usr/lib/plugin.so": f"link nm/{release}/plugin.so",
+                f"usr/lib/libthing-shared-{release}.so": "elf2 libc.so.6",
+                "usr/bin/tool": f"elf2+x libc.so.6 libthing-shared-{release}.so",
+            }
+
+        ours = own.released_as(shape("1.58.1-2.1"), "1:1.58.1-2.1", "1:1.58.1-2")
+        self.assertEqual(own.compare_shapes(ours, shape("1.58.1-2")), [])
+        # Only our own release, whole: any other name is a difference as before.
+        for release in ("1.58.1-3", "1.58.1-2.1x", "11.58.1-2.1"):
+            with self.subTest(release):
+                said = own.released_as(shape(release), "1.58.1-2.1", "1.58.1-2")
+                self.assertTrue(own.compare_shapes(said, shape("1.58.1-2")))
+                self.assertEqual(said, shape(release))
+
+    def test_a_bytecode_cache_of_a_source_both_packages_have_may_be_ours_alone(self) -> None:
+        source = {"usr/lib/python3.14/config/tool.py": "file"}
+        caches = [
+            f"usr/lib/python3.14/config/__pycache__/tool.cpython-314{level}.pyc"
+            for level in ("", ".opt-1", ".opt-2")
+        ]
+        with_caches = {**source, **dict.fromkeys(caches, "file")}
+        self.assertEqual(own.compare_shapes(with_caches, source), [])
+        # One that only Arch's has would be missing from the image, and one without its source is a new file.
+        self.assertEqual(len(own.compare_shapes(source, with_caches)), 3)
+        self.assertEqual(len(own.compare_shapes(with_caches, {})), 4)
+        self.assertEqual(len(own.compare_shapes(dict.fromkeys(caches, "file"), {})), 3)
+
     def test_a_recipe_at_another_version_than_the_pinned_one_takes_archs_without_a_build(
         self,
     ) -> None:
@@ -1667,7 +1851,7 @@ class Receipts(Case):
             (lambda r: r["packages"][1].update(files={}), "thing was not built"),
             (lambda r: r["packages"][1].update(commit="f" * 40), "not the recipe"),
             (lambda r: r["packages"][1].update(sums_only=["x.tar.xz"]), "does not name"),
-            (lambda r: r["packages"][1].update(offline="wraps:glm"), "without a network"),
+            (lambda r: r["packages"][1].update(offline="wraps:glm"), "change to the recipe"),
         )
         for change, said in cases:
             with self.subTest(said):

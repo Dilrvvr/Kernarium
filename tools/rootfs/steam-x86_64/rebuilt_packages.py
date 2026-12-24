@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -89,14 +90,19 @@ MATH_LIBRARIES = frozenset({"libm.so.6", "libmvec.so.1"})
 COMPILER_LIBRARIES = frozenset({"libatomic.so.1", "libgcc_s.so.1"})
 BASE_NAME = lockfile.PACKAGE_NAME
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-# What a recipe needs to build without a network: a meson option that leaves out what downloads, meson wraps
-# that the fetch stage takes at the commits the recipe's sources name, or files of the unpacked source that
-# check() does not see.
-_FILE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*"
+# What the stage changes in a recipe so that it builds and checks here: a meson option that leaves out what
+# downloads, meson wraps that the fetch stage takes at the commits the recipe's sources name, files of the
+# unpacked source that check() does not see, a name that is renamed in one file of it, or split packages left
+# out with the source that only they need.
+_PART = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+_FILE = rf"{_PART}(/{_PART})*"
+_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 OFFLINE = re.compile(
     r"^(-|meson:[a-z][a-z0-9_-]*=[A-Za-z0-9]+|wraps:[A-Za-z0-9_+.-]+(,[A-Za-z0-9_+.-]+)*"
-    rf"|unseen:{_FILE}(,{_FILE})*)$"
+    rf"|unseen:{_FILE}(,{_FILE})*|rename:{_FILE}:{_NAME}={_NAME}|without:{_PART}(,{_PART})*={_PART})$"
 )
+# A bytecode cache and the directory and name of its source (derived()).
+BYTECODE = re.compile(r"^(.*/)__pycache__/([^/]+)\.cpython-\d+(\.opt-[12])?\.pyc$")
 
 
 class RebuiltError(RuntimeError):
@@ -126,6 +132,23 @@ class Row:
         return (
             self.offline.removeprefix("wraps:").split(",")
             if self.offline.startswith("wraps:")
+            else []
+        )
+
+    @property
+    def renamed(self) -> list[str]:
+        """The file, the name and what it becomes."""
+        if not self.offline.startswith("rename:"):
+            return []
+        file, names = self.offline.removeprefix("rename:").split(":")
+        return [file, *names.split("=")]
+
+    @property
+    def without(self) -> list[str]:
+        """The split packages, joined by commas, and the source file left out."""
+        return (
+            self.offline.removeprefix("without:").split("=")
+            if self.offline.startswith("without:")
             else []
         )
 
@@ -348,24 +371,68 @@ def shape(archive: Path) -> dict[str, str]:
     return found
 
 
-def same_file(ours: str, theirs: str) -> bool:
+def released_as(found: dict[str, str], ours: str, theirs: str) -> dict[str, str]:
+    """`found`, a shape of our package, with what our release number names under Arch's name, in paths, link
+    targets and needed libraries: NetworkManager names the directory of its plugins after the package's version
+    and release, and systemd its private libraries. Only our own packages of the base load those."""
+    ours, theirs = (version.split(":")[-1] for version in (ours, theirs))
+    release = re.compile(rf"(?<![0-9A-Za-z._]){re.escape(ours)}(?=$|[/ ]|\.so(?![A-Za-z]))")
+    return {release.sub(theirs, path): release.sub(theirs, kind) for path, kind in found.items()}
+
+
+def brought_in(path: str, found: dict[str, str]) -> set[str]:
+    """The libraries that the loader brings in for the ELF file at `path` through those of its libraries that
+    the same directory of the package `found` holds."""
+    directory = posixpath.dirname(path)
+    brought: set[str] = set()
+    queue = found[path].split()[1:]
+    while queue:
+        target = f"{directory}/{queue.pop()}"
+        entry = found.get(target, "")
+        if entry.startswith("link "):
+            entry = found.get(posixpath.join(directory, entry[5:]).lstrip("/"), "")
+        if entry.startswith("elf"):
+            new = set(entry.split()[1:]) - brought
+            brought |= new
+            queue.extend(new)
+    return brought
+
+
+def derived(path: str, ours: dict[str, str], theirs: dict[str, str]) -> bool:
+    """Whether `path` is a bytecode cache of a source that both packages have: Python would write it at its
+    first import. CPython's parallel install compiles python-config.py only if it got there in time."""
+    match = BYTECODE.fullmatch(path)
+    return bool(match) and all(f"{match[1]}{match[2]}.py" in found for found in (ours, theirs))
+
+
+def same_file(ours: str, theirs: str, brought: set[str]) -> bool:
     """Whether two entries of shape() say the same, but for the libraries that the build options alone add or
-    drop: x86-64-v3 inlines what the baseline calls libm for, and needs no libatomic for 16-byte operations."""
+    drop: x86-64-v3 inlines what the baseline calls libm for, and needs no libatomic for 16-byte operations.
+    A library in `brought` is loaded anyway, so it may go unnamed: today's libtool lets --as-needed drop what
+    the one that built Arch's package did not."""
     mine, their = ours.split(), theirs.split()
     if ours == theirs or not mine[0].startswith("elf") or mine[0] != their[0]:
         return ours == theirs
     added, dropped = set(mine[1:]) - set(their[1:]), set(their[1:]) - set(mine[1:])
-    return added <= MATH_LIBRARIES and dropped <= MATH_LIBRARIES | COMPILER_LIBRARIES
+    return added <= MATH_LIBRARIES and dropped <= MATH_LIBRARIES | COMPILER_LIBRARIES | brought
 
 
 def compare_shapes(ours: dict[str, str], theirs: dict[str, str]) -> list[str]:
     """The paths on which two shapes differ, said from our package's side."""
     problems = [f"{path}: only in Arch's" for path in sorted(theirs.keys() - ours.keys())]
-    problems += [f"{path}: only in ours" for path in sorted(ours.keys() - theirs.keys())]
+    problems += [
+        f"{path}: only in ours"
+        for path in sorted(ours.keys() - theirs.keys())
+        if not derived(path, ours, theirs)
+    ]
     problems += [
         f"{path}: {ours[path]} where Arch's has {theirs[path]}"
         for path in sorted(ours.keys() & theirs.keys())
-        if not same_file(ours[path], theirs[path])
+        if not same_file(
+            ours[path],
+            theirs[path],
+            brought_in(path, ours) if ours[path].startswith("elf") else set(),
+        )
     ]
     return problems
 
@@ -509,7 +576,7 @@ def receipt_errors(
         if entry.get("offline", "-") != row.offline or (
             row.offline != "-" and entry.get("reason") != row.reason
         ):
-            errors.append(f"{where}: not the change without a network that the table names")
+            errors.append(f"{where}: not the change to the recipe that the table names")
         if not set(entry.get("sums_only") or []) <= set(row.sums_only.split()):
             errors.append(f"{where}: a source held by its checksum that the table does not name")
         if outcome == "arch":
