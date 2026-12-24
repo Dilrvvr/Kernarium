@@ -150,7 +150,7 @@ class Table(Case):
             ("wraps:glm,stb", ["glm", "stb"], [], [], []),
             ("unseen:Lib/test/test_a.py,b.py", [], ["Lib/test/test_a.py", "b.py"], [], []),
             ("rename:src/a.c:_s1=text", [], [], ["src/a.c", "_s1", "text"], []),
-            ("without:thing-doc=thing-doc-1.zip", [], [], [], ["thing-doc", "thing-doc-1.zip"]),
+            ("without:thing-doc,thing-tools=d.zip", [], [], [], ["thing-doc,thing-tools", "d.zip"]),
         ):
             with self.subTest(offline):
                 row = self.read(self.row(offline=offline, reason="why"))[0]
@@ -738,7 +738,7 @@ class Wraps(Case):
 
     def test_a_package_is_left_out_with_its_source_and_that_sources_checksum(self) -> None:
         recipe = (
-            "pkgname=(thing thing-doc thing-tools)\n"
+            "pkgname=(thing thing-doc thing-tools thing-gen)\n"
             "_v=1\n"
             "source=(https://example.invalid/thing-$_v.tar thing-doc-$_v.zip::https://example.invalid/d\n"
             "        keep.zip::https://example.invalid/thing-doc-$_v.zip fix.patch)\n"
@@ -747,7 +747,7 @@ class Wraps(Case):
         )
         said = 'echo "${pkgname[@]}|${source[@]##*/}|${sha256sums[@]}|${b2sums[@]}|${#md5sums[@]}"'
         status, output = self.run_recipe(
-            recipe + package_stage.leave_out("thing-doc", "thing-doc-1.zip"), said
+            recipe + package_stage.leave_out("thing-doc,thing-gen", "thing-doc-1.zip"), said
         )
         self.assertEqual(
             (status, output),
@@ -1750,6 +1750,24 @@ class Outcomes(Case):
             with self.subTest(ours=ours):
                 said = own.compare_shapes(ours, theirs)
                 self.assertIn("usr/lib32/libxcb-dbe.so.0", [line.split(":")[0] for line in said])
+
+    def test_what_our_release_names_is_what_archs_release_names(self) -> None:
+        def shape(release: str) -> dict[str, str]:
+            return {
+                f"usr/lib/nm/{release}/plugin.so": "elf2 libc.so.6",
+                "usr/lib/plugin.so": f"link nm/{release}/plugin.so",
+                f"usr/lib/libthing-shared-{release}.so": "elf2 libc.so.6",
+                "usr/bin/tool": f"elf2+x libc.so.6 libthing-shared-{release}.so",
+            }
+
+        ours = own.released_as(shape("1.58.1-2.1"), "1:1.58.1-2.1", "1:1.58.1-2")
+        self.assertEqual(own.compare_shapes(ours, shape("1.58.1-2")), [])
+        # Only our own release, whole: any other name is a difference as before.
+        for release in ("1.58.1-3", "1.58.1-2.1x", "11.58.1-2.1"):
+            with self.subTest(release):
+                said = own.released_as(shape(release), "1.58.1-2.1", "1.58.1-2")
+                self.assertTrue(own.compare_shapes(said, shape("1.58.1-2")))
+                self.assertEqual(said, shape(release))
 
     def test_a_bytecode_cache_of_a_source_both_packages_have_may_be_ours_alone(self) -> None:
         source = {"usr/lib/python3.14/config/tool.py": "file"}

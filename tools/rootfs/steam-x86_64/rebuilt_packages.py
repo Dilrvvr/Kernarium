@@ -92,14 +92,14 @@ BASE_NAME = lockfile.PACKAGE_NAME
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 # What the stage changes in a recipe so that it builds and checks here: a meson option that leaves out what
 # downloads, meson wraps that the fetch stage takes at the commits the recipe's sources name, files of the
-# unpacked source that check() does not see, a name that is renamed in one file of it, or a split package left
-# out with the source that only it needs.
+# unpacked source that check() does not see, a name that is renamed in one file of it, or split packages left
+# out with the source that only they need.
 _PART = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
 _FILE = rf"{_PART}(/{_PART})*"
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 OFFLINE = re.compile(
     r"^(-|meson:[a-z][a-z0-9_-]*=[A-Za-z0-9]+|wraps:[A-Za-z0-9_+.-]+(,[A-Za-z0-9_+.-]+)*"
-    rf"|unseen:{_FILE}(,{_FILE})*|rename:{_FILE}:{_NAME}={_NAME}|without:{_PART}={_PART})$"
+    rf"|unseen:{_FILE}(,{_FILE})*|rename:{_FILE}:{_NAME}={_NAME}|without:{_PART}(,{_PART})*={_PART})$"
 )
 # A bytecode cache and the directory and name of its source (derived()).
 BYTECODE = re.compile(r"^(.*/)__pycache__/([^/]+)\.cpython-\d+(\.opt-[12])?\.pyc$")
@@ -145,7 +145,7 @@ class Row:
 
     @property
     def without(self) -> list[str]:
-        """The split package and the source file left out."""
+        """The split packages, joined by commas, and the source file left out."""
         return (
             self.offline.removeprefix("without:").split("=")
             if self.offline.startswith("without:")
@@ -369,6 +369,15 @@ def shape(archive: Path) -> dict[str, str]:
                     kind = f"{first}+x{space}{rest}"
                 found[path] = kind
     return found
+
+
+def released_as(found: dict[str, str], ours: str, theirs: str) -> dict[str, str]:
+    """`found`, a shape of our package, with what our release number names under Arch's name, in paths, link
+    targets and needed libraries: NetworkManager names the directory of its plugins after the package's version
+    and release, and systemd its private libraries. Only our own packages of the base load those."""
+    ours, theirs = (version.split(":")[-1] for version in (ours, theirs))
+    release = re.compile(rf"(?<![0-9A-Za-z._]){re.escape(ours)}(?=$|[/ ]|\.so(?![A-Za-z]))")
+    return {release.sub(theirs, path): release.sub(theirs, kind) for path, kind in found.items()}
 
 
 def brought_in(path: str, found: dict[str, str]) -> set[str]:

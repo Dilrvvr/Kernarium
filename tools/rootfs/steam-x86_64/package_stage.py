@@ -489,8 +489,8 @@ def rename_in(file: str, name: str, other: str) -> str:
     )
 
 
-def leave_out(package: str, source: str) -> str:
-    """Appended to a recipe: without this split package, and without the source that only it needs and that
+def leave_out(packages: str, source: str) -> str:
+    """Appended to a recipe: without these split packages, and without the source that only they need and that
     source's checksums. A recipe that names no such source is not read."""
     sums = "cksums md5sums sha1sums sha224sums sha256sums sha384sums sha512sums b2sums"
     return (
@@ -504,7 +504,7 @@ def leave_out(package: str, source: str) -> str:
         'rest+=(\\"\\${$array[i]}\\"); done; $array=(\\"\\${rest[@]}\\"); fi"\n'
         "done\n"
         "rest=()\n"
-        f'for i in "${{pkgname[@]}}"; do [[ $i == {package} ]] || rest+=("$i"); done\n'
+        f'for i in "${{pkgname[@]}}"; do [[ ,{packages}, == *,"$i",* ]] || rest+=("$i"); done\n'
         'pkgname=("${rest[@]}")\n'
         "[[ $left ]]\n"
     )
@@ -666,7 +666,8 @@ def build_row(
         return arch_entry(row, "contents", f"not made: {' '.join(missing)}", attempts)
     for name, package in sorted(installed.items()):
         problems = own.compare_shapes(
-            own.shape(built[name]), own.shape(archives / package.filename)
+            own.released_as(own.shape(built[name]), version, recipe.version),
+            own.shape(archives / package.filename),
         )
         if problems:
             return arch_entry(row, "contents", f"{name}: " + "; ".join(problems[:6]), attempts)

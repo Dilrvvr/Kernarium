@@ -13,8 +13,8 @@
 # recipe's sources name, `unseen:FILES` moves those files of the unpacked source
 # out of check()'s sight while it runs) or past a defect of its own,
 # (`rename:FILE:NAME=OTHER` renames a name in one file of the unpacked source,
-# `without:PACKAGE=SOURCE` leaves out a split package that the image does not
-# install and the source that only it needs), and why a row is an exception (`-`
+# `without:PACKAGES=SOURCE` leaves out split packages that the image does not
+# install and the source that only they need), and why a row is an exception (`-`
 # for none). Two rows always take Arch's package: grep's prepare() downloads
 # translations that nothing pins, and the archive at kirigami's address no
 # longer matches its recipe's checksum.
@@ -67,7 +67,7 @@ qt6-base	070299bbd137a648d9da9d430eefb7ac47a55f1c	fa3c902bb00fb1f5a3b7021d5016d6
 qt6-declarative	bb7232937de2a57f38e6a997632e0a70ae31c520	2f7edb57331a49e9fba6751ad52523ce50e4b9bf3ea598013a4f8b7d4235373d	default	-	-	-
 qt6-shadertools	eab2e3c5441433ac4e093f3b1e687da9a68cc264	3c33676531d7a4a8443a1717082c111bd3dd431b71b21de6bcd345d6d64f6cf0	default	-	-	-
 qt6-svg	3cdd2656ab5f72b1806a750350ef764714da6fef	1d776512de2e1ec9e209264e75dd8c357f876f0231f6077582ff3d69ed81fe06	default	-	-	-
-sqlite	7373796279a6ba024a284dc65406e8dda5f61e22	4dbd1a8b725420cbdb81d288a10eb2f89d74d264ee556b35df6daca9b029630b	default	-	without:sqlite-doc=sqlite-doc-3540000.zip	The documentation archive at its address no longer matches the recipe's checksum; sqlite-doc, which the image does not install, is left out
+sqlite	7373796279a6ba024a284dc65406e8dda5f61e22	4dbd1a8b725420cbdb81d288a10eb2f89d74d264ee556b35df6daca9b029630b	default	-	without:sqlite-doc,lemon=sqlite-doc-3540000.zip	The documentation archive at its address no longer matches the recipe's checksum; sqlite-doc and lemon, which copy from it and which the image does not install, are left out
 sudo	169bfd01a1ad3fdc24c83335a9039a1369ca160b	b05d48113f72bf9b5f78ca2f1707b650281776bd3a68498172005094737fd915	default	-	-	-
 systemd	4749b653ee7b9210bcd46fe43065508aa58b779a	12ddf067afd6652e472f259d5fe62b8ac34d869fbb719284cad97e679e383a5d	default	-	-	-
 udisks2	1d5d0e16227924dc2aaaca7c3b6c2170b0f26c6d	b3e6119debf3c0a243817d1565af63419b1c96e65f526deb4d0dbe4d233b4f6e	default	-	-	-
