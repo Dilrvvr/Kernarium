@@ -291,12 +291,13 @@ class RootAnswerTopicTests(unittest.TestCase):
     """The adb route's topic that answers `adb root` on a build that is not debuggable.
 
     The answer is a string AOSP's adbd already holds, so the built binary cannot show the topic:
-    the series does. After the topic, restart_root_service tests the build before it looks up
-    adbroot_service, and only once.
+    the series does. After the topic, restart_root_service tests the build before LineageOS's
+    part of it, which begins with the line below and looks up adbroot_service. LineageOS's own
+    later test of the build, for a failed service call, stays as it is.
     """
 
     ANSWER = "adbd cannot run as root in production builds"
-    SERVICE_LOOKUP = 'AServiceManager_getService("adbroot_service")'
+    LINEAGE_PART = "bool check_debuggable = true;"
 
     def topic_hunks(self) -> list[list[str]]:
         listed = [
@@ -318,24 +319,26 @@ class RootAnswerTopicTests(unittest.TestCase):
                 hunks[-1].append(line)
         return hunks
 
-    def test_the_build_is_tested_before_adbroot_service_is_looked_up(self) -> None:
+    def test_the_build_is_tested_before_lineage_asks_adbroot_service(self) -> None:
         after = [
             line[1:] for hunk in self.topic_hunks() for line in hunk if not line.startswith("-")
         ]
         answers = [index for index, line in enumerate(after) if self.ANSWER in line]
-        lookups = [index for index, line in enumerate(after) if self.SERVICE_LOOKUP in line]
+        parts = [index for index, line in enumerate(after) if self.LINEAGE_PART in line]
         self.assertEqual(len(answers), 1, "the production build answer is given once")
-        self.assertEqual(len(lookups), 1, "the hunks show the service lookup")
-        self.assertLess(answers[0], lookups[0])
+        self.assertEqual(len(parts), 1, "the hunks show where LineageOS's part begins")
+        self.assertLess(answers[0], parts[0])
 
-    def test_the_old_test_of_the_build_is_gone(self) -> None:
-        removed = [
-            line
-            for hunk in self.topic_hunks()
-            for line in hunk
-            if line.startswith("-") and self.ANSWER in line
-        ]
-        self.assertEqual(len(removed), 1, "the answer moves, it is not duplicated")
+    def test_the_topic_only_adds_the_early_answer(self) -> None:
+        lines = [line for hunk in self.topic_hunks() for line in hunk]
+        added = [line for line in lines if line.startswith("+")]
+        self.assertEqual([line for line in lines if line.startswith("-")], [])
+        self.assertEqual(sum(self.ANSWER in line for line in added), 1, added)
+        self.assertEqual(
+            sum("!ANDROID_DEBUGGABLE && !__android_log_is_debuggable()" in line for line in added),
+            1,
+            added,
+        )
 
 
 class OwnedLauncherDeadlineTests(unittest.TestCase):

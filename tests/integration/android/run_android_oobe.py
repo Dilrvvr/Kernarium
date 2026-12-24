@@ -21,8 +21,8 @@ a fresh instance, and checks the contract in android/lineage-24/README.md:
   connected to VirtWifi, no status bar lock held by the wizard, and a home
   screen that is one page with an empty workspace, no widget and a dock of
   exactly Files and Settings, neither dropped while the launcher read its
-  layout, while the app drawer still lists all six applications (Calendar,
-  Gallery, Music and Calculator are reached from it). The
+  layout, while the app drawer still lists all eight applications (Camera,
+  Messaging, Calendar, Gallery, Music and Calculator are reached from it). The
   drop check reads the guest's log, so the runner raises the log buffers as
   soon as adb answers, before the wizard runs, and a log without the
   launcher's layout load is a failure, not a skipped check. `--width`,
@@ -96,15 +96,18 @@ NAVBAR_3BUTTON = "com.android.internal.systemui.navbar.threebutton"
 WIFI_NETWORK = "VirtWifi"
 LAUNCHER_ACTIVITY = f"{LAUNCHER_PACKAGE}/.uioverrides.QuickstepLauncher"
 # The launcher's default layout (android/lineage-24/overlay/overlay/packages/apps/Launcher3): the dock holds
-# these two and the workspace nothing. The other four applications with a launcher activity stay in the app drawer.
+# these two and the workspace nothing. The other six applications with a launcher activity stay in the app drawer.
 DOCK_APPS = frozenset(
     {
         ("com.android.settings", "com.android.settings.Settings"),
         ("com.android.documentsui", "com.android.documentsui.LauncherActivity"),
     }
 )
-# What the app drawer lists: every application with a launcher activity, by the label the launcher shows.
-DRAWER_LABELS = frozenset({"Calculator", "Calendar", "Files", "Gallery", "Music", "Settings"})
+# What the app drawer lists: every application with a launcher activity, by the label the launcher shows. The
+# image carries Camera (for the host's cameras) and Messaging (for the host's text messages) on purpose.
+DRAWER_LABELS = frozenset(
+    {"Calculator", "Calendar", "Camera", "Files", "Gallery", "Messaging", "Music", "Settings"}
+)
 DRAWER_ONLY_LABELS = DRAWER_LABELS - {"Files", "Settings"}
 ALL_APPS_ACTION = "android.intent.action.ALL_APPS"
 DRAWER_ICON_ID = f"{LAUNCHER_PACKAGE}:id/icon"
@@ -321,7 +324,7 @@ def drawer_labels(nodes: list[dict[str, str]]) -> list[str] | None:
 
 
 def drawer_problems(labels: list[str] | None) -> list[str]:
-    """What is wrong with the app drawer: it lists the six applications, each once, and nothing else."""
+    """What is wrong with the app drawer: it lists the eight applications, each once, and nothing else."""
     if labels is None:
         return ["the app drawer did not open"]
     problems = []
@@ -336,7 +339,7 @@ def drawer_problems(labels: list[str] | None) -> list[str]:
         )
     for label in sorted(set(labels) - DRAWER_LABELS):
         problems.append(
-            f"{label} is in the app drawer, which lists only the six applications of the image"
+            f"{label} is in the app drawer, which lists only the eight applications of the image"
         )
     for label in sorted({label for label in labels if labels.count(label) > 1}):
         problems.append(f"{label} is in the app drawer twice")
@@ -780,10 +783,10 @@ def open_app_drawer(device: Device) -> list[str] | None:
 
 
 def check_app_drawer(device: Device) -> None:
-    """The four applications that are off the home screen are still installed and listed in the app drawer."""
+    """The six applications that are off the home screen are still installed and listed in the app drawer."""
     problems = drawer_problems(open_app_drawer(device))
     if problems:
-        raise Failure("the app drawer is not the six applications: " + "; ".join(problems))
+        raise Failure("the app drawer is not the eight applications: " + "; ".join(problems))
     print("app drawer: lists " + ", ".join(sorted(DRAWER_LABELS)))
 
 

@@ -17,7 +17,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  2 files changed, 4 insertions(+), 12 deletions(-)
 
 diff --git a/app/Android.bp b/app/Android.bp
-index b24f01446ae106922849175420bb0e5464605f1b..b49c216a4aa7ab5b9b632fb97c451ff802a68fa7 100644
+index 973162b2bf9bd7c5ef4de6dd1805b695d1f95f4d..bbd86b10ad29b78e706a3c583138a5c044038152 100644
 --- a/app/Android.bp
 +++ b/app/Android.bp
 @@ -23,7 +23,6 @@ android_app {

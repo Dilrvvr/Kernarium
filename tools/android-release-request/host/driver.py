@@ -199,7 +199,7 @@ def token_read(run):
         record.keys() == names
         and record["token"] == run.name
         and H.HEX.fullmatch(run.name)
-        and record["n"] == "81"
+        and record["n"] == "85"
         and H.ID.fullmatch(record["id"])
         and all(H.SHA.fullmatch(record[key]) for key in ("binding", "request-seal", "helper"))
         and (
@@ -939,7 +939,7 @@ class Job:
         self.mutate("probe-keys-manifest", "probe-keys-manifest", checksum, data=manifest)
         args = self.begin(
             "shape-sign",
-            [self.id, "81", "0" * 64, "0" * 64, str(len(archive)), H.digest(archive), checksum],
+            [self.id, "85", "0" * 64, "0" * 64, str(len(archive)), H.digest(archive), checksum],
         )
         fields = self.sign_ready("shape-sign", args, checksum)
         shape = [fields["inv"], fields["fifo"], str(len(archive)), f"r38-shape-sign-{self.T}"]
@@ -977,7 +977,7 @@ class Job:
     def P11(self):
         self.unit("shape-prep", ["prep"])
         self.unit("shape-build", ["build"])
-        self.unit("shape-cmp", self.comparison_words("proof80"))
+        self.unit("shape-cmp", self.comparison_words("proof83"))
 
     def PROBE(self):
         self.t.read_login(self.T)
@@ -1031,7 +1031,7 @@ class Job:
                 self.id,
                 b["REMOTE_SDK"],
                 "verify",
-                "81",
+                "85",
                 self.record["publisher"],
             ]
         else:
@@ -1052,7 +1052,7 @@ class Job:
         self.intent("reserve")
         loc = self.t.bindings["GLOBAL_BUILD_LEDGER"]
         self.mac("reserve-number.py", self.t.A, loc, self.id[:8], self.T)
-        H.require(self.ledger() == "81-by-token " + self.T, "invalid reservation evidence")
+        H.require(self.ledger() == "85-by-token " + self.T, "invalid reservation evidence")
         H.require(self.remote("boot").decode().strip() == self.boot, "reboot")
 
     def upload(self, label, directory, names, remote, bound):
@@ -1184,7 +1184,7 @@ class Job:
         self.mutate("keys-manifest", "keys-manifest", seal, data=manifest)
         self.sign_words = [
             self.id,
-            "81",
+            "85",
             self.receipt,
             self.unsigned,
             str(len(self.archive)),
@@ -1254,7 +1254,7 @@ class Job:
             "R38_RUN_DIR": str(self.r),
             "RELEASE_ID": self.id,
             "RUN_TOKEN": publisher,
-            "N": "81",
+            "N": "85",
             "ST": str(self.r / "logs/fetch.status"),
         }
         self.t.local(["bash", ROOT / "requests/u6-fetch.sh"], 4200, run=self.r, env=env)
@@ -1287,7 +1287,7 @@ class Job:
                 "-",
                 stream=stream,
             )
-        proof = ROOT / "proof80"
+        proof = ROOT / "proof83"
         proof_members = [
             "SHA256SUMS",
             *[row.split("  ./")[1] for row in (proof / "SHA256SUMS").read_text().splitlines()],
@@ -1301,7 +1301,7 @@ class Job:
             "-ec",
             f"cd {compare}; sha256sum -c --strict --status SHA256SUMS; cd proof; sha256sum -c --strict --status SHA256SUMS",
         )
-        for baseline in ("proof80", "r42"):
+        for baseline in ("proof83", "r43"):
             self.advance("VERIFY", "cmp-" + baseline)
             self.unit("cmp-" + baseline, self.comparison_words(baseline))
             self.t.ssh(
@@ -1329,7 +1329,7 @@ class Job:
             if self.mode == "release"
             else self.publisher_facts()[1]
         )
-        H.require(before == self.inventory(), "r42 inventory differs")
+        H.require(before == self.inventory(), "r43 inventory differs")
         self.fact("verified", "yes")
 
     def comparison_words(self, baseline):
@@ -1337,7 +1337,7 @@ class Job:
         baseline_name = PIN["BASELINE_ID"]
         left = (
             compare / "proof"
-            if baseline == "proof80"
+            if baseline == "proof83"
             else self.t.work
             / f"rel-{baseline_name}"
             / "releases"
@@ -1595,9 +1595,9 @@ class Job:
             ]
         )
         try:
-            lines.append("Number 81: " + self.ledger())
+            lines.append("Number 85: " + self.ledger())
         except ERRORS:
-            lines.append("Number 81: unknown")
+            lines.append("Number 85: unknown")
         lines.append("Publication: " + observations.get("publication", "unknown"))
         if at == "PROBE":
             units = observations.get("units")
@@ -1746,7 +1746,7 @@ def new_record(t, token, mode, publisher):
         "mode": mode,
         "publisher": publisher,
         "id": PIN["RELEASE_ID"],
-        "n": "81",
+        "n": "85",
         "binding": t.binding,
         "request-seal": t.seal,
         "helper": t.hash,
@@ -1783,7 +1783,7 @@ def baseline_inventory(transport, *, run=None, ssh=None):
     return ssh(
         ["python3", "-B", "-", transport.work / f"rel-{PIN['BASELINE_ID']}"],
         285,
-        (ROOT / "requests/cmp-stage/inventory-r42.py").read_bytes(),
+        (ROOT / "requests/cmp-stage/inventory-r43.py").read_bytes(),
         **({"run": run} if run is not None else {}),
     )
 
@@ -2130,7 +2130,7 @@ def operate(action, t, token, words):
             facts = json.loads(job.remote("observe", job.id, record=False))
             H.require(
                 job.local_owner() in ("absent", "held by another")
-                and job.ledger() in ("no-81", "81-other", "81-by-token " + token)
+                and job.ledger() in ("no-85", "85-other", "85-by-token " + token)
                 and facts["lock"] in ("absent", "held by another")
                 and facts["idle"]
                 and facts["key pathname"] == "absent",
@@ -2167,12 +2167,12 @@ def inventory_command(repo, settings, seal, artifact, local_release):
         ["python3", "-I", "-B", "-", transport.work, release, *pins], bound=1200, data=request
     ).decode("ascii")
     count, sep, rows = output.partition("\n")
-    H.require(sep and count == inv.ARCHIVES, "unexpected r42 archive count by partition")
+    H.require(sep and count == inv.ARCHIVES, "unexpected r43 archive count by partition")
     identities = inv.parse_inventory(rows)
     target = Path(transport.bindings["SIGNING_CERTIFICATE_INVENTORY"])
     H.D2(target, rows.encode("ascii"))
     print(
-        f"PASS L26 r42 partition inventory: system=86 vendor=23 product=49 system_ext=22 odm=0; 180 archives, {len(identities['cert'])} certificates, "
+        f"PASS L26 r43 partition inventory: system=86 vendor=23 product=49 system_ext=22 odm=0; 180 archives, {len(identities['cert'])} certificates, "
         f"{len(identities['payload'])} payload keys"
     )
     return 0

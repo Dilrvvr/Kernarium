@@ -195,6 +195,10 @@ PRODUCT_PACKAGES_EXCLUDE += \
 PRODUCT_COPY_FILES_EXCLUDE += \
     vendor/lineage/prebuilt/common/etc/init/init.lineage-updater.rc:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/init.lineage-updater.rc
 
+# The product has no Lineage accessories HAL, so it does not advertise the feature.
+PRODUCT_COPY_FILES_EXCLUDE += \
+    vendor/lineage/config/permissions/org.lineageos.accessories.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/org.lineageos.accessories.xml
+
 # Every APEX carries an EROFS payload compressed like the partitions are: the
 # same compressor and cluster size, not apexer's lz4hc and 4 KiB. The .apex
 # files themselves are stored uncompressed in the partitions (config/

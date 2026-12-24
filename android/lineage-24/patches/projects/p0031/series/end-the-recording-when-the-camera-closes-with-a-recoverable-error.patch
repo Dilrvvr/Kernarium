@@ -68,7 +68,7 @@ index 956905b3ae250ce1523fd5527a5fc38b0a2601c7..93c56779651dc6c117da566e53818c6b
                          }
  
 diff --git a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
-index bc83de246e4288742eb3a6288bd4e66623dbefc4..f0879784670702f0f19af6b4821d0aa62659a5dc 100644
+index 47a2329b77363fa7d263d410a750359c56f66a90..0fcc10a60a08115b1ab52a44a97ef710092f0e7a 100644
 --- a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
 +++ b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
 @@ -35,6 +35,7 @@ import androidx.lifecycle.asFlow

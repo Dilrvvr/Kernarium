@@ -380,7 +380,7 @@ index cea72f2711ef850a568d7fc8830a4414dc430326..9627a5c5d186c88327be7bf600c5cb4d
    // result's metadata, and the trailing blob header.
    virtual status_t ProduceBlob(uint32_t /*camera_id*/,
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index c90a2a1d04d428900a173d35c5118fd6d8e73efd..5b283e8ea19307206015181c23bf1df95bddc821 100644
+index 8baf24fe4868c7bf647b3c9e9f69e147f8a465ca..89ec060c90b16acccc38231712d8f4b5d4cf465b 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 @@ -470,6 +470,15 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu

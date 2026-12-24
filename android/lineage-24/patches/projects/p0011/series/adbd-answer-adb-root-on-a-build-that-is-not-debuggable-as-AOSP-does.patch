@@ -18,11 +18,11 @@ as AOSP does, before adbroot_service is looked up and whatever it would
 say. A debuggable build is unchanged: it asks the service and keeps
 LineageOS's message for a switch that is off.
 ---
- daemon/restart_service.cpp | 18 +++++++++---------
- 1 file changed, 9 insertions(+), 9 deletions(-)
+ daemon/restart_service.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
 
 diff --git a/daemon/restart_service.cpp b/daemon/restart_service.cpp
-index d6d4b2446c55dac666293a5bb752cc7b01782564..2dca6e6ba892ee16a8e7c38b952560f60ea3143a 100644
+index fb46dd91170108c395c8d630afa021597059c5e8..0b941619f27916be94539d079f86faa061e9dfb6 100644
 --- a/daemon/restart_service.cpp
 +++ b/daemon/restart_service.cpp
 @@ -39,6 +39,14 @@ void restart_root_service(unique_fd fd) {
@@ -37,23 +37,6 @@ index d6d4b2446c55dac666293a5bb752cc7b01782564..2dca6e6ba892ee16a8e7c38b952560f6
 +        return;
 +    }
 +
+     bool check_debuggable = true;
  #if defined(__ANDROID__) && !defined(__ANDROID_RECOVERY__)
-     ndk::SpAIBinder binder = ndk::SpAIBinder(AServiceManager_getService("adbroot_service"));
-     std::shared_ptr<aidl::android::adbroot::IAdbRootService> service =
-@@ -51,15 +59,7 @@ void restart_root_service(unique_fd fd) {
- 
- #if defined(__ANDROID__) && !defined(__ANDROID_RECOVERY__)
-     bool enabled = false;
--    if (auto status = service->getEnabled(&enabled); !status.isOk()) {
--#endif
--    if (!ANDROID_DEBUGGABLE && !__android_log_is_debuggable()) {
--        WriteFdExactly(fd.get(), "adbd cannot run as root in production builds\n");
--        return;
--    }
--#if defined(__ANDROID__) && !defined(__ANDROID_RECOVERY__)
--    }
--    if (!enabled) {
-+    if (!service->getEnabled(&enabled).isOk() || !enabled) {
-         WriteFdExactly(fd, "ADB Root access is disabled by system setting - "
-                 "enable in Settings -> System -> Developer options\n");
-         return;
+     bool enabled = true;

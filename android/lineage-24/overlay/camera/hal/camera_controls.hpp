@@ -192,7 +192,7 @@ inline std::array<std::uint32_t, abi::region_words> region_words(const Region& r
 // (exposure_control.hpp): a run of records whose time, sensitivity and product of the two are each within a few percent of the
 // run's first (a ramp that creeps along by less than that a record does not stay within it, nor one that moves both parts a
 // little), lasting `span_ns` of frames with `results` records at least. A record without readings (a host that has none, a camera
-// that is black) says nothing, and ends the run; a still's record is of its own exposure.
+// that is black) says nothing, and ends the run; a still's record is of its own exposure, and its state is no answer.
 class SteadyExposure {
 public:
     // The records a run holds at least: iOS pauses two frames at a step on its way to a value.
@@ -218,13 +218,14 @@ public:
         run_ = 0;
     }
 
-    // Counts a record. Whether it is one of the old exposure, passed over: the host's state in it says nothing of the new one.
+    // Counts a record. Whether it is passed over, one of the old exposure or a still's: its state says nothing of the new one.
     bool note(const abi::Meta& meta) noexcept
     {
+        // A still's record counts for nothing, its sequence and its place among the records passed over included.
+        if ((meta.flags & abi::frame_flag::still) != 0) return true;
         if (meta.sequence != 0 && meta.sequence == sequence_) return passed_; // a record that has been counted
         sequence_ = meta.sequence;
         passed_ = skip_ns_ > rounding_ns;
-        if ((meta.flags & abi::frame_flag::still) != 0) return passed_;
         const std::uint64_t frame_ns = frame_time_ns(meta);
         if (passed_) {
             skip_ns_ -= std::min(skip_ns_, frame_ns);
@@ -474,10 +475,12 @@ public:
     //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says, except after a
     //    request that changes the compensation: the device moves a locked exposure by it (CONTROL_AE_LOCK), and the results say
     //    the host's state until its exposure has settled again. That is the third LOCKED in a row after a SEARCHING: the
-    //    LOCKED of before the change (results of frames, or of a still, taken before the host had the change) is no
-    //    confirmation of it, and a single one between SEARCHING results is not either. A host that says nothing but LOCKED
-    //    has moved nothing, and the lock is held again after `compensation_limit_ns` (a time: the results are of frames) or
+    //    LOCKED of before the change (results of frames taken before the host had the change) is no confirmation of it,
+    //    and a single one between SEARCHING results is not either. A host that says nothing but LOCKED has moved nothing,
+    //    and the lock is held again after `compensation_limit_ns` (a time: the results are of frames) or
     //    `compensation_results_limit` results.
+    //  - A still's state ends neither this wait nor a precapture that waits for LOCKED: it may be taken with the lock of
+    //    before.
     //  - An AE mode that is off has no state: INACTIVE.
     // `meta` is the record the result is of: the host's state, its readings and the time of its frame (0 when unknown).
     [[nodiscard]] std::uint32_t ae_state_of(const Request& request, const abi::Meta& meta) noexcept
@@ -529,13 +532,15 @@ public:
             triggered = true;
         }
         const bool passed_over = steady_.note(meta);
+        // A still's state says nothing of a lock under way: it may be taken with the lock of before.
+        const bool still = (meta.flags & abi::frame_flag::still) != 0;
         if (precapture_) {
             if (triggered) return reported_ae_ = ae_state_precapture;
             precapture_ns_ += frame_ns;
             ++precapture_results_;
             // A request that holds the lock waits for the host's LOCKED: a CONVERGED of a frame from before the host had it is
             // no answer. Without a lock, the same holds of a record that is passed over.
-            const bool settled = request.ae_lock ? host_state == ae_state_locked
+            const bool settled = request.ae_lock ? !still && host_state == ae_state_locked
                                                  : !passed_over && (host_state == ae_state_converged ||
                                                                     host_state == ae_state_flash_required);
             // A lock has an answer of the host's own (LOCKED), which the readings do not stand for.
@@ -555,13 +560,15 @@ public:
         if (compensation_settling_) {
             compensation_ns_ += frame_ns;
             ++compensation_results_;
-            if (host_state == ae_state_searching) {
-                compensation_searched_ = true;
-                compensation_locked_run_ = 0;
-            } else if (host_state == ae_state_locked && compensation_searched_) {
-                ++compensation_locked_run_;
-            } else {
-                compensation_locked_run_ = 0;
+            if (!still) {
+                if (host_state == ae_state_searching) {
+                    compensation_searched_ = true;
+                    compensation_locked_run_ = 0;
+                } else if (host_state == ae_state_locked && compensation_searched_) {
+                    ++compensation_locked_run_;
+                } else {
+                    compensation_locked_run_ = 0;
+                }
             }
             if (compensation_locked_run_ >= compensation_confirming_results || compensation_ns_ >= compensation_limit_ns ||
                 compensation_results_ >= compensation_results_limit)
@@ -736,7 +743,11 @@ private:
 // automatic request is the top of its range, the manual request's is its frame duration's), or 0 when it asks for none. The
 // camera takes whole rates. An automatic request gets the nearest, as always. A manual exposure runs no faster than its frame
 // duration and no faster than its exposure (the device shortens an exposure that its frame interval is too short for), so the
-// rate rounds down, with the slack of a duration that Android rounded up to the nanosecond (33333334 ns is 30).
+// rate rounds down, except that a rate within five in ten thousand under a whole one is that one. A third step of an
+// exposure range is that far over an interval by two minimum exposures in a maximum (333'348'667 ns in 23 us to 1 s), and
+// Android and the device round a duration by less; 29.97 frames a second is twice as far from 30 and stays 29. The device
+// shortens such an exposure by no more than that, where an exposure counts as the one asked within five percent
+// (exposure_time_is).
 [[nodiscard]] inline std::uint32_t frame_rate_of(double wanted, bool manual, std::int64_t exposure_ns) noexcept
 {
     constexpr std::int64_t slowest = 1, fastest = 240;
@@ -745,7 +756,7 @@ private:
     if (!std::isfinite(wanted) || !(wanted > 0.0)) return 0;
     wanted = std::min(wanted, double(fastest));
     if (!manual) return std::uint32_t(std::clamp<std::int64_t>(std::llround(wanted), slowest, fastest));
-    constexpr double slack = 1.0 + 1e-6;
+    constexpr double slack = 1.0 + 5e-4;
     std::int64_t rate = std::clamp<std::int64_t>(std::int64_t(std::floor(wanted * slack)), slowest, fastest);
     if (exposure_ns > 0) {
         const auto outlasts = std::int64_t(std::floor(1e9 / double(exposure_ns) * slack));
@@ -809,11 +820,13 @@ public:
         return !(has_record && (newest_flags & unavailable) != 0);
     }
 
-    // The longest the hold lasts: the host's own limit for a write to take effect, and two frames of the exposure (the one
-    // under way and the next, which has it). The hold is cut short by a flush or a close (the caller's cancel).
-    [[nodiscard]] static constexpr std::int64_t bound_ns(std::int64_t exposure_ns) noexcept
+    // The longest the hold lasts: the host's own limit for a write to take effect, and two frames (the one under way and the
+    // next, which has it). A frame lasts the interval of the rate the camera runs at (`fps`, 0 for unknown), which is longer
+    // than the exposure where the rate rounds down. The hold is cut short by a flush or a close (the caller's cancel).
+    [[nodiscard]] static constexpr std::int64_t bound_ns(std::int64_t exposure_ns, std::uint32_t fps) noexcept
     {
-        return 1'000'000'000 + 2 * std::clamp<std::int64_t>(exposure_ns, 0, 2'000'000'000);
+        const std::int64_t interval_ns = fps != 0 ? 1'000'000'000 / std::int64_t(fps) : 0;
+        return 1'000'000'000 + 2 * std::clamp<std::int64_t>(std::max(exposure_ns, interval_ns), 0, 2'000'000'000);
     }
 
     // Starts holding for the exposure the request wrote. `newest` is the sequence of the newest record when the write was
