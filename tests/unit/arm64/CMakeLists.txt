@@ -237,6 +237,9 @@ uml_add_arm64_unit_test(cross_generation_code_change)
 # IC IVAU faults at an address nothing maps, as hardware does, so the kernel
 # maps the page and the instruction reaches the frame it means.
 uml_add_arm64_unit_test(code_synchronize_fault)
+# A loop that flushes a range publishes a page at a time, and leaves the guest
+# as the loop stepped one instruction at a time does.
+uml_add_arm64_unit_test(code_synchronize_loop)
 # A change published again and again, and to more generations than a frame's
 # holder word names, reaches every process that runs the page.
 uml_add_arm64_unit_test(cross_generation_publication)

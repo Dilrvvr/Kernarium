@@ -20,20 +20,88 @@ PatchTable::PatchTable(std::size_t units, std::size_t edges,
 	constexpr auto limit = std::size_t{std::numeric_limits<std::uint32_t>::max()} - 1U;
 	unit_capacity_ = std::min(unit_capacity_, limit);
 	edge_capacity_ = std::min(edge_capacity_, limit);
+	bucket_count_ = bucket_count_for(unit_capacity_);
 	units_ = std::unique_ptr<Unit[]>{
 		new (std::nothrow) Unit[unit_capacity_ == 0 ? 1 : unit_capacity_]};
 	edges_ = std::unique_ptr<Edge[]>{
 		new (std::nothrow) Edge[edge_capacity_ == 0 ? 1 : edge_capacity_]};
-	if (units_ == nullptr)
+	buckets_ = std::unique_ptr<UnitId[]>{
+		new (std::nothrow) UnitId[bucket_count_ + 1U]()};
+	/* A table with no index holds no unit: none is ever listed, so the
+	 * index is not reached. */
+	if (units_ == nullptr || buckets_ == nullptr)
 		unit_capacity_ = 0;
 	if (edges_ == nullptr)
 		edge_capacity_ = 0;
 }
 
+std::size_t PatchTable::bucket_count_for(std::size_t units) noexcept
+{
+	return std::max<std::size_t>(units / 4U, 1U);
+}
+
 std::size_t PatchTable::allocation_bytes(std::size_t units,
 					 std::size_t edges) noexcept
 {
-	return units * sizeof(Unit) + edges * sizeof(Edge);
+	return units * sizeof(Unit) + edges * sizeof(Edge) +
+	       (bucket_count_for(units) + 1U) * sizeof(UnitId);
+}
+
+std::size_t PatchTable::bucket_of(unsigned context,
+				  std::uint64_t page) const noexcept
+{
+	static_assert(patch_context_count <= 64);
+	const auto mixed =
+		((page << 6) | context) * std::uint64_t{0x9e37'79b9'7f4a'7c15U};
+	/* The high half of the mix, scaled to the number of buckets. */
+	return static_cast<std::size_t>((mixed >> 32) * bucket_count_ >> 32);
+}
+
+UnitId &PatchTable::index_head(const Unit &unit) noexcept
+{
+	if (unit.span_bytes == 0 || unit.span_bytes > unit_page_bytes)
+		return buckets_[bucket_count_];
+	return buckets_[bucket_of(unit.context,
+		aarch32::key_fetch_address(unit.key) >> unit_page_shift)];
+}
+
+void PatchTable::list_unit(UnitId unit) noexcept
+{
+	auto &record = unit_at(unit);
+	auto &active = contexts_[record.context].head;
+	record.prev_active = no_unit;
+	record.next_active = active;
+	if (active != no_unit)
+		unit_at(active).prev_active = unit;
+	active = unit;
+	auto &indexed = index_head(record);
+	record.page_prev = no_unit;
+	record.page_next = indexed;
+	if (indexed != no_unit)
+		unit_at(indexed).page_prev = unit;
+	indexed = unit;
+}
+
+void PatchTable::unlist_unit(UnitId unit) noexcept
+{
+	auto &record = unit_at(unit);
+	if (record.prev_active != no_unit)
+		unit_at(record.prev_active).next_active = record.next_active;
+	else
+		contexts_[record.context].head = record.next_active;
+	if (record.next_active != no_unit)
+		unit_at(record.next_active).prev_active = record.prev_active;
+	if (record.page_prev != no_unit)
+		unit_at(record.page_prev).page_next = record.page_next;
+	else
+		index_head(record) = record.page_next;
+	if (record.page_next != no_unit)
+		unit_at(record.page_next).page_prev = record.page_prev;
+	record.next_active = no_unit;
+	record.prev_active = no_unit;
+	record.page_next = no_unit;
+	record.page_prev = no_unit;
+	record.epoch = 0;
 }
 
 UnitId PatchTable::add_unit(const UnitInfo &info) noexcept
@@ -58,6 +126,9 @@ UnitId PatchTable::add_unit(const UnitInfo &info) noexcept
 		.in_head = 0,
 		.out_head = 0,
 		.next_active = 0,
+		.prev_active = 0,
+		.page_next = 0,
+		.page_prev = 0,
 		.code_bytes = info.code_bytes,
 		.span_bytes = info.span_bytes,
 		.context = 0,
@@ -130,8 +201,7 @@ bool PatchTable::activate(UnitId unit, unsigned context,
 		return false;
 	record.epoch = epoch;
 	record.context = static_cast<std::uint8_t>(context);
-	record.next_active = contexts_[context].head;
-	contexts_[context].head = unit;
+	list_unit(unit);
 	return true;
 }
 
@@ -258,35 +328,83 @@ bool PatchTable::covers(const Unit &unit,
 	return false;
 }
 
+bool PatchTable::indexable(std::span<const CodeRange> ranges) const noexcept
+{
+	const auto most = std::min(bucket_count_, unit_index_change_pages);
+	std::size_t pages = 0;
+	for (const auto &range : ranges) {
+		/* A range with no length, or one that runs off the end of the
+		 * address space, names no set of pages to look up. */
+		if (range.length == 0 ||
+		    range.address + (range.length - 1U) < range.address)
+			return false;
+		const auto first = range.address >> unit_page_shift;
+		const auto last = (range.address + (range.length - 1U)) >>
+				  unit_page_shift;
+		/* The page before the first is looked up too. */
+		if (last - first >= most)
+			return false;
+		pages += static_cast<std::size_t>(last - first) + 1U;
+		if (pages > most)
+			return false;
+	}
+	return true;
+}
+
 std::size_t PatchTable::retire_overlapping(
 	const WordWriter &writer, unsigned context,
 	std::span<const CodeRange> ranges,
 	void (*retired)(void *self, UnitId unit) noexcept, void *self) noexcept
 {
-	/* First every unit the change touches is marked dead, so that no
-	 * incoming edge's source that is itself retired is written to. */
+	/* First every unit the change touches is taken off the lists, marked
+	 * dead and chained through `page_next`, which the index no longer uses,
+	 * so that no incoming edge's source that is itself retired is written
+	 * to. */
+	UnitId retiring = no_unit;
 	std::size_t count = 0;
-	for (UnitId id = contexts_[context].head; id != no_unit;
-	     id = unit_at(id).next_active) {
+	const auto retire = [&](UnitId id) noexcept {
 		auto &unit = unit_at(id);
-		if (!unit.dead && covers(unit, ranges)) {
-			unit.dead = true;
-			++count;
+		if (unit.context != context || !covers(unit, ranges))
+			return;
+		unlist_unit(id);
+		unit.dead = true;
+		unit.page_next = retiring;
+		retiring = id;
+		++count;
+	};
+	const auto scan = [&](UnitId id) noexcept {
+		while (id != no_unit) {
+			const auto next = unit_at(id).page_next;
+			retire(id);
+			id = next;
+		}
+	};
+	if (contexts_[context].head == no_unit)
+		return 0;
+	if (indexable(ranges)) {
+		for (const auto &range : ranges) {
+			const auto first = range.address >> unit_page_shift;
+			const auto last = (range.address + (range.length - 1U)) >>
+					  unit_page_shift;
+			/* A unit that begins on the page before may run into
+			 * the first. */
+			for (auto page = first == 0 ? first : first - 1U;
+			     page <= last; ++page)
+				scan(buckets_[bucket_of(context, page)]);
+		}
+		scan(buckets_[bucket_count_]);
+	} else {
+		for (UnitId id = contexts_[context].head; id != no_unit;) {
+			const auto next = unit_at(id).next_active;
+			retire(id);
+			id = next;
 		}
 	}
-	if (count == 0)
-		return 0;
-	auto *cursor = &contexts_[context].head;
-	while (*cursor != no_unit) {
-		const auto id = *cursor;
+	while (retiring != no_unit) {
+		const auto id = retiring;
 		auto &unit = unit_at(id);
-		if (!unit.dead) {
-			cursor = &unit.next_active;
-			continue;
-		}
-		*cursor = unit.next_active;
-		unit.next_active = no_unit;
-		unit.epoch = 0;
+		retiring = unit.page_next;
+		unit.page_next = no_unit;
 		/* Incoming: the sources are live units that run, and branch no
 		 * more to a unit that is gone; a dead source gets no write. */
 		while (unit.in_head != 0) {
@@ -310,19 +428,16 @@ void PatchTable::wipe_context(const WordWriter &writer,
 			      unsigned context) noexcept
 {
 	auto &head = contexts_[context].head;
-	for (UnitId id = head; id != no_unit;) {
+	while (head != no_unit) {
+		const auto id = head;
 		auto &unit = unit_at(id);
-		const auto next = unit.next_active;
 		while (unit.out_head != 0) {
 			const auto edge = unit.out_head;
 			unit.out_head = edge_at(edge).out_next;
 			unlink_edge(writer, edge, !unit.dead, false, true);
 		}
-		unit.epoch = 0;
-		unit.next_active = no_unit;
-		id = next;
+		unlist_unit(id);
 	}
-	head = no_unit;
 }
 
 void PatchTable::reset() noexcept
@@ -333,6 +448,8 @@ void PatchTable::reset() noexcept
 	free_edges_ = 0;
 	for (auto &context : contexts_)
 		context = {};
+	if (buckets_ != nullptr)
+		std::fill_n(buckets_.get(), bucket_count_ + 1U, no_unit);
 }
 
 } // namespace uml::cpu::arm64::jit::v2

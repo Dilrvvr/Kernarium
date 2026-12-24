@@ -303,9 +303,11 @@ call `darwin_uml_vm_invalidate_code_frame()` naming the frame; AArch32
 For cross-process arm64 `IC IVAU` and remote writes, each mapped-backing frame
 carries an atomic holder word (`darwin/memory/mmu/code_holders.hpp`, ordinary
 allocator): instruction fetch registers before reading bytes, and sync/remote
-writes consume the word and publish whole-space invalidations plus code-page
-stamp/epoch updates across all named generations (falling back to all live
-generations on overflow or unnamed frames). x86 engines use
+writes move the code-page stamp, take the word and publish whole-space
+invalidations to the generations it names (to every live generation on overflow
+or unnamed frames). A generation whose own code synchronization finds the word
+naming it alone, with the one guest page it fetched the frame at, is told of
+that page and of the page it synchronized. x86 engines use
 [x86-64 frame accounting](#x86-64-frame-accounting) instead.
 
 The x86-only product publishes mapping changes to translated code when the
