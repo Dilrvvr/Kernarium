@@ -2289,7 +2289,9 @@ Binder::Verdict Binder::verify_page(
 	 *
 	 * The pairing: this registration is a compare-exchange on the frame's
 	 * word followed by a full fence (StaticGuestMemory::register_holder_slow),
-	 * and the stamp is read after both. A publisher steps the frame's stamp,
+	 * and the stamp is read after both. A page that another vCPU of this
+	 * generation put on record is found by an acquire load instead, which
+	 * orders the stamp's read after that exchange. A publisher steps the stamp,
 	 * issues a full fence and then reads the word (AddressSpace::step_stamp,
 	 * before take_holders). Each side stores, fences and loads what the other
 	 * stored (the store-buffering shape), so either the publisher's read of

@@ -48,6 +48,7 @@ BPF_OBJECT_DIRECTORY = "usr/lib/udev/rc_keymaps/"
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-gamepad",
     "usr/local/libexec/kernarium-battery",
+    "usr/local/libexec/kernarium-text",
     "usr/bin/blockdev",
     "usr/bin/dumpe2fs",
     "usr/bin/resize2fs",
@@ -152,9 +153,10 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
 # What the build puts in the tree that no package, the overlay or the Vulkan runtime's record names.
 BUILD_OUTPUTS = (
     *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
-    # The battery service is compiled from this repository under the licence of the producer's own
-    # image files, so their inventory row covers it.
+    # The battery service and the text service are compiled from this repository under the licence of
+    # the producer's own image files, so their inventory row covers them.
     "usr/local/libexec/kernarium-battery",
+    "usr/local/libexec/kernarium-text",
     "usr/share/uml-steam/data-layout",
     *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bash_profile", ".bashrc")),
     licences.RUNTIME,
@@ -631,6 +633,7 @@ def check_contract(root: Path) -> None:
     check_login(root)
     check_relay(root)
     check_battery(root)
+    check_text(root)
     progress = "kernarium-steam-progress.path"
     unit_dir = "/etc/systemd/system"
     wants = f"{unit_dir}/paths.target.wants"
@@ -713,6 +716,25 @@ def check_battery(root: Path) -> None:
             not directory.stat().st_mode & stat.S_IXOTH
             for directory in (binary.parent, binary.parent.parent, root / "usr")):
         raise RuntimeError("the battery service must be executable by its service user")
+
+
+def check_text(root: Path) -> None:
+    units = root / "etc/systemd/system"
+    if any(units.glob("*.wants/kernarium-text.service")) or any(units.glob("*.requires/kernarium-text.service")):
+        raise RuntimeError("the text service must be started by its socket")
+    if "sockets.target.wants" not in enabled_through(root, "kernarium-text.socket"):
+        raise RuntimeError("the text service must be listening from sockets.target")
+    binary = root / "usr/local/libexec/kernarium-text"
+    if not binary.is_file() or not binary.stat().st_mode & stat.S_IXOTH or any(
+            not directory.stat().st_mode & stat.S_IXOTH
+            for directory in (binary.parent, binary.parent.parent, root / "usr")):
+        raise RuntimeError("the text service must be executable by its service user")
+    # KWin gives the fake input to the program a .desktop file names, so this one must name the binary.
+    entry = root / "usr/share/applications/kernarium-text.desktop"
+    lines = entry.read_text().splitlines() if entry.is_file() else []
+    if ("Exec=/usr/local/libexec/kernarium-text" not in lines
+            or "X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input" not in lines):
+        raise RuntimeError("KWin must offer its fake input to the text service")
 
 
 def check_relay(root: Path) -> None:

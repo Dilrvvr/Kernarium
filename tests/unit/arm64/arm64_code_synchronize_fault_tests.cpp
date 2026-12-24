@@ -385,6 +385,9 @@ int main(int argc, char **argv)
 {
 	const uml::testing::RuntimeTestRoute runtime_route;
 	unsigned long generation = 0x6c00;
+	/* One executor would be shared by both vCPUs: a second engine must
+	 * have its own cache and TLB, as a second vCPU has. */
+	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	entered_context_binding(generation);
 	note_for_the_entry_loop(generation);
 	for_each_engine(argc > 1 ? argv[1] : "", [&](uml::cpu::EngineKind kind) {

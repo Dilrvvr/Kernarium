@@ -61,6 +61,14 @@ namespace hooks = ::uml::cpu::jit_memory::testing;
 namespace jit = ::uml::cpu::arm64::jit::detail;
 using uml::testing::require;
 
+/* AddressSanitizer intercepts mlock() and does nothing, so no region is ever
+ * wired under it. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define UML_FOOTPRINT_TEST_UNDER_ASAN 1
+#endif
+#endif
+
 constexpr std::size_t kib = 1024U;
 constexpr std::size_t mib = 1024U * kib;
 constexpr std::size_t granule = jit_memory::host_page_bytes;
@@ -789,6 +797,11 @@ int run(Scenario scenario)
 
 int main(int argc, char **argv)
 {
+#if defined(UML_FOOTPRINT_TEST_UNDER_ASAN)
+	/* Every row reads what the region costs while it is wired. */
+	std::puts("unsupported: AddressSanitizer ignores mlock()");
+	return EXIT_SUCCESS;
+#endif
 	try {
 		Scenario scenario = Scenario::retired;
 		if (argc > 1 && std::strcmp(argv[1], "refused") == 0)

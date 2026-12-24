@@ -13,3 +13,16 @@ uml_add_unit_test(NAME steam-battery-state
     COMMAND uml_steam_battery_state_tests
     LABELS "rootfs;steam;battery"
 )
+
+# The Deckarium image's text service (tools/rootfs/steam-x86_64/text): its
+# requests, the key codes it borrows and the pace of a text.
+add_executable(uml_steam_text_tests steam_text_tests.cpp)
+target_include_directories(
+    uml_steam_text_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/tools/rootfs/steam-x86_64/text
+)
+target_link_libraries(uml_steam_text_tests PRIVATE uml_test_require)
+uml_add_unit_test(NAME steam-text-input
+    COMMAND uml_steam_text_tests
+    LABELS "rootfs;steam;text"
+)
