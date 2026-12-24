@@ -23,21 +23,21 @@ def ledger(data, token):
         if line and not line.startswith(b"#"):
             number = int(line.split()[0])
             numbers.append(number)
-            if number == 81:
+            if number == 85:
                 reservation.append(line)
     if not reservation:
-        return numbers, "no-81"
+        return numbers, "no-85"
     return numbers, (
-        "81-by-token " + token
+        "85-by-token " + token
         if len(reservation) == 1
-        and re.fullmatch(rb"81 # reserved [0-9]{8} " + token.encode(), reservation[0])
-        else "81-other"
+        and re.fullmatch(rb"85 # reserved [0-9]{8} " + token.encode(), reservation[0])
+        else "85-other"
     )
 
 
 def check_reservation(data, token):
     numbers, status = ledger(data, token)
-    require(status == "no-81" and max(numbers, default=0) == 80, "number inventory floor")
+    require(status == "no-85" and max(numbers, default=0) == 84, "number inventory floor")
 
 
 def reserve(A, path, day, token):
@@ -56,7 +56,7 @@ def reserve(A, path, day, token):
         ) as stream:
             require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "invalid ledger")
             check_reservation(stream.read(), token)
-            D3(stream.fileno(), f"81 # reserved {day} {token}\n".encode())
+            D3(stream.fileno(), f"85 # reserved {day} {token}\n".encode())
 
 
 if __name__ == "__main__":
@@ -71,7 +71,7 @@ if __name__ == "__main__":
         try:
             A, path, day, token = sys.argv[1:]
             reserve(Path(A), Path(path), day, token)
-            print("PASS build 81 reserved in the authoritative number inventory")
+            print("PASS build 85 reserved in the authoritative number inventory")
         except BlockingIOError:
             sys.exit(75)
         except OSError:
