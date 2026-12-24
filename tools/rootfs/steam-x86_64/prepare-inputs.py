@@ -513,6 +513,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--offline", action="store_true",
                         help="build the roots from a complete cache and fetch nothing")
     parser.add_argument("--validate-lock-only", action="store_true")
+    parser.add_argument("--packages", action="store_true",
+                        help="also prepare what the image's own packages are built from (package_stage.py)")
     parser.add_argument("--list-packages", type=Path, metavar="TSV",
                         help="fetch only the pinned lists (none with --offline), write the exact package "
                              "list to TSV and stop")
@@ -558,6 +560,9 @@ def main(argv: list[str] | None = None) -> None:
     root.mkdir(parents=True, exist_ok=True)
     with cache_lock(root, exclusive=True) as descriptor:
         prepare_inputs(root, lock, policy, descriptor, fetch=not args.offline)
+        if args.packages:
+            import package_stage  # noqa: PLC0415 - reads this module again, through package_files
+            package_stage.fetch(root, lock, policy, descriptor, fetch=not args.offline)
     print(f"Prepared Steam x86-64 build inputs: {root}")
 
 

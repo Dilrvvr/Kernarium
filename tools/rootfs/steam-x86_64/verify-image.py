@@ -1089,6 +1089,8 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
     parser.add_argument("--inputs", required=True, type=Path,
                         help="the prepared inputs, whose package files the tree's files are compared with")
+    parser.add_argument("--packages", type=Path,
+                        help="the package stage's output: the files of the packages it built stand in for Arch's")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sealed-image", type=Path,
                         help="the sealed image the tree was extracted from; with --sealed-image-sha256, "
@@ -1101,7 +1103,12 @@ def main() -> None:
     if any(receipt_options) and not all(receipt_options):
         parser.error("--sealed-image, --sealed-image-sha256, --extractor and --receipt go together")
     root = args.root.resolve(strict=True)
-    entries = inventory(root, package_files.expected(args.inputs))
+    ours = None
+    if args.packages:
+        import rebuilt_packages  # noqa: PLC0415 - only a build with a package stage asks for it
+
+        _, ours = rebuilt_packages.verified(args.inputs, args.packages)
+    entries = inventory(root, package_files.expected(args.inputs, ours))
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     if args.receipt:
         write_receipt(args.receipt, args.sealed_image, args.sealed_image_sha256, args.output, len(entries),

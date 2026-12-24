@@ -593,6 +593,13 @@ class BuildScript(unittest.TestCase):
         for name in ("build.sh", "graphics_inputs.py"):
             shutil.copy(PRODUCER / name, producer / name)
         (producer / "prepare-inputs.py").write_text("raise SystemExit(0)\n")
+        # The package stage's output check: it passes unless a test lays a refusal in that folder.
+        (producer / "rebuilt_packages.py").write_text(
+            "import pathlib, sys\n"
+            'refusal = pathlib.Path(sys.argv[sys.argv.index("--packages") + 1]) / "refusal"\n'
+            "sys.exit(refusal.read_text() if refusal.exists() else 0)\n"
+        )
+        (self.root / "packages").mkdir()
         stubs = self.root / "bin"
         stubs.mkdir()
         scripts = {
@@ -618,6 +625,8 @@ class BuildScript(unittest.TestCase):
                 str(inputs),
                 "--graphics",
                 str(graphics),
+                "--packages",
+                str(self.root / "packages"),
                 "--work",
                 str(self.root / "work"),
                 "--output-dir",
@@ -682,6 +691,19 @@ class BuildScript(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("builder package inventory", result.stderr)
         self.assertFalse((self.root / "work").exists())
+
+    def test_a_package_stage_output_that_does_not_hold_stops_the_build_before_any_work(
+        self,
+    ) -> None:
+        inputs = prepared(self.root / "a")
+        (self.root / "packages/refusal").write_text(
+            "the table changed since the packages were built"
+        )
+        result = self.run_build(inputs, self.graphics(inputs))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the table changed since the packages were built", result.stderr)
+        self.assertFalse((self.root / "work").exists())
+        self.assertFalse((self.root / "out").exists())
 
     def test_the_image_build_needs_both_runtimes(self) -> None:
         inputs = prepared(self.root / "a")
