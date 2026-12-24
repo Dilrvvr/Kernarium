@@ -104,7 +104,8 @@ struct GuestTests {
     @Test func hapticsAreOnForANewGuestAndForOneStoredBefore() throws {
         #expect(Guest.fresh(on: ipad).haptics)
         // A record from before the switch has no such key: the guest behaves as it did.
-        let before = Data(#"{"cores":2,"memoryMiB":1024,"capacityGiB":8,"microphone":true,"includeInBackups":false}"#.utf8)
+        let before = Data(
+            #"{"cores":2,"memoryMiB":1024,"capacityGiB":8,"microphone":true,"includeInBackups":false}"#.utf8)
         #expect(try JSONDecoder().decode(Guest.self, from: before).haptics)
         #expect(Guest(cores: 2, memoryMiB: 1024, capacityGiB: 8).haptics)
     }
@@ -119,7 +120,9 @@ struct GuestTests {
         guest.haptics = true
         #expect(try JSONDecoder().decode(Guest.self, from: JSONEncoder().encode(guest)).haptics)
         // It is a choice of its own: the other switches are as they were.
-        let off = Data(#"{"cores":2,"memoryMiB":1024,"capacityGiB":8,"microphone":true,"includeInBackups":false,"haptics":false}"#.utf8)
+        let off = Data(
+            #"{"cores":2,"memoryMiB":1024,"capacityGiB":8,"microphone":true,"includeInBackups":false,"haptics":false}"#
+                .utf8)
         let decoded = try JSONDecoder().decode(Guest.self, from: off)
         #expect(!decoded.haptics && decoded.microphone && !decoded.location)
     }
@@ -369,11 +372,12 @@ struct LifecycleTests {
         let guest = Guest(cores: 2, memoryMiB: 2048, capacityGiB: 8)
         let refused = RunEnd(result: -101, memoryRefusedMiB: 2048)
         // The run never began, so it did not run for any time.
-        #expect(refused.report(appVersion: "1.0 (1)", system: system, guest: guest, uptimeSeconds: nil) == """
-            Andarium 1.0 (1) · 20261031-los24-r4
-            Linux 6.18.54 · 2 vCPUs · 2 GiB
-            Virtual machine ended: it could not start (this device could not give it 2 GiB of memory)
-            """)
+        #expect(
+            refused.report(appVersion: "1.0 (1)", system: system, guest: guest, uptimeSeconds: nil) == """
+                Andarium 1.0 (1) · 20261031-los24-r4
+                Linux 6.18.54 · 2 vCPUs · 2 GiB
+                Virtual machine ended: it could not start (this device could not give it 2 GiB of memory)
+                """)
         // The report of the run as the application makes it measures the time
         // from the call that began it, which the refusal ends within seconds:
         // the line still says the run never ran for any time.
@@ -385,7 +389,8 @@ struct LifecycleTests {
         #expect(refused.phase == .failed)
         #expect(!refused.poweredOff)
         // The report of a launch's own start failure keeps its own words.
-        let launch = RunEnd(result: -1, startFailure: "2 GiB of memory is more than this device can give", memoryRefusedMiB: 2048)
+        let launch = RunEnd(
+            result: -1, startFailure: "2 GiB of memory is more than this device can give", memoryRefusedMiB: 2048)
         #expect(
             launch.report(appVersion: "1.0 (1)", system: system, guest: guest, uptimeSeconds: nil)
                 .hasSuffix("it could not start (2 GiB of memory is more than this device can give)"))
@@ -421,9 +426,13 @@ struct LifecycleTests {
             result: -1, startFailure: MemoryRefusal.reason(memoryMiB: 0, ceilingMiB: 0), memoryRefusedMiB: 0)
         #expect(end.phase == .failed)
         #expect(!end.canLowerMemory(leastOfferedMiB: 0))
+        let report = end.report(appVersion: "1.0 (1)", system: system, guest: guest, uptimeSeconds: nil)
         #expect(
-            end.report(appVersion: "1.0 (1)", system: system, guest: guest, uptimeSeconds: nil)
-                .hasSuffix("Virtual machine ended: it could not start (this device has no room for the virtual machine\u{2019}s memory)"))
+            report.hasSuffix(
+                "Virtual machine ended: it could not start (this device has no room for the virtual machine\u{2019}s memory)"
+            ))
+        #expect(report.contains("\nLinux 6.18.54 \u{00B7} 2 vCPUs\n"), "\(report)")
+        #expect(!report.contains("0 MiB"), "\(report)")
     }
 
     @Test func cleanPowerOffAllowsAnotherStartAndFailureRequiresRelaunch() {
@@ -455,10 +464,11 @@ struct LifecycleTests {
         )
         let guest = Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8)
         let report = RunEnd(result: -5).report(appVersion: "1.0 (1)", system: system, guest: guest, uptimeSeconds: 74)
-        #expect(report == """
-            Andarium 1.0 (1) · 20261031-los24-r4
-            Linux 6.18.54 · 2 vCPUs · 1.5 GiB
-            Virtual machine ended: runtime result -5 after 1:14
-            """)
+        #expect(
+            report == """
+                Andarium 1.0 (1) · 20261031-los24-r4
+                Linux 6.18.54 · 2 vCPUs · 1.5 GiB
+                Virtual machine ended: runtime result -5 after 1:14
+                """)
     }
 }

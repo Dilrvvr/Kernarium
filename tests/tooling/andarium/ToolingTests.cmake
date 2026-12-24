@@ -11,6 +11,17 @@ uml_add_tooling_shards(
     TIMEOUT 120
 )
 
+# The recording of a release's graphics pipelines: what it holds and what is
+# refused in one, accepting it with a scripted replay, the tooling build's patch
+# series and the walk's reading of a screen.
+uml_add_tooling_test(
+    NAME andarium-graphics-recording
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_graphics_recording.py
+    LABELS andarium;android
+    TIMEOUT 60
+)
+
 # The tools' reading of a release's identity (staging, the archive check) agrees
 # with the launcher's on every manifest of the shared table.
 uml_add_tooling_test(
@@ -19,6 +30,16 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_release_identity_readers.py
     LABELS andarium;android
     TIMEOUT 60
+)
+
+# The service types Android's apps find devices by: Info.plist's list, which
+# the application hands the runtime, is one the user network takes whole.
+uml_add_tooling_test(
+    NAME andarium-local-discovery-types
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_local_discovery_types.py
+    LABELS andarium
+    TIMEOUT 30
 )
 
 uml_add_tooling_test(
@@ -202,7 +223,7 @@ uml_add_tooling_test(
 uml_add_tooling_shards(
     NAME andarium-embedded-artifacts
     SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
-    ARGS CheckTests PartitionRecordTests ConfigParityTests BuildPhaseTests
+    ARGS CheckTests PartitionRecordTests RecordingTests ConfigParityTests BuildPhaseTests
     COUNT 3
     LABELS andarium;android;package
     TIMEOUT 240

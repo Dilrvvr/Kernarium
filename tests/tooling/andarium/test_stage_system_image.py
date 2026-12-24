@@ -34,9 +34,11 @@ sys.path.insert(0, str(REPOSITORY / "tests/tooling/android"))
 sys.path.insert(0, str(REPOSITORY / "tests/tooling/arm64"))
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
+sys.path.insert(0, str(REPOSITORY / "tools/graphics-recording"))
 sys.path.append(str(REPOSITORY / "tests/tooling/kernarium"))
 import automation_shards  # noqa: E402
 import magisk_fixture  # noqa: E402
+import recording_contract  # noqa: E402
 import release_artifact  # noqa: E402
 import runtime_release_identity  # noqa: E402
 
@@ -222,6 +224,7 @@ def make_checkout(
         "android/lineage-24/tools/verify-magisk-boot.py",
         "android/lineage-24/tools/magisk_image.py",
         "android/lineage-24/tools/android_image.py",
+        "tools/graphics-recording/recording_contract.py",
     ):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPOSITORY / relative, root / relative)
@@ -391,6 +394,74 @@ class StageSystemImageTests(unittest.TestCase):
         self.assertEqual(
             [entry.name for entry in self.output.parent.iterdir()], ["andarium-system"]
         )
+
+
+class RecordingStagingTests(unittest.TestCase):
+    """The accepted recording of a release's graphics programs is staged with it."""
+
+    RECORDING = b"recording\n"
+
+    def setUp(self):
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self._scratch.cleanup)
+        self.root = pathlib.Path(self._scratch.name)
+        self.output = self.root / "out/andarium-system"
+        self.release = make_release(self.root / "releases")
+        self.descriptor = self.root / "accepted-prewarm.env"
+        self.installed = self.root / recording_contract.INSTALLED / f"{RELEASE_ID}.jsonl"
+
+    def accept(self, release_id=RELEASE_ID, data=RECORDING):
+        digest = recording_contract.sha256_of(data)
+        self.descriptor.write_text(recording_contract.descriptor_text(release_id, digest))
+
+    def install(self, data=RECORDING):
+        self.installed.parent.mkdir(parents=True, exist_ok=True)
+        self.installed.write_bytes(data)
+
+    def stage(self):
+        return run(
+            "--release",
+            str(self.release),
+            "--output",
+            str(self.output),
+            "--recording-descriptor",
+            str(self.descriptor),
+            "--recording-root",
+            str(self.root),
+        )
+
+    def staged(self):
+        return self.output / recording_contract.STAGED_NAME
+
+    def test_the_accepted_recording_of_the_release_is_staged(self):
+        self.accept()
+        self.install()
+        result = self.stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.staged().read_bytes(), self.RECORDING)
+
+    def test_nothing_is_staged_without_a_descriptor_for_the_release(self):
+        self.install()
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertFalse(self.staged().exists())
+        self.accept(release_id="20260101-other")
+        self.assertEqual(self.stage().returncode, 0)
+        self.assertFalse(self.staged().exists())
+
+    def test_a_recording_that_is_not_installed_is_said(self):
+        self.accept()
+        result = self.stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no recording of the graphics programs is installed", result.stdout)
+        self.assertFalse(self.staged().exists())
+
+    def test_another_installed_file_stops_staging(self):
+        self.accept()
+        self.install(b"another\n")
+        result = self.stage()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not the recording", result.stderr)
+        self.assertFalse(self.output.exists())
 
 
 def set_path(*keys, value):

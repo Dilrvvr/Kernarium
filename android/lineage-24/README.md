@@ -904,7 +904,9 @@ host-owned density, timeout multiplier, ADB, and TBI arguments; see
 [`../../Kernarium/README.md`](../../Kernarium/README.md#guest-storage)).
 Andarium stages the accepted release via
 `Andarium/scripts/stage-system-image.py`
-([`../../Andarium/README.md`](../../Andarium/README.md#build)).
+([`../../Andarium/README.md`](../../Andarium/README.md#build)), with the
+accepted recording of its graphics programs, made after a release is accepted
+([`../../tools/graphics-recording`](../../tools/graphics-recording/README.md)).
 
 ## Validation boundary
 

@@ -203,6 +203,6 @@ multiply_explicit_width 64, ldr, str, x, x
 .purgem multiply_implicit_width
 .purgem multiply_implicit_memory
 .purgem multiply_implicit_register
+/* multiply_compute and multiply_flags stay: the baked IMUL entries
+ * (generate_baked.py) use them. */
 .purgem multiply_write_pair
-.purgem multiply_flags
-.purgem multiply_compute

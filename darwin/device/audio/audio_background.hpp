@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -129,6 +130,29 @@ public:
         const auto word = activity_.load(std::memory_order_acquire);
         return {static_cast<ActivityEvent>(word & 0xffU),
             static_cast<ActivityEvent>((word >> 8U) & 0xffU)};
+    }
+
+    /* When the guest last gave a running stream an audible period (not
+     * digital silence), for the application's question of whether anything was
+     * heard just now: the device's thread writes it, any thread reads it, and
+     * nothing is woken. A device reset forgets it. */
+    void noteHeard(ClockTime now) noexcept
+    {
+        heard_.store(now.time_since_epoch().count(), std::memory_order_release);
+    }
+
+    void forgetHeard() noexcept
+    {
+        heard_.store(neverHeard, std::memory_order_release);
+    }
+
+    /* Whether such a period came less than `window` before `now`. */
+    [[nodiscard]] bool heardWithin(
+        ClockTime now, std::chrono::milliseconds window) const noexcept
+    {
+        const auto heard = heard_.load(std::memory_order_acquire);
+        return heard != neverHeard &&
+            now - ClockTime(ClockTime::duration(heard)) < window;
     }
 
     /* Sets the mode and wakes the output, which applies it on its own thread. */
@@ -387,6 +411,9 @@ private:
 
     std::atomic<std::uint64_t> activity_ {
         pack({ActivityEvent::released, ActivityEvent::sound})};
+    static constexpr ClockTime::rep neverHeard =
+        std::numeric_limits<ClockTime::rep>::min();
+    std::atomic<ClockTime::rep> heard_ {neverHeard};
     static constexpr std::uint64_t playbackHeldBit = 0x80U;
     // Mode and playback hold in the low byte, mode set count above.
     std::atomic<std::uint64_t> mode_ {};

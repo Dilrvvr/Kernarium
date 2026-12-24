@@ -166,6 +166,8 @@ on the device thread and publishes an atomic state pair `(stream, silence)` for
 - `silent` fires once every running stream has written `silenceFrames` (60 s)
   of digital silence or idled while unheld; `sound` fires on the first audible
   period on any running stream (`audio_background.hpp`).
+- `get_audio_heard` answers whether a running stream was given an audible
+  period within the window the caller names, without waking anything.
 - System interruptions and route changes are not hub events; the application
   observes them from iOS.
 
@@ -177,8 +179,9 @@ on the device thread and publishes an atomic state pair `(stream, silence)` for
   concurrent pause, interruption or hold; if the sound thread cannot settle
   within the hold budget, the hold fails and playback remains paused until
   resume.
-- `SILENT`/`SOUND` reflect periods accepted by the device, up to one buffer
-  before output; up to 32 loader events may queue ahead of the main queue.
+- `SILENT`/`SOUND` and `get_audio_heard` reflect periods accepted by the
+  device, up to one buffer before output; up to 32 loader events may queue
+  ahead of the main queue.
 - Host holds release playback clients only; an enabled microphone retains its
   own claim on the shared session. A guest crash that freezes the sound thread
   holds its claim until process exit.

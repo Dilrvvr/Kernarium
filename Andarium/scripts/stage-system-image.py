@@ -60,6 +60,7 @@ for _tools in (
     ROOT / "kernel/common/artifacts",
     ROOT / "android/lineage-24/tools",
     ROOT / "tools/aot",
+    ROOT / "tools/graphics-recording",
     Path(__file__).resolve().parent,
 ):
     if str(_tools) not in sys.path:
@@ -67,6 +68,7 @@ for _tools in (
 import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import magisk_image  # noqa: E402
+import recording_contract  # noqa: E402
 import runtime_release_identity  # noqa: E402
 
 MANIFEST = "release-manifest.json"
@@ -597,6 +599,34 @@ def copy(source: Path, destination: Path) -> None:
         shutil.copyfile(source, destination)
 
 
+def accepted_recording(
+    release_id: str, descriptor: Path, install_root: Path
+) -> tuple[bytes | None, str | None]:
+    """The recording of the release's graphics programs to stage, when the tracked
+    descriptor accepts one for it: the installed file, which must be the accepted
+    one. Returns the bytes, and a note where the descriptor names the release but
+    no file is installed, so the application starts without preparing them."""
+    if not os.path.lexists(descriptor):
+        return None, None
+    try:
+        accepted = recording_contract.descriptor_of(
+            contract_checks.parse_assignments(descriptor, StageError)
+        )
+        if accepted.release_id != release_id:
+            return None, None
+        installed = recording_contract.installed_path(install_root, release_id)
+    except recording_contract.RecordingError as error:
+        raise StageError(f"{descriptor}: {error}") from error
+    if not os.path.lexists(installed):
+        return None, f"no recording of the graphics programs is installed at {installed}"
+    data = magisk_image.read_file(
+        installed, recording_contract.MAX_BYTES, "the graphics recording", StageError
+    )
+    if recording_contract.sha256_of(data) != accepted.sha256:
+        raise StageError(f"{installed} is not the recording {descriptor} accepted")
+    return data, None
+
+
 def stage(
     release: Path,
     output: Path,
@@ -604,13 +634,16 @@ def stage(
     extra: list[str] = (),
     check=None,
     seal=None,
+    recording: bytes | None = None,
 ) -> None:
     """Stages the release's files and the `extra` ones (its root files, only at their
     two canonical paths); `manifest` stands for the manifest's bytes. The staged
     copy is checked before it replaces the output: its root files verify, `seal`,
     given the staged directory, returns the manifest's final bytes (it verifies
     the staged files first, so what is verified is what is published), and
-    `check`, given the staged directory, does not raise."""
+    `check`, given the staged directory, does not raise. `recording`, the
+    accepted recording of the release's graphics programs, is staged beside
+    them."""
     for relative in extra:
         if not is_root_destination(relative):
             raise StageError(f"{relative} is not a root file destination")
@@ -624,6 +657,8 @@ def stage(
             else:
                 magisk_image.real_path_below(release, relative, StageError)
                 copy(release / relative, scratch / relative)
+        if recording is not None:
+            (scratch / recording_contract.STAGED_NAME).write_bytes(recording)
         if extra:
             try:
                 verify_root_files(scratch)
@@ -722,12 +757,21 @@ def main(argv: list[str] | None = None) -> int:
         "--acceptance", type=Path, default=DEFAULT_ACCEPTANCE, help=argparse.SUPPRESS
     )
     parser.add_argument("--releases", type=Path, default=DEFAULT_RELEASES, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--recording-descriptor",
+        type=Path,
+        default=ROOT / recording_contract.DESCRIPTOR,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument("--recording-root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
 
     notes: list[str] = []
     root_files: list[str] = []
     seal = None
     record = None
+    recording = None
+    recording_note = None
     try:
         accepted = None
         release = arguments.release
@@ -768,6 +812,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             record = check_release(release, manifest, accepted)
         root_files = check_root(release, manifest)
+        if not is_proof:
+            recording, recording_note = accepted_recording(
+                manifest.get("release_id"),
+                arguments.recording_descriptor,
+                arguments.recording_root,
+            )
 
         def check(staged_directory: Path, artifact: Path | None = arguments.aot_artifact) -> None:
             if record is not None:
@@ -775,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
             if artifact is not None:
                 check_aot_artifact(artifact, staged_directory)
 
-        stage(release, arguments.output, staged_manifest, root_files, check, seal)
+        stage(release, arguments.output, staged_manifest, root_files, check, seal, recording)
         if seal is not None:
             notes = proof_notes(manifest, staged)
             if root_files:
@@ -785,6 +835,8 @@ def main(argv: list[str] | None = None) -> int:
     except StageError as error:
         fail(str(error))
     with_root = " with Magisk root files" if root_files else ""
+    if recording_note:
+        print(recording_note)
     if notes:
         print(
             f"staged UNSIGNED PROOF {manifest['product_family']} {manifest['release_id']}{with_root}: {arguments.output}"

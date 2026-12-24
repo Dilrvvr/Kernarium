@@ -355,10 +355,6 @@ void Bridge::handle_question(const dns::Endpoints& from, std::span<const std::ui
                 }
                 add(answers, {types_[instance.type].wire, type_ptr, instance.wire, ttl_seconds});
                 collect(instance, extra);
-                told(instance);
-                /* A legacy resolver's short cache is another one. */
-                if (!legacy)
-                    instance.pointer_sent = now;
             }
         } else if (type == dns::type_a) {
             for (const auto& [instance_key, instance] : instances_) {
@@ -409,6 +405,16 @@ void Bridge::handle_question(const dns::Endpoints& from, std::span<const std::ui
         for (auto& [key, instance] : instances_)
             if (instance.wire == left.name)
                 mark_changed(instance);
+    /* Only a service whose pointer went out counts as told. */
+    for (const auto& gone_out : std::span{answers}.first(sent))
+        if (gone_out.type == type_ptr)
+            for (auto& [key, instance] : instances_)
+                if (instance.wire == gone_out.data) {
+                    told(instance);
+                    /* A legacy resolver's short cache is another one. */
+                    if (!legacy)
+                        instance.pointer_sent = now;
+                }
 }
 
 void Bridge::want(std::size_t index) {
@@ -530,10 +536,15 @@ void Bridge::told(Instance& instance) {
 
 void Bridge::withdraw(const std::vector<std::string>& kept) noexcept {
     try {
-        for (const auto& [key, instance] : instances_)
+        for (auto& [key, instance] : instances_)
             if (instance.announced &&
-                std::ranges::find(kept, types_[instance.type].name) == kept.end())
+                std::ranges::find(kept, types_[instance.type].name) == kept.end()) {
                 goodbye(instance);
+                instance.announced = false;
+            }
+        /* The bridge ends after this, so its last words get frames of their
+         * own: every instance it may hold fits in them. */
+        window_frames_ = 0;
         flush_goodbyes();
     } catch (...) {
     }

@@ -20,6 +20,11 @@ final class AndariumApp: UIResponder, UIApplicationDelegate {
         // environment when the runtime thread creates the guest's screen.
         // Set them here, before any scene or runtime exists.
         MesaShaderCache.configureBeforeFirstUse()
+        #if !ANDARIUM_PREVIEW
+        // Android's graphics programs are prepared in the background from
+        // here on, into the caches set up above.
+        GraphicsPrograms.prepareAtLaunch()
+        #endif
         return true
     }
 
