@@ -96,12 +96,24 @@ Build on native x86-64 Debian 13 as an ordinary user with passwordless sudo.
 Each stage's output path must be absent.
 
 ```sh
-tools/rootfs/steam-x86_64/prepare-inputs.py --root /work/inputs
+tools/rootfs/steam-x86_64/prepare-inputs.py --root /work/inputs --packages
+tools/rootfs/steam-x86_64/build-packages.sh --inputs /work/inputs --work /work/packages \
+  --output /work/packages-out
 tools/rootfs/steam-x86_64/build-graphics.sh --inputs /work/inputs --work /work/graphics \
   --output /work/graphics-out
 tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphics-out \
-  --work /work/image --output-dir /work/candidate
+  --packages /work/packages-out --work /work/image --output-dir /work/candidate
 ```
+
+`build-packages.sh` builds the package bases of
+[`metadata/rebuilt-packages.tsv`](metadata/rebuilt-packages.tsv) from Arch's
+pinned recipes for x86-64-v3, preferring 128-bit vectors, in a build root of
+their own without a network, each recipe seeing only what it names. They
+replace Arch's at the same version with pkgrel `.1` and add no package to the
+image. A package whose build fails, whose check fails twice, or whose files or
+libraries differ from Arch's takes Arch's signed package of that version, and
+the receipt and the release's provenance say so. Its output is kept: it is run
+again until every row has a result.
 
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
 through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime),

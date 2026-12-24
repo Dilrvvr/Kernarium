@@ -69,8 +69,9 @@ def members(archive: Path) -> Iterator[tuple[str, str, str]]:
         raise RuntimeError(f"zstd could not read {archive.name}")
 
 
-def expected(inputs: Path) -> Files:
-    """The files and links the image's packages install, from the prepared inputs."""
+def expected(inputs: Path, ours: dict[str, tuple[Path, str]] | None = None) -> Files:
+    """The files and links the image's packages install, from the prepared inputs; `ours` are the packages the
+    image built itself (rebuilt_packages.verified), by name, which stand in for Arch's."""
     prepare = _prepare()
     repository = prepare.fetch_lists(inputs, lockfile.read_lock(), fetch=False)
     _, names = prepare.resolve_closures(repository)
@@ -80,9 +81,13 @@ def expected(inputs: Path) -> Files:
     files: Files = {}
     for name in sorted(names - set(omitted.package_names(entries))):
         package = repository.packages[name]
-        archive = inputs / "arch/packages" / package.filename
-        if lockfile.sha256_file(archive) != package.sha256:
-            raise RuntimeError(f"{package.filename} is not the file its pinned list names")
+        if ours and name in ours:
+            # Its digest is the receipt's, which `verified` checked.
+            archive = ours[name][0]
+        else:
+            archive = inputs / "arch/packages" / package.filename
+            if lockfile.sha256_file(archive) != package.sha256:
+                raise RuntimeError(f"{package.filename} is not the file its pinned list names")
         # A hard link installs what an earlier member of the same package does.
         installed: Files = {}
         for path, kind, value in members(archive):

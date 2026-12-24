@@ -13,6 +13,13 @@
 # Each SHA256:DEB names one Debian package of INPUTS/host by the digest the lock
 # pins for it: prepare-inputs.py verified exactly those files, and nothing else
 # in INPUTS/host is read.
+# With ARCH_PACKAGES_ROOT set it makes, in the same way, only the root in which
+# the image's own packages are built (INPUTS/own-packages/packages-root.tar.zst),
+# from the lists packager.first.pkgs and packager.pkgs beside it. That root is
+# never part of the image.
+# With ARCH_REPLACE_ROOT set it only upgrades packages of that root to the files
+# ARCH_REPLACE_LIST names, the image's own (unsigned: rebuilt_packages.py held
+# them to the stage's receipt), working in ARCH_REPLACE_WORK.
 set -euo pipefail
 inputs=$1
 policy=$2
@@ -22,6 +29,11 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 base=$inputs/base-root
 builder=$inputs/builder-root
 work=$inputs/.pacman-work
+packages_root=${ARCH_PACKAGES_ROOT:-}
+own=$inputs/own-packages
+[ -z "$packages_root" ] || work=$own/.pacman-work
+replace_root=${ARCH_REPLACE_ROOT:-}
+[ -z "$replace_root" ] || work=${ARCH_REPLACE_WORK:?}
 fail()
 {
 	printf '%s\n' "prepare-base.sh: $*" >&2
@@ -73,28 +85,39 @@ for spec; do
 	host_names+=("$name")
 done
 
-# A prepared pair is reused only for the policy that made it, so a changed
-# package list or day is never silently kept. The pair is published archives
-# first and the policy last: archives without a complete policy are what a kill
-# in between leaves, and they are built again, not taken for another lock's.
-roots_policy=$(cat "$inputs/.roots-policy" 2>/dev/null || true)
-if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/builder.tar.zst" ]; then
-	if [ "$roots_policy" = "$policy" ]; then
-		if intact .roots-sums base.tar.zst base.packages.tsv builder.tar.zst builder.packages.tsv; then
-			exit 0
-		fi
-		printf '%s\n' 'prepare-base.sh: the prepared roots do not match their recorded digests; building them again'
-	elif digest_only "$roots_policy"; then
-		fail 'the prepared roots belong to another lock; remove them first'
-	else
-		printf '%s\n' 'prepare-base.sh: the prepared roots were not completely published; building them again'
+if [ -n "$replace_root" ]; then
+	sudo -n rm -rf -- "$work"
+elif [ -n "$packages_root" ]; then
+	if [ "$(cat "$own/.policy" 2>/dev/null)" = "$policy" ] &&
+		intact own-packages/.sums own-packages/packages-root.tar.zst own-packages/packages-root.packages.tsv; then
+		exit 0
 	fi
-	rm -f "$inputs/.roots-policy" "$inputs/.roots-sums" "$inputs/builder.tar.zst" "$inputs/builder.packages.tsv"
+	rm -f "$own/.policy" "$own/.sums"
+	sudo -n rm -rf -- "$own/root" "$work"
+else
+	# A prepared pair is reused only for the policy that made it, so a changed
+	# package list or day is never silently kept. The pair is published archives
+	# first and the policy last: archives without a complete policy are what a kill
+	# in between leaves, and they are built again, not taken for another lock's.
+	roots_policy=$(cat "$inputs/.roots-policy" 2>/dev/null || true)
+	if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/builder.tar.zst" ]; then
+		if [ "$roots_policy" = "$policy" ]; then
+			if intact .roots-sums base.tar.zst base.packages.tsv builder.tar.zst builder.packages.tsv; then
+				exit 0
+			fi
+			printf '%s\n' 'prepare-base.sh: the prepared roots do not match their recorded digests; building them again'
+		elif digest_only "$roots_policy"; then
+			fail 'the prepared roots belong to another lock; remove them first'
+		else
+			printf '%s\n' 'prepare-base.sh: the prepared roots were not completely published; building them again'
+		fi
+		rm -f "$inputs/.roots-policy" "$inputs/.roots-sums" "$inputs/builder.tar.zst" "$inputs/builder.packages.tsv"
+	fi
+	# The roots are replaced from here on. Whatever marks the pair that was here as
+	# published goes first, so that no kill leaves new archives under old markers.
+	rm -f "$inputs/.roots-policy" "$inputs/.roots-sums"
+	sudo -n rm -rf -- "$base" "$builder" "$work"
 fi
-# The roots are replaced from here on. Whatever marks the pair that was here as
-# published goes first, so that no kill leaves new archives under old markers.
-rm -f "$inputs/.roots-policy" "$inputs/.roots-sums"
-sudo -n rm -rf -- "$base" "$builder" "$work"
 mkdir -p "$work/host" "$work/keyring"
 
 # pacman is Debian's, from the pinned snapshot, unpacked beside the build and
@@ -120,6 +143,39 @@ as_root()
 	sudo -n env "${pacman_env[@]}" "$@"
 }
 as_root pacman --version >/dev/null || fail 'the pinned pacman does not run on this host'
+
+# Scriptlets and hooks run chrooted into the root: they get the mounts a booted system has, in private
+# namespaces that end with the command.
+in_namespaces()
+{
+	sudo -n env "${pacman_env[@]}" unshare --mount --pid --fork --mount-proc="$1/proc" -- bash -c '
+		set -e
+		root=$1; shift
+		mount --rbind /dev "$root/dev" && mount --make-rslave "$root/dev"
+		mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$root/sys"
+		mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$root/run"
+		mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/tmp"
+		exec "$@"' bash "$@"
+}
+
+if [ -n "$replace_root" ]; then
+	files=()
+	while IFS= read -r name; do
+		[ -f "$name" ] && [ ! -L "$name" ] || fail "no package file $name"
+		files+=("$name")
+	done < "${ARCH_REPLACE_LIST:?}"
+	[ "${#files[@]}" -gt 0 ] || fail 'there is no package to install'
+	mkdir -p "$work/cache"
+	# The log and the cache stay outside the root.
+	printf '%s\n' '[options]' "RootDir = $replace_root" "DBPath = $replace_root/var/lib/pacman/" \
+		"CacheDir = $work/cache/" "LogFile = $work/replace.log" "GPGDir = $work/keyring/" \
+		"HookDir = $replace_root/usr/share/libalpm/hooks/" "HookDir = $replace_root/etc/pacman.d/hooks/" \
+		'Architecture = x86_64' 'SigLevel = Never' 'LocalFileSigLevel = Never' \
+		"NoExtract = $ARCH_NOT_UNPACKED" > "$work/replace.conf"
+	in_namespaces "$replace_root" pacman --config "$work/replace.conf" -U --noconfirm "${files[@]}"
+	sudo -n rm -rf -- "$work"
+	exit 0
+fi
 
 # The keyring package is the lock's, byte for byte (prepare-inputs.py checked its
 # digest), and its master keys are the five the lock names.
@@ -183,12 +239,12 @@ keyring_signature_trusted()
 keyring_signature_trusted ||
 	fail 'the keyring package signature does not verify with the keys the pinned master keys trust'
 
-# Install the package files $inputs/first.pkgs and then LIST (file names of $inputs/arch/packages) into ROOT, with
+# Install the package files of FIRST ($inputs/first.pkgs unless named) and then LIST (file names of $inputs/arch/packages) into ROOT, with
 # the given NoExtract patterns. One transaction orders packages by their dependencies alone, so the first holds
 # systemd and the shell tools that the scriptlets and hooks of the second call.
 install_root()
 {
-	local root=$1 list=$2 extract=$3 files name step
+	local root=$1 list=$2 extract=$3 first=${4:-$inputs/first.pkgs} files name step
 	sudo -n mkdir -p "$root/var/lib/pacman" "$root/var/cache/pacman/pkg" "$root/var/log" "$root/etc/pacman.d/hooks" \
 		"$root/dev" "$root/proc" "$root/sys" "$root/run" "$root/tmp"
 	sudo -n chmod 1777 "$root/tmp"
@@ -199,7 +255,7 @@ install_root()
 			'Architecture = x86_64' 'SigLevel = Required DatabaseOptional' 'LocalFileSigLevel = Required'
 		[ -z "$extract" ] || printf 'NoExtract = %s\n' "$extract"
 	} > "$work/$(basename "$root").conf"
-	for step in "$inputs/first.pkgs" "$list"; do
+	for step in "$first" "$list"; do
 		files=()
 		while IFS= read -r name; do
 			[ -f "$inputs/arch/packages/$name" ] && [ -f "$inputs/arch/packages/$name.sig" ] ||
@@ -207,16 +263,7 @@ install_root()
 			files+=("$inputs/arch/packages/$name")
 		done < "$step"
 		[ "${#files[@]}" -gt 0 ] || fail "$step names no package"
-		# Scriptlets and hooks run chrooted into the root: they get the mounts a booted system has, in private
-		# namespaces that end with the command.
-		sudo -n env "${pacman_env[@]}" unshare --mount --pid --fork --mount-proc="$root/proc" -- bash -c '
-			set -e
-			root=$1; shift
-			mount --rbind /dev "$root/dev" && mount --make-rslave "$root/dev"
-			mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$root/sys"
-			mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$root/run"
-			mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/tmp"
-			exec "$@"' bash "$root" pacman --config "$work/$(basename "$root").conf" -U --noconfirm --needed "${files[@]}"
+		in_namespaces "$root" pacman --config "$work/$(basename "$root").conf" -U --noconfirm --needed "${files[@]}"
 	done
 }
 
@@ -242,6 +289,21 @@ check_base_commands()
 	done
 	[ -z "$missing" ] || fail "the root lacks:$missing"
 }
+
+# The build-only root of the image's own packages is published as the pair above is.
+if [ -n "$packages_root" ]; then
+	install_root "$own/root" "$own/packager.pkgs" '' "$own/packager.first.pkgs"
+	sudo -n test -x "$own/root/usr/bin/makepkg" || fail 'the build root lacks makepkg'
+	seal_root "$own/root" "$own/packages-root.packages.tsv"
+	sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -cf "$own/packages-root.tar.zst.partial" -C "$own/root" .
+	sudo -n chown "$(id -u):$(id -g)" "$own/packages-root.tar.zst.partial"
+	mv "$own/packages-root.tar.zst.partial" "$own/packages-root.tar.zst"
+	(CDPATH= cd -- "$inputs" && sha256sum -- own-packages/packages-root.tar.zst own-packages/packages-root.packages.tsv > own-packages/.sums)
+	printf '%s\n' "$policy" > "$own/.policy"
+	stop_agents
+	sudo -n rm -rf -- "$own/root" "$work"
+	exit 0
+fi
 
 # The base root is kept once built, for this policy, so a failure in the
 # builder does not repeat the base's installation.
