@@ -22,9 +22,6 @@ usage: run_android_late_audio.py --emulator uml-darwin-android17 --release DIR
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import contextlib
 import os
@@ -36,6 +33,8 @@ import sys
 import tempfile
 import time
 
+# Standalone runners must not leave source-adjacent bytecode caches.
+sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[0] / "support"))
