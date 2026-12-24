@@ -145,6 +145,10 @@ if(UML_TARGET_MACOS)
     add_executable(uml-pipeline-replay EXCLUDE_FROM_ALL pipeline_replay_main.cpp)
     uml_configure_gpu_component(uml-pipeline-replay)
     target_link_libraries(uml-pipeline-replay PRIVATE uml_gpu_pipeline_prewarm uml_gpu_renderer)
+    set_target_properties(
+        uml-pipeline-replay
+        PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin
+    )
 endif()
 
 # Test support: the renderer of a host that cannot render to the 10-bit and
