@@ -123,6 +123,21 @@ uml_add_unit_test(
     COMMAND uml_emulator_statistics_tests
 )
 
+# The return to the app has the stall watch read the host's power state again.
+add_executable(uml_emulator_return_host_state_tests return_host_state_tests.cpp)
+target_link_libraries(
+    uml_emulator_return_host_state_tests
+    PRIVATE UML::BridgeAbi UML::MemorySharedBacking uml_emulator_test_variant
+)
+target_include_directories(
+    uml_emulator_return_host_state_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/runtime
+)
+uml_add_unit_test(
+    NAME emulator-return-host-state
+    COMMAND uml_emulator_return_host_state_tests
+)
+
 # The line a macOS launcher prints for each --stats interval.
 add_executable(uml_emulator_statistics_report_tests statistics_report_tests.cpp)
 target_include_directories(
