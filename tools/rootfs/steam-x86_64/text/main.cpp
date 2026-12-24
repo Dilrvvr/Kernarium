@@ -189,11 +189,18 @@ public:
     // Takes the window that has the focus now for the text that begins. False when none can take
     // text.
     bool focus() {
+        kept_ = false;
         const std::optional<Aim> aim = look();
         if (!aim)
             return false;
         began_ = *aim;
         return true;
+    }
+    // For BackSpace and Return, which are the same keys in every window: after a Wayland program's
+    // letters they go its way while Xwayland is behind, as the question would wait for seconds.
+    bool keep() {
+        kept_ = direct() && backlog.behind(Clock::now());
+        return kept_;
     }
     // Whether the window and the way are still the ones the text began with.
     bool aimed() {
@@ -209,6 +216,8 @@ public:
     }
 
     bool beginPart() {
+        if (kept_)
+            return true;
         if (!aimed())
             return false;
         if (!keyboard_)
@@ -344,6 +353,7 @@ private:
     std::unique_ptr<text::XKeyboard> guide_; // only where gamescope names a display
     std::unique_ptr<text::KWinInput> input_; // none in gamescope's session
     Aim began_;
+    bool kept_ = false;
     Owed& owed_;
 };
 
@@ -483,8 +493,9 @@ private:
         return done;
     }
 
-    Session* ready() {
-        if (session_ && !session_->focus())
+    // `key` for a text that is only BackSpace or Return.
+    Session* ready(bool key = false) {
+        if (session_ && !(key && session_->keep()) && !session_->focus())
             static_cast<void>(close());
         if (!session_) {
             session_ = Session::open(runtime_, owed_);
@@ -515,7 +526,7 @@ private:
     }
 
     bool pressKey(std::uint8_t code, std::uint32_t symbol, std::size_t count) {
-        Session* session = ready();
+        Session* session = ready(true);
         return session != nullptr && ended(typist_.key(*session, code, symbol, count));
     }
 

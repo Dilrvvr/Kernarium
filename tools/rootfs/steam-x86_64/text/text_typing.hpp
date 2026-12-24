@@ -71,9 +71,9 @@ inline constexpr std::chrono::milliseconds repeatGap{5};
 // What an X server or KWin does not answer is not waited for longer than this: the service ends.
 // A slow host must not reach it.
 inline constexpr std::chrono::seconds stepLimit{15};
-// Xwayland takes this long, at most, for a keysym that KWin's map lacks (75 ms measured): KWin
-// gives it a new map for each, and Xwayland answers nothing until it has taken them all.
-inline constexpr std::chrono::milliseconds keysymCost{200};
+// Xwayland takes this long, at most, for a keysym that KWin's map lacks (up to 200 ms measured):
+// KWin gives it a new map for each, and Xwayland answers nothing until it has taken them all.
+inline constexpr std::chrono::milliseconds keysymCost{500};
 
 // Whether a window's WM_CLASS, the instance and the class each ended by a NUL, is one of Steam's.
 [[nodiscard]] inline bool steamClass(std::string_view wmClass) {
@@ -279,6 +279,9 @@ public:
             (symbol >= 0x20 && symbol < 0x7f) || (symbol >= 0xff00 && symbol <= 0xffff);
         if (!mapped)
             until_ = std::max(until_, now) + keysymCost;
+    }
+    [[nodiscard]] bool behind(std::chrono::steady_clock::time_point now) const {
+        return until_ > now;
     }
     // How long a step that begins now may take.
     [[nodiscard]] std::chrono::seconds limit(std::chrono::steady_clock::time_point now) const {

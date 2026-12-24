@@ -666,11 +666,13 @@ void require_a_busy_xwayland_is_waited_for() {
     for (int index = 0; index < 100; ++index)
         backlog.sent(0x01000430, now);
     require(backlog.limit(now) >= stepLimit + seconds(20), "longer after a hundred letters");
-    require(backlog.limit(now + seconds(30)) == stepLimit, "and not for ever");
+    require(backlog.limit(now + seconds(60)) == stepLimit, "and not for ever");
+    require(backlog.behind(now) && !backlog.behind(now + seconds(60)), "behind for as long");
     Backlog usual;
     for (const std::uint32_t symbol : {std::uint32_t{'a'}, backspaceSym, returnSym})
         usual.sent(symbol, now);
-    require(usual.limit(now) == stepLimit, "the keys KWin's map has cost nothing");
+    require(usual.limit(now) == stepLimit && !usual.behind(now),
+        "the keys KWin's map has cost nothing");
     usual.sent(0xe9, now);
     require(usual.limit(now) > stepLimit, "an accented letter does");
 }
