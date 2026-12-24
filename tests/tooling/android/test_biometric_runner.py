@@ -1629,6 +1629,149 @@ class SettingsEntryRules(unittest.TestCase):
         self.assertFalse([each for each in guest.shells() if each.startswith("input tap")])
 
 
+class OneLockGuest(RecordingGuest):
+    """A guest whose Settings walks the pages that give a work profile a lock of its own: the security page with the
+    "Use one lock" switch, the parent's PIN, the lock kinds, and the new PIN asked twice."""
+
+    SETTINGS = "com.android.settings"
+    SWITCH = (360, 420)
+
+    def __init__(self, *, switch: bool = True) -> None:
+        super().__init__()
+        self.switch = switch
+        self.page = "security"
+        self.typed: list[str] = []
+        self.pin: str | None = None
+
+    def adb_run(self, *arguments: str, timeout: float = 0) -> subprocess.CompletedProcess:
+        self.sent.append(arguments)
+        command = arguments[-1]
+        reply = ""
+        if command.startswith("am start"):
+            reply = "Starting: Intent"
+        elif command.startswith("input tap"):
+            self.tap_at(tuple(int(word) for word in command.split()[2:]))
+        elif command.startswith("input text"):
+            self.typed.append(command.split()[2])
+        elif command == "input keyevent KEYCODE_ENTER":
+            self.submit()
+        elif "uiautomator dump" in command:
+            reply = self.dump()
+        elif command.startswith("locksettings verify"):
+            words = command.split()
+            old = words[words.index("--old") + 1] if "--old" in words else None
+            if self.pin is None:
+                reply = "Profile uses unified challenge"
+            elif old == self.pin:
+                reply = "Lock credential verified successfully"
+            else:
+                reply = "Old password didn't match"
+        return subprocess.CompletedProcess(list(arguments), 0, reply)
+
+    def tap_at(self, point: tuple[int, ...]) -> None:
+        if self.page == "security" and point == self.SWITCH:
+            self.page = "parent-pin"
+        elif self.page == "kinds" and point == (360, 620):
+            self.page = "new-pin"
+
+    def submit(self) -> None:
+        if self.page == "parent-pin":
+            self.page = "kinds"
+        elif self.page == "new-pin":
+            self.page = "again"
+        elif self.page == "again" and self.typed[-1] == self.typed[-2]:
+            self.pin, self.page = self.typed[-1], "security"
+
+    def node(self, text: str, resource: str, bounds: str) -> tuple:
+        return (self.SETTINGS, text, "", f"{self.SETTINGS}:id/{resource}", bounds, False)
+
+    def dump(self) -> str:
+        if self.page == "security":
+            rows = [self.node("More security and privacy", "collapsing_toolbar", "[0,0][720,150]")]
+            if self.switch:
+                rows.append(self.node("Use one lock", "title", "[0,400][720,440]"))
+            return hierarchy(*rows)
+        if self.page == "kinds":
+            return hierarchy(
+                self.node("Pattern", "title", "[0,500][720,540]"),
+                self.node("PIN", "title", "[0,600][720,640]"),
+                self.node("Password", "title", "[0,700][720,740]"),
+            )
+        return hierarchy(self.node("", "password_entry", "[100,500][620,560]"))
+
+
+class ProfileLockRules(unittest.TestCase):
+    """The work profile gets a lock of its own where Settings offers one, not from the shell, which Android refuses
+    for a profile with a unified lock."""
+
+    def give(self, guest: OneLockGuest) -> None:
+        session = types.SimpleNamespace(g=guest, options=argparse.Namespace(pin="135790"))
+        with fake_time(Clock()):
+            stages.give_profile_own_lock(session, 11, "680245")
+
+    def test_the_parents_pin_answers_the_switch_and_the_profiles_pin_is_typed_twice(self) -> None:
+        guest = OneLockGuest()
+        self.give(guest)
+        self.assertEqual(guest.typed, ["135790", "680245", "680245"])
+        self.assertEqual(guest.pin, "680245")
+        self.assertIn(
+            "am start -a com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS", guest.shells()
+        )
+        self.assertFalse([each for each in guest.shells() if each.startswith("locksettings set")])
+
+    def test_a_page_with_no_switch_is_a_failure_that_names_it(self) -> None:
+        with self.assertRaisesRegex(parsers.Failure, "one-lock switch did not show"):
+            self.give(OneLockGuest(switch=False))
+
+    def test_the_stage_gives_the_lock_through_settings_and_never_through_set_pin(self) -> None:
+        sent: list[str] = []
+
+        class Guest:
+            def try_shell(self, command: str, timeout: float = 0) -> str:
+                sent.append(command)
+                return "Profile uses unified challenge"
+
+            def fingerprint_counts(self) -> dict[int, int]:
+                return {0: 1}
+
+            def foreground_probe(self) -> None:
+                pass
+
+            def as_user(self, user: int):
+                return contextlib.nullcontext()
+
+            def availability(self) -> dict:
+                return {"user": 11, "canStrong": stages.BIOMETRIC_ERROR_NONE_ENROLLED}
+
+            def make_key(self, alias: str, algo: str, auth: str, seconds: int = 0) -> dict:
+                return {"outcome": "failed", "exceptionClass": "IllegalStateException"}
+
+        responder = types.SimpleNamespace(
+            scenario=lambda **kwargs: None, mark=lambda: 0, events=lambda *args, **kwargs: []
+        )
+        session = types.SimpleNamespace(
+            g=Guest(), r=responder, options=argparse.Namespace(pin="135790")
+        )
+        refused = types.SimpleNamespace(outcome="error", error_code=11, crypto=None)
+        checks = stages.Checks()
+        with (
+            mock.patch.object(stages, "add_user", return_value=11),
+            mock.patch.object(stages, "give_profile_own_lock") as give,
+            mock.patch.object(
+                stages,
+                "driven_availability",
+                return_value={"canStrong": stages.BIOMETRIC_ERROR_NONE_ENROLLED},
+            ),
+            mock.patch.object(stages, "scan_ended", return_value=(refused, "by itself")),
+        ):
+            stages.work_profile(session, checks, [])
+        give.assert_called_once_with(session, 11, stages.other_pin("135790"))
+        self.assertFalse([command for command in sent if "set-pin" in command])
+        verdicts = {check.name: check.status for check in checks.items}
+        self.assertEqual(verdicts["profile-own-enrolment"], stages.PASS)
+        self.assertEqual(verdicts["profile-own-key-not-opened"], stages.PASS)
+
+
 class StageTable(unittest.TestCase):
     def test_every_stage_is_named_once_with_a_control_and_in_the_runners_help(self) -> None:
         names = [stage.name for stage in stages.STAGES]

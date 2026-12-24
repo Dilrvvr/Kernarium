@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,35 +42,49 @@ def git(repository: Path, *arguments: str) -> str:
     ).stdout.strip()
 
 
-def commit(repository: Path, message: str) -> None:
+def commit(repository: Path, message: str) -> tuple[str, str]:
+    """Commit everything; the new commit and its tree."""
     git(repository, "add", "-A")
     git(repository, "commit", "-q", "-m", message)
+    commit_id, tree = git(repository, "rev-parse", "HEAD", "HEAD^{tree}").split()
+    return commit_id, tree
 
 
+# Every test runs under one CTest limit, so the fixture starts as few
+# processes as it can: one repository made once and copied, and the tool's
+# command line run in this process.
 class Fixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template = Path(temporary.name).resolve() / "tree"
+        cls.template.mkdir()
+        fx.write(cls.template, inputs.MANIFEST_PATH, fx.dex_manifest())
+        for name, text in DESCRIPTORS.items():
+            fx.write(cls.template, judge.DESCRIPTORS["andarium"][name][0], text)
+        git(cls.template, "init", "-q", ".")
+        cls.template_head = commit(cls.template, "fixture")
+
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.scratch = Path(temporary.name).resolve()
         self.repository = self.scratch / "tree"
-        self.repository.mkdir()
-        fx.write(self.repository, inputs.MANIFEST_PATH, fx.dex_manifest())
-        for name, text in DESCRIPTORS.items():
-            fx.write(self.repository, judge.DESCRIPTORS["andarium"][name][0], text)
-        git(self.repository, "init", "-q", ".")
-        commit(self.repository, "fixture")
+        shutil.copytree(self.template, self.repository)
+        self.commit_id, self.tree_id = self.template_head
         self.receipt = self.scratch / "receipt.json"
         self.baseline = fx.write(self.scratch, "baseline.json", fx.baseline())
 
-    def head(self, revision="HEAD"):
-        return git(self.repository, "rev-parse", revision)
+    def commit(self, message):
+        self.commit_id, self.tree_id = commit(self.repository, message)
 
     def candidate(
         self, artifacts=None, configuration="Release", commit_id=None, tree=None, **other
     ):
         return fx.build(
-            commit_id or self.head(),
-            tree or self.head("HEAD^{tree}"),
+            commit_id or self.commit_id,
+            tree or self.tree_id,
             ARTIFACTS if artifacts is None else artifacts,
             configuration,
             **other,
@@ -77,10 +94,22 @@ class Fixture(unittest.TestCase):
         runs = fx.paired(blocks or FAST, built=(None, built or self.candidate()))
         return fx.write(self.scratch, "results.json", fx.results(runs, **header))
 
+    def command_line(self, command, *arguments):
+        return [command, "--repository", str(self.repository), *map(str, arguments)]
+
     def tool(self, command, *arguments):
+        argv = self.command_line(command, *arguments)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            try:
+                status = judge.main(argv)
+            except SystemExit as stopped:  # argparse refuses the command line
+                status = stopped.code
+        return subprocess.CompletedProcess(argv, status, stdout.getvalue(), stderr.getvalue())
+
+    def process(self, command, *arguments):
         return subprocess.run(
-            [sys.executable, "-B", str(TOOL), command, "--repository", str(self.repository)]
-            + [str(argument) for argument in arguments],
+            [sys.executable, "-B", str(TOOL), *self.command_line(command, *arguments)],
             capture_output=True,
             text=True,
             check=False,
@@ -133,8 +162,8 @@ class ReceiptTests(Fixture):
         self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
         receipt = json.loads(self.receipt.read_text())
         self.assertEqual(receipt["status"], "clear")
-        self.assertEqual(receipt["commit"], self.head())
-        self.assertEqual(receipt["tree"], self.head("HEAD^{tree}"))
+        self.assertEqual(receipt["commit"], self.commit_id)
+        self.assertEqual(receipt["tree"], self.tree_id)
         self.assertEqual(receipt["artifacts"], ARTIFACTS)
         self.assertEqual(receipt["measuredBuild"], self.candidate())
         self.assertEqual(receipt["baselineKey"], fx.baseline()["key"])
@@ -156,6 +185,20 @@ class ReceiptTests(Fixture):
         )
         self.assertNotIn(str(self.scratch), self.receipt.read_text())
         self.assert_clears(self.verify())
+
+    def test_the_command_exits_with_the_answer(self):
+        written = self.process(
+            "receipt", "--baseline", self.baseline, "--output", self.receipt, self.results()
+        )
+        self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
+        self.assertIn("receipt: clear", written.stdout)
+        fx.write(self.repository, "untracked.txt", "x")
+        unclean = self.process(
+            "receipt", "--baseline", self.baseline, "--output", self.receipt, self.results()
+        )
+        self.assert_refused(unclean, "not clean")
+        unbound = self.process("verify-receipt", "--receipt", self.receipt)
+        self.assertEqual(unbound.returncode, 2, unbound.stdout)
 
     def test_a_dirty_tree_is_refused(self):
         fx.write(self.repository, "untracked.txt", "x")
@@ -186,7 +229,7 @@ class ReceiptTests(Fixture):
             relative,
             DESCRIPTORS["android-aot"].replace("'yes'", "'no'"),
         )
-        commit(self.repository, "archives leave the AOT component out")
+        self.commit("archives leave the AOT component out")
         self.assert_refused(self.write_receipt(), "android-aot")
         built = self.candidate(artifacts=fx.NEW_ARTIFACTS)
         written = self.write_receipt(self.results(built=built))
@@ -223,7 +266,7 @@ class ReceiptTests(Fixture):
             "LINEAGE24_ACCEPTED_RELEASE_ID='20260103-newer'\n",
         )
         self.assert_refused(self.verify(built=built), "not clean")
-        commit(self.repository, "a newer image")
+        self.commit("a newer image")
         refused = self.verify(built=built)
         self.assert_refused(refused, "another commit")
         self.assertIn("accepted artifacts differ", refused.stdout)
@@ -295,7 +338,7 @@ class ReceiptTests(Fixture):
         self.assert_clears(self.verify())
 
         fx.write(self.repository, "change.txt", "the next candidate\n")
-        commit(self.repository, "the next candidate")
+        self.commit("the next candidate")
         held = self.write_receipt(self.results(blocks), alone)
         self.assertEqual(held.returncode, 1, held.stdout + held.stderr)
         self.assertIn("model decision for look 4: it names other evidence", held.stdout)
@@ -380,7 +423,7 @@ class ReceiptContentTests(Fixture):
 
     def test_a_provisional_manifest_never_clears(self):
         fx.write(self.repository, inputs.MANIFEST_PATH, fx.dex_manifest(state="provisional"))
-        commit(self.repository, "provisional margins")
+        self.commit("provisional margins")
         self.assertEqual(self.write_receipt().returncode, 1)
 
         def pretend(receipt):

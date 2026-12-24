@@ -24,11 +24,14 @@ enum class Client : std::uint8_t {
  * headset's output). The category is set only when the plan or the session's
  * reported settings changed, and in the playback category the movie-playback
  * mode of the host's picture-in-picture window is no change. The session is
- * deactivated when no client is left; one still in play-and-record returns to
- * playback first, mixing with other audio. A category change that gives the
- * session back is best effort: one the system refuses, as while a call holds
- * the audio, is tried again when an interruption ends or the route changes,
- * with no activation and only if nothing else set a category since.
+ * deactivated when no client is left, and one still in play-and-record then
+ * returns to playback, mixing with other audio. A category changed on an
+ * active session can stop another app's sound, so a microphone that takes the
+ * session alone deactivates it before it changes the category too. A category
+ * change that gives the session back is best effort: one the system refuses,
+ * as while a call holds the audio, is tried again when an interruption ends or
+ * the route changes, with no activation and only if nothing else set a
+ * category since.
  *
  * acquire() reports whether the session was activated, refused by the system
  * (the client then is not counted), or superseded: the caller's guard said
@@ -70,7 +73,7 @@ enum class Acquired : std::uint8_t {
 }
 
 /* Takes back the client's need. The session is deactivated only when no client
- * is left, after it left the recording category if it was in it; while the
+ * is left, and then leaves the recording category if it is in it; while the
  * other client still needs it, release sets the category that client needs and
  * sends its cycle, and never activates the session. */
 void release(Client client) noexcept;

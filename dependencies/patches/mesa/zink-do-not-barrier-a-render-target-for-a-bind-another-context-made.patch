@@ -26,15 +26,41 @@ Leave the barrier queued rather than emitting it when the resource is a
 framebuffer attachment of this context that no bound program samples and
 that has no image or write binds. A program that really does sample it
 picks the barrier up on the draw that binds it.
+
+Whether this context samples the attachment is read from this context's
+own views, here and where a feedback loop is looked for: the resource's
+slot masks are every context's, and another context that unbinds a slot
+takes away the bit of the same slot here.
 ---
- src/gallium/drivers/zink/zink_context.c | 55 +++++++++++++++++++++++++
- 1 file changed, 55 insertions(+)
+ src/gallium/drivers/zink/zink_context.c | 66 +++++++++++++++++++++++--
+ 1 file changed, 62 insertions(+), 4 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 1d69519a308744a7e08bbadd01ebdea77ddb0eb1..2fa23d7c8e39dc2f0605ddfbe8e892f370aacd9c 100644
+index 1d69519a308744a7e08bbadd01ebdea77ddb0eb1..acb9e83a0096590a203a73bcdfb1f1a993b4d4a3 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -6460,6 +6460,54 @@ add_implicit_feedback_loop(struct zink_context *ctx, struct zink_resource *res)
+@@ -6413,14 +6413,16 @@ add_implicit_feedback_loop(struct zink_context *ctx, struct zink_resource *res)
+       if (!ctx->gfx_stages[stage])
+          continue;
+ 
+-      /* check shader texture usage against resource's sampler binds */
+-      uint32_t texuse = res->sampler_binds[stage] & ctx->gfx_stages[stage]->info.textures_used[0];
+-      if (!texuse)
+-         continue;
++      /* check shader texture usage against this context's own views: the
++       * resource's sampler binds are every context's
++       */
++      uint32_t texuse = ctx->gfx_stages[stage]->info.textures_used[0];
+ 
+       /* check miplevel/layer: a feedback loop only exists if these overlap between fb and sampler */
+       u_foreach_bit(slot, texuse) {
+          struct pipe_sampler_view *sv = ctx->sampler_views[stage][slot];
++         if (!sv || sv->texture != &res->base.b)
++            continue;
+ 
+          for (unsigned i = 0; i < surf_idx; i++) {
+             if (sv->u.tex.first_level > psurfs[i].level || sv->u.tex.last_level < psurfs[i].level)
+@@ -6460,6 +6462,55 @@ add_implicit_feedback_loop(struct zink_context *ctx, struct zink_resource *res)
     return true;
  }
  
@@ -68,13 +94,14 @@ index 1d69519a308744a7e08bbadd01ebdea77ddb0eb1..2fa23d7c8e39dc2f0605ddfbe8e892f3
 +   if (!is_attachment)
 +      return false;
 +   /* a bound program that samples it in *this* context needs the barrier after
-+    * all; sampler_binds is per-resource, so the slot it names may well belong
-+    * to another context's view of another texture
++    * all. Only this context's own views say so: sampler_binds is per-resource,
++    * and another context's unbind takes away the bit of a slot this context
++    * has bound too.
 +    */
 +   for (unsigned stage = 0; stage < ZINK_GFX_SHADER_COUNT; stage++) {
 +      if (!ctx->gfx_stages[stage])
 +         continue;
-+      uint32_t texuse = res->sampler_binds[stage] & ctx->gfx_stages[stage]->info.textures_used[0];
++      uint32_t texuse = ctx->gfx_stages[stage]->info.textures_used[0];
 +      u_foreach_bit(slot, texuse) {
 +         if (slot >= ctx->di.num_sampler_views[stage])
 +            continue;
@@ -89,7 +116,7 @@ index 1d69519a308744a7e08bbadd01ebdea77ddb0eb1..2fa23d7c8e39dc2f0605ddfbe8e892f3
  void
  zink_update_barriers(struct zink_context *ctx, bool is_compute,
                       struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count)
-@@ -6474,6 +6522,13 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6474,6 +6525,13 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
     ASSERTED bool check_rp = ctx->in_rp && ctx->dynamic_fb.tc_info.zsbuf_invalidate;
     set_foreach(need_barriers, he) {
        struct zink_resource *res = (struct zink_resource *)he->key;

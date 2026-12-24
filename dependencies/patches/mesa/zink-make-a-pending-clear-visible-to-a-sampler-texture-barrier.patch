@@ -19,7 +19,7 @@ Apply every pending clear before either kind of texture barrier.
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 0644f4e061c5d16f889e7f47428fb14e4321d718..ff83bdb5239af100748235607589b02fa4c2d59f 100644
+index dc155f72f3296a904285361832c667153551917a..56f94fa1fc359b46178ce780dab069175347ae8d 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -4827,8 +4827,13 @@ zink_texture_barrier(struct pipe_context *pctx, unsigned flags)

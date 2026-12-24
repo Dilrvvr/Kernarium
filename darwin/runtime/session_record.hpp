@@ -92,20 +92,29 @@ namespace uml::runtime {
  * reader also gives the slot's "jit-links unlinked-hits N recycles M" line:
  * since the session began, the AArch32 JIT's warm entries into blocks that a
  * full table of direct links left unlinked, and the caches it recycled for
- * them (platform/jit_link_figures.hpp).
+ * them (platform/jit_link_figures.hpp). Once the host's sound output or audio
+ * session has done something, the reader gives the slot's "sound" line too:
+ * whether another app's audio wanted the session and whether one was heard,
+ * the last interruption and whether its end advised resuming, what each of the
+ * guest's playback streams does at the output (interrupted and waiting among
+ * the states) and since when, and the last call the audio session refused with
+ * its error code, category and mode; ages in seconds, "-" for what never
+ * happened, and no name of an app or of a device (platform/audio_figures.hpp).
+ * The line takes session_sound_line_bytes, padded with spaces, and a change of
+ * what it says rewrites it where it stands, without waiting for a checkpoint.
  *
  * With the x86-64 JIT, a row ends in what it made and lost: the units it
  * translated and the units it placed from its translated code store (memory
  * or files), in thousands rounded up, the address spaces it dropped to take
- * another, the wraps of their code buffers, the address spaces whose whole
- * translation it lost otherwise, the pages it kept translated where it could
- * drop only those that may have changed, in thousands rounded up, and the
- * milliseconds of vCPU time in making and placing ("-" for these without that
- * JIT, and for the time without a store). Where
- * the run has a plan, the line "jit-plan vcpus N spaces N buffer-kib N
- * store-kib N region-mib N" says at what sizes: the vCPUs the budget covers,
- * the address spaces each keeps, the size of a code buffer, the translated
- * store and the executable region (platform/x86_jit_figures.hpp).
+ * another, the segments its code pools gave up, the address spaces whose
+ * whole translation it lost otherwise, the pages it kept translated where it
+ * could drop only those that may have changed, in thousands rounded up, and
+ * the milliseconds of vCPU time in making and placing ("-" for these without
+ * that JIT, and for the time without a store). Where the run has a plan, the
+ * line "jit-plan vcpus N spaces N pool-kib N store-kib N region-mib N" says at
+ * what sizes: the vCPUs the budget covers, the address spaces each keeps, the
+ * size of a vCPU's code pool, the translated store and the executable region
+ * (platform/x86_jit_figures.hpp).
  *
  * Everything that runs at an end only formats into static storage and makes
  * system calls: it takes no lock and allocates nothing, so a panic, a signal
@@ -144,6 +153,9 @@ inline constexpr unsigned memory_checkpoint_interval_ms = 2000;
  * after it, of the network slot after that, of the storage slot, of the camera
  * slot, of the graphics slot, and where the session's state begins. */
 inline constexpr std::size_t session_memory_slot_bytes = 8192;
+/* The bytes the memory slot's "sound" line always takes, its newline
+ * included. */
+inline constexpr std::size_t session_sound_line_bytes = 224;
 inline constexpr std::size_t session_stall_slot_bytes = 4096;
 inline constexpr std::size_t session_network_slot_bytes = 512;
 inline constexpr std::size_t session_storage_slot_bytes = 256;

@@ -728,6 +728,11 @@ wait).
   folding display's side keys each take their share of the screen, and a sheet,
   an alert or a screen over the run takes all of it (`AppModel.touchCovers`; the
   display asks for it, as iOS 26's hit test finds it under SwiftUI's views too).
+  While VoiceOver runs, the closed side keys of a folding display are the whole
+  column at their edge, so a finger anywhere in it finds them; Android's screen
+  reader has no less room for it. With Android upright, VoiceOver reads
+  Android's screen first, then the keys, then the statistics and the cards, on
+  a folding display as on a phone.
   Each of these views is asked where it is at that moment (`TouchCovers`); none
   reports that it moved, as SwiftUI drops a report when several come in a frame.
   VoiceOver switches the display to a direct-touch element while Android's
@@ -863,7 +868,11 @@ authorized via `android_adb_public_key`.
   (`AppModel.screenReaderAction`). The run's start sentence, and the key bar's
   where the bar comes up in a run, are spoken at high priority, and the card,
   the news that a reader is on, Android's alerts and the display's focus wait
-  until VoiceOver has spoken them. The display takes VoiceOver's focus only
+  until VoiceOver has spoken them. Where Andarium switches the reader, it and
+  VoiceOver do not speak at once: VoiceOver says that the reader is on before it
+  is turned on, and that it is off after the reader's own last words, each wait
+  within a bound; the display, where VoiceOver then lands, says only its name for
+  a few seconds. The display takes VoiceOver's focus only
   while no screen, sheet, alert or question of Andarium's is over it and the
   text message bar is closed. During Android's setup the display's hint
   says setup needs the built-in reader
@@ -928,6 +937,14 @@ authorized via `android_adb_public_key`.
   list the guest's forwards. The Simulator preview and Debug tests play
   `ScriptedPortForwarding` instead. Forwards, TCP and UDP, need no Local
   Network permission.
+- **Find devices on Wi-Fi.** Settings > Developer keeps the choice per guest,
+  off by default, and it applies at once. While it is on, Android's multicast
+  DNS questions about the types in the application's `NSBonjourServices` (the
+  one list, which iOS also requires) are answered from iOS's service discovery
+  ([user network](../darwin/README.md#user-network)), and iOS's Local Network
+  permission is needed; off, nothing is searched for and the app never asks
+  for it. The list leaves out what needs IPv6, such as Matter, which the
+  guest's network lacks.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 

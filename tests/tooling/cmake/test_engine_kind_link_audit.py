@@ -368,33 +368,41 @@ def main() -> int:
     parser.add_argument("--audit", type=Path, required=True)
     parser.add_argument(
         "--shard",
-        default="0/1",
-        help="INDEX/COUNT: configure every COUNTth graph from INDEX; the COUNT shards run each once",
+        action="append",
+        help="INDEX/COUNT: configure every COUNTth graph from INDEX; the COUNT shards run each once. "
+        "With --list it may repeat",
     )
     parser.add_argument(
         "--list",
         action="store_true",
-        help="print the graph indices selected by --shard without running cmake",
+        help="print the graph indices each --shard selects, without running cmake",
     )
     options = parser.parse_args()
     module = options.audit.parent.parent / "cmake" / "UmlArchitecture.cmake"
-    try:
-        index, count = (int(part) for part in options.shard.split("/"))
-    except ValueError:
-        index = count = 0
-    if not 0 <= index < count:
-        parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
+    specs = options.shard or ["0/1"]
+    if len(specs) > 1 and not options.list:
+        parser.error("--shard repeats only with --list")
+    shards = []
+    for spec in specs:
+        try:
+            index, count = (int(part) for part in spec.split("/"))
+        except ValueError:
+            index = count = 0
+        if not 0 <= index < count:
+            parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
+        shards.append((spec, index, count))
     graphs_seen = itertools.count()
 
     def mine() -> bool:
         """Whether this process configures the next graph, in the one order every shard walks."""
         graph = next(graphs_seen)
-        selected = graph % count == index
         if options.list:
-            if selected:
-                print(f"graph:{graph}")
+            for spec, index, count in shards:
+                if graph % count == index:
+                    print(f"{spec} graph:{graph}")
             return False
-        return selected
+        _, index, count = shards[0]
+        return graph % count == index
 
     failures: list[str] = []
     accepted = rejected = 0
@@ -1534,11 +1542,12 @@ def main() -> int:
         return 0
     if failures:
         raise SystemExit("\n".join(failures))
+    spec, _, count = shards[0]
     if accepted + rejected == 0:
-        raise SystemExit(f"shard {options.shard} configured none of the {next(graphs_seen)} graphs")
+        raise SystemExit(f"shard {spec} configured none of the {next(graphs_seen)} graphs")
     print(
         f"architecture audit accepted {accepted} and rejected {rejected} configured graphs"
-        + (f" (shard {options.shard} of {next(graphs_seen)})" if count > 1 else "")
+        + (f" (shard {spec} of {next(graphs_seen)})" if count > 1 else "")
     )
     return 0
 

@@ -237,6 +237,8 @@ private struct Rig {
                 effects: media, timers: timers, mode: { settings.mode }, run: { settings.run },
                 now: { timers.now }))
         controller.guestDidStart()
+        // The start says its level (`MediaModelTests`): a flow is read from here.
+        log.calls.removeAll()
         let controller = controller
         timers.reader = {
             guard controller.guestCanBeAsked, controller.mediaState.output.stream == .running,

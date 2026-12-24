@@ -420,7 +420,12 @@ void record_entry(FixedText &text, const Record &record,
 		seconds(text, since(record.at_ns, figures.holdChangedNs))
 			.text(" before this");
 	}
-	text.text(")\n GPU memory reclaims: ");
+	text.text(")");
+	if (figures.venusEndingContexts != 0) {
+		text.text("; destroyed contexts still ending: ");
+		count(text, figures.venusEndingContexts);
+	}
+	text.text("\n GPU memory reclaims: ");
 	count(text, figures.reclaim.count).text(", last took ");
 	seconds(text, figures.reclaim.lastNs)
 		.text(", longest since the app started ");

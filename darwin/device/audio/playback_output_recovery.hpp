@@ -267,20 +267,23 @@ struct ExpiryAction final {
         .endWait = true};
 }
 
-/* The output that a wait behind the screen gave up on is asked for once more
- * when the app is in front again. Behind the screen the wait can run out for
- * reasons that are over when the person returns: the app was suspended past
- * its deadline, or the session was refused to an app that was not active
- * (RouteWait). A stream that goes on playing to no output until the person
- * pauses and plays again is the result, so the expiry of such a wait leaves one
- * debt, which the first look in front pays: the output waits again, with a
- * full limit of its own, through the poll that declines while another app
- * plays, and with the guards that an attempt the system did not advise has
- * (guardsActivation): the retry never takes the sound from another app. That
- * wait owes nothing: an output that cannot come back is asked once for each
- * wait that was behind the screen at some time, never in a loop. A wait that
- * was in front throughout, and every other failure, asks again only by a
- * change of the route or a new start. */
+/* The output that a wait behind the screen gave up on, or that would not start
+ * there, is asked for once more when the app is in front again. Behind the
+ * screen the output can fail for reasons that are over when the person
+ * returns: the app was suspended past a wait's deadline, or the session or the
+ * engine's start was refused to an app that was not active (RouteWait). A
+ * stream that goes on playing to no output until the person pauses and plays
+ * again is the result, so the expiry of such a wait leaves one debt, which the
+ * first look in front pays: the output waits again, with a full limit of its
+ * own, through the poll that declines while another app plays, and with the
+ * guards that an attempt the system did not advise has (guardsActivation): the
+ * retry does not take the sound from another app, except under the sink's
+ * claim in front (frontClaim: the system ended an interruption, and the output
+ * has not played since), which takes the session whatever plays. That wait
+ * owes nothing: an output that cannot come back is asked once for each wait
+ * that was behind the screen at some time, and for each start that failed
+ * there, never in a loop. A wait that was in front throughout, and every other
+ * failure, asks again only by a change of the route or a new start. */
 class FrontRetry final {
 public:
     /* The output failed by the expiry of a wait that awaited `cause`; the
@@ -373,18 +376,19 @@ struct PollInputs final {
 /* Whether the poll's attempts, and the hand-back of what they started, check
  * that no other app plays: those of a stream with the cushion's sound, and
  * those of the wait that pays a debt (FrontRetry), whatever the stream: the
- * app comes back to a session that another app may have taken meanwhile. */
+ * app comes back to a session that another app may have taken meanwhile. An
+ * attempt under the sink's claim in front does not check. */
 [[nodiscard]] constexpr bool guardsActivation(bool cushionStream, bool retryWait) noexcept {
     return cushionStream || retryWait;
 }
 
 /* Whether a change of the engine's configuration prepares the engine that
- * is kept. Preparing may activate the session of its own accord, before the
- * poll has asked whether another app plays, so the wait that pays a debt
- * and holds no session does not prepare: its attempt starts a new engine. */
+ * is kept. Preparing may activate the session of its own accord: with no
+ * session held, nothing would give it back, and a wait that pays a debt has
+ * not yet asked whether another app plays. The next start prepares. */
 [[nodiscard]] constexpr bool mayPrepareEngine(
-    bool stale, bool retryWait, bool sessionHeld) noexcept {
-    return !stale && (!retryWait || sessionHeld);
+    bool stale, bool sessionHeld) noexcept {
+    return !stale && sessionHeld;
 }
 
 /* How an attempt to take the session and the engine back, made on another

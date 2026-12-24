@@ -155,7 +155,7 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   otherwise 32-bit ELFs return `ENOEXEC`, `PER_LINUX32` returns `EINVAL`, and
   AArch32 entries are fatal. `abi.cp15_barrier` maps to
   `DARWIN_UML_DISPATCH_A32_CP15BEN`, `abi.swp` (default 0; Android sets 1)
-  controls SWP/SWPB emulation, `SETEND` is always UNDEFINED, and `PER_LINUX32`
+  controls SWP/SWPB emulation, `SETEND BE` is always UNDEFINED, and `PER_LINUX32`
   reports `armv8l`.
 
 ## Scheduling and interrupts

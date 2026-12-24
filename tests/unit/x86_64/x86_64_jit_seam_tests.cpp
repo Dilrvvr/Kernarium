@@ -255,7 +255,7 @@ void engines_are_admitted_up_to_the_prepared_executors()
 	if (!first)
 		return;
 	expect(first->maximum_tracked_pages() ==
-			jit::maximum_tracked_pages_for(geometry.code_buffer_bytes),
+			jit::maximum_tracked_pages_for(geometry.code_pool_bytes),
 		"the engine did not take the sizes of the published budget");
 	/* A vCPU that has its engine asks nothing more of the region. */
 	expect(runtime::x86_jit_ensure_engine(first) == X86JitEngineStatus::ready,

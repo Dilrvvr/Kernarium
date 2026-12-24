@@ -32,7 +32,7 @@ itself still goes with its last shader.
  5 files changed, 163 insertions(+)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index ff83bdb5239af100748235607589b02fa4c2d59f..b7277874e004556158e3e3006ce6d5e5b847d08f 100644
+index 56f94fa1fc359b46178ce780dab069175347ae8d..8fc3ec259085fd25a9aebb8a2469446df352e5d2 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -194,6 +194,7 @@ zink_context_destroy(struct pipe_context *pctx)

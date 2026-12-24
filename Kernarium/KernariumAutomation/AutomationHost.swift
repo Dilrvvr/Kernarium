@@ -82,7 +82,12 @@ final class AutomationHost: XCTestCase {
             heartbeatQueue.sync { channel.writeState(state.snapshot()) }
         }
 
-        var executor = Executor(issues: issues, answers: answers)
+        // Before the first command: no application the host makes afterwards
+        // lets XCTest answer an alert or a card on the way to an event.
+        let interruptionsRefused = AutomationPolicy.refuseInterruptionHandling(
+            by: XCUIApplication.self)
+        var executor = Executor(
+            issues: issues, answers: answers, interruptionsRefused: interruptionsRefused)
         var lastPrune = Date.distantPast
         while Date() < state.deadline {
             for id in channel.readyCommands() {
@@ -365,18 +370,20 @@ private final class Channel: @unchecked Sendable {
 private struct Executor {
     let issues: IssueSink
     let answers: AutomationAnswers
+    private let interruptionsRefused: Bool
     private var applications: [String: XCUIApplication] = [:]
-    /// Keys are typed into the system, which sends them to what is in front.
-    /// XCTest never waits for one of our applications then, nor brings one back.
+    /// Events are made through the system (`throughSystem`), which also shows
+    /// the system's alerts and sheets.
     private let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     /// When the running command is to be answered.
     private var answerBy = Date.distantFuture
     /// How long after a press a change of front is waited for.
     private static let settle: TimeInterval = 0.3
 
-    init(issues: IssueSink, answers: AutomationAnswers) {
+    init(issues: IssueSink, answers: AutomationAnswers, interruptionsRefused: Bool) {
         self.issues = issues
         self.answers = answers
+        self.interruptionsRefused = interruptionsRefused
     }
 
     private struct Failure: Error {
@@ -518,6 +525,85 @@ private struct Executor {
         return nil
     }
 
+    /// `place`, a point of the front application's interface, through the
+    /// system. Before an event and after it XCTest waits, up to a minute each
+    /// time, for the application it was asked of to be idle, and one that draws
+    /// or animates all the time never is; the system is. XCTest turns the point
+    /// as the front application is turned, also where the system itself is not.
+    private func throughSystem(_ place: CGPoint) -> XCUICoordinate {
+        system.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: place.x, dy: place.y))
+    }
+
+    /// The middle of `target`, through the system, when it can be pressed where
+    /// it stands. Else nil: XCTest brings an element into view only when the
+    /// event is asked of the element, and then waits for the application.
+    private func middle(of target: XCUIElement, in app: XCUIApplication) -> XCUICoordinate? {
+        let frame = target.frame
+        let middle = CGPoint(x: frame.midX, y: frame.midY)
+        guard app.state == .runningForeground, app.frame.contains(middle), target.isHittable
+        else { return nil }
+        return throughSystem(middle)
+    }
+
+    /// The permitted button of the VoiceOver dialog in front of Settings, which
+    /// the command names by its label or by a point in it. It throws for
+    /// anything else, VoiceOver off and another application in front included.
+    private mutating func voiceOverDialogButton(_ command: [String: Any]) throws -> XCUIElement {
+        let app = application(command)
+        if let reason = over() ?? Self.notInFront(app, bundle: AutomationPolicy.settings) {
+            throw Failure(message: "nothing was pressed: \(reason)")
+        }
+        guard UIAccessibility.isVoiceOverRunning else {
+            throw Failure(
+                message: "nothing was pressed: VoiceOver is not running, and in Settings a "
+                    + "double tap only answers VoiceOver's own dialogs")
+        }
+        // The system's alert lies over the application's.
+        let shown = [system.alerts, system.sheets, app.alerts, app.sheets]
+        guard let query = shown.first(where: { $0.firstMatch.exists }), query.count == 1 else {
+            throw Failure(message: "nothing was pressed: not exactly one dialog is in front")
+        }
+        let dialog = query.firstMatch
+        guard
+            let permitted = AutomationPolicy.voiceOverButton(
+                title: dialog.label,
+                buttons: dialog.buttons.allElementsBoundByIndex.map(\.label))
+        else {
+            throw Failure(
+                message: "nothing was pressed: the dialog in front is not one of VoiceOver's own")
+        }
+        let button = dialog.buttons[permitted]
+        let named: Bool
+        if let x = command["x"] as? Double, let y = command["y"] as? Double {
+            named = button.frame.contains(CGPoint(x: app.frame.minX + x, y: app.frame.minY + y))
+        } else {
+            named = command["label"] as? String == permitted
+        }
+        guard named else {
+            throw Failure(
+                message: "nothing was pressed: only the button \(permitted) of this dialog is "
+                    + "activated, named by --label or by a point in it")
+        }
+        return button
+    }
+
+    /// A double tap naming Settings, for the one thing it is allowed there. A
+    /// screen reader activates what it has focused, wherever it is touched, so
+    /// the button is touched once first, which focuses it.
+    private mutating func answerVoiceOver(_ command: [String: Any]) throws -> [String: Any] {
+        let button = try voiceOverDialogButton(command)
+        let label = button.label
+        button.tap()
+        Self.wait(1)
+        // Gone already: that touch was taken as a tap on the permitted button.
+        if !button.exists {
+            return ["label": label]
+        }
+        try voiceOverDialogButton(command).doubleTap()
+        return ["label": label]
+    }
+
     /// Why a double tap is not made now: nil when nothing says so.
     private func requireInFront(_ app: XCUIApplication, bundle: String) throws {
         let reason = AutomationPolicy.beforePress(
@@ -530,9 +616,15 @@ private struct Executor {
     }
 
     /// A point given as an offset in points from the application's frame
-    /// origin; springboard's frame is the whole screen.
+    /// origin; springboard's frame is the whole screen. In front, it is pressed
+    /// through the system, whose screen shows that application there; else it
+    /// is asked of the application.
     private func point(_ app: XCUIApplication, x: Double, y: Double) -> XCUICoordinate {
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        guard app.state == .runningForeground else {
+            return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        let origin = app.frame.origin
+        return throughSystem(CGPoint(x: origin.x + x, y: origin.y + y))
     }
 
     private static func orientation(named name: String) -> UIDeviceOrientation? {
@@ -601,6 +693,11 @@ private struct Executor {
         channel: Channel
     ) throws -> [String: Any] {
         let op = command["op"] as? String ?? ""
+        if let refusal = AutomationPolicy.eventRefusal(
+            operation: op, interruptionsRefused: interruptionsRefused)
+        {
+            throw Failure(message: refusal)
+        }
         switch op {
         case "ping", "stop":
             return [:]
@@ -629,16 +726,27 @@ private struct Executor {
             let app = application(command)
             if let x = command["x"] as? Double, let y = command["y"] as? Double {
                 point(app, x: x, y: y).tap()
+                Self.wait(Self.settle)
                 return [:]
             }
             let target = try element(command, in: app)
             guard target.waitForExistence(timeout: timeout(command, default: 5)) else {
                 throw Failure(message: "no such element")
             }
-            target.tap()
-            return ["label": target.label]
+            // Read before the tap, which can take the element away.
+            let label = target.label
+            if let place = middle(of: target, in: app) {
+                place.tap()
+                Self.wait(Self.settle)
+            } else {
+                target.tap()
+            }
+            return ["label": label]
 
         case "double-tap":
+            if bundle(command) == AutomationPolicy.settings {
+                return try answerVoiceOver(command)
+            }
             // Two touches at one point in one XCTest gesture, so that no time
             // between two commands lies between them: a screen reader that
             // waits for a double tap takes them as one.
@@ -657,6 +765,7 @@ private struct Executor {
                 }
                 try requireInFront(app, bundle: bundle(command))
                 point(app, x: x, y: y).doubleTap()
+                Self.wait(Self.settle)
                 return [:]
             }
             let target = try element(command, in: app)
@@ -677,9 +786,16 @@ private struct Executor {
                 }
                 Self.wait(0.25)
             }
+            let label = target.label
+            let place = middle(of: target, in: app)
             try requireInFront(app, bundle: bundle(command))
-            target.doubleTap()
-            return ["label": target.label]
+            if let place {
+                place.doubleTap()
+            } else {
+                target.doubleTap()
+            }
+            Self.wait(Self.settle)
+            return ["label": label]
 
         case "drag":
             // Presses, drags at the given speed, then holds before lifting;
@@ -696,6 +812,7 @@ private struct Executor {
                 withVelocity: velocity,
                 thenHoldForDuration: command["hold"] as? Double ?? 0
             )
+            Self.wait(Self.settle)
             return [:]
 
         case "orientation":
@@ -752,6 +869,7 @@ private struct Executor {
                 throw Failure(message: "nothing was pressed: \(reason)")
             }
             system.typeKey(press.key, modifierFlags: press.flags)
+            Self.wait(Self.settle)
             return [:]
 
         case "keys":

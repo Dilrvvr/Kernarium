@@ -146,6 +146,16 @@ inline void run(Job& job) noexcept {
     }
 }
 
+/* Runs `fire(held)` once, `delay` from now, on a thread of the runtime: what
+ * ends a capture at its deadline. A test passes its own, to fire it itself. */
+using Timer = void (*)(std::chrono::milliseconds delay, void* held, void (*fire)(void*)) noexcept;
+
+inline void startTimer(std::chrono::milliseconds delay, void* held, void (*fire)(void*)) noexcept {
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW,
+                         std::chrono::duration_cast<std::chrono::nanoseconds>(delay).count()),
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), held, fire);
+}
+
 /* kernarium_runtime_capture_guest_frame_function: refuses a null callback and
  * a geometry it does not name, with nothing started; otherwise queues the
  * capture and returns without waiting for anything the source waits for. The
@@ -154,7 +164,8 @@ inline void run(Job& job) noexcept {
  * or, when the source has not completed within `deadline`, as a failure. The
  * callback may start before this returns to its caller. */
 [[nodiscard]] inline int begin(std::uint32_t geometry, kernarium_runtime_capture_callback callback,
-    void* context, std::chrono::milliseconds deadline, const Source& source) noexcept {
+    void* context, std::chrono::milliseconds deadline, const Source& source,
+    Timer timer = startTimer) noexcept {
     if (callback == nullptr ||
         (geometry != KERNARIUM_RUNTIME_CAPTURE_SCANOUT &&
             geometry != KERNARIUM_RUNTIME_CAPTURE_PRESENTED)) {
@@ -174,18 +185,16 @@ inline void run(Job& job) noexcept {
     } catch (...) {
         return -ENOMEM;
     }
-    const dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
-    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW,
-                         std::chrono::duration_cast<std::chrono::nanoseconds>(deadline).count()),
-        queue, armed.release(), [](void* held) {
-            std::unique_ptr<std::shared_ptr<Request>> late(
-                static_cast<std::shared_ptr<Request>*>(held));
-            (*late)->fail();
-        });
-    dispatch_async_f(queue, job.release(), [](void* held) {
-        std::unique_ptr<Job> queued(static_cast<Job*>(held));
-        run(*queued);
+    timer(deadline, armed.release(), [](void* held) {
+        std::unique_ptr<std::shared_ptr<Request>> late(
+            static_cast<std::shared_ptr<Request>*>(held));
+        (*late)->fail();
     });
+    dispatch_async_f(
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), job.release(), [](void* held) {
+            std::unique_ptr<Job> queued(static_cast<Job*>(held));
+            run(*queued);
+        });
     return 0;
 }
 

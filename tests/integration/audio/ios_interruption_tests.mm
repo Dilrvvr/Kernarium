@@ -25,10 +25,12 @@
 #include "capture_source.hpp"
 #include "ios_session_notifications.hpp"
 #include "period_clock.hpp"
+#include "platform/audio_figures.hpp"
 #include "playback_output_recovery.hpp"
 #include "playback_sink.hpp"
 #include "protocol.hpp"
 #include "release_deferral.hpp"
+#include "silent_output.hpp"
 #include "virtio_sound_device.hpp"
 
 #import <AVFAudio/AVFAudio.h>
@@ -118,6 +120,27 @@ std::atomic<bool> beginInsideNextActivation {};
 // 256 frames) posts the beginning of an interruption: the thread that takes
 // the session back has been decided on and not yet started.
 std::atomic<bool> beginInsideNextProbe {};
+// The application leaves the front as the next probe buffer is made (the
+// thread that takes the session back is decided on and not started), or inside
+// the next request of the IO cycle (between an acquire's first question and
+// its activation).
+std::atomic<uml::audio::AudioBackground*> leaveInsideNextProbe {};
+std::atomic<uml::audio::AudioBackground*> leaveInsideNextPreference {};
+// The other app goes quiet at that same moment, and the questions asked about
+// it up to then are kept.
+std::atomic<bool> quietOnLeaving {};
+std::atomic<std::uint64_t> hintQueriesAtLeaving {};
+
+void leaveFront(std::atomic<uml::audio::AudioBackground*>& pending)
+{
+    if (auto* const background = pending.exchange(nullptr)) {
+        if (quietOnLeaving.exchange(false)) {
+            otherAudioPlaying = false;
+            hintQueriesAtLeaving = hintQueries.load();
+        }
+        background->setMode(uml::audio::BackgroundMode::media);
+    }
+}
 
 // The output route of the engines. An engine made while it is down, or alive
 // when it goes, reports no format and cannot start for the rest of its life,
@@ -157,6 +180,7 @@ const char queuedKey = 0;
 std::atomic<int> startDelayMilliseconds {};
 std::atomic<std::uint64_t> engineStarts {};
 std::atomic<std::uint64_t> engineStartsOnDeviceThread {};
+std::atomic<std::uint64_t> enginePrepares {};
 // How many periods the player held, since it last stopped, when last played.
 std::atomic<std::uint64_t> queuedAtLastPlay {};
 // The periods each player holds and has not consumed, each with its buffer,
@@ -480,6 +504,16 @@ void installRouteHooks()
 
     // The output node is AVAudioNode's method; the override is the output
     // node's own.
+    Method prepare =
+        class_getInstanceMethod([AVAudioEngine class], @selector(prepare));
+    using Prepare = void (*)(id, SEL);
+    static const auto prepareOriginal =
+        reinterpret_cast<Prepare>(method_getImplementation(prepare));
+    method_setImplementation(prepare, imp_implementationWithBlock(^(id engine) {
+        ++enginePrepares;
+        prepareOriginal(engine, @selector(prepare));
+    }));
+
     Method format = class_getInstanceMethod(
         [AVAudioNode class], @selector(outputFormatForBus:));
     using Format = AVAudioFormat* (*)(id, SEL, AVAudioNodeBus);
@@ -591,9 +625,23 @@ void installObserverHooks()
 
 void installHooks()
 {
+    silenceAudioOutput();
     installRouteHooks();
     installObserverHooks();
     installPlayerHooks();
+    Method preference = class_getInstanceMethod([AVAudioSession class],
+        @selector(setPreferredIOBufferDuration:error:));
+    using Preference =
+        BOOL (*)(id, SEL, NSTimeInterval, NSError* __autoreleasing*);
+    static const auto preferenceOriginal =
+        reinterpret_cast<Preference>(method_getImplementation(preference));
+    method_setImplementation(preference,
+        imp_implementationWithBlock(^BOOL(id session, NSTimeInterval duration,
+            NSError* __autoreleasing* error) {
+          leaveFront(leaveInsideNextPreference);
+          return preferenceOriginal(session,
+              @selector(setPreferredIOBufferDuration:error:), duration, error);
+        }));
     Method hint = class_getInstanceMethod([AVAudioSession class],
         @selector(secondaryAudioShouldBeSilencedHint));
     method_setImplementation(hint, imp_implementationWithBlock(^BOOL(id) {
@@ -678,6 +726,8 @@ void installHooks()
         ^id(id buffer, AVAudioFormat* format, AVAudioFrameCount capacity) {
           if (capacity == 256 && beginInsideNextProbe.exchange(false))
               postInterruptionBegan();
+          if (capacity == 256)
+              leaveFront(leaveInsideNextProbe);
           return probeOriginal(buffer,
               @selector(initWithPCMFormat:frameCapacity:), format, capacity);
         }));
@@ -1794,6 +1844,453 @@ void beganWithNoEnd()
     stream.close();
 }
 
+// The app that interrupted was closed, and the system says that the
+// interruption is over without advising to resume. Another app plays on, which
+// may be silence that keeps it alive, so the hint never turns. The person comes
+// back and presses Play in Android: that start plays. Before the system's word,
+// behind the screen, and with no word from the host the start stays muted.
+void aStartInFrontPlaysOnceTheInterruptionIsOver()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Stream stream(background);
+    check(stream.open(), "the stream opens before the other app");
+    auto seen = stream.window(300ms, 1000ms);
+    check(seen.playing(), "the stream plays", seen.text());
+
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = stream.window(400ms, 1000ms);
+    check(seen.muted(), "the other app mutes the stream", seen.text());
+    stream.close();
+    const auto staysMuted = [&](const char* what) {
+        const auto mark = activations.load();
+        check(stream.open(), "the guest starts", what);
+        seen = stream.window(500ms, 1500ms);
+        check(seen.muted() && activations.load() == mark, what, seen.text());
+        stream.close();
+    };
+    background->setMode(uml::audio::BackgroundMode::media);
+    background->setMode(uml::audio::BackgroundMode::front);
+    staysMuted("a start in front leaves the session to the app that interrupted");
+
+    background->setMode(uml::audio::BackgroundMode::media);
+    postInterruptionEnded(false);
+    staysMuted("a start behind the screen takes nothing from an app that plays");
+
+    background->setMode(uml::audio::BackgroundMode::front);
+    auto mark = activations.load();
+    check(stream.open(), "the person presses Play in front");
+    const auto taken = stream.untilOutputPlayed(recoveryLimit);
+    check(taken < recoveryLimit && activations.load() == mark + 1,
+        "a start in front plays once the interruption is over, by one activation",
+        std::to_string(taken.count()) + " ms, " +
+            std::to_string(activations.load() - mark) + " activation(s)");
+    seen = stream.window(300ms, 1500ms);
+    check(seen.playing() && seen.nominal(), "and plays on", seen.text());
+
+    // The next interruption is a new one: its app keeps the session.
+    postInterruptionBegan();
+    seen = stream.window(400ms, 1000ms);
+    check(seen.muted(), "a new interruption mutes the stream", seen.text());
+    stream.close();
+    staysMuted("and a start leaves the session to that app again");
+    check(stream.healthy(), "no period failed");
+    otherAudioPlaying = false;
+}
+
+// The guest's second stream gets its output when the guest first sets it up,
+// which may be after the end of an interruption that the first output has not
+// even looked at. It knows of the interruption and of its end: in front its
+// start plays, and behind the screen it waits for the front.
+void aSecondOutputMadeAfterTheEndPlaysInFront()
+{
+    using uml::audio::BackgroundMode;
+    for (const bool behind : {false, true}) {
+        const std::string name = behind ? "behind the screen" : "in front";
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        background->setMode(BackgroundMode::front);
+        Stream first(background);
+        check(first.open(), (name + ": the first output opens").c_str());
+        (void)first.window(300ms, 300ms);
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        auto seen = first.window(400ms, 1000ms);
+        check(seen.muted(), (name + ": the other app mutes it").c_str(),
+            seen.text());
+        first.close();
+        if (behind)
+            background->setMode(BackgroundMode::media);
+        // The first output is not run again: it never reads this end.
+        postInterruptionEnded(false);
+
+        auto mark = activations.load();
+        Stream second(background, uml::audio::PlaybackOutput::second);
+        check(second.open(), (name + ": the second output opens").c_str());
+        if (behind) {
+            seen = second.window(400ms, 1500ms);
+            check(seen.muted() && activations.load() == mark,
+                (name + ": it takes nothing there").c_str(), seen.text());
+            background->setMode(BackgroundMode::front);
+        }
+        const auto taken = second.untilOutputPlayed(recoveryLimit);
+        check(taken < recoveryLimit && activations.load() == mark + 1,
+            (name + ": it plays in front, by one activation").c_str(),
+            std::to_string(taken.count()) + " ms, " +
+                std::to_string(activations.load() - mark) + " activation(s)");
+        seen = second.window(300ms, 1500ms);
+        check(seen.playing() && seen.nominal() && second.healthy(),
+            (name + ": and plays on").c_str(), seen.text());
+        second.close();
+        otherAudioPlaying = false;
+    }
+}
+
+// What the session record says of the sound: the interruption, the mute and the
+// system's answer that keeps it, the end, a refused activation and the sound
+// that plays again, in numbers and the host's words.
+void theSoundFiguresSayWhatHappened()
+{
+    namespace platform = uml::platform;
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    background->setMode(uml::audio::BackgroundMode::front);
+    Stream stream(background);
+    check(stream.open(), "the output opens");
+    (void)stream.window(300ms, 300ms);
+    auto figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::playing,
+        "the figures say that the stream plays");
+
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    auto seen = stream.window(1500ms, 500ms);
+    check(seen.muted(), "the other app mutes the output", seen.text());
+    figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::interrupted &&
+            figures.beganSeconds >= 0 && figures.endedSeconds == -1 &&
+            figures.askedSeconds >= 0 && figures.askedSeconds <= 2 &&
+            figures.otherHolds,
+        "the figures say the stream is interrupted, since when and the answer",
+        std::to_string(static_cast<int>(figures.outputs[0].state)));
+
+    activationsToFail = 1;
+    otherAudioPlaying = false;
+    postInterruptionEnded(false);
+    check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit,
+        "the output plays again");
+    figures = platform::soundFigures();
+    check(figures.endedSeconds >= 0 && !figures.resumeAdvised &&
+            !figures.otherHolds,
+        "the figures say the end that gave no advice");
+    check(figures.call == platform::SoundCall::activate &&
+            figures.code == 560557684 &&
+            figures.category == platform::SoundCategory::playback &&
+            figures.mode == platform::SoundMode::standard &&
+            figures.refusedSeconds >= 0,
+        "and the refused activation with its code, category and mode",
+        std::to_string(static_cast<int>(figures.call)) + " " +
+            std::to_string(figures.code));
+    (void)stream.window(300ms, 300ms);
+    figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::playing,
+        "and that it plays");
+
+    routeGoesDown();
+    postEngineChanges();
+    (void)stream.window(300ms, 600ms);
+    figures = platform::soundFigures();
+    check(figures.outputs[0].state == platform::SoundOutput::waiting,
+        "a stream that waits for its route says that it waits",
+        std::to_string(static_cast<int>(figures.outputs[0].state)));
+    routeComesBack();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:AVAudioSessionRouteChangeNotification
+                      object:[AVAudioSession sharedInstance]];
+    check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit,
+        "the route comes back and the output plays");
+    stream.close();
+    check(platform::soundFigures().outputs[0].state ==
+            platform::SoundOutput::stopped,
+        "a released stream is stopped");
+    activationsToFail = 0;
+}
+
+// The stream goes on running while the interruption ends with no advice and an
+// app plays on. Coming to front takes the session, whether the end or the front
+// came first. An application that stayed in front, and media the host holds,
+// are left muted.
+void aMutedRunningStreamPlaysWhenItsAppComesToFront()
+{
+    using uml::audio::BackgroundMode;
+    enum class Order { endThenFront, frontThenEnd, stayedInFront, held };
+    struct Case {
+        Order order;
+        const char* name;
+    };
+    for (const auto& test :
+        {Case {Order::endThenFront, "end, then front"},
+            Case {Order::frontThenEnd, "front, then end"},
+            Case {Order::stayedInFront, "the app stayed in front"},
+            Case {Order::held, "held media"}}) {
+        const std::string name = test.name;
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        background->setMode(BackgroundMode::front);
+        Stream stream(background);
+        check(stream.open(), (name + ": the stream opens").c_str());
+        auto seen = stream.window(300ms, 1000ms);
+        check(seen.playing(), (name + ": the stream plays").c_str(), seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = stream.window(400ms, 1000ms);
+        check(seen.muted(), (name + ": the other app mutes it").c_str(),
+            seen.text());
+        auto mark = activations.load();
+        const auto muted = [&](const char* what) {
+            seen = stream.window(400ms, 1500ms);
+            check(seen.muted() && activations.load() == mark,
+                (name + ": " + what).c_str(), seen.text());
+        };
+        if (test.order == Order::stayedInFront) {
+            postInterruptionEnded(false);
+            muted("the end alone takes nothing from the app that plays");
+            background->setMode(BackgroundMode::media);
+            muted("and nothing behind the screen");
+            background->setMode(BackgroundMode::front);
+        } else if (test.order == Order::frontThenEnd) {
+            background->setMode(BackgroundMode::media);
+            background->setMode(BackgroundMode::front);
+            muted("in front with no end, the interrupter keeps the session");
+            postInterruptionEnded(false);
+        } else if (test.order == Order::endThenFront) {
+            background->setMode(BackgroundMode::media);
+            postInterruptionEnded(false);
+            muted("behind the screen the stream stays muted");
+            background->setMode(BackgroundMode::front);
+        } else {
+            background->setMode(BackgroundMode::media);
+            postInterruptionEnded(false);
+            stream.hold(true);
+            background->setMode(BackgroundMode::front);
+            // A held mute completes no period either: the host holds the
+            // media.
+            seen = stream.window(400ms, 1500ms);
+            check(seen.scheduled == 0 && activations.load() == mark,
+                (name + ": held media takes nothing").c_str(), seen.text());
+            stream.hold(false);
+        }
+        const auto taken = stream.untilOutputPlayed(recoveryLimit);
+        check(taken < recoveryLimit && activations.load() == mark + 1,
+            (name + ": it plays in front, by one activation").c_str(),
+            std::to_string(taken.count()) + " ms, " +
+                std::to_string(activations.load() - mark) + " activation(s)");
+        seen = stream.window(300ms, 1500ms);
+        check(seen.playing() && seen.nominal() && stream.healthy(),
+            (name + ": and plays on").c_str(), seen.text());
+        stream.close();
+        otherAudioPlaying = false;
+    }
+}
+
+// The stream runs in front, another app takes the session, the application
+// leaves, and the end comes with no advice while an app plays on: the stream is
+// muted behind the screen, and the hint stays high.
+void leaveMutedBehindAnEnd(Stream& stream,
+    uml::audio::AudioBackground& background, const std::string& name)
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    background.setMode(uml::audio::BackgroundMode::front);
+    check(stream.open(), (name + ": the stream opens").c_str());
+    auto seen = stream.window(300ms, 1000ms);
+    check(seen.playing(), (name + ": the stream plays").c_str(), seen.text());
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = stream.window(400ms, 1000ms);
+    check(seen.muted(), (name + ": the other app mutes it").c_str(), seen.text());
+    background.setMode(uml::audio::BackgroundMode::media);
+    postInterruptionEnded(false);
+    seen = stream.window(400ms, 1000ms);
+    check(seen.muted(), (name + ": and it stays muted").c_str(), seen.text());
+}
+
+// In front, what stops the first try to take the session does not stop the
+// next: an activation the system refuses, and a route that goes while the
+// engine starts.
+void aTakeThatFailsInFrontIsMadeAgain()
+{
+    for (const bool routeLost : {false, true}) {
+        const std::string name = routeLost ? "a route lost" : "a refusal";
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Stream stream(background);
+        leaveMutedBehindAnEnd(stream, *background, name);
+        const auto mark = activations.load();
+        const auto made = enginesMade.load();
+        if (routeLost) {
+            afterStart = [](AVAudioEngine* engine) {
+                markLost(engine);
+                [engine stop];
+                [[NSNotificationCenter defaultCenter]
+                    postNotificationName:
+                        AVAudioEngineConfigurationChangeNotification
+                                  object:engine];
+            };
+        } else {
+            activationsToFail = 1;
+        }
+        background->setMode(uml::audio::BackgroundMode::front);
+        const auto taken = stream.untilOutputPlayed(recoveryLimit + 2500ms);
+        check(taken < recoveryLimit + 2500ms && activations.load() == mark + 2 &&
+                (!routeLost || enginesMade.load() > made),
+            (name + ": it plays in front, by a second activation").c_str(),
+            std::to_string(taken.count()) + " ms, " +
+                std::to_string(activations.load() - mark) + " activation(s)");
+        const auto seen = stream.window(300ms, 1500ms);
+        check(seen.playing() && seen.nominal() && stream.healthy(),
+            (name + ": and plays on").c_str(), seen.text());
+        stream.close();
+        afterStart = nullptr;
+        activationsToFail = 0;
+        otherAudioPlaying = false;
+    }
+}
+
+// A session that keeps refusing in front is asked once a second, a bounded
+// number of times; the next return to front asks again.
+void aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften()
+{
+    using uml::audio::BackgroundMode;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Stream stream(background);
+    leaveMutedBehindAnEnd(stream, *background, "refusals");
+    activationsToFail = 1000000;
+    const auto mark = activations.load();
+    background->setMode(BackgroundMode::front);
+    stream.pump(3000ms);
+    check(activations.load() - mark >= 2 && activations.load() - mark <= 4,
+        "it is asked at the poll's pace",
+        std::to_string(activations.load() - mark) + " activation(s)");
+    stream.pump(15000ms);
+    const auto tried = activations.load() - mark;
+    stream.pump(2500ms);
+    check(tried >= 10 && tried <= 15 && activations.load() - mark == tried,
+        "and then no more",
+        std::to_string(tried) + " then " +
+            std::to_string(activations.load() - mark) + " activation(s)");
+    activationsToFail = 0;
+    background->setMode(BackgroundMode::media);
+    background->setMode(BackgroundMode::front);
+    check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit,
+        "the next return to front takes it");
+    stream.close();
+    otherAudioPlaying = false;
+}
+
+// The application leaves after the take was decided on and before the session
+// is activated: an app that plays keeps it. Both ways of taking: the thread
+// that takes it back, and the guest's own start.
+void anAppThatLeftBeforeTheActivationTakesNothing()
+{
+    using uml::audio::BackgroundMode;
+    for (const bool byStart : {false, true}) {
+        const std::string name = byStart ? "a start" : "a running stream";
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Stream stream(background);
+        leaveMutedBehindAnEnd(stream, *background, name);
+        if (byStart)
+            stream.close();
+        auto mark = activations.load();
+        auto& leave = byStart ? leaveInsideNextPreference : leaveInsideNextProbe;
+        leave = background.get();
+        background->setMode(BackgroundMode::front);
+        if (byStart)
+            check(stream.open(), (name + ": the guest starts in front").c_str());
+        auto seen = stream.window(500ms, 2000ms);
+        check(leave.load() == nullptr &&
+                background->mode() == BackgroundMode::media,
+            (name + ": the application left before the activation").c_str());
+        check(seen.muted() && activations.load() == mark,
+            (name + ": and takes nothing").c_str(),
+            seen.text() + ", " +
+                std::to_string(activations.load() - mark) + " activation(s)");
+        leave = nullptr;
+        background->setMode(BackgroundMode::front);
+        check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit,
+            (name + ": back in front it plays").c_str());
+        stream.close();
+        otherAudioPlaying = false;
+    }
+}
+
+// The question asked right before such an activation is answered by the front
+// alone: an app that has left is refused with nothing asked about other audio,
+// and the muted stream's poll, which does ask, takes a session nobody uses.
+void anAppThatLeftIsAskedNothingBeforeTheActivation()
+{
+    using uml::audio::BackgroundMode;
+    for (const bool byStart : {false, true}) {
+        const std::string name = byStart ? "a start" : "a running stream";
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Stream stream(background);
+        leaveMutedBehindAnEnd(stream, *background, name);
+        if (byStart)
+            stream.close();
+        const auto mark = activations.load();
+        auto& leave = byStart ? leaveInsideNextPreference : leaveInsideNextProbe;
+        quietOnLeaving = true;
+        leave = background.get();
+        background->setMode(BackgroundMode::front);
+        if (byStart)
+            check(stream.open(), (name + ": the guest starts in front").c_str());
+        stream.pump(300ms);
+        check(leave.load() == nullptr && !quietOnLeaving.load(),
+            (name + ": the application left before the activation").c_str());
+        check(activations.load() == mark &&
+                hintQueries.load() == hintQueriesAtLeaving.load(),
+            (name + ": nothing is asked and nothing activated").c_str(),
+            std::to_string(hintQueries.load() - hintQueriesAtLeaving.load()) +
+                " question(s), " +
+                std::to_string(activations.load() - mark) + " activation(s)");
+        check(stream.untilOutputPlayed(recoveryLimit) < recoveryLimit &&
+                background->mode() == BackgroundMode::media,
+            (name + ": the poll takes it behind").c_str());
+        leave = nullptr;
+        quietOnLeaving = false;
+        stream.close();
+        otherAudioPlaying = false;
+    }
+}
+
+// A host that never says where its app is (Kernarium) may be behind the
+// screen: its start takes nothing from an app that plays.
+void aStartWithNoWordFromTheHostTakesNothing()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream(std::make_shared<uml::audio::AudioBackground>());
+    check(stream.open(), "the stream opens before the other app");
+    auto seen = stream.window(300ms, 1000ms);
+    check(seen.playing(), "the stream plays", seen.text());
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    postInterruptionEnded(false);
+    seen = stream.window(400ms, 1000ms);
+    stream.close();
+    const auto mark = activations.load();
+    check(stream.open(), "the guest starts again");
+    seen = stream.window(500ms, 1500ms);
+    check(seen.muted() && activations.load() == mark,
+        "a start with no word from the host takes nothing", seen.text());
+    stream.close();
+    otherAudioPlaying = false;
+}
+
 // Taking the session from an app that has stopped can take the system a
 // while, and the engine more on the route that follows. The guest's periods
 // must go on completing at the rate of real audio meanwhile: a guest whose
@@ -1929,6 +2426,7 @@ void aSecondOutputMadeDuringAnInterruptionJoinsIt()
     check(seen.muted(), "an interruption mutes the first output", seen.text());
 
     const auto mark = activations.load();
+    const auto prepared = enginePrepares.load();
     Stream second({}, uml::audio::PlaybackOutput::second);
     check(second.open(), "the second output opens during the interruption");
     seen = second.window(500ms, 3000ms);
@@ -1936,6 +2434,9 @@ void aSecondOutputMadeDuringAnInterruptionJoinsIt()
         "an output made during an interruption asks for no session",
         seen.text() + ", " + std::to_string(activations.load() - mark) +
             " activation(s)");
+    check(enginePrepares.load() == prepared,
+        "and prepares no engine, which may activate the session",
+        std::to_string(enginePrepares.load() - prepared) + " prepares");
     check(second.healthy(), "the second output failed no period");
 
     // The interrupter lets go, and the system advises resuming: both play.
@@ -2405,6 +2906,52 @@ void aWaitThatRanOutBehindTheScreenIsAskedOnceInFront()
             "the output was asked for once, and nothing failed again");
     }
     hintYesOffTheDeviceThread = false;
+}
+
+/* The guest starts its sound while the app is behind the screen, and the engine
+ * will not start there. That start is asked once more when the app is in front
+ * again (FrontRetry), with no new start of the guest's; one that failed in
+ * front is not asked again. */
+void aStartThatFailsBehindTheScreenIsAskedAgainInFront() {
+    using uml::audio::AudioBackground;
+    using uml::audio::BackgroundMode;
+    const char* const failure = "Audio output unavailable (the output would not start)";
+    const char* const retry = "Audio output: the app is in front again, asking for the output once "
+                              "more";
+    for (const bool behind : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        Stream stream(background);
+        StderrCapture lines;
+        if (behind)
+            background->setMode(BackgroundMode::media);
+        startsToFail = 1000000;
+        check(stream.open(),
+            behind ? "the guest starts its sound behind the screen"
+                   : "the guest starts its sound in front");
+        auto seen = stream.window(300ms, 500ms);
+        startsToFail = 0;
+        check(seen.scheduled == 0 && StderrCapture::count(lines.peek(), failure) == 1,
+            "the start failed", seen.text());
+
+        background->setMode(BackgroundMode::front);
+        seen = stream.window(0ms, 2500ms);
+        if (behind) {
+            check(StderrCapture::count(lines.peek(), retry) == 1,
+                "back in front the output is asked for once more, with no start");
+            stream.forgetFailures();
+            seen = stream.window(300ms, 1000ms);
+            check(seen.playing(), "and the stream plays", seen.text());
+        } else {
+            check(StderrCapture::count(lines.peek(), retry) == 0 && seen.scheduled == 0,
+                "a start that failed in front is not asked again", seen.text());
+        }
+        stream.close();
+        const auto text = lines.finish();
+        check(StderrCapture::count(text, "Audio output unavailable (") == 1,
+            "and nothing failed again");
+    }
 }
 
 // The route goes while another app has the session, and is still gone when
@@ -3120,12 +3667,16 @@ void thePausedModePlaysNothingAndHoldsNoSession()
     // A stream the guest starts while paused takes no session either.
     guest.close();
     auto taken = activations.load();
+    const auto prepared = enginePrepares.load();
     check(guest.open(), "the guest's stream opens while paused");
     seen = guest.window(300ms, 1500ms);
     check(seen.scheduled == 0 && seen.nominal(),
         "a stream that starts while paused plays nothing at the guest's rate",
         seen.text());
     check(activations.load() == taken, "and takes no audio session");
+    check(enginePrepares.load() == prepared,
+        "and prepares no engine, which may activate the session",
+        std::to_string(enginePrepares.load() - prepared) + " prepares");
     check(guest.errors() == 0, "and fails no period");
 
     // The pause ends under a running stream: it plays again, from the session
@@ -5330,6 +5881,145 @@ void silenceBehindAPausedCardRestsNoQueueAway()
     heldPauseEnd();
 }
 
+// An interruption that arrives while a restart from the rest is under way
+// mutes it, and the figures say so: only the restart itself says nothing.
+void theFiguresSayInterruptedWhenARestartIsInterrupted()
+{
+    namespace platform = uml::platform;
+    heldPauseSetUp();
+    const auto background = mediaHub();
+    Stream stream(background);
+    check(stream.open(), "the media stream starts");
+    stream.pump(600ms);
+    background->setMediaPaused(true);
+    stream.silence(true);
+    stream.pump(1000ms);
+    check(!anEngineRuns(), "the output rests behind the paused card");
+
+    insideHeldActivation = false;
+    letHeldActivationGo = false;
+    holdNextActivation = true;
+    background->setMediaPaused(false);
+    const auto limit = std::chrono::steady_clock::now() + 3s;
+    while (!insideHeldActivation.load() &&
+        std::chrono::steady_clock::now() < limit)
+        stream.pump(20ms);
+    check(insideHeldActivation.load() &&
+            platform::soundFigures().outputs[0].state ==
+                platform::SoundOutput::playing,
+        "the restart is under way and says nothing");
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    stream.pump(200ms);
+    check(platform::soundFigures().outputs[0].state ==
+            platform::SoundOutput::interrupted,
+        "an interruption during it is said");
+    letHeldActivationGo = true;
+    stream.pump(600ms);
+    check(platform::soundFigures().outputs[0].state ==
+            platform::SoundOutput::interrupted,
+        "and it stays said after the restart gave up");
+    stream.close();
+    otherAudioPlaying = false;
+    heldPauseEnd();
+}
+
+// A route change that comes while the output holds no session, as the one the
+// session's own category change posts once a recording has ended, prepares
+// nothing: preparing may activate the session, which nothing would then give
+// back.
+void aRouteChangeWithoutTheSessionPreparesNothing()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the stream opens");
+    (void)stream.window(300ms, 600ms);
+    const auto gone = deactivations.load();
+    stream.close();
+    stream.settleRelease();
+    check(deactivations.load() == gone + 1, "the session is given back");
+
+    const auto prepared = enginePrepares.load();
+    const auto taken = activations.load();
+    const auto starts = engineStarts.load();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:AVAudioSessionRouteChangeNotification
+                      object:[AVAudioSession sharedInstance]];
+    stream.idle(500ms);
+    check(enginePrepares.load() == prepared && activations.load() == taken &&
+            engineStarts.load() == starts,
+        "a route change with no session held prepares and starts nothing",
+        std::to_string(enginePrepares.load() - prepared) + " prepares, " +
+            std::to_string(activations.load() - taken) + " activations, " +
+            std::to_string(engineStarts.load() - starts) + " starts");
+    check(stream.recover(), "the guest starts its stream again");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "and it plays", seen.text());
+    stream.close();
+}
+
+// Nothing these programs play is heard, and the render path runs all the same:
+// the player renders what the hook left of the guest's periods, which is
+// silence, into a mixer whose output gain is zero (silent_output.hpp).
+void theOutputRendersAndSendsOutSilence()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the output opens");
+    (void)stream.window(300ms, 300ms);
+    AVAudioEngine* engine = nil;
+    {
+        const std::lock_guard guard(enginesLock);
+        for (AVAudioEngine* each in engines.allObjects) {
+            if (each.isRunning)
+                engine = each;
+        }
+    }
+    AVAudioPlayerNode* player = nil;
+    for (AVAudioNode* node in engine.attachedNodes) {
+        if ([node isKindOfClass:[AVAudioPlayerNode class]])
+            player = static_cast<AVAudioPlayerNode*>(node);
+    }
+    check(player != nil, "the running engine has the stream's player");
+    if (player == nil) {
+        stream.close();
+        return;
+    }
+    static std::atomic<std::uint64_t> rendered {};
+    static std::atomic<bool> soundSeen {};
+    rendered = 0;
+    soundSeen = false;
+    // iOS 27 deprecates this call; the floor has no other.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [player installTapOnBus:0
+                 bufferSize:1024
+                     format:nil
+                      block:^(AVAudioPCMBuffer* buffer, AVAudioTime*) {
+                        rendered += buffer.frameLength;
+                        const AudioBufferList* const list = buffer.audioBufferList;
+                        for (UInt32 index = 0; index < list->mNumberBuffers;
+                             ++index) {
+                            const auto* const bytes = static_cast<const std::uint8_t*>(
+                                list->mBuffers[index].mData);
+                            if (std::any_of(bytes,
+                                    bytes + list->mBuffers[index].mDataByteSize,
+                                    [](std::uint8_t byte) { return byte != 0; }))
+                                soundSeen = true;
+                        }
+                      }];
+#pragma clang diagnostic pop
+    (void)stream.window(600ms, 300ms);
+    [player removeTapOnBus:0];
+    check(rendered.load() > 0, "the player renders",
+        std::to_string(rendered.load()) + " frames");
+    check(!soundSeen.load() && engine.mainMixerNode.outputVolume == 0.0F,
+        "and nothing audible leaves it: silent periods into a silent mixer");
+    stream.close();
+}
+
 // The device's stream over the sink: the host's buffer is kept through the
 // guest's STOP and RELEASE, and the next stream goes on behind it.
 void aGuestThatReleasesBehindItsPausedCardPlaysOnAtPlay()
@@ -5459,6 +6149,49 @@ void aPauseAndAnInterruptionThatPassLeaveTheStartedOutputMuted()
 void aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted()
 {
     aPauseAndAnInterruptionThatPassDuringTheStartLeaveItMuted(true);
+}
+
+// The system says without advice that the interruption is over while that
+// thread is still at work. The output plays nothing then, so the end is not
+// used up: coming to front takes the session from an app that keeps playing.
+void anEndHeardWhileTheEngineStartsCountsInFront()
+{
+    heldPauseSetUp();
+    StderrCapture lines;
+    const auto background = mediaHub();
+    Stream media(background);
+    check(media.open(heldCushion), "a media stream starts");
+    media.pump(600ms);
+    pauseAndConfirm(media, *background);
+
+    startDelayMilliseconds = 3 * slowStartMilliseconds;
+    media.hold(false);
+    background->setMediaPaused(false);
+    media.pump(60ms);
+    check(background->beginHold(), "the host's hold begins");
+    media.pump(60ms);
+    postInterruptionBegan();
+    media.pump(60ms);
+    otherAudioPlaying = true;
+    postInterruptionEnded(false);
+    background->endHold();
+    media.pump(60ms);
+    // The paused mode refused what the guest wrote under it.
+    media.forgetFailures();
+    media.pump(1500ms);
+    startDelayMilliseconds = 0;
+    check(StderrCapture::count(lines.peek(), "Audio muted: another app") == 1 &&
+            !anEngineRuns(),
+        "the other app keeps the session");
+    background->setMode(BackgroundMode::front);
+    const auto taken = media.untilOutputPlayed(recoveryLimit);
+    check(taken < recoveryLimit && anEngineRuns(), "coming to front takes it",
+        std::to_string(taken.count()) + " ms");
+    check(media.returnedOnce() && media.healthy(),
+        "each period came back once");
+    media.close();
+    otherAudioPlaying = false;
+    heldPauseEnd();
 }
 
 // The same, and the guest stops the stream before the device thread has
@@ -5968,6 +6701,7 @@ int main(int argc, char** argv)
         {"streamThroughTheBackground", streamThroughTheBackground},
         {"aRouteThatDoesNotReturnIsReported", aRouteThatDoesNotReturnIsReported},
         {"aWaitThatRanOutBehindTheScreenIsAskedOnceInFront", aWaitThatRanOutBehindTheScreenIsAskedOnceInFront},
+        {"aStartThatFailsBehindTheScreenIsAskedAgainInFront", aStartThatFailsBehindTheScreenIsAskedAgainInFront},
         {"interruptionThatEndsIntoNoRoute", interruptionThatEndsIntoNoRoute},
         {"interruptionDuringTheWaitForTheRoute", interruptionDuringTheWaitForTheRoute},
         {"routeLostDuringTheHandback", routeLostDuringTheHandback},
@@ -5983,6 +6717,18 @@ int main(int argc, char** argv)
         {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},
+        {"aStartInFrontPlaysOnceTheInterruptionIsOver", aStartInFrontPlaysOnceTheInterruptionIsOver},
+        {"aMutedRunningStreamPlaysWhenItsAppComesToFront", aMutedRunningStreamPlaysWhenItsAppComesToFront},
+        {"aSecondOutputMadeAfterTheEndPlaysInFront", aSecondOutputMadeAfterTheEndPlaysInFront},
+        {"aTakeThatFailsInFrontIsMadeAgain", aTakeThatFailsInFrontIsMadeAgain},
+        {"aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften", aSessionThatKeepsRefusingInFrontIsAskedOnlySoOften},
+        {"anAppThatLeftBeforeTheActivationTakesNothing", anAppThatLeftBeforeTheActivationTakesNothing},
+        {"anAppThatLeftIsAskedNothingBeforeTheActivation", anAppThatLeftIsAskedNothingBeforeTheActivation},
+        {"theFiguresSayInterruptedWhenARestartIsInterrupted", theFiguresSayInterruptedWhenARestartIsInterrupted},
+        {"aRouteChangeWithoutTheSessionPreparesNothing", aRouteChangeWithoutTheSessionPreparesNothing},
+        {"theOutputRendersAndSendsOutSilence", theOutputRendersAndSendsOutSilence},
+        {"theSoundFiguresSayWhatHappened", theSoundFiguresSayWhatHappened},
+        {"aStartWithNoWordFromTheHostTakesNothing", aStartWithNoWordFromTheHostTakesNothing},
         {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},
         {"aMediaClaimDoesNotOutliveAnOutputThatFailed", aMediaClaimDoesNotOutliveAnOutputThatFailed},
         {"aModeChangeDuringASlowResumptionDoesNotStallTheClock", aModeChangeDuringASlowResumptionDoesNotStallTheClock},
@@ -6029,6 +6775,7 @@ int main(int argc, char** argv)
         {"aStartThatFailsAtTheEndOfTheHoldIsRecovered", aStartThatFailsAtTheEndOfTheHoldIsRecovered},
         {"aPauseAndAnInterruptionThatPassLeaveTheStartedOutputMuted", aPauseAndAnInterruptionThatPassLeaveTheStartedOutputMuted},
         {"aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted", aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted},
+        {"anEndHeardWhileTheEngineStartsCountsInFront", anEndHeardWhileTheEngineStartsCountsInFront},
         {"aStopThatSettlesAStartDuringAnInterruptionLeavesTheEnginePaused", aStopThatSettlesAStartDuringAnInterruptionLeavesTheEnginePaused},
         {"ordinaryPeriodsAskTheSessionNothing", ordinaryPeriodsAskTheSessionNothing},
         {"theSessionIsAskedAtTheEdgesThatDecideOnIt", theSessionIsAskedAtTheEdgesThatDecideOnIt},

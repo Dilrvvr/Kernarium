@@ -119,7 +119,8 @@ response; neither application currently registers a callback.
 The runtime API exposes background audio mode (`set_audio_background`),
 paused-media state (`set_audio_media_paused`), media cushion controls
 (`set_audio_cushion`, `audio_cushion_command`), and audio activity
-notifications/queries (`set_audio_activity_callback`, `get_audio_activity`).
+notifications/queries (`set_audio_activity_callback`, `get_audio_activity`,
+`get_audio_heard`).
 Kernarium sets none of these and keeps its mixing session; the device contract
 is in [`../darwin/device/audio/README.md`](../darwin/device/audio/README.md#background).
 
@@ -289,6 +290,11 @@ Kernarium attaches:
 - Android-only Virtio battery reflecting host battery;
 - SLiRP networking from the verified iOS prefix, recording DNS/DHCP/TCP counts
   and app network notices (`set_network_notice`) in the session record;
+- Android-only local discovery: `set_local_discovery` (runtime API 73;
+  `kernarium_runtime_loader_set_local_discovery`) names the DNS service types
+  by which the guest's apps find devices on the local network
+  ([`darwin/README.md`](../darwin/README.md#user-network)); no list, the
+  default, keeps the guest's multicast on the virtual link;
 - Virtio vsock ([`darwin/device/vsock`](../darwin/device/vsock/README.md)) for
   host-initiated streams (`connect_vsock`);
 - Android-only Virtio GNSS
@@ -476,6 +482,16 @@ The automation host looks which application is in front and then presses, and
 a switch between the two sends that press to the other application: never put
 anything into its `keys`, `type` or `key` that must not appear in another
 application.
+
+XCTest waits, before an event and after it, up to a minute each time, for the
+application it is asked of to be idle, which one that draws or animates all the
+time never is. The host therefore makes taps, drags and keys through the
+system, at the same place on the screen. `type`, `launch`, `activate`,
+`terminate` and an element that has to be scrolled into view still ask the
+application: they are answered at their bound, `ping` is answered meanwhile,
+and the commands behind them are not run until XCTest returns.
+No alert or card is answered on the way to an event: the host replaces a private
+XCTest getter for that, and sends nothing where the getter is missing.
 
 Script options live in each script's `--help` or header. Three non-obvious
 rules: `package-ios-frameworks.sh` overwrites one shared output directory, so

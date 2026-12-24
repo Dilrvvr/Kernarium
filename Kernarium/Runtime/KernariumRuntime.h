@@ -27,9 +27,10 @@
  * disk results for an Android guest and adds the camera GPU memory, root
  * image and damaged system results; 72 adds x86_translation_directory and
  * x86_translation_key at the end of the boot request, and the file a run that
- * opened the folder leaves there; 73 adds prepare_graphics_programs at the end
- * of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 73U
+ * opened the folder leaves there; 73 adds set_local_discovery at the end of
+ * the table; 74 adds get_audio_heard after it; 75 adds
+ * prepare_graphics_programs after that. */
+#define KERNARIUM_RUNTIME_API_VERSION 75U
 
 /* The size of kernarium_runtime_boot.x86_translation_key. */
 #define KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES 32U
@@ -1771,6 +1772,25 @@ typedef int (*kernarium_runtime_port_forward_states_function)(
     kernarium_runtime_port_forward_state* states, size_t capacity);
 typedef int (*kernarium_runtime_check_port_forwards_function)(void);
 
+/* Runtime API 73. Names the DNS service types, such as "_ipp._tcp,_smb._tcp",
+ * whose multicast DNS questions Android gets answered from the host's DNS
+ * service discovery (uml_slirp_net_set_discovery); an empty or null list, the
+ * default, answers none. A list set with no network up is applied when one
+ * opens, and a change applies at once, to a running guest too. Returns 0,
+ * -ENOTSUP for a runtime of a guest other than Android, or -EINVAL for a list
+ * the running network refuses, which keeps the one it had; a malformed list
+ * set with no network leaves the search off. */
+typedef int (*kernarium_runtime_set_local_discovery_function)(const char* types);
+
+/* Runtime API 74. Returns 1 when the guest gave a running playback stream an
+ * audible period (not digital silence) less than `milliseconds` ago, else 0; a
+ * period handed in while the stream only prepared counts from its start. 0
+ * until there is one, and again after a device reset or a guest restart. It
+ * reads one value that the sound thread wrote, wakes nothing, and may be called
+ * from any thread. get_audio_activity says SILENT only after a minute. */
+typedef int (*kernarium_runtime_get_audio_heard_function)(
+    uint32_t milliseconds);
+
 /* A picture of the guest's display, as a PNG file tagged with the encoding of
  * its codes. KERNARIUM_RUNTIME_CAPTURE_SCANOUT is the guest's own frame at its
  * own size and way up. KERNARIUM_RUNTIME_CAPTURE_PRESENTED is the picture the
@@ -1939,6 +1959,8 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_check_port_forwards_function check_port_forwards;
     kernarium_runtime_capture_guest_frame_function capture_guest_frame;
     kernarium_runtime_settle_for_termination_function settle_for_termination;
+    kernarium_runtime_set_local_discovery_function set_local_discovery;
+    kernarium_runtime_get_audio_heard_function get_audio_heard;
     kernarium_runtime_prepare_graphics_programs_function prepare_graphics_programs;
 } kernarium_runtime_api;
 

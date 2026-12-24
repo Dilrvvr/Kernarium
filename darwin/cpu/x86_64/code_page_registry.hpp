@@ -162,6 +162,15 @@ public:
 		const Participant *self) noexcept;
 	/* A retirer is called with this page to retire everything it holds. */
 	static constexpr std::uint64_t all_pages = ~std::uint64_t{0};
+	/* Runs `change` while no retirer is being called: for one that clears or
+	 * gives back the whole table its retirer stores into. `change` calls
+	 * nothing of this registry. */
+	template <class Change>
+	void without_retirement(Change &&change) noexcept
+	{
+		const std::lock_guard lock{participants_mutex_};
+		change();
+	}
 	/* Every registry some executor holds. Throws std::bad_alloc. */
 	[[nodiscard]] static std::vector<std::shared_ptr<CodePageRegistry>>
 	registries();

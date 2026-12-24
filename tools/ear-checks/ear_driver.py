@@ -75,6 +75,7 @@ PLACEHOLDER_DEVICE = "00000000-0000000000000000"
 DRY_CAPTURE_DEVICE = "dry-run-capture-device"
 DRY_PUSH_S = 0.3
 STEP_TIMEOUT_S = 90.0
+WAIT_MARGIN_S = 30.0
 RECORDER_SLOW_COMMAND_TIMEOUT_S = {"start": 30.0, "stop": 30.0, "quit": 30.0, "authorize": 300.0}
 
 KIT = "kit"
@@ -163,39 +164,6 @@ def kit_argv(step: Step, device: str) -> list[str]:
     if step.bundle:
         head += ["--bundle", step.bundle]
     return [*head, *step.argv]
-
-
-def resolve_wired_ipad(list_fn=None) -> str:
-    """Resolve the single wired iPad through devicectl; refuse 0 or >= 2 matches."""
-    if list_fn is None:
-        done = subprocess.run(
-            ["xcrun", "devicectl", "list", "devices", "--json-output", "-"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-        if done.returncode != 0:
-            raise PlanError("cannot list connected devices through devicectl")
-        payload = json.loads(done.stdout)
-    else:
-        payload = list_fn()
-    devices = payload.get("result", {}).get("devices", []) if isinstance(payload, dict) else []
-    matches: list[str] = []
-    for entry in devices:
-        hw = entry.get("hardwareProperties") or {}
-        conn = entry.get("connectionProperties") or {}
-        device_type = str(hw.get("deviceType", "")).casefold()
-        transport = str(conn.get("transportType", "")).casefold()
-        tunnel = str(conn.get("tunnelState", "")).casefold()
-        if device_type == "ipad" and transport == "wired" and tunnel != "unavailable":
-            udid = hw.get("udid") or entry.get("identifier")
-            if isinstance(udid, str) and udid:
-                matches.append(udid)
-    if len(matches) != 1:
-        raise PlanError(f"expected exactly one wired iPad, found {len(matches)}")
-    return matches[0]
 
 
 def validate_step(kit: Any, step: Step) -> list[str]:
@@ -344,23 +312,33 @@ class KitTransport:
             head += ["--device", self.device]
         if step.bundle:
             head += ["--bundle", step.bundle]
+        if "--element-timeout" in step.argv:  # the kit's own wait for the reply, 120 s by default
+            head += ["--timeout", str(round(self.limit_s(step) - WAIT_MARGIN_S / 2))]
         return [*head, *step.argv]
+
+    def limit_s(self, step: Step) -> float:
+        """A command that waits for an element gets that wait on top of a command's own time."""
+        if "--element-timeout" not in step.argv:
+            return self.timeout_s
+        waits = float(step.argv[step.argv.index("--element-timeout") + 1])
+        return max(self.timeout_s, waits + WAIT_MARGIN_S)
 
     def push(self, step: Step) -> Reply:
         started = ear_files.limit_ns()
+        limit_s = self.limit_s(step)
         try:
             done = subprocess.run(
                 self.command(step),
                 capture_output=True,
                 text=True,
-                timeout=self.timeout_s,
+                timeout=limit_s,
                 stdin=subprocess.DEVNULL,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             return Reply(False, f"{type(error).__name__}: {error}")
-        if ear_files.limit_ns() - started > self.timeout_s * 1e9:  # the Mac slept
-            return Reply(False, f"the kit command took more than {self.timeout_s:.0f} s")
+        if ear_files.limit_ns() - started > limit_s * 1e9:  # the Mac slept
+            return Reply(False, f"the kit command took more than {limit_s:.0f} s")
         return Reply(done.returncode == 0, (done.stdout + done.stderr).strip()[-400:])
 
 

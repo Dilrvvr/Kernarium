@@ -116,6 +116,8 @@ struct KeyBarWordsTests {
     }
 
     @Test func theFeedbackStepNamesTheBarsSettingsKeyWhereTheBarIsAndTheSideKeysWhereItIsNot() {
+        // Send feedback's steps exist only in a build with a feedback address; what Home asks of the run does not.
+        #if FEEDBACK_MAIL
         #expect(
             String(localized: SendFeedbackSteps.lastStep(keyBar: true))
                 == "Open Settings from the keys at the bottom of the screen, then Send feedback, and attach a bug report."
@@ -123,6 +125,7 @@ struct KeyBarWordsTests {
         #expect(
             String(localized: SendFeedbackSteps.lastStep(keyBar: false))
                 == "Tap the side keys, then Settings \u{203A} Send feedback, and attach a bug report.")
+        #endif
         // Home states the step of the run it will start: with VoiceOver on, the bar's.
         let (model, _) = started(voiceOver: true)
         model.phase = .home
@@ -156,14 +159,16 @@ struct KeyBarWordsTests {
     }
 
     @Test func theNewWordsKeepTalkBackAndTheGuestOutOfTheExplanations() {
-        let texts = [
+        var texts = [
             ScreenReaderWords.wayBack(.bottom), ScreenReaderWords.announcement(on: true, edge: .bottom),
             ScreenReaderWords.displayHintOff, ScreenReaderWords.displayHintSetup,
             ScreenReaderWords.actionName(turningOn: true), ScreenReaderWords.actionName(turningOn: false),
             RootView.spoken(.running(.normal), keyBar: true) ?? "",
             RootView.spoken(.running(.recovery), keyBar: true) ?? "",
-            String(localized: SendFeedbackSteps.lastStep(keyBar: true)),
         ]
+        #if FEEDBACK_MAIL
+        texts.append(String(localized: SendFeedbackSteps.lastStep(keyBar: true)))
+        #endif
         for text in texts {
             #expect(!text.contains("TalkBack"), "\(text)")
             #expect(!text.localizedCaseInsensitiveContains("guest"), "\(text)")

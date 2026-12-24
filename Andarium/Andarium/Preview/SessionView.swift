@@ -37,25 +37,25 @@ struct SessionView: View {
         @Bindable var model = model
         let guestModel = model.guest ?? Guest.fresh(on: model.host)
         content(guestModel: guestModel)
-        // The text message bar, over the guest and above the keyboard.
-        .overlay(alignment: .bottom) { TextMessageBarOverlay() }
-        .statusBarHidden(true)
-        // The system honours the bottom edge's deferral only while the home
-        // indicator is visible: with it hidden, one swipe goes Home.
-        .persistentSystemOverlays(.visible)
-        .sessionSettings(isPresented: $settings, large: model.sessionPreset.settingsLarge, model: model)
-        // The screen over the session says why the guest is paused, and a
-        // sheet would cover it.
-        .onChange(of: model.spacePause != nil) { _, paused in
-            if paused { settings = false }
-        }
-        .onAppear(perform: prepare)
-        .task {
-            while !Task.isCancelled {
-                model.session.readout.tick(memoryMiB: guestModel.memoryMiB)
-                try? await Task.sleep(for: .seconds(1))
+            // The text message bar, over the guest and above the keyboard.
+            .overlay(alignment: .bottom) { TextMessageBarOverlay() }
+            .statusBarHidden(true)
+            // The system honours the bottom edge's deferral only while the home
+            // indicator is visible: with it hidden, one swipe goes Home.
+            .persistentSystemOverlays(.visible)
+            .sessionSettings(isPresented: $settings, large: model.sessionPreset.settingsLarge, model: model)
+            // The screen over the session says why the guest is paused, and a
+            // sheet would cover it.
+            .onChange(of: model.spacePause != nil) { _, paused in
+                if paused { settings = false }
             }
-        }
+            .onAppear(perform: prepare)
+            .task {
+                while !Task.isCancelled {
+                    model.session.readout.tick(memoryMiB: guestModel.memoryMiB)
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
     }
 
     private var keyActions: SideKeyActions {
@@ -86,7 +86,9 @@ struct SessionView: View {
                         .guestScreenAccessibility(model)
                         // As on the device, a touch on the guest closes the keys
                         // and still reaches the guest.
-                        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() }
+                        )
                         .offset(x: plan.guest.minX - origin.x, y: plan.guest.minY - origin.y)
                     FoldSessionOverlay(
                         plan: plan, mode: mode, lit: screen != .off, actions: keyActions,
@@ -109,7 +111,9 @@ struct SessionView: View {
                     .guestScreenAccessibility(model)
                     // As on the device, a touch on the guest closes the keys and
                     // still reaches the guest.
-                    .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() }
+                    )
                     // Android's screen gives way to the key bar, as the device's does.
                     .padding(.bottom, model.keyBarGivesRoom ? KeyBar.room(pad: model.keyBarPad) : 0)
             }
@@ -132,7 +136,8 @@ struct SessionView: View {
                     SideKeysOverlay(
                         mode: mode, lit: screen != .off,
                         open: $model.session.sideKeysOpen, leading: model.sessionPreset.leftEdge,
-                        tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: keyActions
+                        tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)),
+                        actions: keyActions
                     )
                 }
             }
@@ -142,8 +147,9 @@ struct SessionView: View {
                 if model.keyBarShown {
                     SideKeysBar(
                         recovery: mode == .recovery, actions: keyActions,
-                        volume: mode == .recovery ? nil : model.keyBarVolumeChannel())
-                        .accessibilitySortPriority(0)
+                        volume: mode == .recovery ? nil : model.keyBarVolumeChannel()
+                    )
+                    .accessibilitySortPriority(0)
                 }
             }
         }
@@ -316,10 +322,12 @@ private extension View {
     @ViewBuilder
     func guestScreenAccessibility(_ model: AppModel) -> some View {
         let reader = model.session.reader
-        let offered = model.offersScreenReader
+        let offered = model.offersScreenReader && !reader.displayQuiet
         let action = reader.isOn ? nil : model.screenReaderAction
-        let hint = offered
-            ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) ?? "" : ""
+        let hint =
+            offered
+            ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) ?? ""
+            : ""
         if reader.isOn {
             accessibilityHidden(true)
                 .overlay {
@@ -329,7 +337,9 @@ private extension View {
                         .allowsHitTesting(false)
                         .accessibilityElement()
                         .accessibilityLabel(ScreenReaderWords.displayLabel)
-                        .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
+                        .accessibilityValue(
+                            offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : ""
+                        )
                         .accessibilityHint(hint)
                         .accessibilityDirectTouch(true, options: .silentOnTouch)
                         .accessibilityAction(.default) {}
@@ -339,7 +349,9 @@ private extension View {
         } else {
             accessibilityElement(children: .ignore)
                 .accessibilityLabel(ScreenReaderWords.displayLabel)
-                .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
+                .accessibilityValue(
+                    offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : ""
+                )
                 .accessibilityHint(hint)
                 .accessibilityAction(.default) {}
                 .accessibilityActions {
