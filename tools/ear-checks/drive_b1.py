@@ -21,14 +21,18 @@ with the expectation `b1-card-handover-<language>` of `ear_compare.py`.
 
     drive_b1.py --language zh-Hans --guest NAME --out DIR            (a dry run)
     drive_b1.py --language zh-Hans --guest NAME --out DIR --execute \\
-        --recorder-socket PATH --recorder-dir DIR [--capture-device ID]
+        --recorder-socket PATH --recorder-dir DIR --capture-device ID
+
+`--language` also sets the language of Andarium and of the new guest (launch
+arguments, this launch only); the words VoiceOver itself adds stay in the
+iPad's language.
 
 A dry run validates every command against the kit's parser and runs the plan on a
 virtual clock; it touches no device and no recorder. `--out DIR` must not exist
 yet (created exclusively mode 0700). `--execute` uses the device the kit's own
-environment names and a running recorder; if `--capture-device` is omitted, it
-resolves the single wired iPad through `devicectl` and refuses zero or multiple
-matches. The capture identifier is never printed or logged.
+environment names and a running recorder, and needs `--capture-device`: the
+wired iPad's AVFoundation capture identifier, which is not its UDID. The capture
+identifier is never printed or logged.
 """
 
 from __future__ import annotations
@@ -47,7 +51,10 @@ EXPECTATIONS = {"en": "b1-card-handover-en", "zh-Hans": "b1-card-handover-zh-han
 CARD = "screen-reader-card"
 CARD_TURN_ON = "screen-reader-card-turn-on"
 ACTIVATE_KEY = ("key", "space", "--modifiers", "control,option")
-CARD_WAIT_S = 90
+CARD_WAIT_S = 150
+# Measured on an iPad mini 6 a kit command and its foreground probes take about 10 s,
+# so a run with a slow first boot passes the general 180 s.
+RECORD_MAX_S = 300.0
 CARD_READ_S = 15.0
 FOCUS_S = 4.0
 HAND_OVER_S = 14.0
@@ -56,7 +63,7 @@ CLIP_FIRST, CLIP_LAST = "launch", "hand-over-pad"
 
 def plan(language: str, guest: str, out: Path) -> list[Step]:
     """B1 plan: no Settings, no screenshots, no tree dump, cleanup only what launched."""
-    del language, out  # language selects the comparator expectation, not Settings wording.
+    del out
     guest_env = f"ANDARIUM_GUEST_INSTANCE={guest}"
     return [
         kit_step("ping", "ping"),
@@ -69,7 +76,9 @@ def plan(language: str, guest: str, out: Path) -> list[Step]:
             "--env",
             "ANDARIUM_ERASE=1",
             "--env",
-            "ANDARIUM_START=1",
+            "ANDARIUM_START=normal",
+            "--arg=-AppleLanguages",
+            f"--arg=({language})",
             bundle=ANDARIUM,
             front=ANDARIUM,
         ),
@@ -133,13 +142,14 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--recorder-dir", help="new folder the recorder creates (--execute)")
     parser.add_argument(
         "--capture-device",
-        help="the wired iPad's capture identifier (optional; resolved automatically if omitted)",
+        help="the wired iPad's AVFoundation capture identifier, not its UDID (--execute)",
     )
     options = parser.parse_args(argv)
     if not ear_driver.GUEST_NAME.fullmatch(options.guest):
         parser.error("--guest is 1 to 64 letters, digits, - or _")
-    if options.execute and not (options.recorder_socket and options.recorder_dir):
-        parser.error("--execute needs --recorder-socket and --recorder-dir")
+    needed = (options.recorder_socket, options.recorder_dir, options.capture_device)
+    if options.execute and not all(needed):
+        parser.error("--execute needs --recorder-socket, --recorder-dir and --capture-device")
     return options
 
 
@@ -159,11 +169,7 @@ def main(argv: list[str]) -> int:
         )
         return 2
     if options.execute:
-        try:
-            capture_device = options.capture_device or ear_driver.resolve_wired_ipad()
-        except ear_driver.PlanError as error:
-            print(f"drive_b1: {error}", file=sys.stderr)
-            return 2
+        capture_device = options.capture_device
         clock: ear_driver.Clock = ear_driver.RealClock()
         transport: ear_driver.Transport = ear_driver.KitTransport()
         recorder: ear_driver.Recorder = ear_driver.SocketRecorder(options.recorder_socket)
@@ -184,6 +190,7 @@ def main(argv: list[str]) -> int:
         folder,
         recorder_dir,
         capture_device=capture_device,
+        max_duration_s=RECORD_MAX_S,
         use_keepalive=use_keepalive,
     )
     result = runner.run()

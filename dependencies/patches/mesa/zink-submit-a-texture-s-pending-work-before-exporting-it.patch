@@ -1,12 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 16 Dec 2026 02:35:45 +0900
+Date: Wed, 23 Dec 2026 08:45:52 +0900
 Subject: [PATCH] zink: submit a texture's pending work before exporting it
 
 The export hands the image to a consumer that samples it outside the
-driver. The flush on every context switch used to submit the other
-contexts' work first; now it is asynchronous, so wait for the flush
-that ended the last context's epoch to have been handed to the driver.
+driver. It cannot count on a context switch to have submitted the other
+contexts' work first, so it waits for the flush that ended the last
+context's epoch to have been handed to the driver. The export looks for
+the image only after that wait: another context's first image bind of
+the texture replaces the image until then.
 
 That wait can last as long as another context's shader compile, while
 the export holds the share group's mutex. A caller that cannot wait
@@ -42,14 +44,15 @@ The id of the last finished batch, which the wait and the thread that
 resets a submitted state both update, is read and updated atomically.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
  src/gallium/drivers/zink/zink_batch.c         |   8 +-
  src/gallium/drivers/zink/zink_batch.h         |  27 ++++-
  .../drivers/zink/zink_interop_public.h        |  17 ++-
- src/gallium/drivers/zink/zink_resource.c      | 107 +++++++++++++++++-
+ src/gallium/drivers/zink/zink_resource.c      | 114 +++++++++++++++++-
  src/gallium/drivers/zink/zink_resource.h      |  21 ++++
- src/gallium/drivers/zink/zink_screen.h        |  40 ++++---
- 6 files changed, 200 insertions(+), 20 deletions(-)
+ src/gallium/drivers/zink/zink_screen.h        |  40 ++++--
+ 6 files changed, 205 insertions(+), 22 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
 index 6c6fafd9818d88cf79eee625300f875a14c7734d..e739abecd8660dd46bafa5d3d5cf27c335e64e99 100644
@@ -155,7 +158,7 @@ index 6eb378dd54a748d0a773b193641072ecc4de3272..0b2baf822b444aafd36dee1fe54bcd6d
  };
  
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..ef17859f30ce6c04b83a21efc98a80fcb65f8def 100644
+index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..072dbfb15248490756b73860651ef94fc404748e 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -49,6 +49,7 @@
@@ -246,10 +249,14 @@ index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..ef17859f30ce6c04b83a21efc98a80fc
  /* A GL texture's storage on an Apple host is a Metal texture, and a process
   * that presents it with Metal needs that object rather than a copy of its
   * pixels. MESA_GLINTEROP carries it as driver data (the d3d12 driver hands
-@@ -4047,6 +4121,37 @@ zink_interop_export_object(struct pipe_screen *pscreen,
-        !res->obj->image || util_format_get_num_planes(pres->format) != 1)
-       return 0;
+@@ -4041,10 +4115,44 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+    struct zink_resource *res = zink_resource(pres);
+    struct zink_interop_metal_texture *info = data;
  
++   if (!info || in_data_size < sizeof(*info) || pres->target == PIPE_BUFFER ||
++       util_format_get_num_planes(pres->format) != 1)
++      return 0;
++
 +   /* The consumer samples the image outside this driver: the work another
 +    * context queued on it must have been submitted first, as the flush on
 +    * every context switch used to guarantee, and the last write must have
@@ -281,10 +288,15 @@ index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..ef17859f30ce6c04b83a21efc98a80fc
 +      (void)zink_interop_wait_write(screen, res, OS_TIMEOUT_INFINITE);
 +   }
 +
+    /* A display target has no image until it acquires one, and an auxiliary
+     * plane never has its own. */
+-   if (!info || in_data_size < sizeof(*info) || pres->target == PIPE_BUFFER ||
+-       !res->obj->image || util_format_get_num_planes(pres->format) != 1)
++   if (!res->obj->image)
+       return 0;
+ 
     VkExportMetalTextureInfoEXT texture = {
-       .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
-       .image = res->obj->image,
-@@ -4061,7 +4166,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+@@ -4061,7 +4169,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
        return 0;
  
     info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;

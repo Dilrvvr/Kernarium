@@ -45,6 +45,9 @@ asks the host for the application's run state (foreground, background or
 suspended) instead, and the host's query resumes a suspended process of the
 application it names: it is no way to check that an application is not running.
 
+A command that needs the host's record (`host.json` in the state directory) and
+finds it there but unreadable ends with status 66 and names the file.
+
 A caller that holds the device under a lease names the command that renews it
 in KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND: it runs before every device
 command a one-shot command makes (every command but build, start and watch),
@@ -67,22 +70,38 @@ ready before the first key named; then it pauses `--gap` seconds between keys,
 and reports `longestGap`, the longest time it took from one press to the next.
 Both need a host built from a checkout that has them; an older one answers that
 it does not know the operation.
-Both press only with one of our own applications (`--bundle`). Before each press
-and before and after each wait the host looks that it is the one in front, that
+Both press only with one of our own applications (`--bundle`), but for one case:
+`double-tap` with `--bundle com.apple.Preferences`, a way out of VoiceOver. The
+host makes it only while Settings is in front, VoiceOver runs and the dialog in
+front is one of VoiceOver's own (its title names VoiceOver, and its buttons are
+those of the help shown at switch-on, of the question at switch-off, or of the
+request to send notifications), and only on the permitted button: OK, OK and
+Don't Allow. `--label` or a point names that button. The host touches it once,
+which gives it VoiceOver's focus, and then double taps it.
+With our own applications, before each press and before and
+after each wait the host looks that it is the one in front, that
 it shows no password field, and that no alert, sheet or password field of the
 system is up. `keys` ends at the first thing that stops it: one of those, an
 XCTest failure, its sender giving up, or the command's time. One command takes
 at most 64 keys and 30 s of pauses, `--gap` and `--lead` are 0 to 2 s,
 command+space, command+tab, command+h, command+option+d and command+shift+3 or 4
 are not pressed, and a double tap waits at most 60 s for its element.
-`keys` and `key` type into the system, which hands a key to what is in front:
-XCTest never brings the application back for it. `keys` looks again after each
-press, and a press after which the application is not in front is not counted:
-the run ends there with `stopped after K of N keys` and says that the key on
-its way may have reached the other application. A switch made between a look
-and its press, within about a second, does send that one key elsewhere: never
-put anything into `keys`, `type` or `key` that must not appear in another
-application. `key` and `type` send only with the named application in front.
+The host makes every tap, drag and key through the system, at the same place
+of the screen: asked of an application, XCTest waits up to a minute before an
+event and after it for that application to be idle, which one that animates all
+the time never is. `type`, `launch`, `activate`, `terminate` and a tap on an
+element that has to be scrolled into view still ask the application: they are
+answered at their bound, `ping` and `stop` are answered meanwhile, and the
+commands behind them are not run until XCTest returns. The host lets XCTest
+answer no alert and no card on the way to any event (`tap`, `double-tap`,
+`drag`, `type`, `key`, `keys`): XCTest would tap its cancel or first button.
+`keys` looks again after each press, and a press after which the application is
+not in front is not counted: the run ends there with `stopped after K of N
+keys` and says that the key on its way may have reached the other application.
+A switch made between a look and its press, within about a second, can send
+that one key elsewhere: never put anything into `keys`, `type` or `key` that
+must not appear in another application. `key` and `type` send only with the
+named application in front.
 XCTest does not say which of two visible applications has the keyboard, so in
 Split View or Stage Manager name the one that does.
 
@@ -342,6 +361,8 @@ EXIT_NEEDS_APPROVAL = 4
 # The command a caller named in BEFORE_COMMAND_VARIABLE did not end with status
 # 0, so the command in hand made no device command (and no later one).
 EXIT_COMMAND_REFUSED = 11
+# The device's `host.json` is there and cannot be read as a record.
+EXIT_UNREADABLE_RECORD = 66
 # A watch can end because it gave up, another watch holds the lock, or it
 # could not establish what it needs to act.
 EXIT_WATCH_GAVE_UP = 5
@@ -618,6 +639,9 @@ APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap", "double-tap", "keys")
 # applications in front, which the host checks before each press. `keys` can be
 # told to stop. The host holds the same limits (AutomationPolicy.swift).
 PRESSING_COMMANDS = ("double-tap", "keys")
+# Where VoiceOver shows dialogs of its own. A double tap naming it goes to the
+# host, which makes it only for a permitted button of one of those dialogs.
+VOICEOVER_DIALOG_BUNDLE = "com.apple.Preferences"
 MAXIMUM_KEYS = 64
 MAXIMUM_KEY_PAUSE = 2
 MAXIMUM_PLANNED_PAUSES = 30
@@ -1000,8 +1024,22 @@ def state_path(options):
     return pathlib.Path(options.state_dir) / options.device
 
 
+class UnreadableRecord(Exception):
+    """A record that is there and cannot be read: it is not no record."""
+
+
 def local_record(options):
-    return read_json(state_dir(options) / "host.json")
+    """The host's record, or {} when there is none."""
+    path = state_dir(options) / "host.json"
+    try:
+        value = json.loads(read_file(path))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise UnreadableRecord(f"{path} cannot be read: {error}") from error
+    if not isinstance(value, dict):
+        raise UnreadableRecord(f"{path} is not a JSON object")
+    return value
 
 
 # `recorded_supervisor` answers None both for a supervisor that is not there and
@@ -5524,6 +5562,10 @@ def command_watch(options, stop=None):
         watch.set_awake = set_awake
         restarter.watch = watch
         return watch.run()
+    except UnreadableRecord as error:
+        log(str(error))
+        watch.record.update(state=WATCH_ERROR, detail=str(error))
+        return EXIT_UNREADABLE_RECORD
     except Exception as error:  # the watch must say why it ended
         log(traceback.format_exc().rstrip())
         if watch is not None:
@@ -5632,8 +5674,13 @@ def build_command(options):
     op = options.command
     # Under the built-in identifier too: a --runner of the caller's choosing does
     # not widen what is ours.
-    if op in PRESSING_COMMANDS and not (
-        own_application(options.bundle, options.runner) and own_application(options.bundle, RUNNER)
+    if (
+        op in PRESSING_COMMANDS
+        and not (op == "double-tap" and options.bundle == VOICEOVER_DIALOG_BUNDLE)
+        and not (
+            own_application(options.bundle, options.runner)
+            and own_application(options.bundle, RUNNER)
+        )
     ):
         raise ValueError(
             f"{op} presses only with one of our own applications: {options.bundle!r} is not one"
@@ -6158,6 +6205,9 @@ def main(argv):
     except CommandRefused as error:
         log(f"{error}; no further device command was made")
         return EXIT_COMMAND_REFUSED
+    except UnreadableRecord as error:
+        log(str(error))
+        return EXIT_UNREADABLE_RECORD
 
 
 if __name__ == "__main__":

@@ -142,7 +142,7 @@ bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 		const auto &geometry = committed->geometry;
 		plan = {committed->executors,
 			static_cast<std::uint32_t>(geometry.spaces_per_executor),
-			static_cast<std::uint32_t>(geometry.code_buffer_bytes >> 10U),
+			static_cast<std::uint32_t>(geometry.code_pool_bytes >> 10U),
 			static_cast<std::uint32_t>(committed->store_bytes >> 10U),
 			static_cast<std::uint32_t>(geometry.executable_bytes() >> 20U)};
 	}

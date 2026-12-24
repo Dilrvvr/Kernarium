@@ -989,14 +989,12 @@ void theRetryIsGuardedOnEveryStream() {
     }
 }
 
-// A change of the engine's configuration prepares the engine that is kept, except in the retry that holds no session:
-// preparing may activate the session before the poll has asked whether another app plays.
-void aRetryThatHoldsNoSessionDoesNotPrepare() {
-    require(mayPrepareEngine(false, false, false), "an ordinary wait prepares");
-    require(mayPrepareEngine(false, false, true));
-    require(!mayPrepareEngine(false, true, false), "the retry without a session does not");
-    require(mayPrepareEngine(false, true, true), "the retry with the session does");
-    require(!mayPrepareEngine(true, false, true) && !mayPrepareEngine(true, true, true),
+// A change of the engine's configuration prepares the engine that is kept only while the output holds its session:
+// preparing may activate the session, which nothing would then give back.
+void anOutputThatHoldsNoSessionDoesNotPrepare() {
+    require(mayPrepareEngine(false, true), "with the session the engine is prepared");
+    require(!mayPrepareEngine(false, false), "without it nothing is prepared");
+    require(!mayPrepareEngine(true, false) && !mayPrepareEngine(true, true),
         "a stale engine is never prepared again");
 }
 
@@ -1059,7 +1057,7 @@ int main()
     aWaitThatLeftTheFrontOwesTheDebt();
     theRetryWaitOwesNothingWhateverTheAppDoes();
     theRetryIsGuardedOnEveryStream();
-    aRetryThatHoldsNoSessionDoesNotPrepare();
+    anOutputThatHoldsNoSessionDoesNotPrepare();
     aStreamSetUpAgainInFrontOnIosReplacesItsEngine();
     return 0;
 }

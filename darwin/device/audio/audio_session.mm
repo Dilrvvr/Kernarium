@@ -3,6 +3,7 @@
 #include "audio_session.hpp"
 
 #include "audio_session_category.hpp"
+#include "platform/audio_figures.hpp"
 
 #import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
@@ -91,6 +92,30 @@ static_assert(option::allowBluetoothA2DP ==
 static_assert(option::bluetoothHighQualityRecording ==
     AVAudioSessionCategoryOptionBluetoothHighQualityRecording);
 
+/* A refused call, for the session record, in the host's own words. */
+void noteRefused(platform::SoundCall call, NSError* error, NSString* category,
+    NSString* mode) noexcept
+{
+    const auto categoryWord =
+        [category isEqualToString:AVAudioSessionCategoryPlayback]
+        ? platform::SoundCategory::playback
+        : [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]
+        ? platform::SoundCategory::record
+        : platform::SoundCategory::other;
+    const auto modeWord = [mode isEqualToString:AVAudioSessionModeDefault]
+        ? platform::SoundMode::standard
+        : [mode isEqualToString:AVAudioSessionModeMoviePlayback]
+        ? platform::SoundMode::movie
+        : [mode isEqualToString:AVAudioSessionModeSpokenAudio]
+        ? platform::SoundMode::spoken
+        : [mode isEqualToString:AVAudioSessionModeVoiceChat] ||
+            [mode isEqualToString:AVAudioSessionModeVideoChat]
+        ? platform::SoundMode::chat
+        : platform::SoundMode::other;
+    platform::noteRefusedSoundCall(
+        call, static_cast<std::int32_t>(error.code), categoryWord, modeWord);
+}
+
 /* The option bits whose loss changes where the audio goes. */
 constexpr std::uint32_t routingOptions = option::allowBluetoothHandsFree |
     option::allowBluetoothA2DP | option::bluetoothHighQualityRecording;
@@ -105,8 +130,11 @@ bool setCategory(AVAudioSession* session, const CategoryPlan& plan,
             setCategory:category
                    mode:AVAudioSessionModeDefault
                 options:static_cast<AVAudioSessionCategoryOptions>(plan.options)
-                  error:error])
+                  error:error]) {
+        noteRefused(platform::SoundCall::category, *error, category,
+            AVAudioSessionModeDefault);
         return false;
+    }
     heldPlan.reset();
     owedCategory = nil;
     // The session lock does not cover the rest of the application, and the
@@ -173,10 +201,27 @@ enum class Applied : std::uint8_t {
     superseded,
 };
 
+/* Gives the session's activation back. */
+void deactivate(AVAudioSession* session) noexcept
+{
+    NSError* error = nil;
+    if (![session
+              setActive:NO
+            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                  error:&error])
+        noteRefused(platform::SoundCall::deactivate, error, session.category,
+            session.mode);
+}
+
 /* Sets the category the current clients need, when the session does not hold
  * it, and sends the preferred cycle; with `activate`, then activates the
  * session. The guard is asked before each system call, and the activation is
- * the statement right after its last answer. */
+ * the statement right after its last answer.
+ *
+ * A microphone that takes the session alone deactivates it before it changes
+ * the category. Something may have activated the session since its last
+ * release, and a category changed on an active one can stop another app's
+ * sound, mixing or not. */
 Applied apply(const Guard& guard, bool activate) noexcept
 {
     @try {
@@ -185,6 +230,12 @@ Applied apply(const Guard& guard, bool activate) noexcept
         const bool recording = captureNeeds();
         const CategoryPlan wanted = categoryPlan(recording, !bluetoothRefused);
         if (!holds(session, wanted)) {
+            if (activate && recording && !needs[slot(Client::playback)] &&
+                !needs[slot(Client::playbackSecond)]) {
+                if (!guard())
+                    return Applied::superseded;
+                deactivate(session);
+            }
             if (!guard())
                 return Applied::superseded;
             if (!setCategory(session, wanted, &error)) {
@@ -219,8 +270,11 @@ Applied apply(const Guard& guard, bool activate) noexcept
             return Applied::done;
         if (!guard())
             return Applied::superseded;
-        return [session setActive:YES error:&error] ? Applied::done
-                                                     : Applied::failed;
+        if ([session setActive:YES error:&error])
+            return Applied::done;
+        noteRefused(platform::SoundCall::activate, error, session.category,
+            session.mode);
+        return Applied::failed;
     } @catch (NSException*) {
         return Applied::failed;
     }
@@ -347,7 +401,10 @@ void retryOwedRestore() noexcept
 bool otherAudioPlaying() noexcept
 {
     @try {
-        return [AVAudioSession sharedInstance].secondaryAudioShouldBeSilencedHint;
+        AVAudioSession* const session = [AVAudioSession sharedInstance];
+        const bool holds = session.secondaryAudioShouldBeSilencedHint;
+        platform::noteOtherAudio(holds, session.isOtherAudioPlaying);
+        return holds;
     } @catch (NSException*) {
         return false;
     }
@@ -390,17 +447,14 @@ void release(Client client) noexcept
             oweRestore();
         return;
     }
-    // Before the deactivation: a session left in play-and-record opens a
-    // headset's voice link again as soon as something activates it.
-    leaveRecordingCategory();
     @try {
-        NSError* error = nil;
-        [[AVAudioSession sharedInstance]
-            setActive:NO
-          withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                error:&error];
+        deactivate([AVAudioSession sharedInstance]);
     } @catch (NSException*) {
     }
+    // After the deactivation: a category changed on a session that is still
+    // active can stop another app's sound. A session left in play-and-record
+    // opens a headset's voice link again as soon as something activates it.
+    leaveRecordingCategory();
 }
 
 void preferIoCycle(Client client, double seconds) noexcept

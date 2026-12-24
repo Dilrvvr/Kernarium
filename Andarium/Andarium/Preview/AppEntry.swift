@@ -277,7 +277,8 @@ struct AppEntry {
         } else if screen.hasPrefix("session") || screen.hasPrefix("settings") || screen.hasPrefix("files")
             || screen.hasPrefix("recovery") || screen.hasPrefix("boot")
             || screen.hasPrefix("space-pause") || screen.hasPrefix("sms-") || screen.hasPrefix("add-home")
-            || Self.operationScreens.contains(screen) {
+            || Self.operationScreens.contains(screen)
+        {
             Tips.hideAllTipsForTesting()
         }
         try? Tips.configure([.displayFrequency(.immediate)])
@@ -295,16 +296,20 @@ struct AppEntry {
     func makeModel() -> AppModel {
         CaptureState.begin(screen: screen)
         applyColorScheme()
-        let lowSpace = lowSpace || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
+        let lowSpace =
+            lowSpace
+            || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
             || FailedStartPreview.lowSpaceScreens.contains(screen)
-        let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
+        let host =
+            WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
             ?? PreviewData.host(
                 lowSpace: lowSpace, device: device ?? Self.screenDevices[screen],
                 entitlements: entitlements ?? Self.screenEntitlements[screen], installation: installation)
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
         if ["welcome", "welcome-menu", "welcome-entitlements", "create", "create-low-space"].contains(screen)
-            || FailedStartPreview.welcomeScreens.contains(screen) {
+            || FailedStartPreview.welcomeScreens.contains(screen)
+        {
             guest = nil
         }
         let model = AppModel(
@@ -333,7 +338,8 @@ struct AppEntry {
         // (`home-background-no-bridge`).
         model.mediaPassthroughOffered = [
             "home-background", "home-background-pause", "home-background-picture",
-            "home-background-mac", "home-background-mac-picture", "settings-background-pause", "settings-background-media",
+            "home-background-mac", "home-background-mac-picture", "settings-background-pause",
+            "settings-background-media",
             "settings-background-picture",
         ].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
@@ -354,6 +360,7 @@ struct AppEntry {
             model.voiceOverRunning = { true }
             // The Simulator's VoiceOver is off and reports no end of a sentence.
             model.runStartAnnouncer = { _, finished in finished(true) }
+            model.handOverAnnouncer = { _, finished in finished(true) }
         }
         // `-keyBarVoiceOverFlips 4,8` switches the stand-in VoiceOver over at those seconds
         // after launch, as a person does mid-run: the key bar's space is kept for the run.
@@ -363,7 +370,8 @@ struct AppEntry {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(delay))
                     model.voiceOverRunning = { now }
-                    NotificationCenter.default.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+                    NotificationCenter.default.post(
+                        name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
                 }
             }
         }
@@ -454,21 +462,23 @@ struct AppEntry {
             model.previewNetworkNotice(.wifi)
         case "home-ended":
             // The card's own words, from the runtime's record of a kernel panic.
-            if let notice = SessionRecord(text: """
-                uml-session 1
-                state ended
-                end guest-panic
-                status 6
-                pid 1
-                message Attempted to kill init! exitcode=0x0000000b
+            if let notice = SessionRecord(
+                text: """
+                    uml-session 1
+                    state ended
+                    end guest-panic
+                    status 6
+                    pid 1
+                    message Attempted to kill init! exitcode=0x0000000b
 
-                """)?.notice(endedOutOfForeground: false) {
+                    """)?.notice(endedOutOfForeground: false)
+            {
                 model.notice = .sessionEnded(notice)
             }
         case "home-memory-warning", "system-memory-warning":
             model.guest = PreviewData.highMemoryGuest(on: host)
         case "home-options", "home-display", "home-capabilities", "home-backup", "system-edit",
-             "home-location-ask", "home-camera-ask", "home-performance", "home-no-performance":
+            "home-location-ask", "home-camera-ask", "home-performance", "home-no-performance":
             break
         case "home-background", "home-background-no-bridge", "home-background-mac", "home-background-mac-picture":
             break
@@ -535,9 +545,13 @@ struct AppEntry {
             model.guest?.clipboard = true
             model.previewClipboardSetup(screen)
         case "busy-create":
-            model.busy = BusyState(title: String(localized: "Creating virtual machine"), detail: String(localized: "Setting up Andarium with \(Formats.size(gib: 16))."), progress: 0.42)
+            model.busy = BusyState(
+                title: String(localized: "Creating virtual machine"),
+                detail: String(localized: "Setting up Andarium with \(Formats.size(gib: 16))."), progress: 0.42)
         case "busy-erase":
-            model.busy = BusyState(title: String(localized: "Erasing virtual machine"), detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0.65)
+            model.busy = BusyState(
+                title: String(localized: "Erasing virtual machine"),
+                detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0.65)
         case "boot":
             // The start applied the growth as it began.
             model.guest?.setCapacity(24)
@@ -589,20 +603,23 @@ struct AppEntry {
         case "boot-jit":
             model.preparingJit = true
             boot(.normal, stage: 0, seconds: 3)
-        case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard", "session-stats",
-             "session-power", "session-setup", "session-off", "session-left", "session-volume",
-             "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
-             "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
-             "session-thermal-off", "session-location-off", "session-location-not-allowed",
-             "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer",
+        case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard",
+            "session-stats",
+            "session-power", "session-setup", "session-off", "session-left", "session-volume",
+            "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
+            "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
+            "session-thermal-off", "session-location-off", "session-location-not-allowed",
+            "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer",
             "session-clipboard-stopped", "session-clipboard-asked":
             // `-statsOn YES` puts the statistics capsule over any of these screens.
             model.session.showStats = screen == "session-stats" || UserDefaults.standard.bool(forKey: "statsOn")
-            model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
+            model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(
+                screen)
             model.sessionPreset = SessionPreset(
                 volumePanel: screen == "session-volume",
                 powerMenu: screen == "session-power",
-                leftEdge: ["session-left", "session-closed-left", "session-volume", "session-tip-left"].contains(screen),
+                leftEdge: ["session-left", "session-closed-left", "session-volume", "session-tip-left"].contains(
+                    screen),
                 guestScreen: {
                     switch screen {
                     case "session-setup": .setup
@@ -634,9 +651,9 @@ struct AppEntry {
             // A measuring run reads the screen reader card's words from the frames this writes.
             if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",
-             "sms-bar-not-confirmed", "sms-bar-delivered-earlier", "sms-bar-not-sent", "sms-bar-uncertain",
-             "sms-bar-cut-off", "sms-bar-waiting", "sms-bar-bad-sender", "sms-bar-long-sender",
-             "sms-bar-no-sender", "sms-bar-too-long", "sms-bar-unsendable", "sms-bar-paused":
+            "sms-bar-not-confirmed", "sms-bar-delivered-earlier", "sms-bar-not-sent", "sms-bar-uncertain",
+            "sms-bar-cut-off", "sms-bar-waiting", "sms-bar-bad-sender", "sms-bar-long-sender",
+            "sms-bar-no-sender", "sms-bar-too-long", "sms-bar-unsendable", "sms-bar-paused":
             model.phase = .running(.normal)
             // `-androidScreen light` puts the bar over a light Android screen (the launcher's search).
             if UserDefaults.standard.string(forKey: "androidScreen") == "light" {
@@ -644,20 +661,23 @@ struct AppEntry {
             }
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb",
-             "settings-adb-commands", "settings-stats",
-             "settings-side-keys", "settings-feedback",
-             "settings-text-message", "settings-accessibility",
-             "settings-performance", "settings-performance-menu", "settings-performance-off",
-             "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
-             "settings-background-pause", "settings-background-media", "settings-background-picture",
-             "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
-             "install-app-bundle", "bug-report", "install-data", "install-done-without-data", "install-done-data-not-placed", "install-done-container",
-             "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-missing-split",
-             "install-part-too-large", "install-legacy-hint", "install-legacy-hint-data",
-             "settings-old-apps", "settings-old-apps-page", "settings-old-apps-turn-on", "settings-old-apps-turn-on-open",
-             "settings-old-apps-turn-off", "settings-old-apps-refused", "settings-old-apps-empty",
-             "settings-old-apps-failed", "settings-old-apps-loading",
-             "settings-port-forwarding", "settings-port-forwarding-page":
+            "settings-adb-commands", "settings-stats",
+            "settings-side-keys", "settings-feedback",
+            "settings-text-message", "settings-accessibility",
+            "settings-performance", "settings-performance-menu", "settings-performance-off",
+            "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
+            "settings-background-pause", "settings-background-media", "settings-background-picture",
+            "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
+            "install-app-bundle", "bug-report", "install-data", "install-done-without-data",
+            "install-done-data-not-placed", "install-done-container",
+            "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged",
+            "install-missing-split",
+            "install-part-too-large", "install-legacy-hint", "install-legacy-hint-data",
+            "settings-old-apps", "settings-old-apps-page", "settings-old-apps-turn-on",
+            "settings-old-apps-turn-on-open",
+            "settings-old-apps-turn-off", "settings-old-apps-refused", "settings-old-apps-empty",
+            "settings-old-apps-failed", "settings-old-apps-loading",
+            "settings-port-forwarding", "settings-port-forwarding-page":
             let session = model.session
             switch screen {
             case "settings-adb", "settings-adb-commands":
@@ -708,13 +728,15 @@ struct AppEntry {
         case "space-pause", "space-pause-short", "space-pause-shutting-down", "space-pause-pausing",
             "space-pause-running":
             model.phase = .running(.normal)
-            model.spacePause = switch screen {
-            case "space-pause-short": SpacePause(freeBytes: 1_200 * Limits.bytesPerMiB, stillShort: true)
-            case "space-pause-shutting-down": SpacePause(freeBytes: 820 * Limits.bytesPerMiB, working: .shuttingDown)
-            case "space-pause-pausing": SpacePause(freeBytes: 820 * Limits.bytesPerMiB, stage: .pausing)
-            case "space-pause-running": SpacePause(freeBytes: 820 * Limits.bytesPerMiB, stage: .notPaused)
-            default: SpacePause(freeBytes: 820 * Limits.bytesPerMiB)
-            }
+            model.spacePause =
+                switch screen {
+                case "space-pause-short": SpacePause(freeBytes: 1_200 * Limits.bytesPerMiB, stillShort: true)
+                case "space-pause-shutting-down":
+                    SpacePause(freeBytes: 820 * Limits.bytesPerMiB, working: .shuttingDown)
+                case "space-pause-pausing": SpacePause(freeBytes: 820 * Limits.bytesPerMiB, stage: .pausing)
+                case "space-pause-running": SpacePause(freeBytes: 820 * Limits.bytesPerMiB, stage: .notPaused)
+                default: SpacePause(freeBytes: 820 * Limits.bytesPerMiB)
+                }
             // A measuring run reads the card's words from the frames this writes.
             Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
@@ -737,9 +759,11 @@ struct AppEntry {
             }
             var recoveryPreset = SessionPreset(
                 settings: true, settingsLarge: true,
-                settingsScroll: !screen.hasPrefix("recovery-settings-adb") ? nil
-                    : !screen.hasSuffix("-commands") ? "developer"
-                    : screen.hasPrefix("recovery-settings-adb-local") ? "adb-commands-network" : "adb-commands-usb")
+                settingsScroll: !screen.hasPrefix("recovery-settings-adb")
+                    ? nil
+                    : !screen.hasSuffix("-commands")
+                        ? "developer"
+                        : screen.hasPrefix("recovery-settings-adb-local") ? "adb-commands-network" : "adb-commands-usb")
             if screen.hasPrefix("recovery-confirm-") {
                 recoveryPreset.recoveryConfirm = String(screen.dropFirst("recovery-confirm-".count))
             }
@@ -774,7 +798,7 @@ struct AppEntry {
             // What Stop on the slow-start notice leaves: the run ended by the person.
             model.fail(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: 203)
         case "feedback-boot", "feedback-boot-filled", "feedback-boot-details", "feedback-boot-finished",
-             "feedback-boot-removed":
+            "feedback-boot-removed":
             slowBoot(stage: 3, seconds: 197)
         case let name where AddToHomePreview.handles(name):
             AddToHomePreview.prepare(screen: name, model: model, freeze: freeze)
@@ -799,7 +823,8 @@ struct AppEntry {
         #endif
         if let statsReadings {
             model.session.readout = Readout(
-                previewReadings: statsReadings, memoryMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
+                previewReadings: statsReadings,
+                memoryMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
             )
             if let statsVramMiB { model.session.readout.vramUsedBytes = UInt64(statsVramMiB) * Limits.bytesPerMiB }
         }
@@ -886,15 +911,19 @@ struct AppEntry {
 
     /// The screens that show a guest operation on the full-screen overlay.
     private static let operationScreens: Set<String> = [
-        "bug-report", "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
-        "install-app-bundle", "install-data", "install-done-without-data", "install-done-data-not-placed", "install-done-container", "install-encrypted",
-        "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-missing-split", "install-part-too-large",
+        "bug-report", "install-apk", "install-parts", "install-legacy", "install-done", "install-failed",
+        "install-not-apk",
+        "install-app-bundle", "install-data", "install-done-without-data", "install-done-data-not-placed",
+        "install-done-container", "install-encrypted",
+        "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-missing-split",
+        "install-part-too-large",
         "install-legacy-hint", "install-legacy-hint-data",
     ]
     /// The ones that show how an install ended.
     private static let resultScreens: Set<String> = [
         "install-done", "install-failed", "install-not-apk", "install-app-bundle", "install-done-without-data",
-        "install-done-data-not-placed", "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged",
+        "install-done-data-not-placed", "install-encrypted", "install-damaged-or-encrypted", "install-no-app",
+        "install-damaged",
         "install-missing-split", "install-part-too-large", "install-legacy-hint", "install-legacy-hint-data",
     ]
 
@@ -918,7 +947,9 @@ struct AppEntry {
         case "recovery-stop-unknown":
             return BusyState(
                 title: String(localized: "Result unknown"),
-                detail: String(localized: "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."),
+                detail: String(
+                    localized:
+                        "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."),
                 result: BusyResult(style: .warning, dismiss: dismiss))
         case "recovery-saving-log":
             return BusyState(
@@ -954,25 +985,29 @@ struct AppEntry {
             )
         case "install-done-without-data", "install-done-data-not-placed", "install-done-container":
             // What the install's own card says for each of these endings.
-            let outcome: ApkInstallOutcome = switch screen {
-            case "install-done-without-data": .installedWithoutData
-            case "install-done-data-not-placed": .installedDataNotPlaced
-            default: .installed
-            }
+            let outcome: ApkInstallOutcome =
+                switch screen {
+                case "install-done-without-data": .installedWithoutData
+                case "install-done-data-not-placed": .installedDataNotPlaced
+                default: .installed
+                }
             let words = outcome.words(fileName: container)
             return BusyState(
                 title: words.title, detail: words.detail, result: BusyResult(style: words.style, dismiss: dismiss)
             )
-        case "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-part-too-large":
-            let refusal: InstallRefusal = switch screen {
-            case "install-encrypted": .encrypted
-            case "install-damaged-or-encrypted": .damagedOrEncrypted
-            case "install-no-app": .noApp
-            case "install-part-too-large": .partTooLarge
-            default: .damaged
-            }
+        case "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged",
+            "install-part-too-large":
+            let refusal: InstallRefusal =
+                switch screen {
+                case "install-encrypted": .encrypted
+                case "install-damaged-or-encrypted": .damagedOrEncrypted
+                case "install-no-app": .noApp
+                case "install-part-too-large": .partTooLarge
+                default: .damaged
+                }
             return BusyState(
-                title: AppModel.installFailure, detail: refusal.message, result: BusyResult(failed: true, dismiss: dismiss)
+                title: AppModel.installFailure, detail: refusal.message,
+                result: BusyResult(failed: true, dismiss: dismiss)
             )
         case "install-missing-split":
             return BusyState(
@@ -989,7 +1024,8 @@ struct AppEntry {
             )
         case "install-done":
             return BusyState(
-                title: String(localized: "App installed"), detail: String(localized: "\(file) is installed in the virtual machine."),
+                title: String(localized: "App installed"),
+                detail: String(localized: "\(file) is installed in the virtual machine."),
                 result: BusyResult(failed: false, dismiss: dismiss)
             )
         case "install-failed":
@@ -1128,7 +1164,7 @@ struct AppEntry {
         case "home-mic-alert":
             model.setMicrophone(true)
         case "home-location-alert", "home-location-restricted-alert", "home-location-services-off-alert",
-             "home-location-ask":
+            "home-location-ask":
             model.setLocation(true)
         case "home-location-approximate-alert":
             model.permissionPrompt = .location
@@ -1137,7 +1173,7 @@ struct AppEntry {
         case "erase":
             model.confirmingErase = true
         case "info", "info-acknowledgements", "info-license", "info-license-gpl", "whatsnew-info",
-             "whatsnew-history", "info-acknowledgements-root", "info-license-magisk":
+            "whatsnew-history", "info-acknowledgements-root", "info-license-magisk":
             model.sheet = .info
         #if FEEDBACK_MAIL
         case "home-menu", "welcome-menu":
@@ -1167,23 +1203,25 @@ struct AppEntry {
             try? await Task.sleep(for: .milliseconds(450))
             model.installPicked(PreviewData.sampleApk())
         case "settings-old-apps-turn-on", "settings-old-apps-turn-on-open", "settings-old-apps-turn-off",
-             "settings-old-apps-refused":
+            "settings-old-apps-refused":
             // The page is up behind the alert, as a tap on a switch leaves it.
             try? await Task.sleep(for: .milliseconds(1400))
             let pixel = ScriptedOldApps.sampleApps[0]
             let rally = ScriptedOldApps.sampleApps[1]
-            model.session.oldApps.prompt = switch screen {
-            case "settings-old-apps-turn-on": .turnOn(pixel, open: false)
-            case "settings-old-apps-turn-on-open": .turnOn(pixel, open: true)
-            case "settings-old-apps-turn-off": .turnOff(rally)
-            default: .notChanged
-            }
+            model.session.oldApps.prompt =
+                switch screen {
+                case "settings-old-apps-turn-on": .turnOn(pixel, open: false)
+                case "settings-old-apps-turn-on-open": .turnOn(pixel, open: true)
+                case "settings-old-apps-turn-off": .turnOff(rally)
+                default: .notChanged
+                }
         case "install-legacy" where play:
             // The whole install: Android takes its time over the first
             // attempt (`-legacyRefusalSeconds`, 8 by default: long enough to
             // unfold a folding iPhone meanwhile) and refuses the app for its
             // version; the answer decides the rest.
-            let refusalSeconds = UserDefaults.standard.string(forKey: "legacyRefusalSeconds").flatMap { Double($0) } ?? 8
+            let refusalSeconds =
+                UserDefaults.standard.string(forKey: "legacyRefusalSeconds").flatMap { Double($0) } ?? 8
             // The image lists one old app already; the one installed anyway joins it.
             let scripted = ScriptedOldApps(apps: [ScriptedOldApps.sampleApps[1]])
             model.scriptedOldApps = scripted
@@ -1193,14 +1231,19 @@ struct AppEntry {
                     update(BusyUpdate(progress: Double(step) / 10 * 0.8))
                 }
                 guard bypass else {
-                    update(BusyUpdate(detail: String(localized: "The virtual machine is installing the app\u{2026}"), cancellable: false))
+                    update(
+                        BusyUpdate(
+                            detail: String(localized: "The virtual machine is installing the app\u{2026}"),
+                            cancellable: false))
                     try await Task.sleep(for: .seconds(refusalSeconds))
                     throw LegacyApkRefused(target: LegacyTarget(appLevel: 7, requiredLevel: 24))
                 }
                 try await Task.sleep(for: .milliseconds(1200))
                 // The app is in, and the image's list has it now.
                 await scripted.install(
-                    OldApp(package: "com.example.pixelknights", label: "Pixel Knights", isOn: false, lastUpdate: Int(Date().timeIntervalSince1970)))
+                    OldApp(
+                        package: "com.example.pixelknights", label: "Pixel Knights", isOn: false,
+                        lastUpdate: Int(Date().timeIntervalSince1970)))
             }
             try? await Task.sleep(for: .milliseconds(450))
             model.installPicked(PreviewData.sampleApk())

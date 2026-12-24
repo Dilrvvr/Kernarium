@@ -86,6 +86,11 @@ extension SerialConsoleTests {
     /// Back to the framebuffer, the application's first mode, with no
     /// keyboard up.
     fileprivate func restore(_ app: Application) async throws {
+        // At launch the buttons are not yet in the accessibility tree.
+        try #require(
+            try await eventually { app.element("keyboardButton") != nil },
+            "the application shows no keyboardButton"
+        )
         if app.label(of: "displayModeButton") == "Show framebuffer" {
             try app.press("displayModeButton")
             #expect(

@@ -5,10 +5,12 @@
 #include "fixed_text.hpp"
 #include "guest_memory_budget.hpp"
 #include "platform/apple/os_process_entitlements.hpp"
+#include "platform/audio_figures.hpp"
 #include "platform/host_environment.hpp"
 #include "platform/host_wait.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -228,6 +230,8 @@ struct HistoryEntry final {
 os_unfair_lock history_lock = OS_UNFAIR_LOCK_INIT;
 HistoryEntry recent[memory_history_recent];
 HistoryEntry older[memory_history_older];
+/* Where the last memory slot's "sound" line stands, 0 while it has none. */
+std::size_t sound_line_offset{};
 std::uint64_t checkpoints_taken{};
 std::size_t older_kept{};
 /* The reading the next row is measured from (previous_valid), when it was
@@ -324,9 +328,9 @@ constexpr std::uint64_t thousands(std::uint64_t count) noexcept
  * (platform/background_figures.hpp), as one word. The x86-64 JIT's figures
  * (platform/x86_jit_figures.hpp) are MADE and PLACED, the units in thousands
  * rounded up, EVICTED, WRAPPED and LOST, the address spaces dropped and the
- * code buffers' wraps, and JITMS, the milliseconds of vCPU time in making and
- * placing; "-" without that JIT, or without a store to time. The row of the
- * older history sums its window. */
+ * segments the code pools gave up, and JITMS, the milliseconds of vCPU time in
+ * making and placing; "-" without that JIT, or without a store to time. The
+ * row of the older history sums its window. */
 Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 {
 	text.text("h ").number(entry.seconds)
@@ -456,6 +460,7 @@ void forget_history() noexcept
 	malloc_in_use = 0;
 	previous_valid = false;
 	stride_total = {};
+	sound_line_offset = 0;
 	os_unfair_lock_unlock(&history_lock);
 }
 
@@ -609,6 +614,81 @@ std::size_t first_row_that_fits(const Row (&rows)[history_rows],
 	return first;
 }
 
+/* A word of the sound line, by its enumerator. */
+template <typename Kind, std::size_t count>
+std::string_view sound_word(
+	const std::array<std::string_view, count> &words, Kind kind) noexcept
+{
+	const auto index = static_cast<std::size_t>(kind);
+	return index < count ? words[index] : "other";
+}
+
+/* " name value", or " name -" where there is nothing to say. An age beyond six
+ * digits, more than eleven days, is written as the largest of those. */
+Text &sound_value(
+	Text &text, std::string_view name, bool known, std::int64_t value) noexcept
+{
+	text.text(" ").text(name).text(" ");
+	return known ? text.number(std::min<std::int64_t>(value, 999999))
+		     : text.text("-");
+}
+
+/* The line "sound ...": the system's two answers about other apps' audio with
+ * their age, the last interruption, what each of the guest's two playback
+ * streams does and since when, and the last call the audio session refused;
+ * ages in seconds before the checkpoint. Numbers and the host's own words. */
+void sound_line(Text &text, const ::uml::platform::SoundFigures &sound) noexcept
+{
+	static constexpr std::array<std::string_view, 9> states{"none",
+		"stopped", "paused", "held", "muted", "failed", "playing",
+		"interrupted", "waiting"};
+	static constexpr std::array<std::string_view, 4> calls{
+		"none", "category", "activate", "deactivate"};
+	static constexpr std::array<std::string_view, 3> categories{
+		"other", "playback", "record"};
+	static constexpr std::array<std::string_view, 5> modes{
+		"other", "default", "movie", "spoken", "chat"};
+	static constexpr std::array<std::string_view,
+		::uml::platform::soundOutputs>
+		streams{"first", "second"};
+	const bool asked = sound.askedSeconds >= 0;
+	const bool began = sound.beganSeconds >= 0;
+	const bool ended = sound.endedSeconds >= 0;
+	text.text("sound");
+	sound_value(text, "other-holds", asked, sound.otherHolds ? 1 : 0);
+	sound_value(text, "other-heard", asked, sound.otherHeard ? 1 : 0);
+	sound_value(text, "asked", asked, sound.askedSeconds);
+	sound_value(text, "interrupted", began, sound.beganSeconds);
+	sound_value(text, "ended", ended, sound.endedSeconds);
+	sound_value(text, "advised", ended, sound.resumeAdvised ? 1 : 0);
+	for (std::size_t stream = 0; stream < streams.size(); ++stream) {
+		const auto &output = sound.outputs[stream];
+		text.text(" ").text(streams[stream]).text(" ").text(
+			sound_word(states, output.state));
+		sound_value(text, "for", output.seconds >= 0, output.seconds);
+	}
+	if (sound.refusedSeconds < 0) {
+		text.text(" refused -");
+		return;
+	}
+	text.text(" refused ").text(sound_word(calls, sound.call)).text(" ")
+		.number(sound.code).text(" ")
+		.text(sound_word(categories, sound.category)).text(" ")
+		.text(sound_word(modes, sound.mode));
+	sound_value(text, "ago", true, sound.refusedSeconds);
+}
+
+/* The line in the bytes it always takes, so that a change can rewrite it where
+ * it stands. */
+void padded_sound_line(char (&line)[session_sound_line_bytes],
+	const ::uml::platform::SoundFigures &sound) noexcept
+{
+	Text text{line, sizeof(line) - 1};
+	sound_line(text, sound);
+	std::memset(line + text.size(), ' ', sizeof(line) - 1 - text.size());
+	line[sizeof(line) - 1] = '\n';
+}
+
 /* The memory slot: the format line, then the process's footprint, its peak
  * and what its limit leaves, in bytes; with a terms reader, the terms now and
  * at the highest checkpoint and the history, in MiB and the figures of the run
@@ -618,6 +698,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 {
 	static char slot[memory_slot_size];
 	os_unfair_lock_lock(&history_lock);
+	sound_line_offset = 0;
 	Text text{slot, sizeof(slot) - 1};
 	const std::int64_t at = now();
 	text.text("uml-session 9\nmemory at ").number(at);
@@ -739,13 +820,19 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 				.number(figures.jit_vcpus)
 				.text(" spaces ")
 				.number(figures.jit_spaces)
-				.text(" buffer-kib ")
-				.number(figures.jit_buffer_kib)
+				.text(" pool-kib ")
+				.number(figures.jit_pool_kib)
 				.text(" store-kib ")
 				.number(figures.jit_store_kib)
 				.text(" region-mib ")
 				.number(figures.jit_region_mib)
 				.text("\n");
+		if ((figures.sources & RunFigures::sound) != 0) {
+			char line[session_sound_line_bytes];
+			padded_sound_line(line, figures.sound_figures);
+			sound_line_offset = text.size();
+			text.text({line, sizeof(line)});
+		}
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
@@ -1316,25 +1403,84 @@ void write_camera_slot(int descriptor) noexcept
 	} while (written < 0 && errno == EINTR);
 }
 
-/* Waits one checkpoint interval inside libsystem_kernel alone: the thread
- * fence defers a thread inside libsystem_c (nanosleep, usleep) on every pass,
- * and so never holds this uml-* thread. */
-void wait_for_next_checkpoint() noexcept
+/* Signalled when what the sound does changes (platform/audio_figures.hpp).
+ * Made before the thread that waits on it, and never destroyed. One signal
+ * stands for every change until the thread takes it, so that a burst of them
+ * rewrites the line once or twice. */
+semaphore_t checkpoint_wake{};
+std::atomic<bool> sound_changed{false};
+
+void wake_for_sound() noexcept
+{
+	if (!sound_changed.exchange(true, std::memory_order_acq_rel))
+		(void)semaphore_signal(checkpoint_wake);
+}
+
+/* The "sound" line of the last memory slot, rewritten where it stands with
+ * what the sound does now. */
+void rewrite_sound_line(int descriptor) noexcept
+{
+	static char line[session_sound_line_bytes];
+	os_unfair_lock_lock(&history_lock);
+	if (descriptor >= 0 && sound_line_offset != 0) {
+		padded_sound_line(line, ::uml::platform::soundFigures());
+		ssize_t written;
+		do {
+			written = pwrite(descriptor, line, sizeof(line),
+				static_cast<off_t>(sound_line_offset));
+		} while (written < 0 && errno == EINTR);
+	}
+	os_unfair_lock_unlock(&history_lock);
+}
+
+/* Waits inside libsystem_kernel alone: the thread fence defers a thread inside
+ * libsystem_c (nanosleep, usleep) on every pass, and so never holds this uml-*
+ * thread. True when the sound changed first, false at `due`. */
+bool wait_for_sound_until(std::uint64_t due) noexcept
 {
 	mach_timebase_info_data_t base{};
 	(void)mach_timebase_info(&base);
-	const std::uint64_t deadline = mach_absolute_time() +
-		static_cast<std::uint64_t>(memory_checkpoint_interval_ms) *
-		1000000ULL * base.denom / base.numer;
-	while (mach_wait_until(deadline) == KERN_ABORTED) {
+	while (checkpoint_wake != MACH_PORT_NULL) {
+		const std::uint64_t now = mach_absolute_time();
+		if (now >= due)
+			return false;
+		const std::uint64_t left = (due - now) * base.numer / base.denom;
+		const mach_timespec_t span{
+			static_cast<unsigned>(left / 1000000000ULL),
+			static_cast<clock_res_t>(left % 1000000000ULL)};
+		const kern_return_t waited =
+			semaphore_timedwait(checkpoint_wake, span);
+		if (waited == KERN_SUCCESS)
+			return true;
+		if (waited == KERN_OPERATION_TIMED_OUT)
+			return false;
+		if (waited != KERN_ABORTED)
+			break;
 	}
+	while (mach_wait_until(due) == KERN_ABORTED) {
+	}
+	return false;
 }
 
 void *checkpoint_memory(void *) noexcept
 {
 	(void)pthread_setname_np("uml-session-record");
+	mach_timebase_info_data_t base{};
+	(void)mach_timebase_info(&base);
 	for (;;) {
-		wait_for_next_checkpoint();
+		const std::uint64_t due = mach_absolute_time() +
+			static_cast<std::uint64_t>(memory_checkpoint_interval_ms) *
+			1000000ULL * base.denom / base.numer;
+		while (wait_for_sound_until(due)) {
+			/* Taken before the figures are read: a change made after
+			 * this signals again. An exchange, so that what the
+			 * signalling thread stored is read. */
+			(void)sound_changed.exchange(false,
+				std::memory_order_acq_rel);
+			if (session_open.load(std::memory_order_acquire))
+				rewrite_sound_line(record_descriptor.load(
+					std::memory_order_acquire));
+		}
 		if (session_open.load(std::memory_order_acquire))
 			checkpoint_session_memory();
 	}
@@ -1359,6 +1505,11 @@ void start_checkpoints() noexcept
 		(void)pthread_attr_setdetachstate(&attributes,
 			PTHREAD_CREATE_DETACHED);
 		(void)pthread_attr_setstacksize(&attributes, 64 * 1024);
+		if (semaphore_create(mach_task_self(), &checkpoint_wake,
+			    SYNC_POLICY_FIFO, 0) == KERN_SUCCESS) {
+			sound_changed.store(false, std::memory_order_release);
+			::uml::platform::setSoundObserver(&wake_for_sound);
+		}
 		if (pthread_create(&thread, &attributes, checkpoint_memory,
 			    nullptr) != 0)
 			checkpoint_thread_started.store(false);

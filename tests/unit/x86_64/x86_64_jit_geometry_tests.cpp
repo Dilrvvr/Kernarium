@@ -16,6 +16,8 @@
 #include "runtime/guest_memory_budget.hpp"
 #include "runtime/x86_jit_device.hpp"
 
+#include <FEXCore/Core/EmbedderCodePool.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -42,55 +44,88 @@ void expect(bool condition, const std::string &what)
 	++failures;
 }
 
+/* What a context would take with `share` bytes of code of its own, which is
+ * what a budget is divided by: its code, dispatcher, software TLB, call-return
+ * stack, first lookup level, block metadata and pages. A vCPU's pool and the
+ * contexts that share it take no more. */
+std::size_t context_of_its_own(std::size_t share, std::size_t l1)
+{
+	return share + jit::dispatcher_bytes + jit::software_tlb_bytes +
+		jit::call_return_resident_bytes + l1 * jit::lookup_entry_bytes +
+		share / jit::code_metadata_divisor + jit::code_page_registry_bytes +
+		jit::maximum_tracked_pages_for(share) * jit::tracked_page_entry_bytes;
+}
+
+std::size_t pool_tables(std::size_t pool)
+{
+	return FEXCore::Context::EmbedderCodePool::TableBytes(pool);
+}
+
+/* Whether the pool and its tables are more than the code and block metadata of
+ * the awake contexts' shares, or the whole more than those contexts would
+ * take, or the region past the ceiling. */
+bool past_its_contexts(const jit::JitCacheGeometry &geometry)
+{
+	const auto awake = geometry.awake_spaces_per_executor;
+	return geometry.code_pool_bytes + pool_tables(geometry.code_pool_bytes) >
+			awake * (geometry.code_share_bytes +
+					geometry.code_share_bytes /
+						jit::code_metadata_divisor) ||
+		geometry.retained_bytes_per_executor() >
+			awake * context_of_its_own(geometry.code_share_bytes,
+				geometry.lookup_l1_entries) ||
+		geometry.executable_bytes() > owner::maximum_executable_region_bytes;
+}
+
 /* What every valid geometry holds, whatever budget it came from. */
 void expect_well_formed(const jit::JitCacheGeometry &geometry, std::size_t total,
 	unsigned executors, std::size_t cap, const std::string &what)
 {
 	expect(geometry.valid(), what + ": valid");
 	expect(geometry.executors == executors, what + ": executors");
-	expect(geometry.spaces_per_executor == jit::maximum_spaces_per_executor ||
-			geometry.spaces_per_executor == jit::maximum_spaces_per_executor / 2,
+	expect(geometry.awake_spaces_per_executor == jit::maximum_awake_spaces_per_executor ||
+			geometry.awake_spaces_per_executor ==
+				jit::maximum_awake_spaces_per_executor / 2,
+		what + ": awake spaces");
+	expect(geometry.awake_spaces_per_executor >=
+				jit::minimum_awake_spaces_per_executor &&
+			geometry.spaces_per_executor ==
+				geometry.awake_spaces_per_executor * jit::kept_spaces_per_awake_space,
 		what + ": spaces");
-	expect(geometry.spaces_per_executor >= jit::minimum_spaces_per_executor &&
-			geometry.spaces_per_executor <= jit::maximum_spaces_per_executor,
-		what + ": spaces within the limits");
-	expect(geometry.code_buffer_bytes >= jit::minimum_code_buffer_bytes &&
-			geometry.code_buffer_bytes <= jit::maximum_code_buffer_bytes &&
-			geometry.code_buffer_bytes % jit::executable_granule_bytes == 0,
-		what + ": buffer is whole granules within the limits");
+	expect(geometry.code_share_bytes >= jit::minimum_code_share_bytes &&
+			geometry.code_share_bytes <= jit::maximum_code_share_bytes &&
+			geometry.code_share_bytes % jit::executable_granule_bytes == 0,
+		what + ": a share is whole granules within the limits");
+	expect(geometry.code_pool_bytes >= 4 * jit::code_pool_segment_bytes &&
+			geometry.code_pool_bytes % jit::code_pool_segment_bytes == 0,
+		what + ": the pool is at least four whole segments");
 	expect(geometry.lookup_l1_entries >= jit::minimum_lookup_l1_entries &&
 			geometry.lookup_l1_entries <= jit::maximum_lookup_l1_entries &&
 			(geometry.lookup_l1_entries & (geometry.lookup_l1_entries - 1)) == 0,
 		what + ": the first level is a power of two within the limits");
 	expect(geometry.lookup_l1_entries ==
-			jit::lookup_l1_entries_for(geometry.code_buffer_bytes),
-		what + ": the first level follows the buffer");
+			jit::lookup_l1_entries_for(geometry.code_share_bytes),
+		what + ": the first level follows the share");
 	const auto each = std::min(cap, total / executors);
-	expect(geometry.retained_bytes_per_space() * geometry.spaces_per_executor <= each,
-		what + ": an engine's contexts fit its share");
+	expect(geometry.retained_bytes_per_executor() <= each,
+		what + ": an engine fits its share of the budget");
 	expect(geometry.total_bytes() <= total,
 		what + ": the geometry charges no more than the budget");
-	expect(geometry.executable_bytes() <= owner::maximum_executable_region_bytes,
-		what + ": the region fits the shared ceiling");
+	expect(!past_its_contexts(geometry),
+		what + ": no more than its awake contexts would take by themselves");
 	expect(geometry.executable_bytes() <= geometry.total_bytes(),
 		what + ": the region is part of what is charged");
 	expect(geometry.executable_bytes() % jit::executable_granule_bytes == 0 &&
 			geometry.executable_bytes() ==
-				executors * geometry.spaces_per_executor *
-					geometry.executable_bytes_per_space(),
-		what + ": the region is every context's blocks in whole granules");
-	/* The buffer is the largest the share holds: one more granule would not
-	 * fit, unless the buffer is at its limit. */
-	if (geometry.code_buffer_bytes < jit::maximum_code_buffer_bytes) {
-		auto larger = geometry;
-		larger.code_buffer_bytes += jit::executable_granule_bytes;
-		larger.lookup_l1_entries =
-			jit::lookup_l1_entries_for(larger.code_buffer_bytes);
-		expect(larger.retained_bytes_per_space() *
-					geometry.spaces_per_executor > each ||
-					larger.executable_bytes() > owner::maximum_executable_region_bytes,
-			what + ": a larger buffer would not fit");
-	}
+				executors * geometry.executable_bytes_per_executor() &&
+			geometry.executable_bytes_per_executor() ==
+				geometry.code_pool_bytes +
+					geometry.spaces_per_executor * jit::dispatcher_bytes,
+		what + ": the region is every pool and dispatcher in whole granules");
+	/* The pool is the longest: one more segment would not fit. */
+	auto longer = geometry;
+	longer.code_pool_bytes += jit::code_pool_segment_bytes;
+	expect(past_its_contexts(longer), what + ": a longer pool would not fit");
 }
 
 void the_geometry_of_a_budget_obeys_every_named_limit()
@@ -140,9 +175,10 @@ void a_budget_below_the_least_geometry_has_none()
 		expect(!jit::derive_jit_cache_geometry(smallest - 1, executors).valid(),
 			"a byte under the least budget has none");
 		const auto geometry = jit::derive_jit_cache_geometry(smallest, executors);
-		expect(geometry.spaces_per_executor == jit::minimum_spaces_per_executor &&
-				geometry.code_buffer_bytes == jit::minimum_code_buffer_bytes,
-			"the least budget is the fewest spaces of the least buffers");
+		expect(geometry.awake_spaces_per_executor ==
+					jit::minimum_awake_spaces_per_executor &&
+				geometry.code_share_bytes < 2 * jit::minimum_code_share_bytes,
+			"the least budget is the fewest spaces of about the least shares");
 	}
 	expect(!jit::derive_jit_cache_geometry(0, 4).valid() &&
 			!jit::derive_jit_cache_geometry(512 * mib, 0).valid() &&
@@ -155,32 +191,33 @@ void a_budget_below_the_least_geometry_has_none()
 		"an invalid pair has a region");
 }
 
-void more_budget_never_makes_a_smaller_buffer_or_fewer_spaces()
+void more_budget_never_makes_a_smaller_pool_and_fewer_spaces()
 {
 	for (const unsigned executors : {1U, 2U, 4U, 6U, 8U}) {
-		std::size_t buffer = 0;
+		std::size_t pool = 0;
 		std::size_t spaces = 0;
 		for (std::size_t total = 16 * mib; total <= 1024 * mib; total += 8 * mib) {
 			const auto geometry = jit::derive_jit_cache_geometry(total, executors);
 			if (!geometry.valid())
 				continue;
-			/* Halving the spaces to give each a larger buffer is the one
-			 * step down in the count, and it is a step up in the buffer. */
+			/* Halving the awake spaces to give each a larger share is the
+			 * one step down in the count, and the pool may shrink with it
+			 * only by the tables the fewer contexts leave. */
 			expect(geometry.spaces_per_executor >= spaces ||
-					geometry.code_buffer_bytes >= buffer,
+					geometry.code_pool_bytes >= pool,
 				"a larger budget took away both");
 			if (geometry.spaces_per_executor == spaces)
-				expect(geometry.code_buffer_bytes >= buffer,
-					"a larger budget shrank the buffer");
-			buffer = geometry.code_buffer_bytes;
+				expect(geometry.code_pool_bytes >= pool,
+					"a larger budget shrank the pool");
+			pool = geometry.code_pool_bytes;
 			spaces = geometry.spaces_per_executor;
 		}
 	}
 }
 
 /* The private per-executor cap bounds an engine whatever the budget, and the
- * buffer's own limit bounds a buffer: a budget far past both stops growing. */
-void the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget()
+ * share's own limit bounds a pool: a budget far past both stops growing. */
+void the_per_executor_cap_and_the_share_limit_stop_a_large_budget()
 {
 	const auto capped = jit::derive_jit_cache_geometry(
 		4096 * mib, 2, 64 * mib);
@@ -191,36 +228,38 @@ void the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget()
 		"the executors' caps were exceeded");
 	const auto huge = jit::derive_jit_cache_geometry(
 		4096 * mib, 1, jit::default_cache_budget_per_executor);
-	expect(huge.code_buffer_bytes == jit::maximum_code_buffer_bytes,
-		"a buffer passed its limit");
-	expect(huge.spaces_per_executor == jit::maximum_spaces_per_executor,
+	expect(huge.code_share_bytes == jit::maximum_code_share_bytes,
+		"a share passed its limit");
+	expect(huge.awake_spaces_per_executor == jit::maximum_awake_spaces_per_executor,
 		"a large budget took more spaces than the limit");
+	expect(huge.code_pool_bytes <= FEXCore::Context::EmbedderCodePool::MaximumBytes,
+		"a pool longer than a branch reaches across");
 	expect(huge.total_bytes() <= jit::default_cache_budget_per_executor,
 		"the default per-executor cap was exceeded");
 }
 
 /* The device classes of the memory table (runtime/guest_memory_budget.hpp)
  * under the named step: the region each needs fits the budget the class
- * gives without shrinking its code buffers. */
+ * gives without shrinking its shares. */
 struct Device {
 	std::uint32_t limit_mib;
 	unsigned vcpus;
 	std::size_t guest_mib;
-	std::size_t spaces;
-	std::size_t buffer_kib;
-	std::size_t region_kib;
+	std::size_t awake;
+	std::size_t share_kib;
+	std::size_t pool_kib;
 };
 
 constexpr Device devices[] = {
-	{2867, 6, 1536, 4, 7616, 183552},
-	{4096, 6, 2560, 4, 7616, 183552},
-	{4608, 6, 3072, 4, 7616, 183552},
-	{5632, 6, 3584, 4, 11408, 274560},
-	{6144, 6, 4096, 4, 11408, 274560},
-	{6144, 8, 4096, 4, 9040, 290304},
-	{8192, 6, 4096, 4, 15376, 369792},
-	{8192, 8, 4096, 4, 12032, 386048},
-	{12288, 8, 4096, 4, 12032, 386048},
+	{2867, 6, 1536, 4, 7616, 27264},
+	{4096, 6, 2560, 4, 7616, 27264},
+	{4608, 6, 3072, 4, 7616, 27264},
+	{5632, 6, 3584, 4, 11408, 41344},
+	{6144, 6, 4096, 4, 11408, 41344},
+	{6144, 8, 4096, 4, 9040, 32640},
+	{8192, 6, 4096, 4, 15376, 56832},
+	{8192, 8, 4096, 4, 12032, 43904},
+	{12288, 8, 4096, 4, 12032, 43904},
 };
 
 void every_device_class_has_a_geometry_inside_its_budget()
@@ -237,11 +276,15 @@ void every_device_class_has_a_geometry_inside_its_budget()
 			std::to_string(device.vcpus) + " vCPUs";
 		expect_well_formed(geometry, total, device.vcpus,
 			jit::default_cache_budget_per_executor, what);
-		expect(geometry.spaces_per_executor == device.spaces, what + ": spaces");
-		expect(geometry.code_buffer_bytes == device.buffer_kib * kib,
-			what + ": buffer");
-		expect(geometry.executable_bytes() == device.region_kib * kib,
-			what + ": region");
+		expect(geometry.awake_spaces_per_executor == device.awake,
+			what + ": awake spaces");
+		expect(geometry.code_share_bytes == device.share_kib * kib,
+			what + ": share");
+		std::printf("%s: share %zu KiB, pool %zu KiB, tables %zu KiB\n", what.c_str(),
+			geometry.code_share_bytes / kib, geometry.code_pool_bytes / kib,
+			pool_tables(geometry.code_pool_bytes) / kib);
+		expect(geometry.code_pool_bytes == device.pool_kib * kib,
+			what + ": pool");
 		expect(geometry.executable_bytes() < total,
 			what + ": the region is under the whole budget");
 		/* What FEXCore is given is the geometry's: the engine's first
@@ -254,8 +297,8 @@ void every_device_class_has_a_geometry_inside_its_budget()
 				geometry.lookup_l1_entries < 64 * kib,
 			what + ": the first level FEXCore is given");
 		expect(engine.maximum_tracked_pages() ==
-				jit::maximum_tracked_pages_for(geometry.code_buffer_bytes),
-			what + ": the pages a space may count");
+				jit::maximum_tracked_pages_for(geometry.code_pool_bytes),
+			what + ": the pages the spaces may count");
 	}
 }
 
@@ -355,39 +398,30 @@ void application_planning_budgets_stay_below_the_ceiling()
 	 * by sweeping the interval that contains all their budgets. A geometry
 	 * can change only at a whole multiple of the per-context charge quantum. */
 	constexpr std::size_t quantum = 2 * kib;
-	for (auto buffer = jit::minimum_code_buffer_bytes;
-	     buffer <= jit::maximum_code_buffer_bytes;
-	     buffer += jit::executable_granule_bytes) {
-		const jit::JitCacheGeometry space{1, jit::maximum_spaces_per_executor,
-			buffer, jit::lookup_l1_entries_for(buffer)};
-		expect(space.retained_bytes_per_space() % quantum == 0,
+	for (auto share = jit::minimum_code_share_bytes;
+	     share <= jit::maximum_code_share_bytes;
+	     share += jit::executable_granule_bytes)
+		expect(context_of_its_own(share, jit::lookup_l1_entries_for(share)) %
+					quantum == 0,
 			"the sweep quantum must divide every context's charge");
-	}
 	std::size_t maximum = 0;
 	for (unsigned vcpus = 1; vcpus <= budget::measured_vcpu_maximum; ++vcpus) {
 		const auto minimum = budget::x86_jit_cache_budget(
 			budget::guest_memory_minimum_mib * mib, 1, vcpus);
 		const auto largest = budget::gadget_cache_cap(vcpus) +
 			budget::x86_jit_cache_extra(budget::guest_memory_range_maximum_mib * mib);
-		/* A ceiling that falls between buffer steps can bind without any
-		 * result equaling it. Check the first uncapped buffer that could
-		 * reach it with each supported context count. */
-		for (const auto spaces :
-		     {jit::minimum_spaces_per_executor, jit::maximum_spaces_per_executor}) {
-			const auto step = vcpus * spaces * jit::executable_granule_bytes;
-			const auto granules =
-				(owner::maximum_executable_region_bytes + step - 1) / step;
-			const auto buffer = granules * jit::executable_granule_bytes -
-				jit::dispatcher_bytes;
-			const jit::JitCacheGeometry first{vcpus, spaces, buffer,
-				jit::lookup_l1_entries_for(buffer)};
-			expect(!first.valid() || first.total_bytes() > largest,
+		for (auto total = minimum / quantum * quantum; total <= largest;
+		     total += quantum) {
+			const auto geometry = jit::derive_jit_cache_geometry(total, vcpus);
+			maximum = std::max(maximum, geometry.executable_bytes());
+			/* A share the ceiling capped would show the budget as one the
+			 * region cannot use. */
+			expect(!geometry.valid() ||
+					vcpus * geometry.awake_spaces_per_executor *
+							(geometry.code_share_bytes + jit::dispatcher_bytes) <
+						owner::maximum_executable_region_bytes,
 				"an x86-64 application budget can fund a region at the ceiling");
 		}
-		for (auto total = minimum / quantum * quantum; total <= largest;
-		     total += quantum)
-			maximum = std::max(maximum,
-				jit::derive_jit_cache_geometry(total, vcpus).executable_bytes());
 	}
 	std::printf("Largest x86-64 application region with a planning limit: %zu KiB\n",
 		maximum / kib);
@@ -397,31 +431,21 @@ void application_planning_budgets_stay_below_the_ceiling()
 
 void explicit_vcpus_fit_the_ceiling_at_its_edges()
 {
-	/* At 16 vCPUs, four contexts each add exactly 1 MiB to the region
-	 * when each context takes one more granule. */
-	for (const auto region_mib : {399U, 400U, 401U}) {
-		const auto buffer = region_mib * mib / (16 * 4) - jit::dispatcher_bytes;
-		const jit::JitCacheGeometry uncapped{16, 4,
-			buffer, jit::lookup_l1_entries_for(buffer)};
-		const auto total = uncapped.total_bytes();
-		const auto geometry = jit::derive_jit_cache_geometry(total, 16);
-		expect_well_formed(geometry, total, 16,
-			jit::default_cache_budget_per_executor, "explicit 16 vCPUs");
-		expect(geometry.spaces_per_executor == uncapped.spaces_per_executor &&
-				geometry.executable_bytes() == std::min(region_mib, 400U) * mib,
-			"16-vCPU geometry at the ceiling boundary");
-	}
+	/* 16 vCPUs, past the budgets the ceiling can serve: each context's share
+	 * is capped, and every vCPU's pool and dispatchers fit the region. */
+	const auto ample = jit::derive_jit_cache_geometry(16 * 1024 * mib, 16);
+	expect_well_formed(ample, 16 * 1024 * mib, 16,
+		jit::default_cache_budget_per_executor, "explicit 16 vCPUs");
+	expect(ample.awake_spaces_per_executor == jit::maximum_awake_spaces_per_executor &&
+			ample.code_share_bytes == owner::maximum_executable_region_bytes /
+				(16 * jit::maximum_awake_spaces_per_executor) - jit::dispatcher_bytes,
+		"16-vCPU geometry at the ceiling");
 
-	const jit::JitCacheGeometry minimum{64, 2, jit::minimum_code_buffer_bytes,
-		jit::minimum_lookup_l1_entries};
-	expect(minimum.executable_bytes() == 68 * mib &&
-			jit::derive_jit_cache_geometry(minimum.total_bytes(), 64) == minimum &&
-			!jit::derive_jit_cache_geometry(minimum.total_bytes() - 1, 64).valid(),
-		"64 vCPUs fit at the minimum budget");
-	const auto capped = jit::derive_jit_cache_geometry(16 * 1024 * mib, 64);
-	expect(capped.spaces_per_executor == 4 &&
-			capped.code_buffer_bytes == 1568 * kib &&
-			capped.executable_bytes() == 400 * mib,
+	const auto crowded = jit::derive_jit_cache_geometry(16 * 1024 * mib, 64);
+	expect_well_formed(crowded, 16 * 1024 * mib, 64,
+		jit::default_cache_budget_per_executor, "64 vCPUs");
+	expect(crowded.awake_spaces_per_executor == jit::maximum_awake_spaces_per_executor &&
+			crowded.code_share_bytes == 1568 * kib,
 		"64 vCPUs retain four usable contexts at the ceiling");
 }
 
@@ -429,9 +453,10 @@ void the_published_options_are_the_geometrys()
 {
 	const auto geometry = jit::derive_jit_cache_geometry(272 * mib, 6);
 	const auto options = jit::engine_options_for(geometry);
-	expect(options.code_buffer_bytes == geometry.code_buffer_bytes &&
+	expect(options.code_pool_bytes == geometry.code_pool_bytes &&
 			options.lookup_l1_entries == geometry.lookup_l1_entries &&
 			options.maximum_spaces == geometry.spaces_per_executor &&
+			options.awake_spaces == geometry.awake_spaces_per_executor &&
 			options.generation_live == nullptr,
 		"the engine's options are not the geometry");
 }
@@ -543,8 +568,8 @@ int main()
 {
 	the_geometry_of_a_budget_obeys_every_named_limit();
 	a_budget_below_the_least_geometry_has_none();
-	more_budget_never_makes_a_smaller_buffer_or_fewer_spaces();
-	the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget();
+	more_budget_never_makes_a_smaller_pool_and_fewer_spaces();
+	the_per_executor_cap_and_the_share_limit_stop_a_large_budget();
 	every_device_class_has_a_geometry_inside_its_budget();
 	a_mac_told_to_be_a_device_plans_its_figures();
 	a_window_that_takes_the_plan_runs_by_the_devices_rules();

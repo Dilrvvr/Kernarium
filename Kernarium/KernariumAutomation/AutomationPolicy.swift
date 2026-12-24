@@ -16,6 +16,54 @@ enum AutomationPolicy {
     static let defaultBound: TimeInterval = 120
     static let maximumBound: TimeInterval = 86400
 
+    /// The operations that synthesize an event. Before one, XCTest looks for
+    /// an interruption, an alert or a modal card, and answers what it finds by
+    /// tapping its cancel or first button.
+    static let eventOperations: Set<String> = ["tap", "double-tap", "drag", "type", "key", "keys"]
+
+    /// Makes every application of `type` say that it handles no interruptions,
+    /// so that XCTest answers no alert and no card. False when `type` has no
+    /// such private property: nothing that synthesizes an event is run then.
+    static func refuseInterruptionHandling(
+        by type: AnyClass, property: String = "doesNotHandleUIInterruptions"
+    ) -> Bool {
+        guard let getter = class_getInstanceMethod(type, NSSelectorFromString(property)) else {
+            return false
+        }
+        let always: @convention(block) (AnyObject) -> Bool = { _ in true }
+        method_setImplementation(getter, imp_implementationWithBlock(always))
+        return true
+    }
+
+    /// Why `operation` is not run at all: nil when nothing says so.
+    static func eventRefusal(operation: String, interruptionsRefused: Bool) -> String? {
+        if !interruptionsRefused && eventOperations.contains(operation) {
+            return "nothing was sent: this XCTest cannot be told to answer no alert"
+        }
+        return nil
+    }
+
+    /// Where VoiceOver shows dialogs of its own.
+    static let settings = "com.apple.Preferences"
+
+    /// The button of one of VoiceOver's own dialogs that a double tap in
+    /// Settings may activate: nil for every other dialog. A dialog is known by
+    /// its title, which names VoiceOver, and by its buttons, never by their
+    /// places: the help shown at switch-on (one button), the question at
+    /// switch-off, and the request to send notifications, which is only ever
+    /// declined.
+    static func voiceOverButton(title: String, buttons: [String]) -> String? {
+        guard title.contains("VoiceOver") || title.contains("旁白") else { return nil }
+        let known: [(buttons: Set<String>, answer: String)] = [
+            (["OK"], "OK"), (["好"], "好"),
+            (["Cancel", "OK"], "OK"), (["取消", "好"], "好"),
+            (["Don’t Allow", "Allow"], "Don’t Allow"), (["Don't Allow", "Allow"], "Don't Allow"),
+            (["不允许", "允许"], "不允许"),
+        ]
+        guard Set(buttons).count == buttons.count else { return nil }
+        return known.first { $0.buttons == Set(buttons) }?.answer
+    }
+
     /// The seconds within which a command whose sender waits `within` of them
     /// is answered.
     static func answerBound(within: Double?) -> TimeInterval {
@@ -213,15 +261,15 @@ final class AutomationAnswers: @unchecked Sendable {
     }
 
     /// What to answer a command that waits while another runs, if anything:
-    /// `stop` at once, any other once its own bound has passed. A command
-    /// answered here is not run.
+    /// `ping` and `stop` at once, any other once its own bound has passed. A
+    /// command answered here is not run.
     func waiting(id: String, op: String, within: Double?, now: Date) -> [String: Any]? {
         lock.withLock {
             guard let command = running, command.id != id else { return nil }
             let arrival = arrivals[id] ?? now
             arrivals[id] = arrival
-            if op == "stop" {
-                stopAsked = true
+            if op == "ping" || op == "stop" {
+                stopAsked = stopAsked || op == "stop"
                 arrivals[id] = nil
                 return ["ok": true, "busy": command.op]
             }
