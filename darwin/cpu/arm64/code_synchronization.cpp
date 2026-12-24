@@ -26,6 +26,9 @@ constexpr std::uint64_t page_bytes = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr std::uint32_t ic_ivau_x0 = 0xd50b'7520U;
 /* b.lo back to the instruction three words before. */
 constexpr std::uint32_t branch_lower_back = 0x54ff'ffa3U;
+/* NZCV of the loop's compare while the address is below the limit and neither
+ * has a top byte: N alone. */
+constexpr std::uint32_t below_limit_flags = 0x8000'0000U;
 
 } // namespace
 
@@ -142,6 +145,10 @@ void fuse_code_synchronization(CpuState &cpu,
 	}
 	published_address = no_published_code;
 	cpu.registers[address_register] = last;
+	/* A turn was taken, so the guest's last compare was of this address;
+	 * before the first one the flags are whatever came before the loop. */
+	if (last != published)
+		cpu.nzcv = below_limit_flags;
 }
 
 } // namespace uml::cpu::arm64

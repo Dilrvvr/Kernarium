@@ -9,8 +9,9 @@
  *
  * The rows: both forms of the add; one line before the limit; steps that
  * cross page edges; a range longer than one call publishes; a page nothing
- * maps in the middle; loops that differ from it in one word; steps and
- * addresses it leaves alone; and the stepping guest itself.
+ * maps in the middle; a run that ends right after the fused turns; loops that
+ * differ from it in one word; steps and addresses it leaves alone; and the
+ * stepping guest itself.
  */
 #include "arm64_cross_generation_test_support.hpp"
 
@@ -116,26 +117,33 @@ arm64::CpuState state_of(const Loop &loop)
 	return cpu;
 }
 
-/* The same guest one instruction at a time, which publishes at every IC IVAU
- * it runs and moves nothing. */
+/* One instruction of the guest, which publishes at an IC IVAU and moves
+ * nothing. */
+uml::cpu::ExecutionResult step(uml::cpu::CpuEngine &engine,
+	uml::memory::StaticGuestMemory &memory, unsigned long generation,
+	arm64::CpuState &cpu)
+{
+	memory.prepare(generation,
+		darwin_uml_static_vm_sequences(generation).mapping_changes);
+	uml::cpu::ExecutionRequest request{
+		.cpu = cpu,
+		.memory = memory,
+		.translated_memory = &memory,
+		.generation = generation,
+		.instruction_budget = 1,
+	};
+	request.single_step = true;
+	return engine.run(request);
+}
+
+/* The same guest one instruction at a time, which is never fused. */
 uml::cpu::ExecutionResult step_to_the_exit(uml::cpu::CpuEngine &engine,
 	uml::memory::StaticGuestMemory &memory, unsigned long generation,
 	arm64::CpuState &cpu)
 {
 	uml::cpu::ExecutionResult result{};
 	for (int steps = 0; steps < 20000; ++steps) {
-		memory.prepare(generation,
-			darwin_uml_static_vm_sequences(generation)
-				.mapping_changes);
-		uml::cpu::ExecutionRequest request{
-			.cpu = cpu,
-			.memory = memory,
-			.translated_memory = &memory,
-			.generation = generation,
-			.instruction_budget = 1,
-		};
-		request.single_step = true;
-		result = engine.run(request);
+		result = step(engine, memory, generation, cpu);
 		if (result.reason != uml::cpu::ExitReason::single_step &&
 		    result.reason != uml::cpu::ExitReason::interrupt)
 			break;
@@ -255,6 +263,55 @@ void unmapped_page(uml::cpu::EngineKind kind, unsigned long &next)
 		"the pages after the hole were not published once each");
 }
 
+/* A run that ends right after the fused turns leaves the guest at the add,
+ * with the registers and flags the stepped loop has there, whatever the flags
+ * were before the loop. */
+void stopped_after_the_fused_turns(
+	uml::cpu::EngineKind kind, unsigned long &next)
+{
+	const char *engine_label = engine_name(kind);
+	const auto loop =
+		loop_of(add_x0_64, data_base + 16, data_base + 3 * page);
+	auto engine = uml::cpu::make_cpu_engine(kind);
+	require(engine != nullptr);
+	auto cpu = state_of(loop);
+	cpu.nzcv = 0x6000'0000U;
+	auto reference_cpu = cpu;
+
+	const Guest guest{next++, loop};
+	auto memory = std::make_unique<uml::memory::StaticGuestMemory>();
+	memory->prepare(guest.generation(),
+		darwin_uml_static_vm_sequences(guest.generation())
+			.mapping_changes);
+	uml::cpu::ExecutionRequest request{
+		.cpu = cpu,
+		.memory = *memory,
+		.translated_memory = memory.get(),
+		.generation = guest.generation(),
+		.instruction_budget = 1,
+	};
+	const auto result = engine->run(request);
+	expect(result.reason == uml::cpu::ExitReason::instruction_budget &&
+		cpu.pc == shared_base + 4 && cpu.registers[0] > loop.start,
+		engine_label, "a stop", "the run did not end after the turns");
+
+	const Guest reference_guest{next++, loop};
+	auto reference_memory =
+		std::make_unique<uml::memory::StaticGuestMemory>();
+	for (int steps = 0; steps < 20000; ++steps) {
+		if (reference_cpu.pc == cpu.pc &&
+		    reference_cpu.registers[0] == cpu.registers[0])
+			break;
+		(void)step(*engine, *reference_memory,
+			reference_guest.generation(), reference_cpu);
+	}
+	expect(reference_cpu.pc == cpu.pc &&
+		reference_cpu.registers == cpu.registers &&
+		reference_cpu.nzcv == cpu.nzcv,
+		engine_label, "a stop",
+		"the registers or flags are not the stepped loop's there");
+}
+
 void rows(uml::cpu::EngineKind kind, unsigned long &next)
 {
 	const auto start = data_base + 16;
@@ -277,6 +334,7 @@ void rows(uml::cpu::EngineKind kind, unsigned long &next)
 	row(kind, next, "a limit on a page",
 		loop_of(add_x0_64, data_base + 64, data_base + 3 * page), 3);
 	unmapped_page(kind, next);
+	stopped_after_the_fused_turns(kind, next);
 
 	/* Words that are not the loop's: the stepped count. */
 	const auto two = start + 2 * page + 200;
