@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 10:04:25 +0900
+Subject: [PATCH] open a camera's video anew after a long manual exposure
+
+The host applies a new frame time some frames late (four, on an iPhone 15 Pro Max), so the requests queued behind a
+manual exposure of more than an eighth of a second still take frames as long as that one, and a capture asked for after
+them waits them out. The first automatic request after such an exposure closes the camera's video streams before it
+writes its controls (LongExposure, camera_controls.hpp): the next buffer opens them again at the request's rate, and the
+device drops what it had on the way. No buffer of the camera is in flight at that point.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ devices/EmulatedCamera/hwl/V4l2FrameSource.cpp | 13 +++++++++----
+ devices/EmulatedCamera/hwl/V4l2FrameSource.h   |  2 ++
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
+index 5fe168cfaf5e7c42f430c576460cecd153352303..483e75cd43bc3b5d09c00a136f8019e46f423296 100644
+--- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
++++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
+@@ -580,6 +580,11 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu
+         wanted = 1e9 / static_cast<double>(sensor_settings.frame_duration);
+       }
+       const uint32_t fps = andarium::camera::frame_rate_of(wanted, manual, exposure);
++      // The frames a long exposure left on the device's way would hold this request and the ones behind it: the video
++      // opens anew, at the rate set here (LongExposure). No buffer of this camera is in flight yet.
++      if (camera.long_exposure.ended(exposure)) {
++        CloseVideoStreams(&camera);
++      }
+       if (fps != 0 && fps != camera.fps) {
+         camera.fps = fps;
+         for (auto& stream : camera.streams) {
+@@ -682,9 +687,9 @@ void V4l2FrameSource::NoteFailedBuffer(Camera* camera, const V4l2Stream& stream)
+   camera->reopen.note_loss();
+ }
+ 
+-// Closes the camera's video streams: the host's loss ends with the last of them, and the next request that needs one opens
+-// it again. Between requests only, when no buffer is in flight. A close is a stop of the stream and a close of the node; the
+-// source waits for nothing.
++// Closes the camera's video streams: the next request that needs them opens them again. It ends the host's loss of the video
++// (NoteFailedBuffer) and drops what a long exposure left on the device's way (LongExposure). Between requests only, when no
++// buffer of the camera is in flight. A close is a stop of the stream and a close of the node; the source waits for nothing.
+ void V4l2FrameSource::CloseVideoStreams(Camera* camera) {
+   size_t closed = 0;
+   for (auto it = camera->streams.begin(); it != camera->streams.end();) {
+@@ -696,7 +701,7 @@ void V4l2FrameSource::CloseVideoStreams(Camera* camera) {
+       ++it;
+     }
+   }
+-  ALOGI("%s: closed %zu video streams of the camera the host ended", __FUNCTION__, closed);
++  ALOGI("%s: closed %zu video streams of a camera, to be opened again", __FUNCTION__, closed);
+ }
+ 
+ bool V4l2FrameSource::WaitFor(const SensorBuffer* buffer, V4l2Stream::Completion* completion,
+diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
+index 20c7568e36d51b41224af2bc8ebe0bb062076dc7..6d5360f06cce844fa0cd15afa4ad240a700bfd98 100644
+--- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
++++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
+@@ -137,6 +137,8 @@ class V4l2FrameSource : public IFrameSource {
+     std::map<StreamKey, uint64_t> stream_last_request;
+     uint32_t buffers = 4;
+     uint32_t fps = 0;
++    // Whether the frames are still those of a long exposure.
++    andarium::camera::LongExposure long_exposure;
+     andarium::camera::Request last_request;
+     andarium::camera::abi::Meta last_meta{};
+     bool have_meta = false;

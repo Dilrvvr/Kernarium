@@ -765,6 +765,26 @@ private:
     return std::uint32_t(rate);
 }
 
+// An iPhone takes some frames (four, seen on an iPhone 15 Pro Max) before a new frame time applies, so the frames of the
+// requests behind a long exposure still take that long, and they are queued ahead of the next capture. Opening the video
+// anew drops what the device had on the way. A short manual exposure asks for none of it: the hold waits for that one.
+class LongExposure {
+public:
+    // Frames longer than this are not borne for the few that are on the way: an eighth of a second.
+    static constexpr std::int64_t kLongNs = 125'000'000;
+
+    // A request's manual exposure, 0 for an automatic one: true for the first automatic request after a long exposure.
+    [[nodiscard]] bool ended(std::int64_t manual_exposure_ns) noexcept
+    {
+        const bool ended = long_ && manual_exposure_ns == 0;
+        long_ = manual_exposure_ns > kLongNs;
+        return ended;
+    }
+
+private:
+    bool long_ = false;
+};
+
 // Whether a record states the exposure time that a request wrote (`asked_ns`), as either host states it: the device's own reading
 // (it takes a duration at the nearest of its own line times, a few percent off the one written: five), or the frame's own
 // attachment, which the first host stated and the newer states where the device's reading does not agree: a time as one in N

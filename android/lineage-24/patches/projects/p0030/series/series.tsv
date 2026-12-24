@@ -11,3 +11,4 @@ patch	report-the-scene-mode-and-the-black-level-lock-of-a-camera.patch
 patch	handle-the-host-ending-the-video-of-a-camera.patch
 patch	state-the-crop-region-a-centred-camera-applies.patch
 patch	stamp-the-frames-of-a-camera-s-open-as-one-sequence.patch
+patch	open-a-camera-s-video-anew-after-a-long-manual-exposure.patch
