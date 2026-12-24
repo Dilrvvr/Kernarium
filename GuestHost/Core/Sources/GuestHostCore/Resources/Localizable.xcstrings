@@ -1411,6 +1411,95 @@
         }
       }
     },
+    "The button won’t work in %@ until you change this in Settings." : {
+      "comment" : "The name of what the controller plays in: Android or SteamOS.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لن يعمل الزر في ⁨%@⁩ إلى أن يتم تغيير ذلك من الإعدادات."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Taste funktioniert in %@ erst, wenn du das in den Einstellungen änderst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El botón no funcionará en %@ hasta que cambies esto en Ajustes."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le bouton ne fonctionnera pas dans %@ tant que vous n’aurez pas modifié cela dans Réglages."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”で変更するまで、このボタンは%@では機能しません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 버튼은 설정에서 이를 변경할 때까지 %@에서 작동하지 않습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przycisk nie będzie działać w systemie %@, dopóki nie zmienisz tego w Ustawieniach."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O botão não funcionará no %@ até que você altere isso nos Ajustes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кнопка не будет работать в %@, пока Вы не измените это в Настройках."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bunu Ayarlar’da değiştirene kadar düğme %@’de çalışmayacak."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кнопка не працюватиме в %@, поки ви не зміните це в Параметрах."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nút này sẽ không hoạt động trong %@ cho đến khi bạn thay đổi điều này trong Cài đặt."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在“设置”中更改此项之前，该按钮在%@中不会起作用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在「設定」中更改此項目之前，該按鈕在%@中不會作用。"
+          }
+        }
+      }
+    },
     "Update Available" : {
       "localizations" : {
         "ar" : {
@@ -1937,6 +2026,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "版本%@"
+          }
+        }
+      }
+    },
+    "Your device uses the controller’s Home button" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم جهازك زر الشاشة الرئيسية في ذراع التحكم"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Gerät nutzt die Home-Taste des Controllers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu dispositivo usa el botón de inicio del mando"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre appareil utilise le bouton principal de la manette"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "お使いのデバイスがコントローラのホームボタンを使用しています"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용자의 기기가 컨트롤러의 홈 버튼을 사용합니다"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Twoje urządzenie używa przycisku głównego kontrolera"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu dispositivo usa o botão de Início do controle"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваше устройство использует кнопку «Домой» контроллера"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aygıtınız kumandanın Ana Ekran düğmesini kullanıyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваш пристрій використовує кнопку «Початок» контролера"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thiết bị của bạn dùng nút Home trên bộ điều khiển"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的设备使用控制器的主屏幕按钮"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的裝置使用控制器的主畫面按鈕"
           }
         }
       }

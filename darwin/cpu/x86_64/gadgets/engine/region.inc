@@ -103,6 +103,7 @@
 	gadget_slot baked_stack,                0, 0x027580,   0, 0x00000
 	gadget_slot baked_compat32,             0, 0x003580,   0, 0x00480
 	gadget_slot narrow_address,             0, 0x007300,   0, 0x001d80
+	gadget_slot baked_shift_multiply,       0, 0x011280,   0, 0x00000
 
 /* The parts' offset-0 labels, which the order file names. The cold part's is
  * also what a host sample of a cold path reads, its own labels being

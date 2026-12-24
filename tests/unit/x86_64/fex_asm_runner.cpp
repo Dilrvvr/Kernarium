@@ -3410,6 +3410,115 @@ struct RetirementCase final {
 			.read_only = {{data + page_size, data + 2 * page_size}},
 			.expected_memory = {{data + page_size - bit.reach, std::move(unit)}}});
 	}
+	/* A fault between a shift or multiply and the instruction that replaces
+	 * its flags must report the flags of the instruction that completed,
+	 * which only an engine that recorded them can. Each case runs
+	 * mov $0x30000000, %ebx, loads RAX (EAX in compatibility mode), sets
+	 * ZF and PF with cmp %eax, %eax, runs `work`, then `fault`, which reads
+	 * or writes the absent page, then an ADD that replaces the flags. */
+	struct FlagsAtFault final {
+		std::string_view name;
+		std::uint64_t value;
+		std::vector<std::uint8_t> work;
+		std::size_t work_instructions;
+		std::vector<std::uint8_t> fault;
+		uml::memory::MemoryAccess access;
+		std::uint64_t mask;
+		std::uint64_t flags;
+		bool compat{};
+	};
+	using uml::cpu::x86_64::rflags_carry;
+	using uml::cpu::x86_64::rflags_overflow;
+	using uml::cpu::x86_64::rflags_sign;
+	/* A shift by one defines all flags but AF; by more, OF too. */
+	constexpr auto by_one = rflags_carry | rflags_parity | rflags_zero |
+		rflags_sign | rflags_overflow;
+	constexpr auto by_more = by_one & ~rflags_overflow;
+	constexpr auto multiplied = rflags_carry | rflags_overflow;
+	const std::vector<std::uint8_t> load{0x48, 0x8b, 0x0b};
+	const std::vector<std::uint8_t> store{0x48, 0x89, 0x0b};
+	const std::vector<std::uint8_t> add_from{0x48, 0x03, 0x13};
+	constexpr auto read = uml::memory::MemoryAccess::read;
+	const FlagsAtFault flags_at_fault[]{
+		{"shl-64-flags-at-a-load-fault", 0x8000'0000'0000'0001ULL,
+			{0x48, 0xd1, 0xe0}, 1, load, read, by_one,
+			rflags_carry | rflags_overflow},
+		{"shr-32-flags-at-a-load-fault", 0x8000'0000'0000'0003ULL,
+			{0xd1, 0xe8}, 1, load, read, by_one, rflags_carry},
+		{"sar-64-flags-at-a-store-fault", 0x8000'0000'0000'0000ULL,
+			{0x48, 0xc1, 0xf8, 0x3f}, 1, store,
+			uml::memory::MemoryAccess::write, by_more,
+			rflags_sign | rflags_parity},
+		{"shl-32-flags-at-a-memory-add-fault", 0x1000'0000ULL,
+			{0xc1, 0xe0, 0x04}, 1, add_from, read, by_more,
+			rflags_carry | rflags_zero | rflags_parity},
+		{"shl-8-flags-at-a-load-fault", 0x81, {0xd0, 0xe0}, 1, load, read,
+			by_one, rflags_carry | rflags_overflow},
+		{"sar-16-flags-at-a-memory-add-fault", 0x8001, {0x66, 0xd1, 0xf8}, 1,
+			add_from, read, by_one,
+			rflags_carry | rflags_sign | rflags_parity},
+		/* add %rax, %rax; shl $1, %rax: the shift replaces the ADD's flags
+		 * and keeps its own. */
+		{"shl-64-after-add-flags-at-a-load-fault", 0x4000'0000'0000'0000ULL,
+			{0x48, 0x01, 0xc0, 0x48, 0xd1, 0xe0}, 2, load, read, by_one,
+			rflags_carry | rflags_zero | rflags_parity |
+				rflags_overflow},
+		/* add %rax, %rax; shl $64, %rax, whose masked count is zero: the
+		 * ADD's flags remain. */
+		{"add-64-flags-after-a-zero-shift-at-a-load-fault",
+			0x8000'0000'0000'0000ULL,
+			{0x48, 0x01, 0xc0, 0x48, 0xc1, 0xe0, 0x40}, 2, load, read,
+			by_one, rflags_carry | rflags_zero | rflags_parity |
+				rflags_overflow},
+		{"imul-64-flags-at-a-load-fault", 0x7fff'ffff'2345'6789ULL,
+			{0x48, 0x0f, 0xaf, 0xc0}, 1, load, read, multiplied, multiplied},
+		{"imul-32-flags-at-a-memory-add-fault", 0x2345'6789ULL,
+			{0x0f, 0xaf, 0xc0}, 1, add_from, read, multiplied, multiplied},
+		{"imul-64-without-overflow-flags-at-a-load-fault", 3,
+			{0x48, 0x0f, 0xaf, 0xc0}, 1, load, read, multiplied, 0},
+		{"compat32-shl-flags-at-a-load-fault", 0x8000'0001ULL, {0xd1, 0xe0},
+			1, {0x8b, 0x0b}, read, by_one,
+			rflags_carry | rflags_overflow, true},
+		{"compat32-imul-flags-at-a-load-fault", 0x2345'6789ULL,
+			{0x0f, 0xaf, 0xc0}, 1, {0x8b, 0x0b}, read, multiplied, multiplied,
+			true},
+	};
+	for (const auto &row : flags_at_fault) {
+		/* mov $0x30000000, %ebx */
+		std::vector<std::uint8_t> code{0xbb, 0x00, 0x00, 0x00, 0x30};
+		if (row.compat) {
+			/* mov $value, %eax */
+			code.push_back(0xb8);
+			const auto value = le32(row.value);
+			code.insert(code.end(), value.begin(), value.end());
+		} else {
+			/* movabs $value, %rax */
+			code.insert(code.end(), {0x48, 0xb8});
+			for (unsigned byte = 0; byte != 8; ++byte)
+				code.push_back(static_cast<std::uint8_t>(
+					row.value >> (byte * 8)));
+		}
+		code.insert(code.end(), {0x39, 0xc0});
+		code.insert(code.end(), row.work.begin(), row.work.end());
+		const auto at = code_address + code.size();
+		code.insert(code.end(), row.fault.begin(), row.fault.end());
+		/* add %eax, %edx, or add %rax, %rdx */
+		if (!row.compat)
+			code.push_back(0x48);
+		code.insert(code.end(), {0x01, 0xc2, 0xf4});
+		cases.push_back({.name = row.name,
+			.code = std::move(code),
+			.status = "memory_fault",
+			.retired = 3 + row.work_instructions,
+			.address = at,
+			.mode = row.compat ? compat32 : long64,
+			.stop_state = flags_are(row.mask, row.flags),
+			/* The JIT leaves a shift's or multiply's flags out when a
+			 * later instruction in the block replaces them, so every
+			 * row that expects a flag set differs on it. */
+			.jit_gap = row.flags != 0 ? fault_state_gap : std::string_view{},
+			.fault = FaultSite{0x3000'0000, row.access}});
+	}
 	return cases;
 }
 

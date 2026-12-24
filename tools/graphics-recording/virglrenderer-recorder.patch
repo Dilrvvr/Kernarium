@@ -1,0 +1,444 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:02:28 +0900
+Subject: [PATCH] tooling: record the graphics pipelines a guest draws with
+
+A tooling build only, never a product prefix: with
+UML_GRAPHICS_RECORDING set to a file, vrend appends each new pipeline it
+draws with, and the sources of its shaders, to that file.
+---
+ src/vrend/vrend_renderer.c      |   4 +
+ src/vrend/vrend_uml_recording.h | 402 ++++++++++++++++++++++++++++++++
+ 2 files changed, 406 insertions(+)
+ create mode 100644 src/vrend/vrend_uml_recording.h
+
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index f788099..af936a9 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -6265,6 +6265,8 @@ void vrend_link_program_hook(struct vrend_context *ctx, uint32_t *handles)
+    ctx->sub->prog = prev_prog;
+ }
+ 
++#include "vrend_uml_recording.h"
++
+ int vrend_draw_vbo(struct vrend_context *ctx,
+                    const struct pipe_draw_info *info,
+                    uint32_t cso, uint32_t indirect_handle,
+@@ -6475,6 +6477,8 @@ int vrend_draw_vbo(struct vrend_context *ctx,
+       glEnable(GL_BLEND);
+    }
+ 
++   uml_record_draw(sub_ctx, info);
++
+    /* set the vertex state up now on a delay */
+    if (!info->indexed) {
+       GLenum mode = info->mode;
+diff --git a/src/vrend/vrend_uml_recording.h b/src/vrend/vrend_uml_recording.h
+new file mode 100644
+index 0000000..3b6f8bf
+--- /dev/null
++++ b/src/vrend/vrend_uml_recording.h
+@@ -0,0 +1,402 @@
++/**************************************************************************
++ *
++ * Copyright (c) 2026 the Kernarium authors
++ *
++ * SPDX-License-Identifier: MIT
++ *
++ **************************************************************************/
++
++/*
++ * The recorder of a system's graphics pipelines, for a tooling build only.
++ *
++ * vrend_draw_vbo calls uml_record_draw() with the draw's program and state
++ * bound. With UML_GRAPHICS_RECORDING=<file> in the environment, each new
++ * pipeline is appended to the file as one JSON line, after one line for each
++ * shader source it names. Without the variable nothing is done.
++ */
++#ifndef VREND_UML_RECORDING_H
++#define VREND_UML_RECORDING_H
++
++#include <pthread.h>
++
++#define UML_RECORD_SET_SIZE 16384
++#define UML_RECORD_LINE_SIZE (1 << 16)
++
++struct uml_record_set {
++   uint64_t key[UML_RECORD_SET_SIZE];
++};
++
++static FILE *uml_record_file;
++static int uml_record_state = -1;
++static struct uml_record_set uml_record_seen_state, uml_record_seen_key, uml_record_seen_source;
++static pthread_mutex_t uml_record_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static uint64_t uml_record_hash(uint64_t h, const void *data, size_t size)
++{
++   const unsigned char *p = data;
++   for (size_t i = 0; i < size; i++) {
++      h ^= p[i];
++      h *= 1099511628211ull;
++   }
++   return h;
++}
++
++#define UML_RECORD_SEED 14695981039346656037ull
++#define UML_RECORD_ADD(h, v)                                                   \
++   do {                                                                        \
++      __typeof__(v) uml_record_value = (v);                                    \
++      (h) = uml_record_hash((h), &uml_record_value, sizeof(uml_record_value)); \
++   } while (0)
++
++/* Whether the key was not there yet. A full set reports every key as seen. */
++static bool uml_record_add(struct uml_record_set *set, uint64_t key)
++{
++   if (!key)
++      key = 1;
++   unsigned slot = (unsigned)(key % UML_RECORD_SET_SIZE);
++   for (unsigned i = 0; i < UML_RECORD_SET_SIZE; i++, slot = (slot + 1) % UML_RECORD_SET_SIZE) {
++      if (set->key[slot] == key)
++         return false;
++      if (!set->key[slot]) {
++         set->key[slot] = key;
++         return true;
++      }
++   }
++   return false;
++}
++
++static void uml_record_text(FILE *f, const char *text)
++{
++   for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
++      if (*p == '"' || *p == '\\')
++         fprintf(f, "\\%c", *p);
++      else if (*p == '\n')
++         fputs("\\n", f);
++      else if (*p == '\t')
++         fputs("\\t", f);
++      else if (*p < 0x20)
++         fprintf(f, "\\u%04x", *p);
++      else
++         fputc(*p, f);
++   }
++}
++
++static uint64_t uml_record_source(const struct vrend_shader *shader, const char *stage)
++{
++   uint64_t h = UML_RECORD_SEED;
++   for (int i = 0; i < shader->glsl_strings.num_strings; i++)
++      h = uml_record_hash(h, shader->glsl_strings.strings[i].buf,
++                          strlen(shader->glsl_strings.strings[i].buf));
++   if (uml_record_add(&uml_record_seen_source, h)) {
++      fprintf(uml_record_file, "{\"S\":\"%016" PRIx64 "\",\"stage\":\"%s\",\"glsl\":\"", h, stage);
++      for (int i = 0; i < shader->glsl_strings.num_strings; i++)
++         uml_record_text(uml_record_file, shader->glsl_strings.strings[i].buf);
++      fputs("\"}\n", uml_record_file);
++   }
++   return h;
++}
++
++static int uml_record_get(GLenum name)
++{
++   GLint v = 0;
++   glGetIntegerv(name, &v);
++   return v;
++}
++
++static int uml_record_get_indexed(GLenum name, int index)
++{
++   GLint v = 0;
++   glGetIntegeri_v(name, index, &v);
++   return v;
++}
++
++struct uml_record_line {
++   char *p;
++   size_t n, cap;
++   bool cut;
++};
++
++static void uml_record_printf(struct uml_record_line *b, const char *format, ...)
++{
++   va_list args;
++   va_start(args, format);
++   const int n = vsnprintf(b->p + b->n, b->cap - b->n, format, args);
++   va_end(args);
++   if (n < 0 || (size_t)n >= b->cap - b->n) {
++      b->cut = true;
++      b->n = b->cap - 1;
++   } else {
++      b->n += (size_t)n;
++   }
++}
++
++static void uml_record_attachment(struct uml_record_line *b, GLenum attachment)
++{
++   GLint type = 0, name = 0, level = 0, layer = 0;
++   glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
++                                         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
++   if (type != GL_TEXTURE && type != GL_RENDERBUFFER) {
++      uml_record_printf(b, "null");
++      return;
++   }
++   glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
++                                         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
++   GLint fmt = 0, smp = 0, tgt = GL_RENDERBUFFER;
++   if (type == GL_RENDERBUFFER) {
++      glGetNamedRenderbufferParameteriv(name, GL_RENDERBUFFER_INTERNAL_FORMAT, &fmt);
++      glGetNamedRenderbufferParameteriv(name, GL_RENDERBUFFER_SAMPLES, &smp);
++   } else {
++      glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
++                                            GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, &level);
++      glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
++                                            GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER, &layer);
++      glGetTextureParameteriv(name, GL_TEXTURE_TARGET, &tgt);
++      glGetTextureLevelParameteriv(name, level, GL_TEXTURE_INTERNAL_FORMAT, &fmt);
++      glGetTextureLevelParameteriv(name, level, GL_TEXTURE_SAMPLES, &smp);
++   }
++   uml_record_printf(b, "{\"fmt\":%d,\"smp\":%d,\"tgt\":%d,\"lvl\":%d,\"layer\":%d}", fmt, smp, tgt,
++                     level, layer);
++}
++
++/* The capabilities a pipeline records, one character each, in this order. */
++static const GLenum uml_record_capabilities[] = {
++   GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_POLYGON_OFFSET_FILL,
++   GL_POLYGON_OFFSET_LINE, GL_POLYGON_OFFSET_POINT, GL_LINE_SMOOTH, GL_MULTISAMPLE,
++   GL_SAMPLE_ALPHA_TO_COVERAGE, GL_SAMPLE_ALPHA_TO_ONE, GL_SAMPLE_COVERAGE, GL_SAMPLE_MASK,
++   GL_DEPTH_CLAMP, GL_RASTERIZER_DISCARD, GL_COLOR_LOGIC_OP, GL_PROGRAM_POINT_SIZE,
++   GL_PRIMITIVE_RESTART, GL_SAMPLE_SHADING, GL_SCISSOR_TEST, GL_DITHER, GL_POLYGON_SMOOTH,
++   GL_TEXTURE_CUBE_MAP_SEAMLESS, GL_CLIP_DISTANCE0, GL_CLIP_DISTANCE0 + 1,
++   GL_CLIP_DISTANCE0 + 2, GL_CLIP_DISTANCE0 + 3, GL_CLIP_DISTANCE0 + 4,
++   GL_CLIP_DISTANCE0 + 5, GL_CLIP_DISTANCE0 + 6, GL_CLIP_DISTANCE0 + 7};
++
++static int uml_record_topology_class(int mode)
++{
++   switch (mode) {
++   case GL_POINTS:
++      return 0;
++   case GL_LINES:
++   case GL_LINE_STRIP:
++   case GL_LINE_LOOP:
++      return 1;
++   case GL_LINES_ADJACENCY:
++   case GL_LINE_STRIP_ADJACENCY:
++      return 2;
++   case GL_TRIANGLES_ADJACENCY:
++   case GL_TRIANGLE_STRIP_ADJACENCY:
++      return 3;
++   case GL_PATCHES:
++      return 4;
++   default:
++      return 5;
++   }
++}
++
++/* A cheap fingerprint of what the queries of a record would read: they cost
++ * too much to run at every draw. */
++static uint64_t uml_record_fingerprint(const struct vrend_sub_context *sub_ctx,
++                                       const struct pipe_draw_info *info)
++{
++   const struct vrend_linked_shader_program *prog = sub_ctx->prog;
++   uint64_t h = UML_RECORD_SEED;
++   UML_RECORD_ADD(h, (uintptr_t)prog);
++   UML_RECORD_ADD(h, prog->id.program);
++   for (int i = 0; i < PIPE_SHADER_TYPES; i++)
++      UML_RECORD_ADD(h, prog->ss[i] ? prog->ss[i]->id : 0);
++   h = uml_record_hash(h, &sub_ctx->blend_state, sizeof(sub_ctx->blend_state));
++   h = uml_record_hash(h, &sub_ctx->rs_state, sizeof(sub_ctx->rs_state));
++   h = uml_record_hash(h, &sub_ctx->dsa_state, sizeof(sub_ctx->dsa_state));
++   UML_RECORD_ADD(h, sub_ctx->nr_cbufs);
++   for (unsigned i = 0; i < sub_ctx->nr_cbufs && i < PIPE_MAX_COLOR_BUFS; i++) {
++      const struct vrend_surface *s = sub_ctx->surf[i];
++      UML_RECORD_ADD(h, s ? s->format : 0);
++      UML_RECORD_ADD(h, s ? s->nr_samples : 0);
++      UML_RECORD_ADD(h, s && s->texture ? s->texture->base.nr_samples : 0);
++      UML_RECORD_ADD(h, s && s->texture ? s->texture->base.target : 0);
++   }
++   UML_RECORD_ADD(h, sub_ctx->zsurf ? sub_ctx->zsurf->format : 0);
++   UML_RECORD_ADD(h, sub_ctx->zsurf ? sub_ctx->zsurf->nr_samples : 0);
++   if (sub_ctx->ve) {
++      for (unsigned i = 0; i < sub_ctx->ve->count; i++) {
++         h = uml_record_hash(h, &sub_ctx->ve->elements[i].base,
++                             sizeof(sub_ctx->ve->elements[i].base));
++         const unsigned b = sub_ctx->ve->elements[i].base.vertex_buffer_index;
++         UML_RECORD_ADD(h, b < PIPE_MAX_ATTRIBS ? sub_ctx->vbo[b].base.stride : 0);
++      }
++   }
++   UML_RECORD_ADD(h, uml_record_topology_class(info->mode));
++   return h;
++}
++
++/* The program and the state of the draw, as the members of a pipeline line. */
++static void uml_record_state_of(struct uml_record_line *b,
++                                const struct vrend_linked_shader_program *prog,
++                                const struct pipe_draw_info *info)
++{
++   static const struct {
++      int type;
++      const char *name;
++   } stages[] = {{PIPE_SHADER_VERTEX, "v"},
++                 {PIPE_SHADER_TESS_CTRL, "c"},
++                 {PIPE_SHADER_TESS_EVAL, "e"},
++                 {PIPE_SHADER_GEOMETRY, "g"},
++                 {PIPE_SHADER_FRAGMENT, "f"}};
++
++   uml_record_printf(b, "\"sep\":%d,\"stages\":{", prog->is_pipeline ? 1 : 0);
++   const char *separator = "";
++   for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); i++) {
++      const struct vrend_shader *shader = prog->ss[stages[i].type];
++      if (!shader || !shader->glsl_strings.num_strings)
++         continue;
++      const uint64_t h = uml_record_source(shader, stages[i].name);
++      uml_record_printf(b, "%s\"%s\":\"%016" PRIx64 "\"", separator, stages[i].name, h);
++      separator = ",";
++   }
++   const struct vrend_shader *vs = prog->ss[PIPE_SHADER_VERTEX];
++   const struct vrend_shader *fs = prog->ss[PIPE_SHADER_FRAGMENT];
++   const int nout = fs->sel->sinfo.num_outputs;
++   uml_record_printf(b, "},\"vattr\":%u,\"dual\":%d,\"nout\":%d,\"fsout\":[",
++                     vs->sel->sinfo.attrib_input_mask, prog->dual_src_linked ? 1 : 0, nout);
++   for (int i = 0; i < nout; i++)
++      uml_record_printf(b, "%s%d", i ? "," : "", fs->sel->sinfo.fs_output_layout[i]);
++   uml_record_printf(b, "],\"mode\":%d,\"ppv\":%d,\"srgb\":%d,\"draw\":[", info->mode,
++                     info->vertices_per_patch, glIsEnabled(GL_FRAMEBUFFER_SRGB) ? 1 : 0);
++   for (int i = 0; i < 8; i++)
++      uml_record_printf(b, "%s%d", i ? "," : "", uml_record_get(GL_DRAW_BUFFER0 + i));
++   uml_record_printf(b, "],\"color\":[");
++   for (int i = 0; i < 8; i++) {
++      if (i)
++         uml_record_printf(b, ",");
++      uml_record_attachment(b, GL_COLOR_ATTACHMENT0 + i);
++   }
++   uml_record_printf(b, "],\"zs\":{\"d\":");
++   uml_record_attachment(b, GL_DEPTH_ATTACHMENT);
++   uml_record_printf(b, ",\"s\":");
++   uml_record_attachment(b, GL_STENCIL_ATTACHMENT);
++   uml_record_printf(b, "},\"blend\":[");
++   for (int i = 0; i < 8; i++) {
++      GLboolean mask[4] = {0};
++      glGetBooleani_v(GL_COLOR_WRITEMASK, i, mask);
++      uml_record_printf(b, "%s[%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "",
++                        glIsEnabledi(GL_BLEND, i) ? 1 : 0,
++                        uml_record_get_indexed(GL_BLEND_SRC_RGB, i),
++                        uml_record_get_indexed(GL_BLEND_DST_RGB, i),
++                        uml_record_get_indexed(GL_BLEND_SRC_ALPHA, i),
++                        uml_record_get_indexed(GL_BLEND_DST_ALPHA, i),
++                        uml_record_get_indexed(GL_BLEND_EQUATION_RGB, i),
++                        uml_record_get_indexed(GL_BLEND_EQUATION_ALPHA, i),
++                        (mask[0] ? 1 : 0) | (mask[1] ? 2 : 0) | (mask[2] ? 4 : 0) |
++                           (mask[3] ? 8 : 0));
++   }
++   uml_record_printf(b, "],\"caps\":\"");
++   for (unsigned i = 0;
++        i < sizeof(uml_record_capabilities) / sizeof(uml_record_capabilities[0]); i++)
++      uml_record_printf(b, "%d", glIsEnabled(uml_record_capabilities[i]) ? 1 : 0);
++   GLint polygon[2] = {0, 0};
++   glGetIntegerv(GL_POLYGON_MODE, polygon);
++   GLfloat factor = 0, units = 0, width = 0, shading = 0;
++   glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
++   glGetFloatv(GL_POLYGON_OFFSET_UNITS, &units);
++   glGetFloatv(GL_LINE_WIDTH, &width);
++   glGetFloatv(GL_MIN_SAMPLE_SHADING_VALUE, &shading);
++   uml_record_printf(b, "\",\"rs\":[%d,%d,%d,%d,%d,%d,%d,%d,%g,%g,%g,%g]",
++                     uml_record_get(GL_CULL_FACE_MODE), uml_record_get(GL_FRONT_FACE), polygon[0],
++                     polygon[0], uml_record_get(GL_PROVOKING_VERTEX), uml_record_get(GL_CLIP_ORIGIN),
++                     uml_record_get(GL_CLIP_DEPTH_MODE), uml_record_get(GL_LOGIC_OP_MODE), factor,
++                     units, width, shading);
++   uml_record_printf(b, ",\"ds\":[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]",
++                     uml_record_get(GL_DEPTH_FUNC), uml_record_get(GL_DEPTH_WRITEMASK),
++                     uml_record_get(GL_STENCIL_FUNC), uml_record_get(GL_STENCIL_REF),
++                     uml_record_get(GL_STENCIL_VALUE_MASK), uml_record_get(GL_STENCIL_FAIL),
++                     uml_record_get(GL_STENCIL_PASS_DEPTH_FAIL),
++                     uml_record_get(GL_STENCIL_PASS_DEPTH_PASS),
++                     uml_record_get(GL_STENCIL_WRITEMASK), uml_record_get(GL_STENCIL_BACK_FUNC),
++                     uml_record_get(GL_STENCIL_BACK_REF),
++                     uml_record_get(GL_STENCIL_BACK_VALUE_MASK),
++                     uml_record_get(GL_STENCIL_BACK_FAIL),
++                     uml_record_get(GL_STENCIL_BACK_PASS_DEPTH_FAIL),
++                     uml_record_get(GL_STENCIL_BACK_PASS_DEPTH_PASS),
++                     uml_record_get(GL_STENCIL_BACK_WRITEMASK));
++   uml_record_printf(b, ",\"va\":[");
++   uint32_t bindings = 0;
++   separator = "";
++   for (int i = 0; i < 16; i++) {
++      GLint enabled = 0, size = 0, type = 0, norm = 0, integer = 0, offset = 0, binding = 0;
++      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
++      if (!enabled)
++         continue;
++      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
++      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
++      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &norm);
++      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_INTEGER, &integer);
++      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_RELATIVE_OFFSET, &offset);
++      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_BINDING, &binding);
++      uml_record_printf(b, "%s[%d,%d,%d,%d,%d,%d,%d]", separator, i, size, type, norm, integer,
++                        offset, binding);
++      separator = ",";
++      if (binding >= 0 && binding < 16)
++         bindings |= 1u << binding;
++   }
++   uml_record_printf(b, "],\"vb\":[");
++   separator = "";
++   for (int i = 0; i < 16; i++) {
++      if (!(bindings & (1u << i)))
++         continue;
++      uml_record_printf(b, "%s[%d,%d,%d]", separator, i,
++                        uml_record_get_indexed(GL_VERTEX_BINDING_STRIDE, i),
++                        uml_record_get_indexed(GL_VERTEX_BINDING_DIVISOR, i));
++      separator = ",";
++   }
++   uml_record_printf(b, "]");
++}
++
++/* The key: everything of the line, with the topology's class in place of the
++ * mode. */
++static uint64_t uml_record_key(const char *line, const struct pipe_draw_info *info)
++{
++   uint64_t key = UML_RECORD_SEED;
++   const char *mode = strstr(line, "\"mode\":");
++   const char *after = mode ? strchr(mode, ',') : NULL;
++   if (mode && after) {
++      key = uml_record_hash(key, line, (size_t)(mode - line));
++      key = uml_record_hash(key, after, strlen(after));
++      UML_RECORD_ADD(key, uml_record_topology_class(info->mode));
++   }
++   return key;
++}
++
++static void uml_record_draw(const struct vrend_sub_context *sub_ctx,
++                            const struct pipe_draw_info *info)
++{
++   pthread_mutex_lock(&uml_record_lock);
++   if (uml_record_state < 0) {
++      const char *path = getenv("UML_GRAPHICS_RECORDING");
++      uml_record_file = path && *path ? fopen(path, "a") : NULL;
++      uml_record_state = uml_record_file ? 1 : 0;
++      if (uml_record_file)
++         fprintf(stderr, "Recording graphics pipelines\n");
++   }
++   const struct vrend_linked_shader_program *prog = sub_ctx->prog;
++   if (uml_record_state && prog && prog->ss[PIPE_SHADER_VERTEX] && prog->ss[PIPE_SHADER_FRAGMENT] &&
++       uml_record_add(&uml_record_seen_state, uml_record_fingerprint(sub_ctx, info))) {
++      struct uml_record_line b = {malloc(UML_RECORD_LINE_SIZE), 0, UML_RECORD_LINE_SIZE, false};
++      if (b.p) {
++         while (glGetError() != GL_NO_ERROR) {
++         }
++         uml_record_state_of(&b, prog, info);
++         while (glGetError() != GL_NO_ERROR) {
++         }
++         if (b.cut) {
++            fprintf(stderr, "Recording: a pipeline was too long and is left out\n");
++         } else {
++            const uint64_t key = uml_record_key(b.p, info);
++            if (uml_record_add(&uml_record_seen_key, key))
++               fprintf(uml_record_file, "{\"P\":\"%016" PRIx64 "\",%s}\n", key, b.p);
++         }
++         fflush(uml_record_file);
++         free(b.p);
++      }
++   }
++   pthread_mutex_unlock(&uml_record_lock);
++}
++
++#endif

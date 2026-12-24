@@ -16,7 +16,8 @@ import Foundation
 ///
 /// Both keys stand for nothing only away from the ends of the scale: at the end a slide goes toward, the first
 /// is without effect and the second counts, which the steps that follow make good. A slide that goes back to
-/// where it began before they are sent leaves Android one step inside that end.
+/// where it began before they are sent leaves Android one step inside that end. An app that takes the volume
+/// keys itself gets both, as the host cannot tell that Android's panel is down.
 @MainActor
 public final class KeyBarSlidePacer {
     /// Presses the key device's volume key, up or down.
@@ -36,6 +37,8 @@ public final class KeyBarSlidePacer {
     public static let lateness = Duration.seconds(1)
     /// Between one owed key and the next.
     public static let spacing = Duration.milliseconds(10)
+    /// How long ago a sound may have been for Android to take it as still playing: its own rule looks back that far.
+    public static let heardWindow = Duration.milliseconds(500)
     /// How long the read of Android's timeout may take.
     public static let readLimit = Duration.seconds(3)
 
@@ -50,13 +53,12 @@ public final class KeyBarSlidePacer {
         return min(.milliseconds(milliseconds), longestPress)
     }
 
-    /// Whether something plays, as Android's rule asks, as far as the host can tell: the guest's sound output
-    /// runs (`outputRuns`), and it is audible, or a media session says it plays, as a player at volume 0 is not
-    /// heard. Android's output stands by about 3 s after its last sound, so this says yes that long after a player
-    /// stops, and while a sound that is no media plays: a slide then loses the keys of its first long press
-    /// timeout, as keys sent at once do.
-    public static func somethingPlays(outputRuns: Bool, outputSilent: Bool, sessionPlays: Bool) -> Bool {
-        outputRuns && (!outputSilent || sessionPlays)
+    /// Whether something plays, as Android's rule asks, as far as the host can tell: the guest gave its sound
+    /// output something audible within `heardWindow` (`heard`), or its output runs (`outputRuns`) and a media
+    /// session says it plays, as a player at volume 0 is not heard. The output runs on for about 3 s after its
+    /// last sound, so that alone says nothing.
+    public static func somethingPlays(outputRuns: Bool, heard: Bool, sessionPlays: Bool) -> Bool {
+        heard || (outputRuns && sessionPlays)
     }
 
     private let sleep: KeyBarVolume.Sleep

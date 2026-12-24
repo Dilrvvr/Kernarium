@@ -216,6 +216,7 @@ corpus	tools/arm64-tests/sm0-vl-corpus.py	byte-pinned by tests/unit/arm64/corpus
 corpus	tools/arm64-tests/sme-native-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json
 corpus	tools/arm64-tests/sp-fault-address-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json
 corpus	tools/arm64-tests/tbi-memory-corpus.py	byte-pinned by tests/unit/arm64/corpus/provenance.json, byte-pinned by tests/unit/arm64/corpus/source/index.json
+permanent	tools/graphics-recording/virglrenderer-recorder.patch	carried patch or generated series
 deferred	tools/rootfs/desktop/setup/kde	byte-pinned by tools/rootfs/desktop/images.json
 deferred	tools/rootfs/desktop/setup/phrog	byte-pinned by tools/rootfs/desktop/images.json
 deferred	tools/rootfs/desktop/setup/postmarketos	byte-pinned by tools/rootfs/desktop/images.json

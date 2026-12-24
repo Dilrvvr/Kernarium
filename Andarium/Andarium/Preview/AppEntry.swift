@@ -216,6 +216,7 @@ struct AppEntry {
         "home-camera-restricted": "capabilities", "home-camera-unavailable": "capabilities",
         "home-camera-alert": "capabilities", "home-camera-restricted-alert": "capabilities",
         "home-camera-ask": "capabilities",
+        "home-local-discovery": "capabilities", "home-local-discovery-refused": "capabilities",
         "home-clipboard": "capabilities", "home-clipboard-on": "capabilities",
         "home-clipboard-refused": "capabilities", "home-clipboard-asks": "capabilities",
         "home-clipboard-setup": "capabilities", "home-clipboard-setup-asked": "capabilities",
@@ -345,6 +346,7 @@ struct AppEntry {
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
         model.hapticsAvailable = host.hasHaptics
+        Self.playLocalDiscovery(screen: screen, in: model)
         // The mock device has a camera that iOS has not been asked about; a
         // screen states another access (and `-systemCamera` reads the
         // Simulator's own).
@@ -907,6 +909,17 @@ struct AppEntry {
         model.guest?.portForwardingOn = allOn
         model.scriptedPortForwarding = scripted
         model.refreshPortForwarding()
+    }
+
+    /// The device search on Home. `home-local-discovery-refused` shows the
+    /// switch with the local network refused, and `-localDiscovery YES` turns
+    /// it on where iOS allows it.
+    @MainActor
+    private static func playLocalDiscovery(screen: String, in model: AppModel) {
+        let scripted = ScriptedLocalDiscovery()
+        scripted.refuses = screen == "home-local-discovery-refused"
+        model.guest?.localDiscovery = scripted.refuses || UserDefaults.standard.bool(forKey: "localDiscovery")
+        model.scriptedLocalDiscovery = scripted
     }
 
     /// The screens that show a guest operation on the full-screen overlay.

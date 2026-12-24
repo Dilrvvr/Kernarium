@@ -97,6 +97,7 @@ struct HomeView: View {
         .microphoneAccessAlert()
         .locationAccessAlert()
         .cameraAccessAlert()
+        .localNetworkAccessAlert()
         .rootWarningAlert()
         .rootSafeStartAlert()
         .faceIDQuestions()
