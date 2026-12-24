@@ -66,6 +66,22 @@ void operator delete(void *pointer, std::size_t) noexcept
 	operator delete(pointer);
 }
 
+/* AddressSanitizer serves the nothrow form itself rather than through the one
+ * above, so it is replaced too: delete then always finds a size in front. */
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept
+{
+	try {
+		return operator new(size);
+	} catch (...) {
+		return nullptr;
+	}
+}
+
+void operator delete(void *pointer, const std::nothrow_t &) noexcept
+{
+	operator delete(pointer);
+}
+
 namespace {
 
 using namespace v2_rows;
