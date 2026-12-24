@@ -10,6 +10,9 @@ root and writes `results/BASE.json` per row and, once every row has one, `receip
 while what it was made from is the same (own.binding). A row that cannot be built takes Arch's signed package
 and the receipt says why; a recipe that is not the pinned one and a signature that does not hold stop the
 stage. Nothing of that root or of these recipes is part of the image.
+
+A build runs from a copy of the stage's files in its work root (own.FROZEN), so that what runs is what the
+rows and the receipt name; no receipt is written when the checkout's files no longer match that copy.
 """
 
 from __future__ import annotations
@@ -31,7 +34,11 @@ from pathlib import Path
 __import__("sys").dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+# The checkout a run was started from: HERE, unless this process runs from the copy, which takes every file
+# it does not hold from there.
+CHECKOUT_VARIABLE = "DECKARIUM_STAGE_CHECKOUT"
+CHECKOUT = Path(os.environ.get(CHECKOUT_VARIABLE) or HERE)
+sys.path[:0] = [str(HERE), str(CHECKOUT)]
 import arch_repo  # noqa: E402
 import package_files  # noqa: E402
 import rebuilt_packages as own  # noqa: E402
@@ -54,6 +61,10 @@ LOCK_WAIT = 10
 LOCK_HELD = 75
 # The status of a run whose root could not be set up (ENTER).
 NOT_SET_UP = 70
+# What the shell inside the root says before the command: without it no failure is the command's. It is looked
+# for in the first LOG_HEAD bytes of a log.
+STARTED = "==> build root: command started"
+LOG_HEAD = 4096
 
 # Run inside new mount, PID and (unless the sources are fetched) network namespaces:
 # ROOT NETWORK COMMAND VIEW. With a VIEW, /usr, /etc and the package database are seen through its whiteouts
@@ -213,13 +224,16 @@ def policy(root_policy: str, packages: list[str]) -> str:
     return lockfile.sha256_bytes("\n".join([root_policy, *packages]).encode())
 
 
-def sudo(*command: str) -> None:
-    subprocess.run(["sudo", "-n", *command], check=True)
-
-
 def locked(path: Path) -> list[str]:
     """What runs a command under the lock at `path`."""
     return ["flock", "--wait", str(LOCK_WAIT), "--conflict-exit-code", str(LOCK_HELD), str(path)]
+
+
+def allowed_cpus(count: int) -> list[int]:
+    """The first `count` of the processors this process may run on."""
+    if hasattr(os, "sched_getaffinity"):
+        return sorted(os.sched_getaffinity(0))[:count]
+    return list(range(min(count, os.cpu_count() or 1)))
 
 
 class Chroot:
@@ -228,7 +242,8 @@ class Chroot:
     def __init__(self, archive: Path, digest: str, work: Path):
         self.path = work / "packages-root"
         marker = work / ".packages-root"
-        # Every command holds this lock as long as any process of it lives, also when the stage was killed.
+        # Every command and every writer of root holds this lock as long as any process of it lives, also when
+        # the stage was killed.
         self.commands = work / ".commands.lock"
         self.commands.touch()
         if (
@@ -239,9 +254,9 @@ class Chroot:
         if not self.path.is_dir() or not marker.is_file() or marker.read_text() != digest:
             if lockfile.sha256_file(archive) != digest:
                 raise own.RebuiltError("the build root is not the one that was prepared")
-            sudo("rm", "-rf", "--", str(self.path), str(marker))
+            self.sudo("rm", "-rf", "--", str(self.path), str(marker))
             self.path.mkdir(parents=True)
-            sudo(
+            self.sudo(
                 "tar",
                 "--zstd",
                 "--xattrs",
@@ -255,22 +270,27 @@ class Chroot:
             self.add_user()
             marker.write_text(digest)
 
+    def sudo(self, *command: str, **options) -> None:
+        """A command of root that writes in the root or takes from it, under the commands' lock."""
+        done = subprocess.run(
+            ["sudo", "-n", *locked(self.commands), *command], check=False, **options
+        )
+        if done.returncode == LOCK_HELD:
+            raise own.RebuiltError(
+                f"processes of an earlier command still use {self.commands.parent}"
+            )
+        done.check_returncode()
+
     def add_user(self) -> None:
         for name, line in (
             ("passwd", f"deckbuild:x:{BUILD_USER}:{BUILD_USER}::/build/home:/usr/bin/bash"),
             ("group", f"deckbuild:x:{BUILD_USER}:"),
         ):
-            subprocess.run(
-                ["sudo", "-n", "tee", "-a", str(self.path / "etc" / name)],
-                input=line + "\n",
-                text=True,
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
+            self.write(f"etc/{name}", line + "\n", append=True)
 
     def clear(self) -> None:
         """An empty /build for the next attempt: its home, sources and output are its own."""
-        sudo("rm", "-rf", "--", str(self.path / "build"))
+        self.sudo("rm", "-rf", "--", str(self.path / "build"))
         self.directories(
             "build",
             "build/home",
@@ -283,48 +303,38 @@ class Chroot:
 
     def directories(self, *names: str) -> None:
         for name in names:
-            sudo(
+            self.sudo(
                 "install", "-d", "-o", str(BUILD_USER), "-g", str(BUILD_USER), str(self.path / name)
             )
 
     def put(self, source: Path, name: str) -> Path:
         """A fresh copy of a directory of the host below the root, owned by the build user."""
         target = self.path / name
-        sudo("rm", "-rf", "--", str(target))
-        sudo("cp", "-a", "--", str(source), str(target))
-        sudo("chown", "-R", f"{BUILD_USER}:{BUILD_USER}", str(target))
+        self.sudo("rm", "-rf", "--", str(target))
+        self.sudo("cp", "-a", "--", str(source), str(target))
+        self.sudo("chown", "-R", f"{BUILD_USER}:{BUILD_USER}", str(target))
         return target
 
     def write(self, name: str, text: str, *, append: bool = False) -> None:
-        subprocess.run(
-            ["sudo", "-n", "tee", *(["-a"] if append else []), str(self.path / name)],
-            input=text,
-            text=True,
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
+        command = ["tee", *(["-a"] if append else []), str(self.path / name)]
+        self.sudo(*command, input=text, text=True, stdout=subprocess.DEVNULL)
 
     def view(self, visible: set[str]) -> Path:
         """A fresh view of the root without what any package outside `visible` has, for run()."""
         view = self.path.parent / "view"
-        sudo("rm", "-rf", "--", str(view))
-        sudo("install", "-d", str(view), str(view / "upper"), str(view / "work"))
-        subprocess.run(
-            [
-                "sudo",
-                "-n",
-                "python3",
-                "-I",
-                "-B",
-                "-c",
-                WHITEOUTS,
-                str(self.path),
-                str(view / "upper"),
-            ],
+        self.sudo("rm", "-rf", "--", str(view))
+        self.sudo("install", "-d", str(view), str(view / "upper"), str(view / "work"))
+        self.sudo(
+            "python3",
+            "-I",
+            "-B",
+            "-c",
+            WHITEOUTS,
+            str(self.path),
+            str(view / "upper"),
             input="".join(f"{name}\n" for name in hidden_files(self.path, visible)),
             text=True,
             errors="surrogateescape",
-            check=True,
         )
         return view
 
@@ -356,7 +366,7 @@ class Chroot:
             "timeout",
             "--signal=KILL",
             str(timeout),
-            *(["taskset", "--cpu-list", f"0-{cpus - 1}"] if cpus else []),
+            *(["taskset", "--cpu-list", ",".join(map(str, allowed_cpus(cpus)))] if cpus else []),
             "unshare",
             *namespaces,
             "--",
@@ -366,7 +376,7 @@ class Chroot:
             "sh",
             str(self.path),
             "yes" if network else "no",
-            command,
+            f"echo '{STARTED}'\n{command}",
             str(view or ""),
         ]
         if log is None:
@@ -374,12 +384,14 @@ class Chroot:
                 argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
             )
             status, output = done.returncode, done.stdout
+            head = output
         else:
             with log.open("wb") as stream:
                 status = subprocess.run(
                     argv, stdout=stream, stderr=subprocess.STDOUT, check=False
                 ).returncode
             with log.open("rb") as stream:
+                head = stream.read(LOG_HEAD)
                 stream.seek(max(stream.seek(0, os.SEEK_END) - LOG_TAIL, 0))
                 output = stream.read()
         # Neither is a failure of the command: it never ran, and no row may take Arch's package for it.
@@ -390,7 +402,13 @@ class Chroot:
             raise own.RebuiltError(
                 f"processes of an earlier command still use {self.commands.parent}"
             )
-        return status, output.decode("utf-8", "replace")
+        mark = f"{STARTED}\n".encode()
+        if mark not in head:
+            said = output.decode("utf-8", "replace")[-500:]
+            raise own.RebuiltError(
+                f"the command never started in the build root (status {status}): {said}"
+            )
+        return status, output.replace(mark, b"", 1).decode("utf-8", "replace")
 
     def arch_flags(self) -> tuple[str, str]:
         status, output = self.run(
@@ -471,9 +489,9 @@ class MakepkgBuilder:
         chroot.clear()
         chroot.write("build/makepkg.conf", makepkg_conf(*self.flags[row.setting], self.jobs))
         recipe = chroot.put(source / "recipes" / base, f"build/recipes/{base}")
-        sudo("rm", "-rf", "--", str(recipe / ".git"))
+        chroot.sudo("rm", "-rf", "--", str(recipe / ".git"))
         chroot.put(source / "sources" / base, "build/sources/current")
-        sudo("sed", "-i", r"s/^pkgrel=\(.*\)$/pkgrel=\1.1/", str(recipe / "PKGBUILD"))
+        chroot.sudo("sed", "-i", r"s/^pkgrel=\(.*\)$/pkgrel=\1.1/", str(recipe / "PKGBUILD"))
         if row.offline.startswith("meson:"):
             option = row.offline.removeprefix("meson:")
             chroot.write(
@@ -722,6 +740,11 @@ def write_receipt(
     errors = own.receipt_errors(receipt, rows, by_base, own.table_digest())
     if errors:
         raise own.RebuiltError("; ".join(errors[:6]))
+    changed = own.changed_files(CHECKOUT)
+    if changed:
+        raise own.RebuiltError(
+            f"no receipt: {', '.join(changed)} changed in the checkout while the stage ran; run it again"
+        )
     write_json(output / own.RECEIPT, receipt)
     return 0
 
@@ -878,9 +901,9 @@ def download_sources(
             "failed": f"status {status}" if status != 0 else "a meson wrap could not be fetched"
         }
     target = directory / "sources" / row.base
-    sudo("rm", "-rf", "--", str(target))
-    sudo("cp", "-a", "--", str(chroot.path / "build/sources/current"), str(target))
-    sudo("chown", "-R", f"{os.getuid()}:{os.getgid()}", str(target))
+    chroot.sudo("rm", "-rf", "--", str(target))
+    chroot.sudo("cp", "-a", "--", str(chroot.path / "build/sources/current"), str(target))
+    chroot.sudo("chown", "-R", f"{os.getuid()}:{os.getgid()}", str(target))
     files = {path.name: source_identity(path) for path in sorted(target.iterdir())}
     files.update({f"wrap-{name}.git": wrap["revision"] for name, wrap in found.items()})
     print(f"package sources: {row.base} {len(files)}", flush=True)
@@ -945,7 +968,7 @@ def fetch(
     logs.mkdir(exist_ok=True)
     (directory / "sources").mkdir(exist_ok=True)
     found = fetch_sources(rows, chroot, directory, logs, fetch=fetch)
-    sudo("rm", "-rf", "--", str(work))
+    chroot.sudo("rm", "-rf", "--", str(work))
     taken = {base: record for base, record in found.items() if "failed" not in record}
     image = own.image_packages(inputs)[0]
     tools = {i.package.name: i.package.version for i in selection if i.package.name not in image}
@@ -982,6 +1005,16 @@ def fetch(
     write_json(directory / "inputs.json", record)
 
 
+def run_from_copy(work: Path) -> None:
+    """Replaces this process by the same run of a copy of the stage's files in `work`."""
+    copy = own.copy_producer(HERE, work / "producer")
+    os.execve(
+        sys.executable,
+        [sys.executable, "-B", str(copy / "package_stage.py"), *sys.argv[1:]],
+        {**os.environ, CHECKOUT_VARIABLE: str(HERE)},
+    )
+
+
 def at_least(lowest: int):
     def number(text: str) -> int:
         value = int(text)
@@ -1012,6 +1045,8 @@ def main() -> int:
     parser.add_argument("--jobs", type=at_least(1), default=os.cpu_count() or 1)
     options = parser.parse_args()
     try:
+        if CHECKOUT == HERE:
+            run_from_copy(options.work.resolve())
         return build(
             options.inputs.resolve(),
             options.work.resolve(),

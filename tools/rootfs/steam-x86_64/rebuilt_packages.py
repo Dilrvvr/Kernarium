@@ -33,6 +33,8 @@ TABLE = HERE / "metadata/rebuilt-packages.tsv"
 # The stage's inputs below the prepared inputs, and the files of its own code.
 DIRECTORY = "own-packages"
 PRODUCER = ("build-packages.sh", "package_stage.py", "rebuilt_packages.py")
+# What a run of the stage copies into its work root and runs from: its code and its table.
+FROZEN = (*PRODUCER, "metadata/rebuilt-packages.tsv")
 HEADER = "base\tcommit\tpkgbuild\tsetting\tsums_only\toffline\treason"
 RECEIPT = "receipt.json"
 # The provenance record's field for the stage's receipt.
@@ -371,6 +373,30 @@ def producer_digest() -> str:
     """The stage's own code: another of it built nothing that stands."""
     digests = "".join(lockfile.sha256_file(HERE / name) for name in PRODUCER)
     return lockfile.sha256_bytes(digests.encode())
+
+
+def copy_producer(source: Path, into: Path) -> Path:
+    """A copy of the stage's files as `source` holds them now, in a directory of `into` named by them."""
+    contents = {name: (source / name).read_bytes() for name in FROZEN}
+    digests = "".join(lockfile.sha256_bytes(data) for data in contents.values())
+    target = into / lockfile.sha256_bytes(digests.encode())
+    for name, data in contents.items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Another run may be reading the same copy: a file takes its name whole.
+        partial = path.with_name(f"{path.name}.{os.getpid()}")
+        partial.write_bytes(data)
+        os.replace(partial, path)
+    return target
+
+
+def changed_files(source: Path) -> list[str]:
+    """The stage's files that `source` no longer holds as this code's own directory does."""
+    return [
+        name
+        for name in FROZEN
+        if not (source / name).is_file() or (source / name).read_bytes() != (HERE / name).read_bytes()
+    ]
 
 
 def inputs_record(inputs: Path) -> dict:

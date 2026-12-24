@@ -8,6 +8,7 @@ is a real Git repository; only makepkg is a stand-in.
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
@@ -359,8 +360,9 @@ class Fetching(Case):
             put=lambda *_: None,
             write=lambda *_: None,
             directories=lambda *_: None,
+            sudo=self.sudo,
         )
-        with mock.patch.object(package_stage, "sudo", self.sudo), mock.patch("builtins.print"):
+        with mock.patch("builtins.print"):
             records = package_stage.fetch_sources(
                 [row], chroot, self.directory, self.directory, fetch=network
             )
@@ -563,8 +565,7 @@ class Wraps(Case):
             return status, head + "\n"
 
         chroot = SimpleNamespace(path=self.directory / "root", run=run, directories=lambda *_: None)
-        with mock.patch.object(package_stage, "sudo", lambda *_: None):
-            return package_stage.fetch_wraps(chroot, row, self.directory / "log"), commands
+        return package_stage.fetch_wraps(chroot, row, self.directory / "log"), commands
 
     def test_a_wrap_is_fetched_at_its_commit_and_only_the_fetch_has_the_network(self) -> None:
         wraps, commands = self.fetch_wraps(self.REVISION)
@@ -585,6 +586,7 @@ class Wraps(Case):
             put=lambda _, name: self.directory / name,
             clear=lambda: None,
             directories=lambda *_: None,
+            sudo=lambda *_: None,
             view=lambda visible: ("view", sorted(visible)),
             run=lambda command, **options: (ran.append((command, options["view"])), (1, ""))[1],
         )
@@ -592,8 +594,7 @@ class Wraps(Case):
         builder = package_stage.MakepkgBuilder(
             chroot, self.directory, self.directory, {"default": ("-O2", "-O2")}, 1, 60, record
         )
-        with mock.patch.object(package_stage, "sudo", lambda *_: None):
-            builder(row, 1)
+        builder(row, 1)
         return written, ran
 
     def test_the_build_sees_its_own_packages_and_finds_the_wraps_without_a_network(self) -> None:
@@ -702,22 +703,26 @@ class Stage(Case):
             "wraps": {},
             "failed_sources": {},
         }
-        self.flags, self.fail, self.ran, self.cpus = ARCH_FLAGS, {}, [], set()
+        self.flags, self.failing, self.ran, self.cpus = ARCH_FLAGS, {}, [], set()
+        self.said = mock.MagicMock()
+        self.stand_in(package_stage, own)
+
+    def stand_in(self, stage, table) -> None:
+        """The stand-ins for what needs the pinned lists, a recipe's checkout and root, in these modules."""
         for patch in (
-            mock.patch.object(own, "read_table", lambda: self.rows),
+            mock.patch.object(table, "read_table", lambda: self.rows),
             mock.patch.object(
-                own,
+                table,
                 "image_packages",
                 lambda _: (set(self.packages), SimpleNamespace(packages=self.packages)),
             ),
             mock.patch.object(
-                package_stage,
+                stage,
                 "check_recipe",
-                lambda row, _: own.Recipe(row.base, "1.2-3", (row.base,), ()),
+                lambda row, _: table.Recipe(row.base, "1.2-3", (row.base,), ()),
             ),
-            mock.patch.object(package_stage, "Chroot", self.root),
-            mock.patch.object(package_stage, "sudo", lambda *_: None),
-            mock.patch("builtins.print"),
+            mock.patch.object(stage, "Chroot", self.root),
+            mock.patch("builtins.print", self.said),
         ):
             self.enterContext(patch)
 
@@ -735,7 +740,7 @@ class Stage(Case):
             self.cpus.add(cpus)
             self.assertEqual(list((path / "build/home").iterdir()), [], "another attempt's home")
             (path / "build/home/left").write_text(base)
-            how = self.fail.get(base)
+            how = self.failing.get(base)
             if how == "disk":
                 raise OSError(28, "No space left on device")
             if how != "missing":
@@ -750,6 +755,7 @@ class Stage(Case):
             write=lambda *_, **__: None,
             put=lambda _, name: path / name,
             view=lambda _: None,
+            sudo=lambda *_: None,
             run=run,
         )
 
@@ -828,7 +834,7 @@ class Stage(Case):
         self.assertEqual(self.stage(), 0)
         old = (self.output / own.RECEIPT).read_text()
         self.record["root_sha256"] = "e" * 64
-        self.fail = {"thing": "disk"}
+        self.failing = {"thing": "disk"}
         with self.assertRaisesRegex(OSError, "No space"):
             self.stage()
         self.assertFalse((self.output / own.RECEIPT).exists())
@@ -857,7 +863,7 @@ class Stage(Case):
         for fallen, follower in (self.BASES, self.BASES[::-1]):
             with self.subTest(fallen):
                 shutil.rmtree(self.output, ignore_errors=True)
-                self.fail = {fallen: "build"}
+                self.failing = {fallen: "build"}
                 self.assertEqual(self.stage(), 0)
                 entries, ours = self.imported()
                 self.assertEqual((entries[fallen]["fallback"], ours), ("build", []))
@@ -876,7 +882,7 @@ class Stage(Case):
             self.imported()
 
     def test_a_package_that_was_not_made_takes_archs(self) -> None:
-        self.fail = {"thing": "missing"}
+        self.failing = {"thing": "missing"}
         self.assertEqual(self.stage(), 0)
         entry = self.imported()[0]["thing"]
         self.assertEqual((entry["fallback"], entry["detail"]), ("contents", "not made: thing"))
@@ -891,6 +897,72 @@ class Stage(Case):
         self.assertFalse((self.output / own.RECEIPT).exists())
         self.assertEqual(self.stage(), 0)
         self.assertEqual(self.ran, ["lib32-thing"])
+
+    def start(self, checkout: Path, jobs: int = 1) -> int:
+        """main() of a run started from `checkout`, with the copy it executes loaded here instead."""
+        (self.inputs / own.DIRECTORY / "inputs.json").write_text(json.dumps(self.record))
+        self.ran.clear()
+
+        class Executed(BaseException):
+            pass
+
+        def execve(_python: str, argv: list[str], environment: dict[str, str]) -> None:
+            copy = Path(argv[2]).parent
+            self.copies.append(copy)
+            with mock.patch.dict(os.environ, environment), mock.patch.dict(sys.modules):
+                with mock.patch.object(sys, "path", [str(copy), *sys.path]):
+                    del sys.modules["package_stage"], sys.modules["rebuilt_packages"]
+                    table = importlib.import_module("rebuilt_packages")
+                    stage = importlib.import_module("package_stage")
+                    self.assertEqual((stage.HERE, table.HERE), (copy.resolve(),) * 2)
+                    self.stand_in(stage, table)
+                    raise Executed(stage.main())
+
+        command = ["package_stage.py", "--jobs", str(jobs)]
+        for name in ("inputs", "work", "output"):
+            command += [f"--{name}", str(getattr(self, name))]
+        with (
+            mock.patch.object(package_stage, "HERE", checkout),
+            mock.patch.object(package_stage, "CHECKOUT", checkout),
+            mock.patch.object(package_stage.os, "execve", execve),
+            mock.patch.object(sys, "argv", command),
+        ):
+            try:
+                return package_stage.main()
+            except Executed as done:
+                return done.args[0]
+
+    def test_a_run_is_of_the_files_it_started_with_and_publishes_nothing_once_they_changed(
+        self,
+    ) -> None:
+        checkout = self.directory / "checkout"
+        (checkout / "metadata").mkdir(parents=True)
+        for name in own.FROZEN:
+            shutil.copyfile(own.HERE / name, checkout / name)
+        self.copies, real_root = [], self.root
+
+        def updated_meanwhile(*arguments) -> SimpleNamespace:
+            with (checkout / "package_stage.py").open("a") as stream:
+                stream.write("# the next version\n")
+            return real_root(*arguments)
+
+        with mock.patch.object(own, "HERE", checkout):
+            began = own.producer_digest()
+            with mock.patch.object(self, "root", updated_meanwhile):
+                self.assertEqual(self.start(checkout), 1)
+            said = str(self.said.call_args_list)
+            self.assertTrue("package_stage.py changed in the checkout" in said, said)
+            self.assertEqual(self.ran, list(self.BASES))
+            self.assertFalse((self.output / own.RECEIPT).exists())
+            # The next run is of the new files: nothing the old ones built stands for them.
+            self.assertEqual(self.start(checkout), 0)
+            self.assertEqual(self.ran, list(self.BASES))
+            receipt = own.read_receipt(self.output)
+            self.assertEqual(
+                (receipt["producer"], self.imported()[1]), (own.producer_digest(), list(self.BASES))
+            )
+            self.assertNotEqual(receipt["producer"], began)
+        self.assertEqual(len(set(self.copies)), 2)
 
     def test_one_run_at_a_time_uses_a_work_root(self) -> None:
         self.work.mkdir()
@@ -914,16 +986,21 @@ class Stage(Case):
 class RunLine(Case):
     """What a command in the root is started with."""
 
-    def argv(self, *, status: int = 0, **options) -> list[str]:
+    MARK = f"{package_stage.STARTED}\n".encode()
+
+    def argv(
+        self, *, status: int = 0, started: bool = True, said: bytes = b"", **options
+    ) -> list[str]:
         seen: list[list[str]] = []
         chroot = package_stage.Chroot.__new__(package_stage.Chroot)
         chroot.path, chroot.commands = self.directory / "root", self.directory / "commands.lock"
 
         def run(argv: list[str], **kwargs) -> SimpleNamespace:
             seen.append(argv)
+            said_first = self.MARK if started else b""
             if "stdout" in kwargs and hasattr(kwargs["stdout"], "write"):
-                kwargs["stdout"].write(b"x" * 30000 + b"the end")
-            return SimpleNamespace(returncode=status, stdout=b"")
+                kwargs["stdout"].write(said_first + b"x" * 30000 + b"the end")
+            return SimpleNamespace(returncode=status, stdout=said_first + said)
 
         with mock.patch.object(package_stage.subprocess, "run", run):
             self.output = chroot.run("true", **options)[1]
@@ -933,9 +1010,54 @@ class RunLine(Case):
         self.assertIn("--net", self.argv())
         self.assertNotIn("--net", self.argv(network=True))
         self.assertNotIn("taskset", self.argv())
-        argv = self.argv(cpus=3)
-        self.assertEqual(argv[argv.index("taskset") + 1 :][:3], ["--cpu-list", "0-2", "unshare"])
+        allowed = mock.patch.object(
+            package_stage.os, "sched_getaffinity", lambda _: {9, 3, 7, 4}, create=True
+        )
+        with allowed:
+            for jobs, cpus in ((3, "3,4,7"), (8, "3,4,7,9")):
+                argv = self.argv(cpus=jobs)
+                self.assertEqual(
+                    argv[argv.index("taskset") + 1 :][:3], ["--cpu-list", cpus, "unshare"]
+                )
         self.assertEqual(argv[:3], ["sudo", "-n", "flock"])
+
+    def test_no_failure_is_the_commands_before_the_inside_of_the_root_said_it_started(self) -> None:
+        for status, log in ((1, None), (0, None), (137, self.directory / "log")):
+            with self.assertRaisesRegex(own.RebuiltError, "never started"):
+                self.argv(status=status, started=False, log=log)
+        argv = self.argv(said=b"output\n")
+        self.assertEqual(self.output, "output\n", "the mark is no part of what the command said")
+        # The mark is what the shell in the root says first, and the command's status stays its own.
+        command = argv[-2].replace("true", "false")
+        done = subprocess.run(["bash", "-c", command], capture_output=True, check=False)
+        self.assertEqual((done.returncode, done.stdout), (1, self.MARK))
+
+    def test_every_writer_of_root_holds_the_commands_lock(self) -> None:
+        chroot = package_stage.Chroot.__new__(package_stage.Chroot)
+        chroot.path, chroot.commands = self.directory / "root", self.directory / "commands.lock"
+        (chroot.path / "var/lib/pacman/local").mkdir(parents=True)
+        seen: list[list[str]] = []
+
+        def run(argv: list[str], **_) -> SimpleNamespace:
+            seen.append(argv)
+            return SimpleNamespace(returncode=0, check_returncode=lambda: None)
+
+        with mock.patch.object(package_stage.subprocess, "run", run):
+            chroot.add_user()
+            chroot.clear()
+            chroot.put(self.directory, "build/recipes/thing")
+            chroot.write("build/makepkg.conf", "text")
+            chroot.view(set())
+        prefix = ["sudo", "-n", *package_stage.locked(chroot.commands)]
+        self.assertEqual([argv for argv in seen if argv[: len(prefix)] != prefix], [])
+        self.assertGreater(len(seen), 12)
+        with self.assertRaisesRegex(own.RebuiltError, "earlier command"):
+            with mock.patch.object(
+                package_stage.subprocess,
+                "run",
+                lambda *_, **__: SimpleNamespace(returncode=package_stage.LOCK_HELD),
+            ):
+                chroot.clear()
 
     def test_a_command_that_never_ran_for_a_held_lock_is_no_result(self) -> None:
         with self.assertRaisesRegex(own.RebuiltError, "earlier command"):
@@ -969,11 +1091,12 @@ class KilledRun(Case):
         path.write_text(text)
         path.chmod(0o755)
 
-    def test_a_work_root_is_not_used_while_processes_of_a_killed_run_live(self) -> None:
-        pid_file = self.directory / "pid"
+    def killed_while(self, script: str, pid_file: Path, work: Path, archive: Path) -> None:
+        """A run of `script` killed once `pid_file` names what it started; the work root is refused until
+        that process is gone."""
+        digest = lockfile.sha256_file(archive)
         self.stub("sudo", '#!/bin/sh\nshift\nexec "$@"\n')
         self.stub("timeout", '#!/bin/sh\nshift 2\nexec "$@"\n')
-        self.stub("unshare", f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
         # flock(1) --wait SECONDS --conflict-exit-code STATUS FILE COMMAND: the command inherits the locked file.
         self.stub(
             "flock",
@@ -993,9 +1116,6 @@ class KilledRun(Case):
             "os.set_inheritable(held, True)\n"
             "os.execvp(command[0], command)\n",
         )
-        work = self.directory / "work"
-        (work / "packages-root").mkdir(parents=True)
-        (work / ".packages-root").write_text("digest")
         driver = subprocess.Popen(
             [
                 sys.executable,
@@ -1003,11 +1123,12 @@ class KilledRun(Case):
                 "-c",
                 "import sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
                 "import package_stage\n"
-                "work = Path(sys.argv[2])\n"
-                "root = package_stage.Chroot(work / 'none', 'digest', work)\n"
-                "root.run('true', log=work / 'log')\n",
+                "work, archive = Path(sys.argv[2]), Path(sys.argv[3])\n"
+                "root = package_stage.Chroot(archive, sys.argv[4], work)\n" + script,
                 str(ROOT / "tools/rootfs/steam-x86_64"),
                 str(work),
+                str(archive),
+                digest,
             ]
         )
         self.addCleanup(driver.wait, 5)
@@ -1024,11 +1145,69 @@ class KilledRun(Case):
                 mock.patch.object(package_stage, "LOCK_WAIT", 0.2),
                 self.assertRaisesRegex(own.RebuiltError, "earlier run"),
             ):
-                package_stage.Chroot(work / "none", "digest", work)
+                package_stage.Chroot(archive, digest, work)
         finally:
             os.kill(left, signal.SIGKILL)
         # The kill is not waited for: the check waits for the lock itself.
-        package_stage.Chroot(work / "none", "digest", work)
+        package_stage.Chroot(archive, digest, work)
+
+    def test_a_work_root_is_not_used_while_a_command_of_a_killed_run_lives(self) -> None:
+        pid_file = self.directory / "pid"
+        self.stub("unshare", f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
+        work = self.directory / "work"
+        (work / "packages-root").mkdir(parents=True)
+        (self.directory / "archive").write_text("archive")
+        (work / ".packages-root").write_text(lockfile.sha256_file(self.directory / "archive"))
+        self.killed_while(
+            "root.run('true', log=work / 'log')\n", pid_file, work, self.directory / "archive"
+        )
+
+    def test_a_work_root_is_not_used_while_an_extraction_of_a_killed_run_lives(self) -> None:
+        pid_file = self.directory / "pid"
+        # The first extraction stays; the one that follows the refusal ends.
+        self.stub(
+            "tar",
+            '#!/bin/sh\nfor last; do :; done\nmkdir -p "$last/etc"\n'
+            f'[ -e "{pid_file}" ] && exit 0\necho $$ > "{pid_file}"\nexec sleep 60\n',
+        )
+        work = self.directory / "work"
+        work.mkdir()
+        (self.directory / "archive").write_text("archive")
+        self.killed_while("", pid_file, work, self.directory / "archive")
+
+
+class FromACopy(Case):
+    """build-packages.sh's own command: the stage executes its copy, which takes the rest from the checkout."""
+
+    def test_the_process_that_builds_is_the_copy_in_the_work_root(self) -> None:
+        here = own.HERE
+        said = self.directory / "said"
+        (self.directory / "sitecustomize.py").write_text(
+            "import atexit, sys\n"
+            f"atexit.register(lambda: open({str(said)!r}, 'w').write(sys.argv[0]))\n"
+        )
+        work = self.directory / "work"
+        command = [sys.executable, "-B", str(here / "package_stage.py"), "--work", str(work)]
+        command += [
+            "--inputs",
+            str(self.directory / "none"),
+            "--output",
+            str(self.directory / "out"),
+        ]
+        done = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(self.directory)},
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("the package inputs are not prepared", done.stderr)
+        [copy] = (work.resolve() / "producer").iterdir()
+        self.assertEqual(said.read_text(), str(copy / "package_stage.py"))
+        for name in own.FROZEN:
+            self.assertEqual((copy / name).read_bytes(), (here / name).read_bytes(), name)
 
 
 class Preparing(Case):
@@ -1095,12 +1274,6 @@ class Preparing(Case):
             (own_inputs / ".sums").write_text("a" * 64 + "  own-packages/packages-root.tar.zst\n")
             return subprocess.CompletedProcess(argv, 0)
 
-        def sudo(command: str, *args: str) -> None:
-            if command == "rm":
-                shutil.rmtree(args[-1], ignore_errors=True)
-            elif command == "cp":
-                shutil.copytree(args[-2], args[-1])
-
         for patch in (
             mock.patch.object(lockfile, "read_lock", lambda: lock),
             mock.patch.object(lockfile, "package_list", lambda name: lists[name]),
@@ -1112,7 +1285,6 @@ class Preparing(Case):
             ),
             mock.patch.object(own, "read_table", lambda: [self.row]),
             mock.patch.object(package_stage, "Chroot", self.root),
-            mock.patch.object(package_stage, "sudo", sudo),
             mock.patch.object(package_stage.subprocess, "run", process),
             mock.patch("builtins.print"),
         ):
@@ -1128,9 +1300,16 @@ class Preparing(Case):
             (current / "a.tar.xz").write_text("source")
             return 0, ""
 
+        def sudo(command: str, *args: str) -> None:
+            if command == "rm":
+                shutil.rmtree(args[-1], ignore_errors=True)
+            elif command == "cp":
+                shutil.copytree(args[-2], args[-1])
+
         return SimpleNamespace(
             path=path,
             run=run,
+            sudo=sudo,
             clear=lambda: shutil.rmtree(path, ignore_errors=True),
             write=lambda *_: None,
             put=lambda *_: None,
