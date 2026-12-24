@@ -2653,21 +2653,18 @@ void check_the_limit_ends_the_wait_at_the_first_result_at_or_past_it()
 
 // The video starts anew once a long exposure ends: at the first automatic request after it, not between two long ones, not
 // for an exposure that the frames of the run bear, and not before a short manual one (which the hold waits for itself).
-void check_the_changes_of_a_long_exposure()
+void check_the_end_of_a_long_exposure()
 {
     LongExposure run;
-    require(!run.changes(0, 0), "no exposure before the first request");
-    require(run.changes(666'674'334, 24), "a long exposure begins");
-    require(!run.changes(666'674'334, 24), "the same again");
-    require(run.changes(666'674'334, 1920), "another sensitivity under it");
-    require(run.changes(333'348'667, 1920), "another long time");
-    require(run.changes(0, 0), "the automatic request after it");
-    require(!run.changes(0, 0) && !run.changes(0, 100), "an automatic one's sensitivity is not asked for");
-    require(!run.changes(LongExposure::kLongNs, 24), "frames of an eighth of a second are borne");
-    require(!run.changes(LongExposure::kLongNs, 1920) && !run.changes(23'000, 24), "and so are changes among short ones");
-    require(run.changes(LongExposure::kLongNs + 1, 24), "a long one");
-    require(run.changes(23'000, 24), "and a short manual one ends it too");
-    require(!run.changes(0, 0), "once");
+    require(!run.ended(0), "no exposure before the first request");
+    require(!run.ended(666'674'334), "a long exposure begins");
+    require(run.ended(0), "the automatic request after it");
+    require(!run.ended(0), "once");
+    require(!run.ended(333'348'667) && !run.ended(1'000'000'000), "one long exposure after another");
+    require(run.ended(0), "and the automatic one after them");
+    require(!run.ended(LongExposure::kLongNs) && !run.ended(0), "frames of an eighth of a second are borne");
+    require(!run.ended(LongExposure::kLongNs + 1) && run.ended(0), "a longer one is not");
+    require(!run.ended(500'000'000) && !run.ended(23'000) && !run.ended(0), "a short manual exposure after a long one");
 }
 
 int main()
@@ -2689,7 +2686,7 @@ int main()
     check_no_hold_for_a_camera_the_host_made_black();
     check_the_clock_counts_a_manual_exposure_only_where_there_is_one();
     check_the_frame_rate_of_an_exposure();
-    check_the_changes_of_a_long_exposure();
+    check_the_end_of_a_long_exposure();
     check_a_frame_lasts_as_long_as_its_exposure();
     check_focus_and_locks();
     check_other_controls();

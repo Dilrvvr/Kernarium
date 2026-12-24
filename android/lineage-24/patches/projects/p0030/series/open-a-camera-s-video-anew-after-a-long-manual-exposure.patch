@@ -1,16 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 10:04:25 +0900
-Subject: [PATCH] open a camera's video anew when a long manual exposure
- changes
+Subject: [PATCH] open a camera's video anew after a long manual exposure
 
-The host applies a new frame time or a new long exposure to a running video some frames late (four or five, on an
-iPhone 15 Pro Max). The requests queued behind a manual exposure of more than an eighth of a second still take frames as
-long as that one, and on the front camera a long exposure just written is not in within the hold's bound. A request whose
-manual exposure changes from such a long one or to one closes the camera's video streams before it writes its controls
-(LongExposure, camera_controls.hpp): the next buffer opens them again at the request's rate, the host applies the
-settings before the first frame, and the device drops what it had on the way. No buffer of the camera is in flight at
-that point.
+The host applies a new frame time some frames late (four, on an iPhone 15 Pro Max), so the requests queued behind a
+manual exposure of more than an eighth of a second still take frames as long as that one, and a capture asked for after
+them waits them out. The first automatic request after such an exposure closes the camera's video streams before it
+writes its controls (LongExposure, camera_controls.hpp): the next buffer opens them again at the request's rate, and the
+device drops what it had on the way. No buffer of the camera is in flight at that point.
 
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
@@ -19,16 +16,16 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  2 files changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index 5fe168cfaf5e7c42f430c576460cecd153352303..96e6dbb00ebf214c45ebb6675ec06b4ad70cf2e5 100644
+index 5fe168cfaf5e7c42f430c576460cecd153352303..483e75cd43bc3b5d09c00a136f8019e46f423296 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 @@ -580,6 +580,11 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu
          wanted = 1e9 / static_cast<double>(sensor_settings.frame_duration);
        }
        const uint32_t fps = andarium::camera::frame_rate_of(wanted, manual, exposure);
-+      // A long exposure that begins, changes or ends opens the video anew, at the rate set here and with the settings in
-+      // place (LongExposure). No buffer of this camera is in flight yet, and there is no video to hold for an exposure.
-+      if (camera.long_exposure.changes(exposure, planner->clamp_iso(camera.last_request.sensitivity))) {
++      // The frames a long exposure left on the device's way would hold this request and the ones behind it: the video
++      // opens anew, at the rate set here (LongExposure). No buffer of this camera is in flight yet.
++      if (camera.long_exposure.ended(exposure)) {
 +        CloseVideoStreams(&camera);
 +      }
        if (fps != 0 && fps != camera.fps) {
@@ -57,14 +54,14 @@ index 5fe168cfaf5e7c42f430c576460cecd153352303..96e6dbb00ebf214c45ebb6675ec06b4a
  
  bool V4l2FrameSource::WaitFor(const SensorBuffer* buffer, V4l2Stream::Completion* completion,
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-index 20c7568e36d51b41224af2bc8ebe0bb062076dc7..0fff4f2164bc7855488a8193176f4eb8bcc92fe4 100644
+index 20c7568e36d51b41224af2bc8ebe0bb062076dc7..6d5360f06cce844fa0cd15afa4ad240a700bfd98 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 @@ -137,6 +137,8 @@ class V4l2FrameSource : public IFrameSource {
      std::map<StreamKey, uint64_t> stream_last_request;
      uint32_t buffers = 4;
      uint32_t fps = 0;
-+    // The manual exposure of the request before, for a change from or to a long one.
++    // Whether the frames are still those of a long exposure.
 +    andarium::camera::LongExposure long_exposure;
      andarium::camera::Request last_request;
      andarium::camera::abi::Meta last_meta{};
