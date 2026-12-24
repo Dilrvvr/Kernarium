@@ -8341,95 +8341,6 @@
         }
       }
     },
-    "Android apps can find printers, speakers and more on your Wi-Fi." : {
-      "comment" : "The line under the Home switch that lets Android's apps find devices on the Wi-Fi.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يمكن لتطبيقات Android العثور على الطابعات ومكبرات الصوت وغيرها على شبكة Wi‑Fi الخاصة بك."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android-Apps können Drucker, Lautsprecher und mehr in deinem WLAN finden."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Las apps de Android pueden encontrar impresoras, altavoces y más en tu Wi-Fi."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les apps Android peuvent trouver des imprimantes, des haut-parleurs et plus encore sur votre Wi-Fi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidアプリは、お使いのWi-Fi上のプリンタ、スピーカーなどを見つけられます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android 앱이 Wi-Fi에서 프린터, 스피커 등을 찾을 수 있습니다."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aplikacje na Androida mogą znajdować w Twojej sieci Wi‑Fi drukarki, głośniki i nie tylko."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apps Android podem encontrar impressoras, alto-falantes e mais no seu Wi-Fi."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Приложения Android могут находить в Вашей сети Wi‑Fi принтеры, колонки и не только."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android uygulamaları, Wi-Fi ağınızdaki yazıcıları, hoparlörleri ve daha fazlasını bulabilir."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Програми Android можуть знаходити у вашій мережі Wi‑Fi принтери, динаміки й не тільки."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Các ứng dụng Android có thể tìm thấy máy in, loa và nhiều hơn nữa trên mạng Wi-Fi của bạn."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android应用可以在你的Wi-Fi上查找打印机、扬声器等。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android應用程式可以在你的Wi-Fi上尋找印表機、揚聲器等。"
-          }
-        }
-      }
-    },
     "adbAlert.openSettings" : {
       "comment" : "Button of the alert titled ADB over network is on. It opens Andarium's own Settings, not the iOS Settings app.",
       "extractionState" : "extracted_with_value",
@@ -11428,6 +11339,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium未獲允許使用相機。開啟此開關會提示你前往「設定」。"
+          }
+        }
+      }
+    },
+    "Andarium is not allowed to use the local network. Turning this on offers to open Settings." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يُسمح لـ Andarium باستخدام الشبكة المحلية. عند تشغيل هذا الخيار، سيُعرض عليك فتح الإعدادات."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium darf das lokale Netzwerk nicht verwenden. Wenn du diese Option aktivierst, kannst du die Einstellungen öffnen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium no tiene permiso para usar la red local. Al activar esta opción, puedes abrir Ajustes."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium n’est pas autorisé à utiliser le réseau local. Si vous activez cette option, l’app vous proposera d’ouvrir Réglages."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumはローカルネットワークの使用を許可されていません。オンにすると“設定”を開くよう案内されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium의 로컬 네트워크 사용이 허용되지 않았습니다. 이 스위치를 켜면 설정을 열 것인지 묻습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium nie ma dostępu do sieci lokalnej. Po włączeniu tej opcji pojawi się propozycja otwarcia Ustawień."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium não tem permissão para usar a rede local. Ao ativar esta opção, você poderá abrir os Ajustes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium не разрешено использовать локальную сеть. При включении появится предложение открыть Настройки."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’un yerel ağı kullanmasına izin verilmiyor. Bunu açtığınızda Ayarlar’ı açma seçeneği sunulur."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium не має дозволу використовувати локальну мережу. Якщо ввімкнути, зʼявиться пропозиція відкрити Параметри."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium không được phép sử dụng mạng cục bộ. Khi bật mục này, Andarium sẽ đề nghị mở Cài đặt."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium未获准使用本地网络。打开此开关会提示你前往“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium未獲允許使用區域網路。開啟此開關會提示你前往「設定」。"
           }
         }
       }
@@ -43484,6 +43483,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在此裝置上：%@"
+          }
+        }
+      }
+    },
+    "On your local network" : {
+      "comment" : "The line under the Home switch that lets Android's apps find devices on the local network.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "على شبكتك المحلية"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In deinem lokalen Netzwerk"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En tu red local"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur votre réseau local"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク上"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "로컬 네트워크에서"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "W Twojej sieci lokalnej"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na sua rede local"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В Вашей локальной сети"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yerel ağınızda"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У вашій локальній мережі"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên mạng cục bộ của bạn"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在你的本地网络上"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在你的區域網路上"
           }
         }
       }

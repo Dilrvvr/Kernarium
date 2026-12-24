@@ -21,8 +21,8 @@ enum LocalDiscoveryWords {
         localized: "Device discovery",
         comment: "The switch on Home, under Capabilities, that lets Android's apps find devices on the Wi-Fi network.")
     static let about = String(
-        localized: "Android apps can find printers, speakers and more on your Wi-Fi.",
-        comment: "The line under the Home switch that lets Android's apps find devices on the Wi-Fi.")
+        localized: "On your local network",
+        comment: "The line under the Home switch that lets Android's apps find devices on the local network.")
 }
 
 /// Where the search's runtime half comes from: the runtime's driver, and the

@@ -113,6 +113,9 @@ struct LocalDiscoveryModelTests {
         #expect(await eventually { !toggle.isOn }, "off, as the neighbours are once iOS refuses")
         let spoken = "\(LocationWords.denied), \(LocalDiscoveryWords.title)"
         #expect(await eventually { ScreenTree.labels(in: controller.view).contains(spoken) })
+        let hint = "Andarium is not allowed to use the local network. Turning this on offers to open Settings."
+        let row = ScreenTree.nodes(in: controller.view).first { $0.accessibilityLabel == spoken }
+        #expect(row?.accessibilityHint == hint, "\(row?.accessibilityHint ?? "nil")")
         #expect(model.permissionPrompt == nil)
         flip(toggle, true)
         #expect(await eventually { model.permissionPrompt != nil }, "the tap offers Settings")
@@ -120,10 +123,17 @@ struct LocalDiscoveryModelTests {
         // Allowed in Settings, then back.
         source.answer(refused: false)
         #expect(await eventually { toggle.isOn })
+        let allowed = "\(LocalDiscoveryWords.about), \(LocalDiscoveryWords.title)"
+        #expect(
+            await eventually {
+                ScreenTree.nodes(in: controller.view).contains {
+                    $0.accessibilityLabel == allowed && ($0.accessibilityHint ?? "").isEmpty
+                }
+            }, "no hint once iOS allows it")
     }
 
     @Test func theLineUnderTheNameIsTheApprovedOne() {
-        #expect(LocalDiscoveryWords.about == "Android apps can find printers, speakers and more on your Wi-Fi.")
+        #expect(LocalDiscoveryWords.about == "On your local network")
     }
 
     @Test func theListIsTheApplicationsOwnBonjourServices() {
