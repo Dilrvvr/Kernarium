@@ -6,6 +6,7 @@
 #include "protocol.hpp"
 #include "vhost_user_device.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -33,10 +34,9 @@ enum class DeviceKind {
 };
 
 /* Whether the host plugs and unplugs a device of this kind. */
-[[nodiscard]] constexpr bool pluggable(DeviceKind kind) noexcept
-{
-    return kind == DeviceKind::hardwareKeyboard ||
-        kind == DeviceKind::mouse || kind == DeviceKind::pointer;
+[[nodiscard]] constexpr bool pluggable(DeviceKind kind) noexcept {
+    return kind == DeviceKind::hardwareKeyboard || kind == DeviceKind::mouse ||
+        kind == DeviceKind::pointer;
 }
 
 /* What the guest tells the host on the status queue, as the host sees it. */
@@ -50,9 +50,9 @@ struct StatusEvent final {
         registration,
     };
 
-    Kind kind {Kind::led};
-    std::uint16_t led {};
-    bool on {};
+    Kind kind{Kind::led};
+    std::uint16_t led{};
+    bool on{};
 };
 
 /* The host's side of one device: the events it sends the guest, whether the
@@ -72,10 +72,11 @@ struct StatusEvent final {
  *    plugged;
  *  - plugged, the events wait, at most `heldEventLimit` of them, until the
  *    guest's driver has registered its input device (the registration notice,
- *    see StatusEvent) and then go to it in order. A guest that never
- *    registers, as one without the kernel's hot-plug support, gets nothing:
- *    when the wait outgrows the limit everything held is dropped, and so is
- *    what comes after, until the registration.
+ *    see StatusEvent) and for the queue's settle time after it
+ *    (`readerSettle`), and then go to it in order. An unplug meanwhile drops
+ *    them. A guest that never registers, as one without the kernel's hot-plug
+ *    support, gets nothing: when the wait outgrows the limit everything held
+ *    is dropped, and so is what comes after, until the registration.
  *
  * A report that does not fit the queue is dropped whole, and the queue follows
  * what the guest was told is held (HeldInput) so that a dropped lift or key
@@ -92,8 +93,15 @@ public:
     using StatusSink = std::function<void(const StatusEvent&)>;
 
     static constexpr std::size_t heldEventLimit = 256;
+    /* How long after the registration notice a plugged keyboard's keys still
+     * wait: a guest's readers (Android's EventHub, libinput) open the new
+     * event node only once the guest's userspace has made it, and the input
+     * core gives an event to the readers that have the node open. */
+    static constexpr std::chrono::milliseconds readerSettle{500};
 
-    explicit EventQueue(Attachment attachment = Attachment::fixed);
+    /* `settle` is that wait, for a pluggable device. */
+    explicit EventQueue(Attachment attachment = Attachment::fixed,
+        std::chrono::milliseconds settle = std::chrono::milliseconds::zero());
 
     EventQueue(const EventQueue&) = delete;
     EventQueue& operator=(const EventQueue&) = delete;
@@ -122,8 +130,8 @@ public:
      * a fixed device holds one switch, set before the guest probes, and a
      * second call replaces the first. */
     struct Switch final {
-        std::uint16_t code {};
-        bool on {};
+        std::uint16_t code{};
+        bool on{};
     };
     void setSwitch(Switch state) noexcept;
     [[nodiscard]] std::optional<Switch> switchState() const noexcept;
@@ -144,8 +152,7 @@ public:
     /* Sends `finalEvents` and unplugs as one step, so nothing sent by another
      * thread comes between: the releases a host owes the guest before the
      * device goes. */
-    void disconnect(
-        std::span<const protocol::InputEvent> finalEvents) noexcept;
+    void disconnect(std::span<const protocol::InputEvent> finalEvents) noexcept;
     /* Receives what the guest writes to the status queue, on the transport
      * thread; it must return promptly. Replaces any earlier sink, and a null
      * sink clears it; once this returns no call to the old one is running. */
@@ -153,6 +160,8 @@ public:
 
     /* Device side. */
     [[nodiscard]] bool take(protocol::InputEvent& event) noexcept;
+    /* Readable when there is something to take or to tell the guest, and when
+     * a settle time is over: drain() then lets the held events go. */
     [[nodiscard]] int descriptor() const noexcept;
     void drain();
     /* The driver posted an event buffer, which it does after it has read the
@@ -182,11 +191,23 @@ private:
     /* What a fixed device starts with and after each reset: its switch and
      * its reset report. */
     void queueInitialLocked() noexcept;
-    [[nodiscard]] bool holdLocked(
-        std::span<const protocol::InputEvent> events) noexcept;
+    [[nodiscard]] bool holdLocked(std::span<const protocol::InputEvent> events) noexcept;
     bool setConnectedLocked(bool connected) noexcept;
+    /* Sends what was held to the guest; true when there was any. */
+    bool releaseHeldLocked() noexcept;
+    /* Starts the settle time; false when its timer cannot be set. */
+    [[nodiscard]] bool startSettleLocked() noexcept;
+    /* Lets the held events go if the settle time in force is over. */
+    void collectSettle() noexcept;
 
     uml::platform::WakeSocket wake_;
+    /* The settle time and, where there is one, the kqueue of the wake and the
+     * timer, which is then the descriptor. */
+    const std::chrono::milliseconds settle_;
+    uml::platform::UniqueDescriptor poll_;
+    bool settling_{};
+    /* Names the settle time in force: an earlier one's timer ends nothing. */
+    std::uintptr_t settleTimer_{};
     mutable std::mutex mutex_;
     std::deque<protocol::InputEvent> events_;
     std::deque<protocol::InputEvent> held_;
@@ -195,19 +216,19 @@ private:
     /* A report was dropped since the guest was last released: it may hold
      * something the host has let go. Cleared, with the release queued, by
      * whichever of enqueue() and take() comes first. */
-    bool dropped_ {};
-    bool reportedOverflow_ {};
-    bool reportedHoldOverflow_ {};
+    bool dropped_{};
+    bool reportedOverflow_{};
+    bool reportedHoldOverflow_{};
     const bool pluggable_;
     bool connected_;
     bool probed_;
     bool registered_;
-    bool heldLost_ {};
+    bool heldLost_{};
     std::optional<Switch> switch_;
     std::vector<protocol::InputEvent> resetReport_;
-    std::uint64_t configGeneration_ {};
-    std::uint64_t configClaimed_ {};
-    std::uint64_t configDelivered_ {};
+    std::uint64_t configGeneration_{};
+    std::uint64_t configClaimed_{};
+    std::uint64_t configDelivered_{};
     /* The sink runs with sinkMutex_ held, which is what makes replacing it
      * wait for a call in progress. */
     std::mutex sinkMutex_;
@@ -223,13 +244,9 @@ public:
     [[nodiscard]] std::size_t queueCount() const noexcept override;
     [[nodiscard]] std::vector<std::uint8_t> configuration() const override;
     void writeConfiguration(
-        std::uint32_t offset,
-        std::uint32_t flags,
-        std::span<const std::uint8_t> bytes) override;
-    [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(
-        std::uint32_t index,
-        std::uint64_t requestId,
-        std::span<const std::uint8_t> request,
+        std::uint32_t offset, std::uint32_t flags, std::span<const std::uint8_t> bytes) override;
+    [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(std::uint32_t index,
+        std::uint64_t requestId, std::span<const std::uint8_t> request,
         std::size_t responseCapacity) override;
     void reset() noexcept override;
     void ringEnabledAgain(std::uint32_t queueIndex) noexcept override;
@@ -244,9 +261,9 @@ private:
 
     DeviceKind kind_;
     std::shared_ptr<EventQueue> events_;
-    std::uint8_t select_ {};
-    std::uint8_t subselect_ {};
-    bool reportedDelivery_ {};
+    std::uint8_t select_{};
+    std::uint8_t subselect_{};
+    bool reportedDelivery_{};
 };
 
 } // namespace uml::input::virtio

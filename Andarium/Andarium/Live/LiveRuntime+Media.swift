@@ -25,12 +25,19 @@ final class LiveMedia {
     /// Where the output's state is read from: the runtime, unless a test says
     /// otherwise.
     var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = LiveMedia.runtimeAudioState
+    /// Whether the guest gave its sound output something audible within the last `window`: the runtime's answer,
+    /// unless a test says otherwise.
+    var audioHeard: @MainActor (_ window: Duration) -> Bool = LiveMedia.runtimeAudioHeard
 
     static func runtimeAudioState() -> (stream: Int32, silence: Int32)? {
         var stream: Int32 = 0
         var silence: Int32 = 0
         guard kernarium_runtime_loader_audio_activity(&stream, &silence) == 0 else { return nil }
         return (stream, silence)
+    }
+
+    static func runtimeAudioHeard(within window: Duration) -> Bool {
+        kernarium_runtime_loader_audio_heard(UInt32(window / .milliseconds(1))) == 1
     }
 
     #if !NO_BACKGROUND_MODES
@@ -106,13 +113,14 @@ extension LiveRuntime {
         return model.backgroundOffer.effective(model.guest?.background ?? .default)
     }
 
-    /// Whether something plays in Android now (`KeyBarSlidePacer.somethingPlays`): the guest's sound output as
-    /// the runtime has it at this moment, and the media session as last read. False where the runtime cannot say.
+    /// Whether something plays in Android now (`KeyBarSlidePacer.somethingPlays`): what the runtime says at this
+    /// moment of the guest's sound output and of what was heard, and the media session as last read. False where
+    /// the runtime cannot say.
     var androidPlays: Bool {
         guard let output = media.audioState() else { return false }
         return KeyBarSlidePacer.somethingPlays(
             outputRuns: output.stream == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED),
-            outputSilent: output.silence == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT),
+            heard: media.audioHeard(KeyBarSlidePacer.heardWindow),
             sessionPlays: pause.mediaState.session?.isPlaying == true)
     }
 
@@ -145,14 +153,16 @@ extension LiveRuntime {
         // output already is.
         defer { beginSoundObserver() }
         guard let model, model.mediaPassthroughOffered, !media.active,
-              let source = makeMediaSource(operations)
+            let source = makeMediaSource(operations)
         else { return }
         media.active = true
         pauseEffects.owner.advance()
-        let center = media.nowPlaying ?? NowPlayingCenter(
-            sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
-            apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
-            handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
+        let center =
+            media.nowPlaying
+            ?? NowPlayingCenter(
+                sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
+                apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
+                handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
         center.refresh = { [weak self] in self?.updateNowPlaying() }
         media.nowPlaying = center
         // The pictures of the source, where it has any, for the card.
@@ -244,7 +254,8 @@ extension LiveRuntime {
         let now = MonotonicClock.continuousSeconds()
         let state = pause.mediaState
         let plan = NowPlayingPlan.make(
-            state: state, mode: effectiveBackgroundMode, now: now, appLabel: center.appLabel(for: state.session?.package))
+            state: state, mode: effectiveBackgroundMode, now: now,
+            appLabel: center.appLabel(for: state.session?.package))
         center.show(plan, now: now, run: pause.guestRun)
         media.cardTimer?.cancel()
         media.cardTimer = nil

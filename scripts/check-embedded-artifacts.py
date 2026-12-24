@@ -26,6 +26,11 @@ Android release (--android-release):
     installed release lacks or differs from, without the record the installed
     release has, or with a root/ file that is not the recorded one or that no
     record declares, fails;
+  - the staged and the packaged system hold the recording of the release's
+    graphics programs (prewarm.jsonl) that
+    android/lineage-24/metadata/accepted-prewarm.env accepts for the accepted
+    release, by its digest (tools/graphics-recording), and no file of that name
+    when it accepts none for it;
   - the Git object ID of every input path of the release
     (android/lineage-24/support/release/input-paths.tsv) equals the one the
     descriptor records. A changed input fails, naming the path and the commits
@@ -152,6 +157,7 @@ for _tools in (
     "kernel/common/artifacts",
     "android/lineage-24/tools",
     "tools/aot",
+    "tools/graphics-recording",
     "Andarium/scripts",
     "scripts",
 ):
@@ -163,6 +169,7 @@ import deckarium_acknowledgements  # noqa: E402
 import ios_runtime_framework as runtime  # noqa: E402
 import kernel_artifact  # noqa: E402
 import magisk_image  # noqa: E402
+import recording_contract  # noqa: E402
 import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
 import runtime_release_identity  # noqa: E402
@@ -784,6 +791,48 @@ def is_accepted(manifest, release_id):
     )
 
 
+def accepted_recording(repo, report, release_id):
+    """The digest of the accepted recording of the release's graphics programs,
+    None when the tracked descriptor accepts none for it."""
+    descriptor = repo / recording_contract.DESCRIPTOR
+    if not os.path.lexists(descriptor):
+        report.note(f"the Android release {release_id}: no recording of its graphics programs")
+        return None
+    try:
+        accepted = recording_contract.descriptor_of(
+            descriptor_of(repo, recording_contract.DESCRIPTOR)
+        )
+    except (ValueError, recording_contract.RecordingError) as error:
+        report.error("the recording's descriptor is unreadable", f"{descriptor}: {error}")
+        return None
+    if accepted.release_id != release_id:
+        report.note(
+            f"the Android release {release_id}: no recording of its graphics programs "
+            f"(the accepted one is of {accepted.release_id})"
+        )
+        return None
+    return accepted.sha256
+
+
+def check_recording(report, system, expected, label):
+    """The system holds the accepted recording and no other file in its place."""
+    path = system / recording_contract.STAGED_NAME
+    present = os.path.lexists(path)
+    if expected is None:
+        if present:
+            report.error(
+                f"{label} holds a recording of graphics programs that is not accepted for it",
+                f"{path}: stage the accepted release again with {STAGE_ANDARIUM}",
+            )
+        return
+    if not present or not stat.S_ISREG(os.lstat(path).st_mode) or sha256_file(path) != expected:
+        report.error(
+            f"{label} does not hold the accepted recording of its graphics programs",
+            f"{path} must be the file {recording_contract.DESCRIPTOR} names; install it with "
+            f"tools/graphics-recording/record.py accept and stage again with {STAGE_ANDARIUM}",
+        )
+
+
 def check_android(repo, report, staged_root, app):
     try:
         descriptor = descriptor_of(repo, ANDROID_DESCRIPTOR)
@@ -796,6 +845,7 @@ def check_android(repo, report, staged_root, app):
 
     installed = installed_release(repo, report, descriptor, release_id)
     expected = installed[0] if installed is not None else None
+    recording = accepted_recording(repo, report, release_id)
     staged = staged_root
     staged_manifest = check_staged_system(
         report, release_id, descriptor, staged, f"the staged system ({label})"
@@ -806,6 +856,8 @@ def check_android(repo, report, staged_root, app):
         check_root_files(
             report, staged, staged_manifest, installed[1], f"the staged system ({label})"
         )
+    if is_accepted(staged_manifest, release_id):
+        check_recording(report, staged, recording, f"the staged system ({label})")
     if app is not None:
         packaged = app / PACKAGED_SYSTEM
         packaged_manifest = check_staged_system(
@@ -822,6 +874,8 @@ def check_android(repo, report, staged_root, app):
             check_root_files(
                 report, packaged, packaged_manifest, installed[1], f"the packaged system ({label})"
             )
+        if is_accepted(packaged_manifest, release_id):
+            check_recording(report, packaged, recording, f"the packaged system ({label})")
 
     recorded_text = descriptor.get(INPUT_TREES_KEY)
     if recorded_text is None:
@@ -1688,7 +1742,11 @@ def main(argv=None):
 
     covered = []
     if options.android_release:
-        covered += [ANDROID_DESCRIPTOR, release_inputs.LIST_RELATIVE]
+        covered += [
+            ANDROID_DESCRIPTOR,
+            release_inputs.LIST_RELATIVE,
+            recording_contract.DESCRIPTOR,
+        ]
         try:
             covered += release_inputs.input_paths(repo / release_inputs.LIST_RELATIVE)
         except release_inputs.InputError:

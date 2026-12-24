@@ -593,9 +593,11 @@ void aPictureThatCannotBeReadOrMadeIsRefused()
         void* planes[] = {luma.data(), chroma.data()};
         std::size_t widths[] = {lumaAcross, chromaAcross}, heights[] = {lumaRows, chromaRows}, strides[] = {lumaStride, chromaStride};
         Owned<CVPixelBufferRef> buffer;
-        require(CVPixelBufferCreateWithPlanarBytes(nullptr, kWidth, kHeight, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nullptr, 0, 2,
-                                                   planes, widths, heights, strides, nullptr, nullptr, nullptr, buffer.put()) == kCVReturnSuccess,
-                "a pixel buffer over given planes");
+        // CoreVideo of macOS 27.3.1 refuses planes that hold less than the sides say; the buffer is then empty.
+        const auto status = CVPixelBufferCreateWithPlanarBytes(nullptr, kWidth, kHeight, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nullptr,
+                                                               0, 2, planes, widths, heights, strides, nullptr, nullptr, nullptr, buffer.put());
+        require(status == kCVReturnSuccess ? buffer.get() != nullptr : status == kCVReturnInvalidArgument && buffer.get() == nullptr,
+                "a pixel buffer over given planes, or none");
         return buffer;
     };
     const struct {
@@ -607,16 +609,17 @@ void aPictureThatCannotBeReadOrMadeIsRefused()
                   {"a short chroma row", kHeight, kWidth, kHeight / 2, kWidth - 2}};
     for (const auto& planes : shorts) {
         const auto buffer = handMade(planes.lumaRows, planes.lumaStride, planes.chromaRows, planes.chromaStride);
-        require(turnedStillOf(buffer.get(), 90, 0, true).failure == TurnedStillFailure::unsupportedFormat, planes.what);
+        require(buffer.get() == nullptr || turnedStillOf(buffer.get(), 90, 0, true).failure == TurnedStillFailure::unsupportedFormat, planes.what);
     }
     for (const auto& [lumaAcross, chromaAcross, what] :
          {std::tuple<std::size_t, std::size_t, const char*> {kWidth - 2, kWidth / 2, "a narrow luma plane"},
           std::tuple<std::size_t, std::size_t, const char*> {kWidth, kWidth / 2 - 1, "a narrow chroma plane"}}) {
         const auto buffer = handMade(kHeight, kWidth, kHeight / 2, kWidth, lumaAcross, chromaAcross);
-        require(turnedStillOf(buffer.get(), 90, 0, true).failure == TurnedStillFailure::unsupportedFormat, what);
+        require(buffer.get() == nullptr || turnedStillOf(buffer.get(), 90, 0, true).failure == TurnedStillFailure::unsupportedFormat, what);
     }
     // Planes of the sides' size are read: the photo is encoded, or refused for want of an encoder.
     const auto whole = handMade(kHeight, kWidth, kHeight / 2, kWidth);
+    require(whole.get() != nullptr, "a pixel buffer over whole planes");
     require(turnedStillOf(whole.get(), 90, 0, true).failure != TurnedStillFailure::unsupportedFormat, "whole planes are taken");
 }
 

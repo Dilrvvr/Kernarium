@@ -490,9 +490,9 @@ struct ClipboardTurnOnTests {
         let controller = UIHostingController(rootView: CapabilitiesSection().environment(model).frame(width: 390))
         lease.window.rootViewController = controller
         controller.view.layoutIfNeeded()
-        #expect(await eventually { switches(in: controller.view).count == 4 })
-        // Location, Microphone, Camera, Clipboard.
-        let clipboard = try #require(switches(in: controller.view).last)
+        #expect(await eventually { switches(in: controller.view).count == 5 })
+        // Location, Microphone, Camera, Clipboard, Wi-Fi devices.
+        let clipboard = try #require(switches(in: controller.view).dropLast().last)
         #expect(!clipboard.isOn)
         clipboard.setOn(true, animated: false)
         clipboard.sendActions(for: .valueChanged)

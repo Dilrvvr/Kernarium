@@ -459,22 +459,19 @@ takes, and no entry of the settings leaves it on.
   Host HID descriptors and reports create the guest controllers, and HID output
   reports return to the host for rumble. The relay carries its Apache-2.0 notice.
 - **vCPUs.** With four vCPUs or more the supervisor keeps apart programs that
-  would push each other's translated code out of a vCPU. While no game runs,
-  Steam's web helpers have about two thirds of the vCPUs and the person's other
-  programs the rest, from the client's first web helper on, except in a start
-  that shows the first-start pages. A game, which is everything below Steam's
-  `reaper SteamLaunch AppId=`, is placed away from the last vCPU or two. While a
-  window of an app other than Steam is in front and no overlay takes its input,
-  the sound and the rest of the session are bound to those last vCPUs, a sound
-  service that restarts too. While Steam or its overlay is in front of a game
-  the rest has every vCPU again and the sound keeps its own. An X server that
-  has not answered for two seconds frees everything until it answers again. The
-  image binds nobody else: the supervisor moves a thread only while it has what
-  the supervisor gave it or what it inherited of that and, every half minute,
-  one that has gone back to an earlier such mask short of all vCPUs, so a thread
-  that chooses other vCPUs keeps them. `kernarium.affinity=0` on the kernel
-  command line turns all of this off, and `kernarium.webgroup=0` only the
-  grouping without a game.
+  would push each other's translated code out of a vCPU. While Steam runs a
+  game, the game, which is everything below Steam's `reaper SteamLaunch AppId=`,
+  is placed away from the last vCPU or two. While a window of an app other than
+  Steam is in front and no overlay takes its input, the sound and the rest of
+  the session are bound to those last vCPUs, a sound service that restarts too.
+  While Steam or its overlay is in front of a game the rest has every vCPU again
+  and the sound keeps its own, and when the last game ends everything has every
+  vCPU. An X server that has not answered for two seconds frees everything until
+  it answers again. The image binds nobody else: the supervisor moves a thread
+  only while it has what the supervisor gave it or what it inherited of that
+  and, every half minute, one that has gone back to an earlier such mask short
+  of all vCPUs, so a thread that chooses other vCPUs keeps them.
+  `kernarium.affinity=0` on the kernel command line turns all of this off.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
   client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
   that has not left 4 seconds after it, before systemd powers the machine off.

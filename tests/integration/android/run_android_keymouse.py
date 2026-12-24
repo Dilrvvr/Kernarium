@@ -16,9 +16,8 @@ delivers to it; build its APK and name it with --probe-apk. The runner checks:
   of the three devices the host plugs;
 - a first key plugs "Kernarium Hardware Keyboard": the launcher reports the plug and the guest's
   registration, Android lists it as an external alphabetic keyboard with the product's device configuration
-  and the generic layout, the side keys' device stays non-alphabetic, the probe is told of it, the same key
-  sent again reaches the probe, and modifiers, Enter, Escape, End, F5 and Tab arrive with their key and scan
-  codes;
+  and the generic layout, the side keys' device stays non-alphabetic, the probe is told of it, that first key
+  reaches the probe, and modifiers, Enter, Escape, End, F5 and Tab arrive with their key and scan codes;
 - Caps Lock reaches the keyboard's LED and the host hears it;
 - the on-screen keyboard: ``show_ime_with_hard_keyboard`` is 0, the one-time change of
   ``kernarium_keyboard_default`` logged what it did (``--keyboard-default updated`` for a data disk that held
@@ -730,11 +729,8 @@ def install_probe(guest: Guest, apk: pathlib.Path) -> None:
 
 
 def check_keyboard(guest: Guest, vnc: VncClient) -> None:
-    """Plugs the keyboard with a first key and checks what Android makes of it.
-
-    The key that plugs the keyboard is not required at the probe: the first event after a hot-plug has been
-    seen not to arrive (a host-side question, queued with the host lanes). The same key sent once the probe
-    has been told of the device must arrive."""
+    """Plugs the keyboard with a first key and checks what Android makes of it, and that the key itself
+    arrives: the host holds it until Android can have opened the new device."""
     host_before = len(guest.host_lines())
     probe_before = len(guest.probe_events())
     vnc.tap(KEYS[0][0])
@@ -765,12 +761,9 @@ def check_keyboard(guest: Guest, vnc: VncClient) -> None:
     ]
     if not added or added[0].integer("keyboard_type") != 2:
         raise Failure(f"the probe was not told of an alphabetic {KEYBOARD!r}: {added}")
-    time.sleep(1)
-    probe_before = len(guest.probe_events())
-    vnc.tap(KEYS[0][0])
     wait_for_events(
         guest,
-        "the first key sent again at the probe",
+        "the key that plugged the keyboard at the probe",
         probe_before,
         lambda found: (
             None
@@ -779,7 +772,7 @@ def check_keyboard(guest: Guest, vnc: VncClient) -> None:
             else "the key did not arrive"
         ),
     )
-    print("keyboard: plugged by the first key, external and alphabetic, the key sent again arrived")
+    print("keyboard: plugged by the first key, external and alphabetic, the first key arrived")
 
     probe_before = len(guest.probe_events())
     for keysym, scan, name in KEYS[1:]:

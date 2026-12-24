@@ -81,6 +81,9 @@ its applications use the relative mouse alone.
   bounded hold (`EventQueue::heldEventLimit`); overflow drops held input and
   resets host tracking until registration. A kernel without the driver change
   never registers a plugged device.
+- The keyboard's keys wait in the same hold for `EventQueue::readerSettle`
+  after the notice too, because a guest's readers open a new event node only
+  after the driver has registered it; an unplug meanwhile drops them.
 - Queue overflow drops a report whole and sends one synthetic release for all
   held keys and contacts (`HeldInput`) on the next accepted report or drain.
 - Only key/button presses and whole wheel detents wake a suspended guest;

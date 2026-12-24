@@ -196,7 +196,9 @@ A device build refuses frameworks that are not what the runtime inputs of the
 commit it builds make ([`scripts/check-packaged-runtime.py`](../scripts/check-packaged-runtime.py);
 the [Kernarium README](../Kernarium/README.md) describes the record and the override).
 `stage-system-image.py` verifies the accepted release manifest, layout and any
-Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`.
+Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`,
+with the accepted [recording of its graphics
+programs](../tools/graphics-recording/README.md) when one is installed.
 Developer builds may stage an unsigned proof image (`--release DIR
 --unsigned-proof`, optionally `--aot-artifact DIR`), which runs only on a fresh
 or isolated guest instance (`ANDARIUM_GUEST_INSTANCE`) and is refused by
@@ -493,6 +495,12 @@ wait).
   observer, audio activity bridge or sound cushion. The disabling of Android's
   background audio hardening runs at each boot in every background setting,
   so the AltStore build has it too.
+- **Graphics programs.** Where the system carries a recording of the graphics
+  programs Android draws (`prewarm.jsonl`, made per Android release), the
+  launch asks the runtime to prepare them on a thread of its own
+  (`prepare_graphics_programs`), so that a start compiles fewer of them while
+  Android draws its first screens. `ANDARIUM_GRAPHICS_PROGRAMS=0` starts
+  without them.
 - **No Google apps, on purpose.** First-boot screen and every Send feedback
   sheet state that Android ships without Google apps; these are the sole
   strings permitted to name Google (`scripts/localization.py`).
@@ -929,6 +937,15 @@ authorized via `android_adb_public_key`.
   list the guest's forwards. The Simulator preview and Debug tests play
   `ScriptedPortForwarding` instead. Forwards, TCP and UDP, need no Local
   Network permission.
+- **Device discovery.** A switch under Home > Capabilities keeps the choice
+  per guest, off by default, and turning it on is where iOS asks for the local
+  network. While it is on, Android's multicast DNS questions about the types
+  in the application's `NSBonjourServices` (the one list, which iOS also
+  requires) are answered from iOS's service discovery
+  ([user network](../darwin/README.md#user-network)), and iOS's Local Network
+  permission is needed; off, nothing is searched for and the app never asks
+  for it. The list leaves out what needs IPv6, such as Matter, which the
+  guest's network lacks.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 

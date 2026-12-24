@@ -168,6 +168,7 @@ target_link_libraries(
         UML::VideoDevice
         UML::BatteryDevice
         UML::GpuDevice
+        UML::GpuPipelinePrewarm
         UML::DeviceGuestEnd
         UML::DeviceHostFault
         UML::ConsoleDevice
