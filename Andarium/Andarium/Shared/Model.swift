@@ -1599,9 +1599,9 @@ final class AppModel {
     @ObservationIgnored var adbKeepAttempts = 30
     /// Settings, opened by an alert, scrolls to this section when it appears.
     var settingsScrollRequest: String?
-    /// What the runtime was last told of the mix (`updateOutputMix`); it mixes
-    /// nothing until told.
-    @ObservationIgnored var toldOutputMix = AudioOutputMix.off
+    /// What the runtime was last told of the mix (`updateOutputMix`); nil until
+    /// it was told to mix, and it is told nothing before that.
+    @ObservationIgnored var toldOutputMix: AudioOutputMix?
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// How long the bar's request for VoiceOver's focus on its Settings key may stay open, and what waits it out;

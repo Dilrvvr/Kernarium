@@ -16,13 +16,14 @@ public enum AudioOutputMix: Int, Equatable, Sendable {
         voiceOver && (reader || handingOver) && !mediaPlays
     }
 
-    /// The mixing ends at once only for Android's media: a category changed
-    /// while the session plays is heard by VoiceOver as a new start.
+    /// The mixing ends at once for Android's media and without VoiceOver. With
+    /// VoiceOver on it otherwise ends as the output next takes the session: a
+    /// category changed while the session plays is heard as a new start.
     public init(voiceOver: Bool, reader: Bool, handingOver: Bool, mediaPlays: Bool) {
         if Self.outputMixes(voiceOver: voiceOver, reader: reader, handingOver: handingOver, mediaPlays: mediaPlays) {
             self = .on
         } else {
-            self = mediaPlays ? .offNow : .off
+            self = mediaPlays || !voiceOver ? .offNow : .off
         }
     }
 }

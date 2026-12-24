@@ -6725,8 +6725,91 @@ void theOutputMixesWithTheLevelInFront()
     seen = stream.window(400ms, 1500ms);
     check(seen.playing() && sessionMixes(), "and in front it mixes again",
         seen.text());
+
+    const auto held = activations.load();
+    background->setOutputMix(OutputMix::off);
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && sessionMixes(),
+        "the level's end waits for the output's next start", seen.text());
+    background->setOutputMix(OutputMix::offNow);
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && !sessionMixes() && activations.load() == held,
+        "an end asked at once reaches the playing stream, with no activation",
+        seen.text());
     check(stream.healthy(), "no period failed");
     stream.close();
+    (void)uml::audio::session::mixPlayback(false, false);
+}
+
+/* A level the sink could not give, while another output's activation held the
+ * session, is given at a later look. */
+void aLevelTheSessionWasTooBusyForIsGivenLater()
+{
+    using uml::audio::OutputMix;
+    using uml::audio::session::Client;
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Stream stream(background);
+    check(stream.open(), "the stream opens");
+    auto seen = stream.window(300ms, 1000ms);
+    check(seen.playing() && !sessionMixes(), "the stream plays, not mixing",
+        seen.text());
+
+    insideHeldActivation = false;
+    letHeldActivationGo = false;
+    holdNextActivation = true;
+    std::thread other([] {
+        (void)uml::audio::session::acquire(Client::playbackSecond, {});
+    });
+    const auto begun = std::chrono::steady_clock::now();
+    while (!insideHeldActivation.load() &&
+        std::chrono::steady_clock::now() - begun < 5s)
+        std::this_thread::sleep_for(1ms);
+    check(insideHeldActivation.load(),
+        "another output's activation is in progress");
+    background->setOutputMix(OutputMix::on);
+    seen = stream.window(300ms, 1000ms);
+    check(seen.playing() && !sessionMixes(),
+        "the stream plays on, and the category is not changed yet", seen.text());
+    letHeldActivationGo = true;
+    other.join();
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && sessionMixes(),
+        "the level reaches the session at a later look", seen.text());
+    uml::audio::session::release(Client::playbackSecond);
+    stream.close();
+    (void)uml::audio::session::mixPlayback(false, false);
+}
+
+/* With the level on, another app that plays is no reason to stay muted when
+ * the route goes and returns: the output mixes with its sound. */
+void aMixingOutputReturnsToItsRouteWhileAnotherAppPlays()
+{
+    using uml::audio::OutputMix;
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    background->setOutputMix(OutputMix::on);
+    Stream stream(background);
+    check(stream.open(), "the stream opens");
+    auto seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && sessionMixes(), "the stream plays, mixing",
+        seen.text());
+
+    otherAudioPlaying = true;
+    routeGoesDown();
+    postEngineChanges();
+    seen = stream.window(300ms, 1500ms);
+    check(seen.muted(), "a route that goes mutes it", seen.text());
+    routeComesBack();
+    const auto taken = stream.untilPlayed(recoveryLimit + 500ms);
+    check(taken < recoveryLimit + 500ms && sessionMixes(),
+        "and the route's return brings it back, mixing",
+        std::to_string(taken.count()) + " ms");
+    check(stream.healthy(), "with no period failed");
+    stream.close();
+    otherAudioPlaying = false;
     (void)uml::audio::session::mixPlayback(false, false);
 }
 
@@ -6840,6 +6923,8 @@ int main(int argc, char** argv)
         {"aStartThatWasNotPlayedReportsNoRestart", aStartThatWasNotPlayedReportsNoRestart},
         {"aStartUnderWayMeetsEveryEvent", aStartUnderWayMeetsEveryEvent},
         {"theOutputMixesWithTheLevelInFront", theOutputMixesWithTheLevelInFront},
+        {"aLevelTheSessionWasTooBusyForIsGivenLater", aLevelTheSessionWasTooBusyForIsGivenLater},
+        {"aMixingOutputReturnsToItsRouteWhileAnotherAppPlays", aMixingOutputReturnsToItsRouteWhileAnotherAppPlays},
     };
     @autoreleasepool {
         installHooks();

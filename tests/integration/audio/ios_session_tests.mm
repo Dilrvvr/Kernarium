@@ -863,6 +863,23 @@ void theLevelChangesNothingWhileTheMicrophoneHoldsTheSession()
     uml::audio::session::release(Client::playback);
 }
 
+/* With the level on, the microphone's release leaves the output, which still
+ * holds the session, a playback category that mixes. */
+void aMicrophoneReleasedWithTheLevelOnLeavesPlaybackMixing()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the output and the microphone take the session");
+    (void)uml::audio::session::mixPlayback(true, false);
+    clearCounts();
+    uml::audio::session::release(Client::capture);
+    check(categoryIs(AVAudioSessionCategoryPlayback) && mixing() &&
+            activations.load() == 0,
+        "the microphone's release leaves playback that mixes", sessionState());
+    uml::audio::session::release(Client::playback);
+}
+
 /* A level told while another thread's activation holds the session waits for
  * nobody: the caller is told to ask again, and asked again it is obeyed. */
 void aLevelToldDuringAnActivationDoesNotWaitForIt()
@@ -917,6 +934,7 @@ int main()
         aRefusedMixIsMadeAtTheNextAcquire();
         theLevelChangesNothingWhileTheMicrophoneHoldsTheSession();
         aLevelToldDuringAnActivationDoesNotWaitForIt();
+        aMicrophoneReleasedWithTheLevelOnLeavesPlaybackMixing();
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

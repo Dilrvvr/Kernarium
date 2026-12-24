@@ -2216,17 +2216,21 @@ struct TalkBackSwitchTests {
         #expect(driver.outputMixes == [.on, .off])
     }
 
-    @Test(arguments: [true, false])
-    func aChangeThatFailsAfterTheWaitOrVoiceOverOffInItStopsTheMixing(_ voiceOverOff: Bool) async throws {
-        let (model, driver) = try await handingOver(wait: voiceOverOff ? .seconds(30) : .milliseconds(200))
-        if voiceOverOff {
-            model.voiceOverRunning = { false }
-            model.voiceOverStatusChanged()
-        } else {
-            driver.screenReaderError = AdbFailure(message: "The command failed.")
-        }
+    @Test func aChangeThatFailsAfterTheWaitStopsTheMixing() async throws {
+        let (model, driver) = try await handingOver(wait: .milliseconds(200))
+        driver.screenReaderError = AdbFailure(message: "The command failed.")
         try await settle { model.session.reader.changing == nil }
         #expect(driver.outputMixes == [.on, .off])
+    }
+
+    /// Without VoiceOver there is no new start to spare it, so the mixing ends at once.
+    @Test func voiceOverTurnedOffInTheWaitStopsTheMixingAtOnce() async throws {
+        let (model, driver) = try await handingOver(wait: .seconds(30))
+        model.voiceOverRunning = { false }
+        model.voiceOverStatusChanged()
+        #expect(driver.outputMixes == [.on, .offNow])
+        try await settle { model.session.reader.isOn && model.session.reader.changing == nil }
+        #expect(driver.outputMixes == [.on, .offNow])
     }
 
     @Test func theMixEndsAsTheReaderOrVoiceOverGoesOff() async throws {
@@ -2242,7 +2246,21 @@ struct TalkBackSwitchTests {
         #expect(driver.outputMixes == [.on, .off, .on])
         running = false
         model.voiceOverStatusChanged()
-        #expect(driver.outputMixes == [.on, .off, .on, .off])
+        #expect(driver.outputMixes == [.on, .off, .on, .offNow])
+    }
+
+    /// The reader turned off leaves the mixing to end with the output's next start; VoiceOver turned off after it
+    /// ends it at once.
+    @Test func voiceOverTurnedOffAfterTheReaderEndsTheMixingAtOnce() async throws {
+        let (model, driver) = started(voiceOver: true, guestState: reading([talkBack]))
+        var running = true
+        model.voiceOverRunning = { running }
+        try await settle { driver.outputMixes == [.on] }
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && !model.session.reader.isOn }
+        running = false
+        model.voiceOverStatusChanged()
+        #expect(driver.outputMixes == [.on, .off, .offNow])
     }
 
     /// While Android plays media nothing mixes, and what mixed stops at once.

@@ -182,7 +182,7 @@ extension AppModel {
         let mix = AudioOutputMix(
             voiceOver: voiceOverRunning(), reader: reader.isOn, handingOver: reader.handingOver,
             mediaPlays: driver.androidMediaPlays)
-        guard mix != toldOutputMix else { return }
+        guard mix != toldOutputMix, toldOutputMix != nil || mix == .on else { return }
         toldOutputMix = mix
         driver.setAudioOutputMix(mix)
     }

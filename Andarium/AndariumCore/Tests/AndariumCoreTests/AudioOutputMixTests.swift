@@ -15,13 +15,13 @@ struct AudioOutputMixTests {
     }
 
     static let rows: [Row] = [
-        Row(voiceOver: false, reader: false, handingOver: false, mediaPlays: false, mix: .off),
+        Row(voiceOver: false, reader: false, handingOver: false, mediaPlays: false, mix: .offNow),
         Row(voiceOver: false, reader: false, handingOver: false, mediaPlays: true, mix: .offNow),
-        Row(voiceOver: false, reader: false, handingOver: true, mediaPlays: false, mix: .off),
+        Row(voiceOver: false, reader: false, handingOver: true, mediaPlays: false, mix: .offNow),
         Row(voiceOver: false, reader: false, handingOver: true, mediaPlays: true, mix: .offNow),
-        Row(voiceOver: false, reader: true, handingOver: false, mediaPlays: false, mix: .off),
+        Row(voiceOver: false, reader: true, handingOver: false, mediaPlays: false, mix: .offNow),
         Row(voiceOver: false, reader: true, handingOver: false, mediaPlays: true, mix: .offNow),
-        Row(voiceOver: false, reader: true, handingOver: true, mediaPlays: false, mix: .off),
+        Row(voiceOver: false, reader: true, handingOver: true, mediaPlays: false, mix: .offNow),
         Row(voiceOver: false, reader: true, handingOver: true, mediaPlays: true, mix: .offNow),
         Row(voiceOver: true, reader: false, handingOver: false, mediaPlays: false, mix: .off),
         Row(voiceOver: true, reader: false, handingOver: false, mediaPlays: true, mix: .offNow),
