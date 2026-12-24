@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Text of the host's keyboard
+
+[Socket]
+ListenStream=vsock::5560
+
+[Install]
+WantedBy=sockets.target

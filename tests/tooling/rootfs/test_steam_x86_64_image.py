@@ -1506,6 +1506,7 @@ class ImageAudit(unittest.TestCase):
             (
                 "usr/local/libexec/kernarium-gamepad",
                 "usr/local/libexec/kernarium-battery",
+                "usr/local/libexec/kernarium-text",
                 "usr/bin/blockdev",
                 "usr/bin/dumpe2fs",
                 "usr/bin/resize2fs",
@@ -2514,6 +2515,36 @@ class ImageContract(unittest.TestCase):
                     path.write_text(original)
         image.check_contract(self.root)
 
+    def test_the_text_audit_checks_activation_and_the_desktop_entry(self) -> None:
+        image.check_contract(self.root)
+        units = self.root / "etc/systemd/system"
+        for directory in ("graphical.target.wants", "rescue.target.requires"):
+            with self.subTest(directory=directory):
+                link = units / directory / "kernarium-text.service"
+                write(link, "")
+                self.refused("started by its socket")
+                link.unlink()
+        early = units / "sockets.target.wants/kernarium-text.socket"
+        late = units / "graphical.target.wants/kernarium-text.socket"
+        early.rename(late)
+        self.refused("listening from sockets.target")
+        late.rename(early)
+        binary = self.root / "usr/local/libexec/kernarium-text"
+        binary.chmod(0o700)
+        self.refused("executable by its service user")
+        binary.chmod(0o755)
+        entry = self.root / "usr/share/applications/kernarium-text.desktop"
+        original = entry.read_text()
+        for bad in (
+            original.replace("Exec=/usr/local/libexec/kernarium-text", "Exec=/usr/bin/python3"),
+            original.replace("X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\n", ""),
+        ):
+            entry.write_text(bad)
+            with self.assertRaisesRegex(RuntimeError, "offer its fake input"):
+                image.check_text(self.root)
+        entry.write_text(original)
+        image.check_contract(self.root)
+
     def test_the_data_layout_is_the_disk_policys_and_the_storage_stages(self) -> None:
         (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
         self.refused("disk policy")
@@ -3515,6 +3546,65 @@ class Overlay(unittest.TestCase):
         # A library the image lacks stops the build.
         self.assertIn(
             "if grep -q 'not found' \"$work_dir/kernarium-battery.ldd\"; then\n\tfail ", build
+        )
+
+    def test_the_text_service_is_the_hosts_alone_and_keeps_nothing(self) -> None:
+        unit = (OVERLAY / "etc/systemd/system/kernarium-text.service").read_text().splitlines()
+        for line in (
+            "User=deck",
+            "ExecStart=/usr/local/libexec/kernarium-text",
+            "ExecStopPost=/usr/local/libexec/kernarium-text --restore",
+            "StandardOutput=null",
+            "StandardError=null",
+            "LimitCORE=0",
+            "NoNewPrivileges=yes",
+            "CapabilityBoundingSet=",
+            "RestrictAddressFamilies=AF_UNIX AF_VSOCK",
+            "ProtectSystem=strict",
+        ):
+            self.assertIn(line, unit)
+        # Its socket starts it: nothing enables it by a target.
+        self.assertNotIn("[Install]", unit)
+        socket = image.parse_settings(
+            (OVERLAY / "etc/systemd/system/kernarium-text.socket").read_text()
+        )
+        # A stop waits for a slow Xwayland as long as the service itself does.
+        typing = (ROOT / PRODUCER / "text/text_typing.hpp").read_text()
+        waits = sum(
+            int(re.search(rf"{name}\{{(\d+)\}};", typing).group(1))
+            for name in ("stepLimit", "backlogLimit")
+        )
+        service = image.parse_settings(
+            (OVERLAY / "etc/systemd/system/kernarium-text.service").read_text()
+        )
+        self.assertGreater(int(service[("Service", "TimeoutStopSec")]), waits)
+        protocol = (ROOT / PRODUCER / "text/text_protocol.hpp").read_text()
+        port = re.search(r"vsockPort = (\d+);", protocol).group(1)
+        self.assertEqual(socket[("Socket", "ListenStream")], f"vsock::{port}")
+        self.assertEqual(socket[("Install", "WantedBy")], "sockets.target")
+        units = (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines()
+        self.assertIn("kernarium-text.socket", units)
+        self.assertNotIn("kernarium-text.service", units)
+        entry = (OVERLAY / "usr/share/applications/kernarium-text.desktop").read_text().splitlines()
+        self.assertIn("Exec=/usr/local/libexec/kernarium-text", entry)
+
+    def test_a_release_lists_the_text_service_among_its_inputs(self) -> None:
+        # The application asks for a text's field only of an image whose manifest has this entry.
+        rows = (ROOT / PRODUCER / "metadata/input-paths.tsv").read_text().splitlines()
+        self.assertEqual(
+            [row.split("\t")[:2] for row in rows if "\ttools/rootfs/steam-x86_64/text\t" in row],
+            [["input", "tools/rootfs/steam-x86_64/text"]],
+        )
+
+    def test_the_build_compiles_the_text_service(self) -> None:
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        self.assertIn("cmake --preset steam-sdk -B /text-build", build)
+        self.assertIn(
+            '"$builder/text-build/kernarium-text" "$root/usr/local/libexec/kernarium-text"', build
+        )
+        # A library the image lacks stops the build.
+        self.assertIn(
+            "if grep -q 'not found' \"$work_dir/kernarium-text.ldd\"; then\n\tfail ", build
         )
 
     def test_the_gamepad_relay_does_not_need_target_enablement(self) -> None:
