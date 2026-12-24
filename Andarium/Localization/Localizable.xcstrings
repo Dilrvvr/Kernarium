@@ -11454,7 +11454,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andarium n’est pas autorisé à utiliser la position. Si vous activez cette option, l’app vous proposera d’ouvrir Réglages."
+            "value" : "Andarium n’est pas autorisé à utiliser votre position. Si vous activez cette option, l’app vous proposera d’ouvrir Réglages."
           }
         },
         "ja" : {
