@@ -1748,7 +1748,8 @@ class Outcomes(Case):
             (shape("libc.so.6", "libxcb.so.1", "libz.so.1"), shape("libc.so.6", "libxcb.so.1")),
         ):
             with self.subTest(ours=ours):
-                self.assertTrue(own.compare_shapes(ours, theirs))
+                said = own.compare_shapes(ours, theirs)
+                self.assertIn("usr/lib32/libxcb-dbe.so.0", [line.split(":")[0] for line in said])
 
     def test_a_bytecode_cache_of_a_source_both_packages_have_may_be_ours_alone(self) -> None:
         source = {"usr/lib/python3.14/config/tool.py": "file"}
