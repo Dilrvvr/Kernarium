@@ -10,6 +10,16 @@ uml_add_unit_test(NAME audio-mute-clock COMMAND uml_audio_mute_clock_tests
     LABELS audio
 )
 
+# So is the guest's timeout for the device's control messages.
+add_executable(uml_audio_message_timeout_tests message_timeout_tests.cpp)
+target_include_directories(
+    uml_audio_message_timeout_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/audio
+)
+uml_add_unit_test(NAME audio-message-timeout
+    COMMAND uml_audio_message_timeout_tests LABELS audio
+)
+
 # So is the output's IO cycle for a guest stream.
 add_executable(uml_audio_output_cycle_tests output_cycle_tests.cpp)
 target_include_directories(

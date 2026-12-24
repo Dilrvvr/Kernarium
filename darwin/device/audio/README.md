@@ -7,7 +7,11 @@ mixer controls or jacks). The device owns protocol validation and stream state;
 host output belongs to `PlaybackSink` and capture to `CaptureSource`.
 
 macOS and Android launchers enable it with `--audio`; Kernarium supplies it to
-every guest.
+every guest. A launch with the device gives the guest's driver 10 s for the
+answer to a control message instead of its own 1 s
+(`virtio_snd.msg_timeout_ms`, `message_timeout.hpp`; a value stated for the
+launch wins), and the device names an answer that took 300 ms or more on the
+standard error.
 
 ## Streams
 
@@ -281,7 +285,8 @@ output when `KERNARIUM_AUDIO_OUTPUT=null`
 
 ## Tests
 
-Unit: `virtio-sound-protocol`, `virtio-sound-microphone`,
+Unit: `virtio-sound-protocol`, `audio-message-timeout`,
+`virtio-sound-microphone`,
 `virtio-sound-microphone-relay`, `virtio-sound-microphone-tap`,
 `audio-microphone-actor`, `audio-capture-block-ring`,
 `audio-background-hold`, `audio-mute-clock`, `audio-output-recovery`,
