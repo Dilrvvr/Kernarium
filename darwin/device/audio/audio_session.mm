@@ -10,6 +10,7 @@
 #import <TargetConditionals.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -67,6 +68,8 @@ NSString* __strong owedMode;
 NSUInteger owedOptions {};
 // The session refused the Bluetooth options since the microphone last took it.
 bool bluetoothRefused {};
+// Whether the playback category is to mix with other audio (mixPlayback()).
+std::atomic<bool> mixesPlayback {};
 
 /* The shortest IO cycle a client that needs the session asks for, or 0. */
 double preferredCycle() noexcept
@@ -228,7 +231,8 @@ Applied apply(const Guard& guard, bool activate) noexcept
         AVAudioSession* session = [AVAudioSession sharedInstance];
         NSError* error = nil;
         const bool recording = captureNeeds();
-        const CategoryPlan wanted = categoryPlan(recording, !bluetoothRefused);
+        const CategoryPlan wanted =
+            categoryPlan(recording, !bluetoothRefused, mixesPlayback);
         if (!holds(session, wanted)) {
             if (activate && recording && !needs[slot(Client::playback)] &&
                 !needs[slot(Client::playbackSecond)]) {
@@ -242,7 +246,8 @@ Applied apply(const Guard& guard, bool activate) noexcept
                 // The microphone worked before the Bluetooth options, and a
                 // session that refuses them must not cost the guest it.
                 static bool reported = false;
-                const CategoryPlan fallback = categoryPlan(recording, false);
+                const CategoryPlan fallback =
+                    categoryPlan(recording, false, mixesPlayback);
                 if (!recording || bluetoothRefused)
                     return Applied::failed;
                 if (!holds(session, fallback)) {
@@ -368,7 +373,8 @@ void restoreCategory() noexcept
     }
     @try {
         AVAudioSession* session = [AVAudioSession sharedInstance];
-        const CategoryPlan wanted = categoryPlan(captureNeeds(), !bluetoothRefused);
+        const CategoryPlan wanted =
+            categoryPlan(captureNeeds(), !bluetoothRefused, mixesPlayback);
         NSError* error = nil;
         if (!holds(session, wanted) && !setCategory(session, wanted, &error))
             oweRestore();
@@ -457,6 +463,39 @@ void release(Client client) noexcept
     leaveRecordingCategory();
 }
 
+bool mixPlayback(bool mixes, bool atOnce) noexcept
+{
+    // Every plan made from now on has it, whoever makes it.
+    mixesPlayback.store(mixes);
+    // The end of the mixing otherwise waits for the next acquire: a category
+    // changed while the session plays is heard by VoiceOver as a new start.
+    if (!mixes && !atOnce)
+        return true;
+    // The caller keeps a stream's clock, so it does not wait out another
+    // thread's activation.
+    const std::unique_lock held(lock, std::try_to_lock);
+    if (!held.owns_lock())
+        return false;
+    // Recording mixes with the level and without it, so it is left alone.
+    if (!anyNeeds() || captureNeeds())
+        return true;
+    @try {
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        // There is nothing to end where the session does not mix.
+        if (!mixes &&
+            (session.categoryOptions &
+             AVAudioSessionCategoryOptionMixWithOthers) == 0)
+            return true;
+        const CategoryPlan wanted =
+            categoryPlan(false, !bluetoothRefused, mixes);
+        NSError* error = nil;
+        if (!holds(session, wanted))
+            (void)setCategory(session, wanted, &error);
+    } @catch (NSException*) {
+    }
+    return true;
+}
+
 void preferIoCycle(Client client, double seconds) noexcept
 {
     const std::lock_guard guard(lock);
@@ -483,6 +522,8 @@ bool otherAudioPlaying() noexcept
 }
 
 void preferIoCycle(Client, double) noexcept {}
+
+bool mixPlayback(bool, bool) noexcept { return true; }
 
 Acquired acquire(Client, Guard) noexcept
 {

@@ -6677,6 +6677,59 @@ void aStartUnderWayMeetsEveryEvent()
     }
 }
 
+[[nodiscard]] bool sessionMixes()
+{
+    return ([AVAudioSession sharedInstance].categoryOptions &
+               AVAudioSessionCategoryOptionMixWithOthers) != 0;
+}
+
+/* With the level on in front, the output's category mixes: an interruption
+ * mutes and an advised end resumes it as without; behind the screen, in the
+ * media mode, it does not mix. */
+void theOutputMixesWithTheLevelInFront()
+{
+    using uml::audio::BackgroundMode;
+    using uml::audio::OutputMix;
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Stream stream(background);
+    check(stream.open(), "the stream opens");
+    auto seen = stream.window(300ms, 1000ms);
+    check(seen.playing() && !sessionMixes(), "the stream plays, not mixing",
+        seen.text());
+
+    background->setOutputMix(OutputMix::on);
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && sessionMixes(),
+        "the level makes the playing session mix", seen.text());
+
+    const auto mark = activations.load();
+    // Another app plays: the mute's poll does not take the session back.
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = stream.window(400ms, 1500ms);
+    check(seen.muted(), "an interruption stops a mixing stream as another",
+        seen.text());
+    otherAudioPlaying = false;
+    postInterruptionEnded(true);
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && activations.load() == mark + 1 && sessionMixes(),
+        "and an advised end resumes it, mixing", seen.text());
+
+    background->setMode(BackgroundMode::media);
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && !sessionMixes(),
+        "behind the screen the media mode does not mix", seen.text());
+    background->setMode(BackgroundMode::front);
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && sessionMixes(), "and in front it mixes again",
+        seen.text());
+    check(stream.healthy(), "no period failed");
+    stream.close();
+    (void)uml::audio::session::mixPlayback(false, false);
+}
+
 int main(int argc, char** argv)
 {
     struct Test {
@@ -6786,6 +6839,7 @@ int main(int argc, char** argv)
         {"aSeekDuringTheStartLeavesTheHeldBuffersAlone", aSeekDuringTheStartLeavesTheHeldBuffersAlone},
         {"aStartThatWasNotPlayedReportsNoRestart", aStartThatWasNotPlayedReportsNoRestart},
         {"aStartUnderWayMeetsEveryEvent", aStartUnderWayMeetsEveryEvent},
+        {"theOutputMixesWithTheLevelInFront", theOutputMixesWithTheLevelInFront},
     };
     @autoreleasepool {
         installHooks();

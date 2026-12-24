@@ -210,6 +210,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// Settings' "When hot" changed (`AppModel.heatLimitOn`): Android is told
     /// how hot the device is, or nothing, at once.
     func setHeatLimit(_ on: Bool)
+    /// Whether Android's media plays, as its session was last read.
+    var androidMediaPlays: Bool { get }
+    /// Whether the guest's playback mixes with other audio
+    /// (`AppModel.updateOutputMix`): told as it changes.
+    func setAudioOutputMix(_ mix: AudioOutputMix)
     /// The choice in force changed while the guest runs (Settings has Home's
     /// row): what stood on the old one is let go of, and the next leave reads
     /// the new one (`PauseController.backgroundModeChanged`).
@@ -396,6 +401,9 @@ extension RuntimeDriver {
     func setNetworkNotice(_ denial: NetworkDenial?) {}
     /// A driver with no thermal session tells Android nothing either way.
     func setHeatLimit(_ on: Bool) {}
+    /// A driver with no media reader and no runtime sound has neither.
+    var androidMediaPlays: Bool { false }
+    func setAudioOutputMix(_ mix: AudioOutputMix) {}
     func backgroundModeChanged() {}
     /// A driver with no JIT decision of its own holds no root choices for one.
     var releasesRootChoicesAtJitDecision: Bool { false }

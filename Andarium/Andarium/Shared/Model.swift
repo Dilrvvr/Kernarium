@@ -849,6 +849,7 @@ final class AppModel {
         didSet {
             statisticsGate.reset()
             if oldValue !== session { oldValue.reader.end() }
+            updateOutputMix()
         }
     }
     /// The release notes: Info's history and the ribbon above Start after an
@@ -1598,6 +1599,9 @@ final class AppModel {
     @ObservationIgnored var adbKeepAttempts = 30
     /// Settings, opened by an alert, scrolls to this section when it appears.
     var settingsScrollRequest: String?
+    /// What the runtime was last told of the mix (`updateOutputMix`); it mixes
+    /// nothing until told.
+    @ObservationIgnored var toldOutputMix = AudioOutputMix.off
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// How long the bar's request for VoiceOver's focus on its Settings key may stay open, and what waits it out;

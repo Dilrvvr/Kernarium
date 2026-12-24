@@ -2185,6 +2185,94 @@ struct TalkBackSwitchTests {
         #expect(driver.screenReaderChanges == [.init(on: false, service: talkBack)])
     }
 
+    // MARK: Other apps' audio under VoiceOver
+
+    /// Playback mixes while VoiceOver runs and Android's reader is on or being turned on: told as the display becomes
+    /// the touch area, after the notice, and before the reader is turned on.
+    @Test func theMixIsToldAfterTheNoticeAndBeforeTheReaderIsTurnedOn() async throws {
+        let (model, driver) = started(voiceOver: true)
+        let spoken = handOver(of: model)
+        model.handOverWait = .milliseconds(200)
+        var told: [(mix: AudioOutputMix, handingOver: Bool, changes: Int)] = []
+        driver.onOutputMix = { told.append(($0, model.session.reader.handingOver, driver.screenReaderChanges.count)) }
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { !spoken.lines.isEmpty }
+        #expect(told.isEmpty)
+        spoken.finish?(true)
+        try await settle { model.session.reader.isOn && model.session.reader.changing == nil }
+        #expect(driver.screenReaderChanges == [.init(on: true, service: talkBack)])
+        #expect(told.map(\.mix) == [.on])
+        #expect(told.first?.handingOver == true && told.first?.changes == 0)
+    }
+
+    @Test(arguments: RunsEnd.allCases)
+    func aRunThatEndsInTheWaitStopsTheMixing(_ how: RunsEnd) async throws {
+        let (model, driver) = try await handingOver(wait: .seconds(30))
+        #expect(driver.outputMixes == [.on])
+        end(model, how)
+        #expect(driver.outputMixes == [.on, .off])
+    }
+
+    @Test(arguments: [true, false])
+    func aChangeThatFailsAfterTheWaitOrVoiceOverOffInItStopsTheMixing(_ voiceOverOff: Bool) async throws {
+        let (model, driver) = try await handingOver(wait: voiceOverOff ? .seconds(30) : .milliseconds(200))
+        if voiceOverOff {
+            model.voiceOverRunning = { false }
+            model.voiceOverStatusChanged()
+        } else {
+            driver.screenReaderError = AdbFailure(message: "The command failed.")
+        }
+        try await settle { model.session.reader.changing == nil }
+        #expect(driver.outputMixes == [.on, .off])
+    }
+
+    @Test func theMixEndsAsTheReaderOrVoiceOverGoesOff() async throws {
+        let (model, driver) = started(voiceOver: true, guestState: reading([talkBack]))
+        var running = true
+        model.voiceOverRunning = { running }
+        try await settle { driver.outputMixes == [.on] }
+        model.setScreenReader(false)
+        try await settle { model.session.reader.changing == nil && !model.session.reader.isOn }
+        #expect(driver.outputMixes == [.on, .off])
+        model.setScreenReader(true)
+        try await settle { model.session.reader.isOn && model.session.reader.changing == nil }
+        #expect(driver.outputMixes == [.on, .off, .on])
+        running = false
+        model.voiceOverStatusChanged()
+        #expect(driver.outputMixes == [.on, .off, .on, .off])
+    }
+
+    /// While Android plays media nothing mixes, and what mixed stops at once.
+    @Test func androidsMediaStopsTheMixingAtOnce() async throws {
+        let (model, driver) = started(voiceOver: true, guestState: reading([talkBack]))
+        try await settle { driver.outputMixes == [.on] }
+        driver.androidMediaPlays = true
+        model.updateOutputMix()
+        #expect(driver.outputMixes == [.on, .offNow])
+        driver.androidMediaPlays = false
+        model.updateOutputMix()
+        #expect(driver.outputMixes == [.on, .offNow, .on])
+    }
+
+    @Test func aTurnOnWhileAndroidPlaysMediaNeverMixes() async throws {
+        let (model, driver) = started(voiceOver: true)
+        driver.androidMediaPlays = true
+        try await settle { model.session.reader.card == .ask }
+        model.turnOnScreenReaderFromCard()
+        try await settle { model.session.reader.isOn && model.session.reader.changing == nil }
+        #expect(!driver.outputMixes.contains(.on))
+    }
+
+    /// With one of the two readers alone nothing is told of the mix.
+    @Test(arguments: [true, false])
+    func oneReaderAloneMixesNothing(_ voiceOver: Bool) async throws {
+        let (model, driver) = started(voiceOver: voiceOver, guestState: voiceOver ? nil : reading([talkBack]))
+        await model.refreshScreenReader()
+        #expect(model.session.reader.isOn != voiceOver)
+        #expect(driver.outputMixes.isEmpty)
+    }
+
     // MARK: A start where the screen reader is on already
 
     /// Where the display is about to take VoiceOver's focus, its own words

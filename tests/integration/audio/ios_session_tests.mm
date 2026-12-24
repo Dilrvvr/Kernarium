@@ -197,6 +197,7 @@ void reset()
     uml::audio::session::release(Client::capture);
     uml::audio::session::release(Client::playback);
     uml::audio::session::release(Client::playbackSecond);
+    (void)uml::audio::session::mixPlayback(false, false);
     uml::audio::session::preferIoCycle(Client::playback, 0.0);
     uml::audio::session::preferIoCycle(Client::capture, 0.0);
     NSError* error = nil;
@@ -292,8 +293,8 @@ void aFalseGuardMakesNoSystemCall()
     uml::audio::session::release(Client::playback);
 }
 
-// The microphone's activation, held inside the system call until the test lets
-// go: the layer's lock is held with it.
+// An activation, held inside the system call until the test lets go: the
+// layer's lock is held with it.
 std::atomic<bool> insideCapture {};
 std::atomic<bool> letGo {};
 
@@ -773,6 +774,122 @@ void aCycleChangedWhileTheSessionIsHeldIsSentAtOnce()
     uml::audio::session::release(Client::playback);
 }
 
+[[nodiscard]] bool mixing()
+{
+    return ([AVAudioSession sharedInstance].categoryOptions &
+               AVAudioSessionCategoryOptionMixWithOthers) != 0;
+}
+
+/* With the level on, the output's category mixes, and the acquire sets it
+ * before it activates. */
+void anAcquireSetsTheMixBeforeItActivates()
+{
+    reset();
+    (void)uml::audio::session::mixPlayback(true, false);
+    check(categories.load() == 0, "a level with no session held sets no category");
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            categoryIs(AVAudioSessionCategoryPlayback) && mixing(),
+        "the output takes the session, mixing", sessionState());
+    check(callsMade() == "play on ", "with the category set before the activation",
+        callsMade());
+    uml::audio::session::release(Client::playback);
+}
+
+/* The mixing's start reaches a held session at once; its end waits for the
+ * next acquire, unless it is asked for at once. */
+void theMixOfAHeldSessionStartsAtOnceAndEndsAtTheNextAcquire()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            !mixing(),
+        "the output takes the session, not mixing", sessionState());
+    clearCounts();
+    (void)uml::audio::session::mixPlayback(true, false);
+    check(mixing() && callsMade() == "play ",
+        "the level's start sets the category and activates nothing", callsMade());
+    clearCounts();
+    (void)uml::audio::session::mixPlayback(true, false);
+    (void)uml::audio::session::mixPlayback(false, false);
+    check(mixing() && categories.load() == 0, "its end leaves the held session",
+        sessionState());
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            !mixing(),
+        "and the next acquire takes the mixing away", sessionState());
+    (void)uml::audio::session::mixPlayback(true, false);
+    clearCounts();
+    (void)uml::audio::session::mixPlayback(false, true);
+    check(!mixing() && callsMade() == "play ",
+        "an end asked at once sets the category and activates nothing", callsMade());
+    clearCounts();
+    (void)uml::audio::session::mixPlayback(false, true);
+    check(categories.load() == 0, "and sets nothing where nothing mixes");
+    uml::audio::session::release(Client::playback);
+}
+
+/* A change the system refuses is made at the next acquire. */
+void aRefusedMixIsMadeAtTheNextAcquire()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+        "the output takes the session");
+    refuseCategory = true;
+    (void)uml::audio::session::mixPlayback(true, false);
+    check(!mixing(), "a refused change leaves the session", sessionState());
+    refuseCategory = false;
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            mixing(),
+        "and the next acquire makes it", sessionState());
+    uml::audio::session::release(Client::playback);
+}
+
+/* A recording's category mixes either way: the level changes nothing while the
+ * microphone holds the session. */
+void theLevelChangesNothingWhileTheMicrophoneHoldsTheSession()
+{
+    reset();
+    check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated &&
+            uml::audio::session::acquire(Client::capture, {}) == Acquired::activated,
+        "the output and the microphone take the session");
+    clearCounts();
+    (void)uml::audio::session::mixPlayback(true, false);
+    (void)uml::audio::session::mixPlayback(false, true);
+    (void)uml::audio::session::mixPlayback(true, false);
+    (void)uml::audio::session::mixPlayback(false, false);
+    check(categories.load() == 0 && activations.load() == 0 &&
+            deactivations.load() == 0 &&
+            categoryIs(AVAudioSessionCategoryPlayAndRecord),
+        "no category, activation or deactivation follows", categoriesAndState());
+    uml::audio::session::release(Client::capture);
+    uml::audio::session::release(Client::playback);
+}
+
+/* A level told while another thread's activation holds the session waits for
+ * nobody: the caller is told to ask again, and asked again it is obeyed. */
+void aLevelToldDuringAnActivationDoesNotWaitForIt()
+{
+    reset();
+    insideCapture = false;
+    letGo = false;
+    insideActivation = holdTheActivation;
+    std::thread other([] {
+        (void)uml::audio::session::acquire(Client::playbackSecond, {});
+    });
+    const auto begun = std::chrono::steady_clock::now();
+    while (!insideCapture.load() &&
+        std::chrono::steady_clock::now() - begun < 5s)
+        std::this_thread::sleep_for(1ms);
+    check(insideCapture.load(), "another output's activation is in progress");
+    insideActivation = nullptr;
+    // A call that waited would return only after the held one, and say true.
+    check(!uml::audio::session::mixPlayback(true, false),
+        "a level told meanwhile is not waited for");
+    letGo = true;
+    other.join();
+    check(uml::audio::session::mixPlayback(true, false) && mixing(),
+        "and told again it reaches the held session", sessionState());
+    uml::audio::session::release(Client::playbackSecond);
+}
+
 } // namespace
 
 int main()
@@ -795,6 +912,11 @@ int main()
         aRefusedPlaybackCategoryIsSetAtARouteChange();
         anOwedCategoryLeavesAnotherCategoryAlone();
         aCycleChangedWhileTheSessionIsHeldIsSentAtOnce();
+        anAcquireSetsTheMixBeforeItActivates();
+        theMixOfAHeldSessionStartsAtOnceAndEndsAtTheNextAcquire();
+        aRefusedMixIsMadeAtTheNextAcquire();
+        theLevelChangesNothingWhileTheMicrophoneHoldsTheSession();
+        aLevelToldDuringAnActivationDoesNotWaitForIt();
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

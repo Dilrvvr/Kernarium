@@ -40,7 +40,9 @@ device reset, so single-stream guests allocate only one audio-session client.
   other apps' audio, the last interruption, each stream's state and the last
   refused session call, in numbers and the host's own words.
 - **The shared session's category** is set only when the plan or the session's
-  reported settings changed. In the playback category the movie-playback mode,
+  reported settings changed. Playback alone does not mix with other apps'
+  audio unless the host says so (`set_audio_output_mix`, in front only); a
+  recording's category mixes either way. In the playback category the movie-playback mode,
   which the host's Picture in Picture window sets, counts as the standard one
   the output sets: it alone does not make a stream that opens behind that
   window set the category again.

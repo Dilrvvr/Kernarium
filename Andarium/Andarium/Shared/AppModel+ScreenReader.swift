@@ -103,6 +103,7 @@ extension AppModel {
         }
         guard session === current, offersScreenReader else { return }
         if reader.apply(read: answer, ticket) {
+            updateOutputMix()
             if let answer { rememberScreenReader(answer, previous: previous) }
             evaluateScreenReaderCard()
         }
@@ -168,6 +169,22 @@ extension AppModel {
             // on, and one that waits out the hand-over is given up.
             session.reader.endWait?()
         }
+        updateOutputMix()
+    }
+
+    /// Whether the guest's playback is to mix with other audio has been
+    /// decided again (`AudioOutputMix`); the runtime is told when it changed.
+    /// Every change of its inputs calls this, the hand-over's before
+    /// Android's reader is turned on.
+    func updateOutputMix() {
+        guard let driver else { return }
+        let reader = session.reader
+        let mix = AudioOutputMix(
+            voiceOver: voiceOverRunning(), reader: reader.isOn, handingOver: reader.handingOver,
+            mediaPlays: driver.androidMediaPlays)
+        guard mix != toldOutputMix else { return }
+        toldOutputMix = mix
+        driver.setAudioOutputMix(mix)
     }
 
     /// The first thing a run does about the screen reader: nothing without
@@ -244,10 +261,12 @@ extension AppModel {
             // so that Android's reader does not speak over it.
             if on, told != .nothing, voiceOverRunning() {
                 reader.beginHandOver()
+                updateOutputMix()
                 let waited = await waitOutHandOver(in: reader)
                 guard session === current, !Task.isCancelled else { return }
                 guard waited, voiceOverRunning() else {
                     reader.abandonChange()
+                    updateOutputMix()
                     return
                 }
             }
@@ -269,6 +288,7 @@ extension AppModel {
                         // TalkBack now.
                         reader.finishChange(state)
                         reader.restoreHandOverCard()
+                        updateOutputMix()
                         announce(screenReaderCardTitle)
                         return
                     }
@@ -309,6 +329,7 @@ extension AppModel {
                 // half-made change is not one.
                 guard (after.isOn == on || leftOn), after.isConsistent else {
                     reader.finishChange(after)
+                    updateOutputMix()
                     // The reader on record did not bind: the next turn-on is
                     // TalkBack's, so that a person who cannot see is not left
                     // asking for it.
@@ -327,6 +348,7 @@ extension AppModel {
                 // Before the display becomes a direct-touch element, where VoiceOver lands.
                 if on, told == .heard { reader.keepDisplayQuiet(for: handOverQuiet) }
                 reader.finishChange(after)
+                updateOutputMix()
                 // What a turn-on made is the reader in use, or TalkBack; a turn-off
                 // leaves nothing to learn that a later reading would not.
                 if on { rememberScreenReader(after) }
@@ -455,6 +477,7 @@ extension AppModel {
 
     private func failScreenReader(_ reader: ScreenReaderSession, turningOn on: Bool, reason: String) {
         reader.failChange(turningOn: on, reason: reason)
+        updateOutputMix()
         announce(ScreenReaderWords.changeFailure(turningOn: on, reason: reason))
     }
 

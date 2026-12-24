@@ -3092,6 +3092,22 @@ private:
         }
     }
 
+#if TARGET_OS_IPHONE
+    /* Gives the session the application's mix as the effective mode has it
+     * (outputMixIn), before the plan takes the session. A session that another
+     * thread holds is told again at the next look. */
+    void giveOutputMix() noexcept
+    {
+        const auto mix = outputMixIn(effective_,
+            background_ ? background_->outputMix() : OutputMix::off);
+        if (mixGiven_ == mix)
+            return;
+        const bool told = session::mixPlayback(
+            mix == OutputMix::on, mix == OutputMix::offNow);
+        mixGiven_ = told ? std::optional {mix} : std::nullopt;
+    }
+#endif
+
     /* What the output takes in at every entry of the device thread, and what
      * it does with it. Every input is read before anything is done: the
      * session's epoch (before the notifications are drained, so that the
@@ -3121,6 +3137,9 @@ private:
 #endif
             ackGeneration_ = hold.on ? hold.generation : 0;
             mediaPaused_ = background_ && background_->mediaPaused();
+#if TARGET_OS_IPHONE
+            giveOutputMix();
+#endif
 #if TARGET_OS_IPHONE
             if (began) {
                 // The interruption owns the mute now and has its own way
@@ -3806,6 +3825,10 @@ private:
     OutputRest rest_;
     dispatch_source_t __strong restTimer_ {};
     bool mediaPaused_ {};
+#if TARGET_OS_IPHONE
+    // What the session was last told of the application's mix, if it took it.
+    std::optional<OutputMix> mixGiven_;
+#endif
     // What the last look read: the mode in force (paused while the host
     // holds the guest), the session's epoch before the notifications were
     // drained, how many times the application had set the mode, and the

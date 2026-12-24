@@ -29,8 +29,9 @@
  * x86_translation_key at the end of the boot request, and the file a run that
  * opened the folder leaves there; 73 adds set_local_discovery at the end of
  * the table; 74 adds get_audio_heard after it; 75 adds
- * prepare_graphics_programs after that. */
-#define KERNARIUM_RUNTIME_API_VERSION 75U
+ * prepare_graphics_programs after that; 76 adds set_audio_output_mix at the
+ * end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 76U
 
 /* The size of kernarium_runtime_boot.x86_translation_key. */
 #define KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES 32U
@@ -1883,6 +1884,28 @@ typedef void (*kernarium_runtime_prepare_graphics_programs_function)(
     const char* recording_path,
     const char* release_id);
 
+/* How the guest's sound shares the audio session with other audio (runtime API
+ * 76). */
+enum {
+    /* The playback category does not mix, so that the sound stops other apps'
+     * audio; a session the output holds keeps its category until it is taken
+     * again. The value the process starts with. */
+    KERNARIUM_RUNTIME_AUDIO_MIX_OFF = 0,
+    /* It mixes with other apps' audio, and a session the output holds is set
+     * so at once, with no activation. */
+    KERNARIUM_RUNTIME_AUDIO_MIX_ON = 1,
+    /* It does not mix, and a session the output holds is set so at once. */
+    KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW = 2,
+};
+
+/* Sets it (a KERNARIUM_RUNTIME_AUDIO_MIX_ value) and returns 0, or -EINVAL for
+ * another value (nothing changes). It is a level like the mode, which applies on
+ * the sound thread, which it wakes, and the setting stays with the process.
+ * Only an output in the front mode mixes: in the media mode a session it keeps
+ * is set not to mix at once. A recording's category mixes whatever is set.
+ * macOS has no audio session. */
+typedef int (*kernarium_runtime_set_audio_output_mix_function)(int mix);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1962,6 +1985,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_local_discovery_function set_local_discovery;
     kernarium_runtime_get_audio_heard_function get_audio_heard;
     kernarium_runtime_prepare_graphics_programs_function prepare_graphics_programs;
+    kernarium_runtime_set_audio_output_mix_function set_audio_output_mix;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)
