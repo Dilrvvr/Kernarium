@@ -60,11 +60,12 @@ struct CpuState;
  * and a publication names a whole page, so the IC IVAUs of the other lines of
  * a page repeat it. After the one at `cpu.pc - 4` published `published`, this
  * publishes further pages of the range and moves xN to the last address the
- * loop would name in the last page published, so that the guest's own add,
- * compare and branch go on from there with their own flags and exit. A page
- * the address space maps nothing at is left to the guest's IC IVAU, which
- * faults at it. Does nothing for any other words, for a step that could pass
- * over a page, or for a range with a top byte. Not for a stepping guest. */
+ * loop would name in the last page published, leaving the guest at its add
+ * with the registers and flags its own loop has there: the add, compare,
+ * branch and exit that follow are the guest's own. A page the address space
+ * maps nothing at is left to the guest's IC IVAU, which faults at it. Does
+ * nothing for any other words, for a step that could pass over a page, or for
+ * a range with a top byte. Not for a stepping guest. */
 void fuse_code_synchronization(CpuState &cpu,
 	::uml::memory::StaticGuestMemory &memory, std::uint64_t published);
 
