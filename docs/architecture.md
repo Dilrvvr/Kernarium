@@ -73,6 +73,10 @@ memory is separate from guest RAM, and there is no Virtio balloon device.
 Kernel-range TLB flushes (`flush_tlb_kernel_range()`) panic on persistent host
 failure; software-MMU batches reject concurrent invalidations.
 
+Where the host's C++ code copies guest memory for an engine, an instruction
+fetch included, each naturally aligned element is one load or one store
+(`memory/guest_copy.hpp`), so another vCPU never reads it half old and half new.
+
 **Memory pressure.** Only critical system pressure acts
 (`runtime/memory_pressure_response.hpp`): it enables the guest's gradual
 page-cache trimmer (never a frame-stalling full trim) and frees host GPU driver

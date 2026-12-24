@@ -8,6 +8,7 @@
 #if UML_A32_LIBRARY_EXIT_COUNTERS
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 #endif
+#include "memory/guest_copy.hpp"
 
 #include <array>
 #include <cstring>
@@ -45,7 +46,7 @@ void copy_in(void *destination, const std::byte *host, std::size_t size) noexcep
 			reinterpret_cast<const std::uint64_t *>(host), __ATOMIC_RELAXED);
 		std::memcpy(destination, &value, 8);
 	} else {
-		std::memcpy(destination, host, size);
+		::uml::memory::load_from_guest(destination, host, size);
 	}
 }
 
@@ -68,7 +69,7 @@ void copy_out(std::byte *host, const void *source, std::size_t size) noexcept
 		__atomic_store_n(reinterpret_cast<std::uint64_t *>(host), value,
 			__ATOMIC_RELAXED);
 	} else {
-		std::memcpy(host, source, size);
+		::uml::memory::store_to_guest(host, source, size);
 	}
 }
 
@@ -327,7 +328,7 @@ StepResult step_a32(CpuState &cpu, A32Memory &memory, const Profile &profile) no
 			result.fault_address = address;
 			return false;
 		}
-		std::memcpy(out, host, size);
+		::uml::memory::load_from_guest(out, host, size);
 		return true;
 	};
 	Instruction instruction;

@@ -8,6 +8,7 @@
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/memory_transfer.hpp"
+#include "memory/guest_copy.hpp"
 
 #include <algorithm>
 #include <array>
@@ -45,9 +46,11 @@ using uml::memory::Access;
 	}
 	for (std::size_t index = 0, done = 0; index < count; ++index) {
 		if (access == Access::write)
-			std::memcpy(pages[index], data + done, lengths[index]);
+			uml::memory::store_to_guest(
+				pages[index], data + done, lengths[index]);
 		else
-			std::memcpy(data + done, pages[index], lengths[index]);
+			uml::memory::load_from_guest(
+				data + done, pages[index], lengths[index]);
 		done += lengths[index];
 	}
 	return true;
@@ -95,9 +98,9 @@ public:
 				page_size - (current - page));
 			auto *const host = find(page) + (current - page);
 			if (access_ == Access::write)
-				std::memcpy(host, data + done, length);
+				uml::memory::store_to_guest(host, data + done, length);
 			else
-				std::memcpy(data + done, host, length);
+				uml::memory::load_from_guest(data + done, host, length);
 			done += length;
 		}
 	}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "static_guest_memory.hpp"
 
+#include "memory/guest_copy.hpp"
 #include "memory/mmu/code_holders.hpp"
 #include "memory/mmu/execution_gate.hpp"
 #include "static_guest_memory_testing.hpp"
@@ -10,7 +11,6 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
 namespace uml::memory {
@@ -107,7 +107,7 @@ bool StaticGuestMemory::write(
 	}
 	completed = 0;
 	for (std::size_t index = 0; index < count; ++index) {
-		std::memcpy(
+		store_to_guest(
 			destinations[index], source.data() + completed, lengths[index]);
 		completed += lengths[index];
 	}
@@ -176,7 +176,7 @@ bool StaticGuestMemory::write_image(std::span<const GuestWriteFragment> fragment
 			for (std::size_t i = 0; i < bytes.size(); ++i)
 				target[i] |= bytes[i];
 		} else {
-			std::memcpy(target, bytes.data(), bytes.size());
+			store_to_guest(target, bytes.data(), bytes.size());
 		}
 	});
 }
@@ -597,7 +597,7 @@ bool StaticGuestMemory::copy_from_guest(
 			translate(current, access);
 		if (source == nullptr)
 			return false;
-		std::memcpy(destination.data() + completed, source, length);
+		load_from_guest(destination.data() + completed, source, length);
 #if UML_STATIC_GUEST_MEMORY_TESTING
 		if (access == ::uml::memory::MemoryAccess::execute)
 			if (const auto observer =
