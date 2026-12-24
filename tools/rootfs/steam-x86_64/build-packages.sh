@@ -6,7 +6,7 @@
 # Usage: build-packages.sh --inputs DIR --work DIR --output DIR [--only BASE]... [--budget SECONDS]
 #        [--timeout SECONDS] [--jobs N]
 set -euo pipefail
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || {
 	printf '%s\n' 'build-packages.sh: native x86-64 Linux is required' >&2; exit 1
 }
