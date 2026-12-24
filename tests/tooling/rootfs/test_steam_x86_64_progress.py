@@ -18,6 +18,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -598,7 +599,6 @@ class Order(Directory):
     def test_quick_changes_never_lose_ready_and_nothing_follows_it(self) -> None:
         # The path unit starts the reader again and again while the session rewrites its status.
         (self.progress / "steam-starting").touch()
-        finished = threading.Event()
         phases = itertools.cycle(("check", "install", "launch", "offline"))
 
         def session() -> None:
@@ -609,17 +609,16 @@ class Order(Directory):
             for late in ("check", "install"):
                 reporter.phase(late)
             (self.progress / "steam-ready").touch()
-            finished.set()
 
         thread = threading.Thread(target=session)
         thread.start()
         # Whatever happens below, the session ends before the next test patches the Reporter.
         self.addCleanup(thread.join, 30)
-        for _ in range(200_000):
+        # Read for as long as the session writes, however late it is scheduled.
+        deadline = time.monotonic() + 45
+        while thread.is_alive():
+            self.assertLess(time.monotonic(), deadline, "the session did not finish")
             markers.pending_steam_progress(self.progress)
-            if finished.is_set() and "stage steam-ready" in self.emitted:
-                break
-        thread.join(timeout=10)
         markers.pending_steam_progress(self.progress)
         self.assertEqual(self.emitted[0], "stage steam-starting")
         self.assertEqual(self.emitted.count("stage steam-ready"), 1)

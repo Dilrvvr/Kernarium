@@ -1404,12 +1404,16 @@ void write_camera_slot(int descriptor) noexcept
 }
 
 /* Signalled when what the sound does changes (platform/audio_figures.hpp).
- * Made before the thread that waits on it, and never destroyed. */
+ * Made before the thread that waits on it, and never destroyed. One signal
+ * stands for every change until the thread takes it, so that a burst of them
+ * rewrites the line once or twice. */
 semaphore_t checkpoint_wake{};
+std::atomic<bool> sound_changed{false};
 
 void wake_for_sound() noexcept
 {
-	(void)semaphore_signal(checkpoint_wake);
+	if (!sound_changed.exchange(true, std::memory_order_acq_rel))
+		(void)semaphore_signal(checkpoint_wake);
 }
 
 /* The "sound" line of the last memory slot, rewritten where it stands with
@@ -1467,10 +1471,16 @@ void *checkpoint_memory(void *) noexcept
 		const std::uint64_t due = mach_absolute_time() +
 			static_cast<std::uint64_t>(memory_checkpoint_interval_ms) *
 			1000000ULL * base.denom / base.numer;
-		while (wait_for_sound_until(due))
+		while (wait_for_sound_until(due)) {
+			/* Taken before the figures are read: a change made after
+			 * this signals again. An exchange, so that what the
+			 * signalling thread stored is read. */
+			(void)sound_changed.exchange(false,
+				std::memory_order_acq_rel);
 			if (session_open.load(std::memory_order_acquire))
 				rewrite_sound_line(record_descriptor.load(
 					std::memory_order_acquire));
+		}
 		if (session_open.load(std::memory_order_acquire))
 			checkpoint_session_memory();
 	}
@@ -1496,8 +1506,10 @@ void start_checkpoints() noexcept
 			PTHREAD_CREATE_DETACHED);
 		(void)pthread_attr_setstacksize(&attributes, 64 * 1024);
 		if (semaphore_create(mach_task_self(), &checkpoint_wake,
-			    SYNC_POLICY_FIFO, 0) == KERN_SUCCESS)
+			    SYNC_POLICY_FIFO, 0) == KERN_SUCCESS) {
+			sound_changed.store(false, std::memory_order_release);
 			::uml::platform::setSoundObserver(&wake_for_sound);
+		}
 		if (pthread_create(&thread, &attributes, checkpoint_memory,
 			    nullptr) != 0)
 			checkpoint_thread_started.store(false);

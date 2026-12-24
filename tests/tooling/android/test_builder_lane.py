@@ -2278,12 +2278,20 @@ def verify_target_files_fixtures(
     """
     shard_index, shard_count = shard
     first_shard = shard_index == 0
+
+    def first_only(group: str) -> bool:
+        """Whether this run makes a group of checks that only the first shard makes; a listing
+        names the group there and makes nothing."""
+        if first_shard and list_only:
+            print(f"first-shard:{group}")
+        return first_shard and not list_only
+
     sys.path.insert(0, str(verifier.parent))
     from release_common import BUILD_VARIANTS, configured_build_variant
     import camera_layouts
 
     tool = load_tool(verifier)
-    if first_shard and not list_only:
+    if first_only("init-tokens"):
         # Init's tokens: what the motion-property guard compares, and what it must not mistake for a command.
         for text, commands in (
             (
@@ -2409,7 +2417,7 @@ def verify_target_files_fixtures(
     launcher_grids = tool.LAUNCHER_GRIDS
     launcher_overlay_entry = tool.LAUNCHER_OVERLAY
 
-    if first_shard and not list_only:
+    if first_only("resource-tables"):
         tables = [
             ("config_ntpServers", ["none"]),
             ("config_autoTimeSourcesPriority", ["telephony", "external"]),
@@ -6652,7 +6660,7 @@ def verify_target_files_fixtures(
             if corrupt_member:
                 corrupt_archive_member(path, corrupt_member)
 
-        if first_shard and not list_only:
+        if first_only("accepted-archives"):
             good = root / "good.zip"
             write_fixture(good)
             run_tool(verifier, "--target-files", good, *kernel_options, check=True)
@@ -16646,7 +16654,7 @@ def verify_target_files_fixtures(
         ):
             reject(label, options, reason)
 
-        if first_shard and not list_only:
+        if first_only("accepted-variants"):
             # What the checks accept besides the baseline: the grant to every application domain by its
             # own rule and not through the attribute, and the command's code preoptimized beside a jar
             # that holds none.
@@ -23368,25 +23376,44 @@ def main() -> None:
     )
     parser.add_argument(
         "--shard",
-        default="0/1",
+        action="append",
         help="INDEX/COUNT: with --part target-files, run only the rejection cases whose place is "
         "INDEX modulo COUNT (the first shard also runs the accepted archives); with --part verifiers, "
-        "run only the checks whose place is INDEX modulo COUNT",
+        "run only the checks whose place is INDEX modulo COUNT. With --list it may repeat",
     )
     parser.add_argument(
         "--list",
         action="store_true",
-        help="print the selected check and case ids without running them",
+        help="print the check and case ids each --shard selects, without running them",
     )
     args = parser.parse_args()
-    try:
-        shard_index, shard_count = (int(part) for part in args.shard.split("/"))
-    except ValueError:
-        parser.error("--shard takes INDEX/COUNT")
-    if not 0 <= shard_index < shard_count:
-        parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
-    if args.part == "all" and (shard_index, shard_count) != (0, 1):
-        parser.error("--shard applies to --part target-files and --part verifiers")
+    specs = args.shard or ["0/1"]
+    if len(specs) > 1 and not args.list:
+        parser.error("--shard repeats only with --list")
+    shards = []
+    for spec in specs:
+        try:
+            shard_index, shard_count = (int(part) for part in spec.split("/"))
+        except ValueError:
+            parser.error("--shard takes INDEX/COUNT")
+        if not 0 <= shard_index < shard_count:
+            parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
+        if args.part == "all" and (shard_index, shard_count) != (0, 1):
+            parser.error("--shard applies to --part target-files and --part verifiers")
+        shards.append((spec, shard_index, shard_count))
+
+    if not args.list:
+        run_part(args, *shards[0][1:])
+        return
+    for spec, shard_index, shard_count in shards:
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            run_part(args, shard_index, shard_count)
+        for line in listing.getvalue().splitlines():
+            print(spec, line)
+
+
+def run_part(args: argparse.Namespace, shard_index: int, shard_count: int) -> None:
+    """The checks or cases of --part that shard INDEX/COUNT holds, or with --list their ids."""
     root = args.source_root.resolve()
 
     android_root = root / "android/lineage-24"

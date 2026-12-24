@@ -163,6 +163,7 @@ said["waiting within its bound"] =
     answers.waiting(id: "4", op: "state", within: 5, now: at(51)) == nil
 said["waiting past its bound"] = told(answers.waiting(id: "4", op: "state", within: 5, now: at(56)))
 _ = answers.waiting(id: "6", op: "state", within: 10, now: at(56))
+said["ping"] = told(answers.waiting(id: "7", op: "ping", within: 10, now: at(56)))
 said["not stopping"] = answers.stopping
 said["stop"] = told(answers.waiting(id: "5", op: "stop", within: 30, now: at(57)))
 said["stopping"] = answers.stopping
@@ -498,21 +499,47 @@ class AutomationPolicyTests(unittest.TestCase):
         # XCTest's own wait goes on for minutes once the application left.
         self.assertNotIn(".waitForExistence(", double_tap)
 
-    def test_keys_go_to_our_application_in_front_and_else_to_the_system(self) -> None:
-        # Typed into the system, XCTest takes our application's own alert or
-        # card for an interruption; typed into an application that is not in
-        # front, it brings it back or waits minutes for it.
+    def test_every_event_is_asked_of_the_system(self) -> None:
+        # Asked of an application, XCTest waits for it to be idle, up to a
+        # minute before the event and after it, and one that animates all the
+        # time never is. No alert is answered either way: the handling is off.
         host = HOST.read_text()
-        typed = re.findall(r"([A-Za-z.()]+)\.typeKey\(", host)
-        self.assertEqual(typed, ["keyboard(command)", "app", "app"])
-        keyboard = host[host.index("func keyboard(") :]
-        keyboard = keyboard[: keyboard.index("func voiceOverDialogButton(")]
-        self.assertIn("AutomationPolicy.isOurs(", keyboard)
-        self.assertIn("? application(command) : system", keyboard)
-        key = operation_cases()["key"]
-        self.assertLess(key.index("Self.notInFront("), key.index("keyboard(command).typeKey("))
-        keys = operation_cases()["keys"]
-        self.assertLess(keys.index("front: { Self.notOursInFront("), keys.index("app.typeKey("))
+        self.assertEqual(
+            re.findall(r"([A-Za-z.()]+)\.typeKey\(", host), ["system", "system", "system"]
+        )
+        through = host[host.index("func throughSystem(") : host.index("func middle(of target:")]
+        self.assertIn("system.coordinate(withNormalizedOffset: .zero)", through)
+        # A point of a command goes through the system when its application is
+        # in front; only then is the screen there that application's.
+        point = host[host.index("private func point(") : host.index("func orientation(named")]
+        self.assertLess(
+            point.index("guard app.state == .runningForeground else {"),
+            point.index("return throughSystem("),
+        )
+        middle = host[
+            host.index("func middle(of target:") : host.index("func voiceOverDialogButton(")
+        ]
+        self.assertIn("guard app.state == .runningForeground,", middle)
+        self.assertIn("return throughSystem(middle)", middle)
+        cases = operation_cases()
+        for name in ("tap", "double-tap", "drag"):
+            with self.subTest(operation=name):
+                self.assertIn("point(app,", cases[name])
+                self.assertNotIn(".coordinate(", cases[name])
+        for name in ("tap", "double-tap"):
+            body = cases[name]
+            with self.subTest(element=name):
+                # An element is pressed in itself only when it has to be
+                # brought into view, and named before the press can end it.
+                self.assertIn("middle(of: target, in: app)", body)
+                self.assertLess(
+                    body.index("let label = target.label"),
+                    body.index("target." + ("tap()" if name == "tap" else "doubleTap()")),
+                )
+
+    def test_a_ping_is_answered_while_a_command_runs(self) -> None:
+        self.assertEqual(self.said["ping"], {"ok": True, "busy": "wait"})
+        self.assertFalse(self.said["not stopping"])
 
     def test_the_host_answers_from_another_thread(self) -> None:
         host = HOST.read_text()

@@ -21,9 +21,11 @@ For every script referenced by CTest with `--shard` or `--part K/N`:
   `load_tests` across all registered commands.
 - For custom listable runners (`test_builder_lane.py`,
   `test_engine_kind_link_audit.py`, and `test_verify_ios_x86_prefix.sh`),
-  runs the full listing (`--shard 0/1 --list`, and `--part all` for
-  `test_builder_lane.py`) and compares it against the multiset emitted by each
-  registered shard command with `--list`.
+  compares the full listing (`--shard 0/1 --list`, and `--part all` for
+  `test_builder_lane.py`) against the multiset selected by the registered shard
+  commands. With `--list` such a runner takes `--shard` more than once and
+  starts each line with the shard that selects it, so one start lists all the
+  shards of one set of other arguments.
 """
 
 from __future__ import annotations
@@ -247,30 +249,45 @@ def _check_part_module(
         )
 
 
-def _full_list_command(command: list[str], script: Path) -> list[str]:
-    """Builds the `--shard 0/1 --list` full-listing command from one shard command."""
+def _split_shard(command: list[str]) -> tuple[tuple[str, ...], str]:
+    """A command without its `--shard`, and the shard it asks for."""
     idx = script_index(command)
-    head = command[: idx + 1]
-    tail = command[idx + 1 :]
-    full_args: list[str] = []
-    pos = 0
-    while pos < len(tail):
-        arg = tail[pos]
-        if arg == "--shard":
+    args = command[: idx + 1]
+    spec = "0/1"
+    pos = idx + 1
+    while pos < len(command):
+        if command[pos] == "--shard":
+            spec = command[pos + 1]
             pos += 2
             continue
-        if arg == "--part" and script.name == "test_builder_lane.py":
-            pos += 2
-            continue
-        full_args.append(arg)
+        args.append(command[pos])
         pos += 1
-    if script.name == "test_builder_lane.py":
-        full_args.extend(["--part", "all"])
-    full_args.extend(["--shard", "0/1", "--list"])
-    return [*head, *full_args]
+    return tuple(args), spec
 
 
-def _run_list_command(command: list[str], label: str, errors: list[str]) -> list[str] | None:
+def _full_list_arguments(command: list[str], script: Path) -> tuple[str, ...]:
+    """The command without `--shard` whose 0/1 listing is everything the runner holds."""
+    args, _ = _split_shard(command)
+    if script.name != "test_builder_lane.py":
+        return args
+    kept: list[str] = []
+    pos = 0
+    while pos < len(args):
+        if args[pos] == "--part":
+            pos += 2
+            continue
+        kept.append(args[pos])
+        pos += 1
+    return (*kept, "--part", "all")
+
+
+def _run_list_command(
+    args: tuple[str, ...], specs: list[str], label: str, errors: list[str]
+) -> dict[str, list[str]] | None:
+    """Lists in one run what each shard of `specs` selects, from lines `SPEC ID`."""
+    command = [*args, "--list"]
+    for spec in specs:
+        command += ["--shard", spec]
     try:
         done = subprocess.run(
             command,
@@ -287,11 +304,16 @@ def _run_list_command(command: list[str], label: str, errors: list[str]) -> list
         summary = detail[-1] if detail else f"exit {done.returncode}"
         errors.append(f"{label}: --list exited {done.returncode}: {summary}")
         return None
-    lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
-    if not lines:
-        errors.append(f"{label}: --list produced no entries")
-        return None
-    return lines
+    listed: dict[str, list[str]] = {spec: [] for spec in specs}
+    for line in done.stdout.splitlines():
+        if not line.strip():
+            continue
+        spec, _, entry = line.strip().partition(" ")
+        if spec not in listed or not entry:
+            errors.append(f"{label}: --list printed an unexpected line: {line.strip()!r}")
+            return None
+        listed[spec].append(entry)
+    return listed
 
 
 def _check_listable_runner(
@@ -299,18 +321,39 @@ def _check_listable_runner(
     raw_commands: list[tuple[str, list[str]]],
     errors: list[str],
 ) -> None:
-    """Compares a custom runner's full `--list` output with all registered shards."""
-    full_command = _full_list_command(raw_commands[0][1], script)
-    full_lines = _run_list_command(full_command, f"{script.name} (full)", errors)
-    if full_lines is None:
-        return
-    full_counter = collections.Counter(full_lines)
-    selected_counter: collections.Counter[str] = collections.Counter()
+    """Compares a custom runner's full `--list` output with all registered shards.
+
+    The runner is started once for each distinct set of its other arguments, with every shard the
+    commands of that set ask for.
+    """
+    full_args = _full_list_arguments(raw_commands[0][1], script)
+    wanted: dict[tuple[str, ...], list[str]] = {full_args: ["0/1"]}
+    asked: list[tuple[str, tuple[str, ...], str]] = []
     for name, command in raw_commands:
-        shard_lines = _run_list_command([*command, "--list"], name, errors)
-        if shard_lines is None:
+        args, spec = _split_shard(command)
+        asked.append((name, args, spec))
+        specs = wanted.setdefault(args, [])
+        if spec not in specs:
+            specs.append(spec)
+    listed = {
+        args: _run_list_command(args, specs, script.name, errors) for args, specs in wanted.items()
+    }
+    full = listed[full_args]
+    if full is None:
+        return
+    if not full["0/1"]:
+        errors.append(f"{script.name} (full): --list produced no entries")
+        return
+    full_counter = collections.Counter(full["0/1"])
+    selected_counter: collections.Counter[str] = collections.Counter()
+    for name, args, spec in asked:
+        shard = listed[args]
+        if shard is None:
             continue
-        selected_counter.update(shard_lines)
+        if not shard[spec]:
+            errors.append(f"{name}: --list produced no entries")
+            continue
+        selected_counter.update(shard[spec])
     missing = full_counter - selected_counter
     extra = selected_counter - full_counter
     if missing:
@@ -615,6 +658,33 @@ class GuardSelfTests(unittest.TestCase):
             errors = check_shard_groups(one_filtered)
             self.assertTrue(any("-ktest_the" in e for e in errors), errors)
 
+    def test_lists_a_listable_runner_once(self) -> None:
+        # One start of a runner lists what every shard of it selects.
+        with tempfile.TemporaryDirectory(prefix="shard-guard-") as scratch:
+            script = Path(scratch) / "test_engine_kind_link_audit.py"
+            starts = Path(scratch) / "starts"
+            script.write_text(
+                "import sys\n"
+                f"with open({str(starts)!r}, 'a') as log:\n"
+                "    print(sys.argv[1:], file=log)\n"
+                "specs = [b for a, b in zip(sys.argv, sys.argv[1:]) if a == '--shard']\n"
+                "for spec in specs or ['0/1']:\n"
+                "    index, count = (int(x) for x in spec.split('/'))\n"
+                "    for graph in range(index, 7, count):\n"
+                "        print(f'{spec} graph:{graph}')\n",
+                encoding="utf-8",
+            )
+            fake_ctest = [
+                {
+                    "name": f"audit-shard{i + 1}",
+                    "command": [sys.executable, "-B", str(script), "--shard", f"{i}/3"],
+                }
+                for i in range(3)
+            ]
+            errors = check_shard_groups(fake_ctest)
+            self.assertEqual(len(starts.read_text().splitlines()), 1, starts.read_text())
+            self.assertEqual(errors, [])
+
     def test_catches_mutated_custom_part_selector(self) -> None:
         with tempfile.TemporaryDirectory(prefix="shard-guard-") as scratch:
             script = Path(scratch) / "sample_part.py"
@@ -657,18 +727,19 @@ class GuardSelfTests(unittest.TestCase):
                 "import argparse\n"
                 "p = argparse.ArgumentParser()\n"
                 "p.add_argument('--part', default='all')\n"
-                "p.add_argument('--shard', default='0/1')\n"
+                "p.add_argument('--shard', action='append')\n"
                 "p.add_argument('--list', action='store_true')\n"
                 "a = p.parse_args()\n"
-                "idx, cnt = (int(x) for x in a.shard.split('/'))\n"
-                "if a.part in ('all', 'verifiers'):\n"
-                "    for i in range(6):\n"
-                "        if i % cnt == max(0, idx - 1):\n"
-                "            print(f'verifiers:{i}')\n"
-                "if a.part in ('all', 'target-files'):\n"
-                "    for i in range(4):\n"
-                "        if i % cnt == idx:\n"
-                "            print(f'target-files:{i}')\n",
+                "for spec in a.shard or ['0/1']:\n"
+                "    idx, cnt = (int(x) for x in spec.split('/'))\n"
+                "    if a.part in ('all', 'verifiers'):\n"
+                "        for i in range(6):\n"
+                "            if i % cnt == max(0, idx - 1):\n"
+                "                print(f'{spec} verifiers:{i}')\n"
+                "    if a.part in ('all', 'target-files'):\n"
+                "        for i in range(4):\n"
+                "            if i % cnt == idx:\n"
+                "                print(f'{spec} target-files:{i}')\n",
                 encoding="utf-8",
             )
             mutated_selector = [

@@ -18,6 +18,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -3863,6 +3864,14 @@ touch {state}/asked
         self.assertEqual(tunnel.command, ["iproxy", "-u", "d", "1234:1234"])
         self.assertEqual(tunnel.kind, "iproxy")
 
+    def reserved_listener(self) -> socket.socket:
+        """A listening socket on a loopback port that leaves room above it."""
+        while True:
+            candidate = socket.create_server(("127.0.0.1", 0))
+            if candidate.getsockname()[1] < 65000:
+                return candidate
+            candidate.close()
+
     def relay_tunnel(self, program, port):
         redact = ios_device.device_pattern("d")
         log = self.state / "tunnel.log"
@@ -3896,22 +3905,10 @@ touch {state}/asked
         # inherits it, control the initial preflight so the reserved socket is
         # not rejected as already in use, and control the tunnel's clock so
         # main's Tunnel raises "did not listen" deterministically after an
-        # observed ownership rejection.
-        ready = self.state / "relay-child.ready"
-        listen = (
-            "import pathlib, socket, sys, time; "
-            "s = socket.socket(fileno=int(sys.argv[1])); "
-            'pathlib.Path(sys.argv[2]).write_text("ready"); '
-            "time.sleep(300)"
-        )
+        # observed ownership rejection. The child holds the socket from its
+        # spawn, so nothing waits for its interpreter.
         self.script("relay", "exec sleep 300")
-        sock: socket.socket | None = None
-        while sock is None:
-            candidate = socket.create_server(("127.0.0.1", 0))
-            if candidate.getsockname()[1] < 65000:
-                sock = candidate
-            else:
-                candidate.close()
+        sock: socket.socket | None = self.reserved_listener()
         port = sock.getsockname()[1]
         spawned: dict[str, subprocess.Popen[bytes]] = {}
         observed: list[tuple[bool, bool, int | None]] = []
@@ -3920,8 +3917,6 @@ touch {state}/asked
             monotonic=lambda: now[0],
             sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
         )
-        real_monotonic = time.monotonic
-        real_sleep = time.sleep
         real_start = ios_device.DeviceLog.start
         real_open = cts_device.Tunnel.open
         real_owns = cts_device.Tunnel.owns
@@ -3947,22 +3942,14 @@ touch {state}/asked
             spawned["relay"] = relay_proc
             assert sock is not None
             child_fd = sock.fileno()
-            child = subprocess.Popen(
-                [sys.executable, "-c", listen, str(child_fd), str(ready)],
+            spawned["child"] = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(300)"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 pass_fds=(child_fd,),
             )
-            spawned["child"] = child
             close_reserved_socket()
-            wait_deadline = real_monotonic() + 5.0
-            while not ready.exists():
-                if child.poll() is not None:
-                    raise AssertionError(f"listener child exited early with {child.returncode}")
-                if real_monotonic() >= wait_deadline:
-                    raise AssertionError("listener child did not report ready")
-                real_sleep(0.01)
             return relay_proc
 
         def spy_owns(tunnel_self):
@@ -4013,6 +4000,90 @@ touch {state}/asked
                 elif proc.returncode is None:
                     proc.wait(timeout=5)
 
+    def test_a_network_relay_whose_own_child_listens_is_not_the_tunnels(self):
+        # The relay is handed the listening socket, starts a child that holds
+        # it and closes its own copy. Only the relay's own pid is the tunnel's.
+        sock = self.reserved_listener()
+        self.addCleanup(sock.close)
+        port, fd = sock.getsockname()[1], sock.fileno()
+        ready = self.state / "relay-listener.pid"
+        relay = (
+            "import os, subprocess, sys, time; "
+            "fd = int(sys.argv[1]); "
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'], "
+            "pass_fds=(fd,)); "
+            "os.close(fd); "
+            "open(sys.argv[2] + '.new', 'w').write(str(child.pid)); "
+            "os.replace(sys.argv[2] + '.new', sys.argv[2]); "
+            "time.sleep(300)"
+        )
+        self.script(
+            "relay",
+            f"exec {shlex.quote(sys.executable)} -c {shlex.quote(relay)} "
+            f"{fd} {shlex.quote(str(ready))}",
+        )
+        now = [0.0]
+        fake_time = types.SimpleNamespace(
+            monotonic=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        )
+        real_monotonic, real_sleep = time.monotonic, time.sleep
+        real_popen = subprocess.Popen
+        real_open = cts_device.Tunnel.open
+        real_owns = cts_device.Tunnel.owns
+        relays: list[subprocess.Popen[bytes]] = []
+        owned: list[bool] = []
+
+        def hand_over_the_socket(command, *args, **kwargs):
+            if command[0] != str(self.state / "relay"):
+                return real_popen(command, *args, **kwargs)
+            relays.append(real_popen(command, *args, pass_fds=(fd,), **kwargs))
+            sock.close()
+            return relays[-1]
+
+        def open_once_the_child_holds_it(check_port):
+            if not relays:
+                return False
+            hang = real_monotonic() + 120
+            while not ready.exists():
+                self.assertIsNone(relays[0].poll(), "the relay ended early")
+                self.assertLess(real_monotonic(), hang, "the relay started no child")
+                real_sleep(0.01)
+            return real_open(check_port)
+
+        def spy_owns(tunnel_self):
+            owned.append(real_owns(tunnel_self))
+            if not owned[-1]:
+                now[0] = float(cts_device.Tunnel.LISTEN_SECONDS)
+            return owned[-1]
+
+        try:
+            with (
+                unittest.mock.patch.object(subprocess, "Popen", hand_over_the_socket),
+                unittest.mock.patch.object(
+                    cts_device.Tunnel, "open", staticmethod(open_once_the_child_holds_it)
+                ),
+                unittest.mock.patch.object(cts_device.Tunnel, "owns", spy_owns),
+                unittest.mock.patch.object(cts_device, "time", fake_time),
+            ):
+                with self.assertRaises(cts_guest.GuestError) as raised:
+                    with self.relay_tunnel(self.state / "relay", port):
+                        pass
+            self.assertIn("network relay did not listen", str(raised.exception))
+            self.assertEqual(owned, [False])
+            child = ready.read_text()
+            listening = subprocess.run(
+                [cts_device.LSOF, "-nP", "-a", "-p", child, f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(listening.stdout.split(), [child])
+        finally:
+            if ready.exists():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(ready.read_text()), signal.SIGKILL)
+
     def test_device_log_start_failure_terminates_and_reaps_the_process(self):
         spawned: list[subprocess.Popen[bytes]] = []
         real_popen = subprocess.Popen
@@ -4053,6 +4124,67 @@ touch {state}/asked
                         proc.wait(timeout=5)
                 if proc.stdout is not None and not proc.stdout.closed:
                     proc.stdout.close()
+
+    def test_device_log_start_interrupted_with_its_reader_waiting_ends_the_tool_first(self):
+        # The interrupt lands while the reader waits for the tool's next line.
+        # Closing the pipe would wait for that read, so the tool is ended
+        # first; a child of the tool that keeps the pipe open is not waited for.
+        line = "print(holder, flush=True); time.sleep(60)"
+        for name, holds in (("the tool alone", False), ("a child keeps the pipe", True)):
+            with self.subTest(name):
+                script = (
+                    "import subprocess, sys, time; holder = 0; "
+                    + (
+                        "holder = subprocess.Popen([sys.executable, '-c', "
+                        "'import time; time.sleep(60)']).pid; "
+                        if holds
+                        else ""
+                    )
+                    + line
+                )
+                self.interrupt_a_started_device_log(script, holds)
+
+    def interrupt_a_started_device_log(self, script: str, holds: bool) -> None:
+        output = io.BytesIO()
+        capture = ios_device.DeviceLog(output, re.compile(rb"never"))
+        spawned: list[subprocess.Popen[bytes]] = []
+        readers: list[threading.Thread] = []
+        real_popen = subprocess.Popen
+        real_start = threading.Thread.start
+
+        def capture_popen(*args, **kwargs):
+            spawned.append(real_popen(*args, **kwargs))
+            return spawned[-1]
+
+        def start_then_interrupt(thread):
+            real_start(thread)
+            readers.append(thread)
+            deadline = time.monotonic() + 30
+            while b"\n" not in output.getvalue() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+
+        try:
+            with (
+                unittest.mock.patch.object(subprocess, "Popen", capture_popen),
+                unittest.mock.patch.object(threading.Thread, "start", start_then_interrupt),
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    capture.start([sys.executable, "-c", script])
+            self.assertIsNone(capture.reader)
+            self.assertEqual(spawned[0].poll(), -signal.SIGTERM)
+            self.assertEqual(readers[0].is_alive(), holds)
+        finally:
+            holder = output.getvalue().split()
+            if holds and holder:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(holder[0]), signal.SIGKILL)
+            for proc in spawned:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            for reader in readers:
+                reader.join(timeout=30)
 
     def test_a_network_relay_that_ended_is_named_as_one(self):
         self.script("relay", "exit 3")

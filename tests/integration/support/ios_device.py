@@ -211,6 +211,7 @@ class DeviceLog:
             stdin=subprocess.DEVNULL,
             env=env,
         )
+        reader = None
         try:
             assert process.stdout is not None
             reader = threading.Thread(
@@ -221,11 +222,19 @@ class DeviceLog:
             reader.start()
         except BaseException:
             self.reader = None
-            if process.stdout is not None:
-                try:
-                    process.stdout.close()
-                except OSError:
-                    pass
+            self.abandon(process, reader)
+            raise
+        self.reader = reader
+        return process
+
+    @staticmethod
+    def abandon(process: subprocess.Popen[bytes], reader: threading.Thread | None) -> None:
+        """Ends a tool whose log could not be started. The tool is ended first:
+        a reader that already waits for its next line holds the pipe, so
+        closing it would wait for that line. A child of the tool can keep the
+        pipe open, so the reader is waited for only so long, and the pipe is
+        left to a reader that is still in it."""
+        try:
             if process.poll() is None:
                 process.terminate()
                 try:
@@ -233,9 +242,15 @@ class DeviceLog:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
-            raise
-        self.reader = reader
-        return process
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # The failure to start the log is what the caller hears.
+        if reader is not None and reader.ident is not None:
+            reader.join(timeout=5)
+        if process.stdout is not None and (reader is None or not reader.is_alive()):
+            try:
+                process.stdout.close()
+            except OSError:
+                pass
 
     def copy(self, source: IO[bytes]) -> None:
         with source:
