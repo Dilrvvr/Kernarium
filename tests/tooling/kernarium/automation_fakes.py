@@ -155,8 +155,17 @@ LAUNCH_FAILED_BLOCK = [
 
 XCRUN = r"""#!@PYTHON@
 import os
-import shutil
 import sys
+
+# Every device call starts this script, so it imports nothing it can do without.
+
+
+def copyfile(source, destination):
+    with open(source, "rb") as handle:
+        data = handle.read()
+    with open(destination, "wb") as handle:
+        handle.write(data)
+
 
 root = os.environ["FAKE_ROOT"]
 args = sys.argv[1:]
@@ -182,12 +191,12 @@ if args[:3] == ["devicectl", "device", "copy"] and len(args) > 3:
         if not os.path.isfile(source):
             print("ERROR: no such file")
             sys.exit(1)
-        shutil.copyfile(source, destination)
+        copyfile(source, destination)
         sys.exit(0)
     target = os.path.join(container, destination)
     os.makedirs(target, exist_ok=True)
     for source in sources:
-        shutil.copyfile(source, os.path.join(target, os.path.basename(source)))
+        copyfile(source, os.path.join(target, os.path.basename(source)))
     sys.exit(0)
 print("ERROR: unsupported call")
 sys.exit(1)
@@ -854,9 +863,14 @@ class FakeDevice:
     def census_cleanup(self):
         groups: set[int] = set()
         signalled: dict[int, str] = {}
-        deadline = time.monotonic() + 5
         running = self.live_processes(groups, signalled)
-        while running and time.monotonic() < deadline:
+        # The bound is on how long what was signalled takes to end. A listing
+        # can take seconds on a loaded host: the one that found the processes
+        # is not part of it, and slow ones still leave a few looks.
+        deadline = time.monotonic() + 5
+        looks = 0
+        while running and (looks < 3 or time.monotonic() < deadline):
+            looks += 1
             for pid in running.keys() - signalled.keys():
                 try:
                     os.kill(pid, signal.SIGKILL)

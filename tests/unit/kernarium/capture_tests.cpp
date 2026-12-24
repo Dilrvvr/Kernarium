@@ -80,6 +80,19 @@ Source answering(CaptureStatus status, CaptureEncoding encoding = {}) {
     };
 }
 
+/* A deadline that a case fires itself, so that what came before it is known:
+ * on a loaded host the system's timer can run before a capture's job does. */
+struct HeldDeadline {
+    std::chrono::milliseconds delay{};
+    void* held{};
+    void (*fire)(void*){};
+};
+HeldDeadline heldDeadline;
+
+void holdDeadline(std::chrono::milliseconds delay, void* held, void (*fire)(void*)) noexcept {
+    heldDeadline = {delay, held, fire};
+}
+
 int start(std::uint32_t geometry, Seen& seen, const Source& source,
     std::chrono::milliseconds deadline = std::chrono::duration_cast<std::chrono::milliseconds>(
         longDeadline)) {
@@ -222,22 +235,23 @@ void theCallbackNeverRunsOnTheCallingThread() {
 }
 
 /* The application may call the entry from its main thread. What the source
- * takes (the runtime's GPU lock, a frame copy) is held by another thread for
- * longer than a frame; the entry returns at once and the capture follows when
- * that thread lets go. */
+ * takes (the runtime's GPU lock, a frame copy) is held by another thread; the
+ * entry returns while it is held, and the capture follows when that thread
+ * lets go. */
 void theEntryDoesNotWaitForWhatTheSourceWaitsFor() {
     std::mutex held;
-    std::atomic<bool> locked{};
     std::atomic<bool> released{};
+    dispatch_semaphore_t locked = dispatch_semaphore_create(0);
+    dispatch_semaphore_t letGo = dispatch_semaphore_create(0);
     std::thread holder([&] {
         std::lock_guard lock(held);
-        locked = true;
-        std::this_thread::sleep_for(1500ms);
+        dispatch_semaphore_signal(locked);
+        /* The bound lets an entry that does wait come back, and fail. */
+        dispatch_semaphore_wait(letGo, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
         released = true;
     });
-    for (int waited = 0; !locked && waited < 1000; ++waited)
-        std::this_thread::sleep_for(5ms);
-    require(locked);
+    require(
+        dispatch_semaphore_wait(locked, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0);
 
     std::atomic<bool> releasedWhenTaken{};
     const Source source = [&](CaptureGeometry geometry, CaptureCompletion done) {
@@ -249,11 +263,10 @@ void theEntryDoesNotWaitForWhatTheSourceWaitsFor() {
         done(std::move(result));
     };
     Seen seen;
-    const auto before = std::chrono::steady_clock::now();
     require(start(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, seen, source) == 0);
-    const auto waited = std::chrono::steady_clock::now() - before;
-    require(waited < 700ms);
+    require(!released);
     require(seen.calls == 0);
+    dispatch_semaphore_signal(letGo);
     awaitDelivery(seen);
     holder.join();
     require(releasedWhenTaken);
@@ -282,6 +295,17 @@ void aSourceThatCompletesTwiceDeliversOnce() {
 }
 
 void aCaptureNothingCompletesFailsAtItsDeadline() {
+    /* The system's timer ends it, whether the source was reached or not. */
+    Seen timed;
+    require(start(
+                KERNARIUM_RUNTIME_CAPTURE_PRESENTED, timed,
+                [](CaptureGeometry, CaptureCompletion) {}, shortDeadline) == 0);
+    awaitDelivery(timed);
+    require(timed.capture.status == KERNARIUM_RUNTIME_CAPTURE_FAILED);
+    require(timed.capture.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED);
+    require(timed.capture.png == nullptr && timed.capture.png_size == 0);
+
+    /* The completion that comes after the deadline is the second delivery. */
     CaptureCompletion held;
     dispatch_semaphore_t taken = dispatch_semaphore_create(0);
     const Source source = [&](CaptureGeometry, CaptureCompletion done) {
@@ -289,29 +313,29 @@ void aCaptureNothingCompletesFailsAtItsDeadline() {
         dispatch_semaphore_signal(taken);
     };
     Seen seen;
-    require(start(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, seen, source, shortDeadline) == 0);
-    awaitDelivery(seen);
-    require(dispatch_semaphore_wait(taken, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+    require(begin(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, record, &seen, shortDeadline, source,
+                holdDeadline) == 0);
+    require(
+        dispatch_semaphore_wait(taken, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0);
+    require(heldDeadline.delay == shortDeadline);
+    heldDeadline.fire(heldDeadline.held);
+    require(seen.calls == 1);
     require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_FAILED);
-    require(seen.capture.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED);
-    require(seen.capture.png == nullptr && seen.capture.png_size == 0);
-    /* The completion that comes after the deadline is the second delivery. */
     CaptureResult late;
     late.status = CaptureStatus::captured;
     late.geometry = CaptureGeometry::presented;
     held(late);
-    settle();
     require(seen.calls == 1);
     require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_FAILED);
 }
 
 void aCompletionBeforeTheDeadlineIsNotFollowedByAFailure() {
     Seen seen;
-    require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, answering(CaptureStatus::noFrame),
-                shortDeadline) == 0);
+    require(begin(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, record, &seen, shortDeadline,
+                answering(CaptureStatus::noFrame), holdDeadline) == 0);
     awaitDelivery(seen);
-    /* Past the deadline, and still the one delivery. */
-    settle();
+    /* The deadline, after the answer: still the one delivery. */
+    heldDeadline.fire(heldDeadline.held);
     require(seen.calls == 1);
     require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_NO_FRAME);
 }

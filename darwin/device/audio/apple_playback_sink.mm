@@ -769,9 +769,8 @@ public:
             // the engine of one that still waits still runs, and needs no
             // preparing.
             serviceEnd(true);
-            if (!health_.mustReplace(outputRouteUp(engine_)) &&
-                !engine_.isRunning)
-                [engine_ prepare];
+            if (outputRouteUp(engine_) && !engine_.isRunning)
+                prepareEngine();
             prepared_ = true;
             faulted_ = false;
             return true;
@@ -1265,14 +1264,7 @@ public:
                 // replaced when the output starts, not prepared again.
                 health_.configurationChanged(
                     engineChanged, claim_.good(), outputRouteUp(engine_));
-#if TARGET_OS_IPHONE
-                const bool sessionHeld = claim_.good();
-#else
-                // There is no session for preparing to activate.
-                constexpr bool sessionHeld = true;
-#endif
-                if (mayPrepareEngine(health_.stale(), sessionHeld))
-                    [engine_ prepare];
+                prepareEngine();
                 // A stream that stopped for good after a failure stays
                 // failed, so that no period is held for a player that does
                 // not run; a start tries again.
@@ -3285,6 +3277,21 @@ private:
     }
 
     void streamEnded() noexcept { claim_.endStream(effective_); }
+
+    /* Prepares the kept engine where that may be done. Preparing may
+     * activate the session, so iOS prepares only while the sink holds it,
+     * and a start prepares what was left. */
+    void prepareEngine()
+    {
+#if TARGET_OS_IPHONE
+        const bool sessionHeld = claim_.good();
+#else
+        // There is no session for preparing to activate.
+        constexpr bool sessionHeld = true;
+#endif
+        if (mayPrepareEngine(health_.stale(), sessionHeld))
+            [engine_ prepare];
+    }
 
     /* What the end of a stream does for ReleaseDeferral. */
     struct EndEffects final : ReleaseDeferral::Effects {

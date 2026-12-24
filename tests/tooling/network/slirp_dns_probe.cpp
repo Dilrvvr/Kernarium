@@ -905,12 +905,22 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 	 * injected answer, gives the check an alias of the name, and the name
 	 * exists. */
 	{
-		LateAlias late{v6_only_name, nullptr};
+		/* The resolver's thread stays in the hook for as long as the
+		 * system takes to accept the record. The context outlives that
+		 * thread, and is read only after a reply, which the thread
+		 * sends once the hook has returned. */
+		static LateAlias late{v6_only_name, nullptr};
 		resolver.set_before_sibling_for_testing(&register_late_alias,
 							&late);
+		/* Longer than the hook and the resolver's own deadline take
+		 * together, so that a reply does come. */
 		const auto reply = ask(guest, v6_only_name, ++id, ++port,
-				       dns::type_a);
+				       dns::type_a, 1, 20'000);
 		resolver.set_before_sibling_for_testing(nullptr, nullptr);
+		if (!reply) {
+			fail("a CNAME the system gives the check", "no reply");
+			return;
+		}
 		if (!late.record || !late.record->ok())
 			fail("a CNAME the system gives the check",
 			     "the hook did not register it");
@@ -918,6 +928,8 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 		    "not NOERROR with no answer", 1);
 		tally.expect("the counts of a CNAME the system gives the check",
 			     1, 0);
+		/* The name is registered again below. */
+		late.record.reset();
 	}
 
 	const auto v4_only = register_record(v4_only_name, kDNSServiceType_A,
@@ -1541,7 +1553,6 @@ void check_a_monitor_the_system_did_not_give(
 		});
 	provider.set_path_monitor_for_testing(true);
 	const auto made_before = provider.path_monitors_made_for_testing();
-	const auto reports_before = path.reports();
 	if (!open_provider(provider, guest)) {
 		fail(label, "the provider did not open");
 		provider.set_path_monitor_factory_for_testing({});
@@ -1555,14 +1566,18 @@ void check_a_monitor_the_system_did_not_give(
 	if (first == nullptr || !first->failed())
 		fail(label, "a monitor the system did not give did not say so");
 	provider.stop();
+	/* The stop reports too, in place of a monitor that never will: only a
+	 * report after it is the new monitor's, which has asked the system by
+	 * then. */
+	const auto reports_at_reopen = path.reports();
 	if (!open_provider(provider, guest)) {
 		fail(label, "the provider did not reopen");
 	} else {
 		const auto report_deadline = Clock::now() + std::chrono::seconds{10};
-		while (path.reports() == reports_before &&
+		while (path.reports() == reports_at_reopen &&
 		       Clock::now() < report_deadline)
 			std::this_thread::sleep_for(std::chrono::milliseconds{5});
-		if (path.reports() == reports_before)
+		if (path.reports() == reports_at_reopen)
 			fail(label, "the reopen did not make another monitor");
 		if (system_creations.load() != 2)
 			fail(label, "the system was not asked a second time");
