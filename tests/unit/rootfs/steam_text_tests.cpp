@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace kernarium::text;
@@ -360,12 +361,15 @@ std::string kinds(const std::vector<Event>& events) {
     return text;
 }
 
-// The sizes of the parts that were typed.
+// The keys pressed in each part.
 std::vector<int> part_sizes(const std::vector<Event>& events) {
     std::vector<int> sizes;
+    int pressed = 0;
     for (const Event& event : events) {
-        if (event.kind == 'r')
-            sizes.push_back(event.value);
+        if (event.kind == 'p')
+            ++pressed;
+        if (event.kind == 'e' && pressed != 0)
+            sizes.push_back(std::exchange(pressed, 0));
     }
     return sizes;
 }
@@ -462,12 +466,14 @@ void require_a_key_taken_twice_waits() {
     FakeKeys keys{clock};
     Typist<FakeClock> typist(clock);
     require(typist.letters(keys, std::u32string_view(U"aab")), "typed");
+    require(kinds(keys.events) == "bmqqaprpprqqe",
+        "the server has had the release before the same key goes again");
     std::vector<Clock::time_point> times;
     for (const Event& event : keys.events) {
         if (event.kind == 'p')
             times.push_back(event.time);
     }
-    require(times.size() == 3 && times[1] - times[0] >= repeatGap,
+    require(times.size() == 3 && times[1] - times[0] >= repeatGap + milliseconds(1),
         "the same key again only after a gap, or a program takes it for a repeat");
     require(times[2] - times[1] < repeatGap, "another key at once");
 }
@@ -564,7 +570,7 @@ void require_single_keys() {
     FakeKeys keys{clock};
     Typist<FakeClock> typist(clock);
     require(typist.key(keys, backspaceCode, backspaceSym, 3), "pressed");
-    require(kinds(keys.events) == "bqqappprqqe", "asked before and after, no map");
+    require(kinds(keys.events) == "bqqaprprprqqe", "asked before and after, no map");
     require(std::all_of(keys.events.begin(), keys.events.end(),
                 [](const Event& event) { return event.kind != 'p' || event.value == 22; }),
         "backspace");

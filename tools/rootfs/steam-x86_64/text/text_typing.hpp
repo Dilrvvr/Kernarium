@@ -65,7 +65,7 @@ inline constexpr std::chrono::milliseconds silentWait{300};
 inline constexpr std::chrono::milliseconds settleLeast{100};
 inline constexpr std::chrono::milliseconds settlePerLetter{20};
 // A program takes a press within 2 ms of the same key's release for a repeat of the key, and may
-// drop it.
+// drop it. This is the time between the server's having that release and the next press.
 inline constexpr std::chrono::milliseconds repeatGap{5};
 
 // Whether a window's WM_CLASS, the instance and the class each ended by a NUL, is one of Steam's.
@@ -277,7 +277,7 @@ inline void encodeSaved(const SavedKeys& saved, std::span<std::uint32_t> words) 
 //                        window that takes no such question
 //   void expect(std::span<const std::uint8_t>), bool press(std::uint8_t),
 //   void awaitReleases(std::chrono::milliseconds)
-//                        the codes that will be pressed, one press and release of each, and a wait
+//                        codes that will be pressed, one press and release of each, and a wait
 //                        until the X server has seen their releases, or the time is up
 // and `Clock` is std::chrono::steady_clock's time, with
 //   bool sleepUntil(time)   false when the text is to end: nobody waits for it, or it has to stop
@@ -392,17 +392,25 @@ private:
         // another window.
         if (!clock_.sleepUntil(clock_.now()) || !keys.aimed())
             return false;
-        keys.expect(codes);
-        std::uint8_t last = 0;
-        for (const std::uint8_t code : codes) {
-            if (code == last)
+        // A program takes a press right after the same key's release for a repeat of the key, by
+        // the server's times of both. So the keys go in runs that hold no code twice in a row, and
+        // the next run waits until the server has had the releases, and a moment more.
+        std::size_t from = 0;
+        for (std::size_t at = 1; at <= codes.size(); ++at) {
+            if (at < codes.size() && codes[at] != codes[at - 1])
+                continue;
+            if (from != 0)
                 clock_.pause(repeatGap);
-            if (!keys.press(code))
-                return false;
-            last = code;
-            ended_ = clock_.now();
+            const std::span<const std::uint8_t> run = codes.subspan(from, at - from);
+            keys.expect(run);
+            for (const std::uint8_t code : run) {
+                if (!keys.press(code))
+                    return false;
+                ended_ = clock_.now();
+            }
+            keys.awaitReleases(releaseWait);
+            from = at;
         }
-        keys.awaitReleases(releaseWait);
         if (answered)
             static_cast<void>(catchUp(keys));
         clock_.pause(

@@ -3,10 +3,6 @@
 
 #include <xcb/xinput.h>
 #include <xcb/xtest.h>
-// xcb/xkb.h names a member of one of its structs "explicit".
-#define explicit explicit_
-#include <xcb/xkb.h>
-#undef explicit
 
 #include <poll.h>
 #include <stdlib.h>
@@ -110,10 +106,6 @@ bool XKeyboard::start() {
     const auto version = own(xcb_input_xi_query_version_reply(
         connection_, xcb_input_xi_query_version(connection_, 2, 2), nullptr));
     if (!version || version->major_version < 2)
-        return false;
-    const auto keyboard = own(xcb_xkb_use_extension_reply(connection_,
-        xcb_xkb_use_extension(connection_, XCB_XKB_MAJOR_VERSION, XCB_XKB_MINOR_VERSION), nullptr));
-    if (!keyboard || !keyboard->supported)
         return false;
 
     protocols_ = atom("WM_PROTOCOLS");
@@ -369,12 +361,6 @@ bool XKeyboard::capsKeyIsUsual() {
         connection_, xcb_get_keyboard_mapping(connection_, capsCode, 1), nullptr));
     return reply && reply->keysyms_per_keycode != 0 &&
         xcb_get_keyboard_mapping_keysyms(reply.get())[0] == capsSym;
-}
-
-bool XKeyboard::lockCaps(bool locked) {
-    const xcb_void_cookie_t cookie = xcb_xkb_latch_lock_state_checked(connection_,
-        XCB_XKB_ID_USE_CORE_KBD, XCB_MOD_MASK_LOCK, locked ? XCB_MOD_MASK_LOCK : 0, 0, 0, 0, 0, 0);
-    return !own(xcb_request_check(connection_, cookie));
 }
 
 bool XKeyboard::noteLock(bool taken) {

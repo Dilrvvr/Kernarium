@@ -33,7 +33,7 @@ struct Focused {
 class XKeyboard {
 public:
     // Opens a display such as ":0"; when it refuses without, with each of the Xauthority files.
-    // Null when it cannot be opened or lacks XTEST, XInput 2 or XKB.
+    // Null when it cannot be opened or lacks XTEST or XInput 2.
     [[nodiscard]] static std::unique_ptr<XKeyboard> open(
         const std::string& display, const std::vector<std::string>& authorities);
 
@@ -63,8 +63,6 @@ public:
     [[nodiscard]] std::optional<std::uint16_t> modifiers();
     // Whether the Caps Lock key is one.
     [[nodiscard]] bool capsKeyIsUsual();
-    // Locks or unlocks Caps Lock by XKB.
-    [[nodiscard]] bool lockCaps(bool locked);
     // Notes on the root window that Caps Lock was taken off, or that it is back.
     [[nodiscard]] bool noteLock(bool taken);
     [[nodiscard]] bool lockNoted();

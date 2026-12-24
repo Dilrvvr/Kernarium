@@ -131,19 +131,22 @@ std::optional<bool> capsOn(text::XKeyboard& keyboard) {
     return (*held & XCB_MOD_MASK_LOCK) != 0;
 }
 
-// Caps Lock on or off: in the desktop session KWin presses its key, which also counts for Wayland
-// programs; in gamescope's session XKB sets it.
+// gamescope's session presses with XTEST's keyboard, which brings its own Caps Lock state with its
+// first key: a key that types nothing comes first, and the state read after it is the one the
+// letters will have.
+bool takeKeyboard(text::XKeyboard& keyboard, const text::KWinInput* input) {
+    return input != nullptr || keyboard.xtest(unusedCode);
+}
+
+// Caps Lock on or off, by its own key, pressed the way the letters are.
 bool setCapsLock(text::XKeyboard& keyboard, text::KWinInput* input, bool on) {
-    if (input == nullptr) {
-        // XTEST's keyboard brings the state of the last real one with its first key, so a key that
-        // does nothing comes first.
-        if (!on && !keyboard.xtest(unusedCode))
-            return false;
-        return keyboard.lockCaps(on) && capsOn(keyboard) == on;
-    }
+    if (!takeKeyboard(keyboard, input))
+        return false;
     if (capsOn(keyboard) == on)
         return true;
-    if (!keyboard.capsKeyIsUsual() || !input->key(capsKey) || !input->sync())
+    if (!keyboard.capsKeyIsUsual())
+        return false;
+    if (input ? !input->key(capsKey) || !input->sync() : !keyboard.xtest(capsKey + 8))
         return false;
     for (int attempt = 0; attempt < 60; ++attempt) {
         if (capsOn(keyboard) == on)
@@ -206,10 +209,11 @@ public:
         const auto held = keyboard_->modifiers();
         // Held with a letter, these make a command of it.
         constexpr std::uint16_t commands = XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | XCB_MOD_MASK_4;
-        if (!held || (*held & commands) != 0)
+        if (!held || (*held & commands) != 0 || !takeKeyboard(*keyboard_, input_.get()))
             return false;
-        if ((*held & XCB_MOD_MASK_LOCK) == 0)
-            return true;
+        const std::optional<bool> caps = capsOn(*keyboard_);
+        if (!caps || !*caps)
+            return caps.has_value();
         // Caps Lock would make capitals of the letters: off for the part, and noted first, so that
         // it comes back also when the service is killed.
         if (!keyboard_->noteLock(true))
