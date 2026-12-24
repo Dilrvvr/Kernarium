@@ -113,7 +113,9 @@ replace Arch's at the same version with pkgrel `.1` and add no package to the
 image. A package whose build fails, whose check fails twice, or whose files or
 libraries differ from Arch's takes Arch's signed package of that version, and
 the receipt and the release's provenance say so; the 32-bit and the 64-bit
-package of a library are taken from the same side. Its output is kept: it is
+package of a library are taken from the same side. A library that another
+library of the package brings in may go unnamed, and a bytecode cache of a
+source that both packages have is no difference. Its output is kept: it is
 run again until every row has a result, and a row is built again when what it
 was made from has changed. A run works from a copy of the stage's files in its
 work root and writes no receipt once the checkout's files differ from it.

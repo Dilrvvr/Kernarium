@@ -11,8 +11,13 @@
 # (`meson:OPTION` passes an upstream option that leaves out what downloads,
 # `wraps:NAMES` has the fetch stage take those meson wraps at the commits the
 # recipe's sources name, `unseen:FILES` moves those files of the unpacked source
-# out of check()'s sight while it runs), and why a row is an exception (`-` for
-# none).
+# out of check()'s sight while it runs) or past a defect of its own,
+# (`rename:FILE:NAME=OTHER` renames a name in one file of the unpacked source,
+# `without:PACKAGE=SOURCE` leaves out a split package that the image does not
+# install and the source that only it needs), and why a row is an exception (`-`
+# for none). Two rows always take Arch's package: grep's prepare() downloads
+# translations that nothing pins, and the archive at kirigami's address no
+# longer matches its recipe's checksum.
 base	commit	pkgbuild	setting	sums_only	offline	reason
 alsa-lib	b7c4f63e457401f54f4e050a1da8361b9eaf4443	f052590ae4062614ef56db5da9773bbe8fbfc41d00a0daa2ee1f648707b547fb	default	-	-	-
 bash	45f3f3f99f3211563f70fe8018429c90caaf9e03	0a3b824137ce9a3dfcf3c892b3b0568e89fab9366e443e584831fc1463966497	default	-	-	-
@@ -51,7 +56,7 @@ libxkbcommon	292da933d36a1b42fb78f1e34f027b2e0c373bd5	308bcc311dd5b014458ac68dc0
 lua	c2334b51b7103406f431582e5a060efc39fe6241	51e296fe0ed7fb9111e542dcfe2ce52a709f5aa2d096549aa132b9b06f0a9c57	o3	-	-	the interpreter is faster with -O3 in both guest engines
 luajit	86573df8852bc9ed4ba84e573654172685dc1490	15d8845810cce45323f607c6a225d386d1ba8e1e1dadf66beb037ebdab4a3d57	o3	-	-	the interpreter is faster with -O3 in both guest engines
 ncurses	d4793eded7e1af898845a294ea9e7df7617346fa	f422160ff1423d29823bea829f4e3e34d740f2775b33958751b826346120c8e1	default	-	-	-
-networkmanager	b44f0c3cb460131c93b22d903a63b72f1892bd1e	514f0d1564b55fc9e68a90bf00aa2eed95ac9994375355cf762870c5c32b38f3	default	-	-	-
+networkmanager	b44f0c3cb460131c93b22d903a63b72f1892bd1e	514f0d1564b55fc9e68a90bf00aa2eed95ac9994375355cf762870c5c32b38f3	default	-	rename:src/libnm-glib-aux/tests/test-shared-general.c:_s1=text_of_int	Its test_nm_strdup_int fails with Arch's flags too: glib's g_assert_cmpstr declares _s1, so the test's own _s1 starts as itself; the test's is renamed
 openssl	3a061524f65566ffe6cd71b93ef8ead610a39604	a6b1cdc9336a7f9fafc74f515a1193a1d5cc5df5cd7c7fb66896eb10491da9f6	default	-	-	-
 pcre2	c6f5054b2c806fde18d3604421d456a68b465f98	082c9e5fa697b414cea05bfaed01d9cb80e805a7548df440b7e9da2312b91888	default	-	-	-
 pipewire	850c1958c6adc0cf0a189d1c4528f5910e1069e4	4e155286f2df610bc2a7fe4db00e5264d7fd1fef1f260432d6ad5b2c8fd16143	default	-	-	-
@@ -62,7 +67,7 @@ qt6-base	070299bbd137a648d9da9d430eefb7ac47a55f1c	fa3c902bb00fb1f5a3b7021d5016d6
 qt6-declarative	bb7232937de2a57f38e6a997632e0a70ae31c520	2f7edb57331a49e9fba6751ad52523ce50e4b9bf3ea598013a4f8b7d4235373d	default	-	-	-
 qt6-shadertools	eab2e3c5441433ac4e093f3b1e687da9a68cc264	3c33676531d7a4a8443a1717082c111bd3dd431b71b21de6bcd345d6d64f6cf0	default	-	-	-
 qt6-svg	3cdd2656ab5f72b1806a750350ef764714da6fef	1d776512de2e1ec9e209264e75dd8c357f876f0231f6077582ff3d69ed81fe06	default	-	-	-
-sqlite	7373796279a6ba024a284dc65406e8dda5f61e22	4dbd1a8b725420cbdb81d288a10eb2f89d74d264ee556b35df6daca9b029630b	default	-	-	-
+sqlite	7373796279a6ba024a284dc65406e8dda5f61e22	4dbd1a8b725420cbdb81d288a10eb2f89d74d264ee556b35df6daca9b029630b	default	-	without:sqlite-doc=sqlite-doc-3540000.zip	The documentation archive at its address no longer matches the recipe's checksum; sqlite-doc, which the image does not install, is left out
 sudo	169bfd01a1ad3fdc24c83335a9039a1369ca160b	b05d48113f72bf9b5f78ca2f1707b650281776bd3a68498172005094737fd915	default	-	-	-
 systemd	4749b653ee7b9210bcd46fe43065508aa58b779a	12ddf067afd6652e472f259d5fe62b8ac34d869fbb719284cad97e679e383a5d	default	-	-	-
 udisks2	1d5d0e16227924dc2aaaca7c3b6c2170b0f26c6d	b3e6119debf3c0a243817d1565af63419b1c96e65f526deb4d0dbe4d233b4f6e	default	-	-	-
