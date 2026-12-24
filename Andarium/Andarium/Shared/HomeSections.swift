@@ -506,14 +506,15 @@ struct ProfilesRow: View {
 // MARK: Capabilities
 
 /// What the guest may use of this device: the location, the microphone, the
-/// camera and the haptics on a device that has them. The motion sensors are
+/// camera, the devices on the local network and the haptics on a device that
+/// has them. The motion sensors are
 /// always the guest's where the device has them, so there is no row for them.
 struct CapabilitiesSection: View {
     @Environment(AppModel.self) private var model
 
     /// The rows, top to bottom; VoiceOver reads them in this order.
     enum Row: CaseIterable {
-        case location, microphone, camera, clipboard, haptics
+        case location, microphone, camera, clipboard, localDiscovery, haptics
     }
 
     /// The rows a device shows: Haptics only where there is a Taptic Engine
@@ -525,7 +526,7 @@ struct CapabilitiesSection: View {
             switch row {
             case .haptics: hapticsAvailable
             case .clipboard: clipboardOffered
-            case .location, .microphone, .camera: true
+            case .location, .microphone, .camera, .localDiscovery: true
             }
         }
     }
@@ -542,6 +543,7 @@ struct CapabilitiesSection: View {
                     case .microphone: MicrophoneRow()
                     case .camera: CameraRow()
                     case .clipboard: ClipboardRow()
+                    case .localDiscovery: LocalDiscoveryRow()
                     case .haptics: HapticsRow()
                     }
                 }
@@ -628,6 +630,31 @@ struct ClipboardRow: View {
     }
 }
 
+/// Android's apps finding devices on the Wi-Fi, printers and speakers for
+/// instance. Turning it on is where iOS asks for the local network, and iOS
+/// tells whether it refuses only to a search, so the row looks while it shows.
+/// It is on Home, which shows only while no guest runs.
+struct LocalDiscoveryRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let refused = model.session.localNetworkRefused
+        OptionRow(
+            title: LocalDiscoveryWords.title, symbol: "dot.radiowaves.left.and.right",
+            detail: refused ? LocationWords.denied : LocalDiscoveryWords.about, dimmed: refused
+        ) {
+            Toggle(LocalDiscoveryWords.title, isOn: Binding(
+                get: { model.localDiscoveryShownOn },
+                set: { model.setLocalDiscovery($0) }
+            ))
+            .labelsHidden()
+            .accessibilityIdentifier("home-local-discovery-switch")
+        }
+        .onAppear { model.localDiscoveryRowAppeared() }
+        .onDisappear { model.localDiscoveryRowDisappeared() }
+    }
+}
+
 /// What the guest plays on this device's Taptic Engine: Android's vibrator
 /// and haptic feedback. A game controller's rumble is the controller's and
 /// stays as it is.
@@ -697,6 +724,31 @@ struct MicrophoneAccessAlert: ViewModifier {
 
 extension View {
     func microphoneAccessAlert() -> some View { modifier(MicrophoneAccessAlert()) }
+}
+
+/// When iOS refuses the local network there is nothing to ask again: say so,
+/// and offer Andarium's page in Settings.
+struct LocalNetworkAccessAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content.alert(
+            LocalDiscoveryWords.title, isPresented: Binding(
+                get: { model.permissionPrompt == .localNetwork },
+                set: { if !$0, model.permissionPrompt == .localNetwork { model.permissionPrompt = nil } }
+            )
+        ) {
+            Button("Open Settings") { model.openSettings() }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(LocationWords.denied)
+        }
+    }
+}
+
+extension View {
+    func localNetworkAccessAlert() -> some View { modifier(LocalNetworkAccessAlert()) }
 }
 
 /// When iOS refuses the location, or gives only an approximate one, there is

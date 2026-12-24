@@ -94,8 +94,8 @@ final class SessionState {
     let oldApps = OldAppsState()
     /// What the session knows of port forwarding (`PortForwarding.swift`).
     let portForwarding = PortForwardingState()
-    /// iOS refuses Andarium the local network, as the device search's switch
-    /// last heard (`LocalDiscovery.swift`).
+    /// iOS refuses Andarium the local network, as the device search's row on
+    /// Home last heard (`AppModel+LocalDiscovery.swift`).
     var localNetworkRefused = false
     var showStats = false
     var readout = Readout()

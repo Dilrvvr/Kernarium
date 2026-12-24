@@ -14,6 +14,17 @@ enum LocalDiscovery {
     static let serviceTypes = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String] ?? []
 }
 
+/// The switch's words.
+enum LocalDiscoveryWords {
+    /// The switch's name. Every place that says the name reads this one.
+    static let title = String(
+        localized: "Device discovery",
+        comment: "The switch on Home, under Capabilities, that lets Android's apps find devices on the Wi-Fi network.")
+    static let about = String(
+        localized: "Android apps can find printers, speakers and more on your Wi-Fi.",
+        comment: "The line under the Home switch that lets Android's apps find devices on the Wi-Fi.")
+}
+
 /// Where the search's runtime half comes from: the runtime's driver, and the
 /// Simulator preview's and the tests' played source (`ScriptedLocalDiscovery`).
 @MainActor

@@ -12,14 +12,14 @@ public nonisolated enum GamepadGuideButtonWords {
     public static var title: String {
         String(
             localized: LocalizedStringResource(
-                "iOS keeps the controller’s Home button", locale: locale, bundle: bundle))
+                "Your device uses the controller’s Home button", locale: locale, bundle: bundle))
     }
 
     /// `guest` is what the controller plays in, "Android" or "SteamOS".
     public static func detail(guest: String) -> String {
         String(
             localized: LocalizedStringResource(
-                "Pressing it won’t reach \(guest) until you change this in Settings.", locale: locale, bundle: bundle
+                "The button won’t work in \(guest) until you change this in Settings.", locale: locale, bundle: bundle
             ))
     }
 }
