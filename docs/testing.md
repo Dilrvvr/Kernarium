@@ -136,7 +136,7 @@ the test's header holds the mechanics.
 | `guest-gbm-dmabuf` | `UML_GBM_DMABUF_PROBE_BINARY` | virtio-gpu dma-buf contract |
 | `guest-drm-vblank` | `UML_DRM_FLIP_PROBE_BINARY` | Virtio-GPU vblank pacing across idle gaps |
 | `guest-aarch32-kernel` | built from `tests/integration/aarch32/` | kernel AArch32 task support (needs `python3`, `as`, `ld` in rootfs) |
-| `apple-audio-playback`, `-interruption`, `-interruption-ios26`, `guest-virtio-sound-delay-host` | `UML_TEST_APPLE_AUDIO=ON` | real macOS output, iOS interruption/background/activity behavior (iOS 27 and iOS 26 Simulators), and guest stream delay |
+| `apple-audio-playback`, `-interruption-shard*`, `-interruption-ios26-shard*`, `guest-virtio-sound-delay-host` | `UML_TEST_APPLE_AUDIO=ON` | real macOS output, iOS interruption/background/activity behavior (iOS 27 and iOS 26 Simulators), and guest stream delay |
 
 Probe sources are built for the guest architecture (each header says how). The
 real microphone is checked by hand because granting access is the user's act
@@ -389,9 +389,13 @@ non-interactive sudo for the installed guard's `serve` and `recover` commands.
 The guard restores the controller and removes the row's bond, including after
 transport loss. Its recovery record lives beside BlueZ state and is replayed
 before a new row. An approved pairing row admits one inbound candidate and
-can reconnect to its own saved bond while the row is open. An optional HCI
-trace distinguishes local publication, HCI transmission to the controller, and
-controller completion. Trace evidence ends at the controller.
+can reconnect to its own saved bond while the row is open. iOS may list the
+controller under another name than the advertised one and can show two entries
+after one pairing. Forget every such entry on the device before the row ends:
+the guard removes only the controller's bond, and a bond left on one side can
+stop the next pairing. An optional HCI trace distinguishes local publication,
+HCI transmission to the controller, and controller completion. Trace evidence
+ends at the controller.
 The protocol returns controller and registration status, report outcomes,
 and LED state without exposing Bluetooth names or addresses. The
 `kernarium-bluetooth-keyboard-report` tooling test exercises the encoder,

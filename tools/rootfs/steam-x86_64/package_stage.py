@@ -95,9 +95,14 @@ if [ "$network" = yes ]; then
 else
 	ip link set lo up
 fi
-exec chroot "$root" /usr/bin/setpriv --reuid=1500 --regid=1500 --clear-groups /usr/bin/env -i HOME=/build/home \
+# This shell stays as process 1 of the root, and as root's: a test that can look at process 1 takes itself for
+# privileged, and systemd's then waits for ever on a chroot() that it may not call.
+trap - EXIT
+set +e
+chroot "$root" /usr/bin/setpriv --reuid=1500 --regid=1500 --clear-groups /usr/bin/env -i HOME=/build/home \
 	PATH=/usr/local/bin:/usr/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl LANG=C.UTF-8 \
 	TERM=dumb /usr/bin/bash -c "$command"
+exit $?
 """
 
 
@@ -470,6 +475,53 @@ def check_without(files: list[str]) -> str:
     )
 
 
+def rename_in(file: str, name: str, other: str) -> str:
+    """Appended to a recipe: after its prepare(), `name` reads `other` in this file of the unpacked source. A
+    file that does not hold the name fails the recipe."""
+    return (
+        'if declare -f prepare >/dev/null; then eval "recipe_$(declare -f prepare)"; '
+        "else recipe_prepare() { :; }; fi\n"
+        "prepare() {\n"
+        "  recipe_prepare\n"
+        f'  grep -qw -- {name} "$srcdir"/*/{file}\n'
+        f"  perl -pi -e 's/\\b{name}\\b/{other}/g' \"$srcdir\"/*/{file}\n"
+        "}\n"
+    )
+
+
+def leave_out(packages: str, source: str) -> str:
+    """Appended to a recipe: without these split packages, and without the source that only they need and that
+    source's checksums. A recipe that names no such source is not read."""
+    sums = "cksums md5sums sha1sums sha224sums sha256sums sha384sums sha512sums b2sums"
+    return (
+        "kept=() left=\n"
+        'for i in "${!source[@]}"; do\n'
+        '  name=${source[i]%%::*}\n'
+        f'  if [[ ${{name##*/}} == {source} ]]; then left=1; else kept+=("$i"); fi\n'
+        "done\n"
+        f"for array in source {sums}; do\n"
+        '  eval "if ((\\${#$array[@]})); then rest=(); for i in \\"\\${kept[@]}\\"; do '
+        'rest+=(\\"\\${$array[i]}\\"); done; $array=(\\"\\${rest[@]}\\"); fi"\n'
+        "done\n"
+        "rest=()\n"
+        f'for i in "${{pkgname[@]}}"; do [[ ,{packages}, == *,"$i",* ]] || rest+=("$i"); done\n'
+        'pkgname=("${rest[@]}")\n'
+        "[[ $left ]]\n"
+    )
+
+
+def recipe_changes(row: own.Row) -> str:
+    """What the table's row appends to its recipe."""
+    if row.offline.startswith("meson:"):
+        option = row.offline.removeprefix("meson:")
+        return f'arch-meson() {{ command arch-meson "$@" -D {option}; }}\n'
+    if row.unseen:
+        return check_without(row.unseen)
+    if row.renamed:
+        return rename_in(*row.renamed)
+    return leave_out(*row.without) if row.without else ""
+
+
 class MakepkgBuilder:
     """Runs makepkg for one row in the root."""
 
@@ -495,15 +547,9 @@ class MakepkgBuilder:
         chroot.sudo("rm", "-rf", "--", str(recipe / ".git"))
         chroot.put(source / "sources" / base, "build/sources/current")
         chroot.sudo("sed", "-i", r"s/^pkgrel=\(.*\)$/pkgrel=\1.1/", str(recipe / "PKGBUILD"))
-        if row.offline.startswith("meson:"):
-            option = row.offline.removeprefix("meson:")
-            chroot.write(
-                f"build/recipes/{base}/PKGBUILD",
-                f'arch-meson() {{ command arch-meson "$@" -D {option}; }}\n',
-                append=True,
-            )
-        if row.unseen:
-            chroot.write(f"build/recipes/{base}/PKGBUILD", check_without(row.unseen), append=True)
+        changes = recipe_changes(row)
+        if changes:
+            chroot.write(f"build/recipes/{base}/PKGBUILD", changes, append=True)
         mirrors = ""
         if row.wraps:
             settings = []
@@ -620,7 +666,8 @@ def build_row(
         return arch_entry(row, "contents", f"not made: {' '.join(missing)}", attempts)
     for name, package in sorted(installed.items()):
         problems = own.compare_shapes(
-            own.shape(built[name]), own.shape(archives / package.filename)
+            own.released_as(own.shape(built[name]), version, recipe.version),
+            own.shape(archives / package.filename),
         )
         if problems:
             return arch_entry(row, "contents", f"{name}: " + "; ".join(problems[:6]), attempts)
@@ -881,6 +928,9 @@ def download_sources(
     chroot.clear()
     chroot.write("build/makepkg.conf", makepkg_conf("", "", 1))
     chroot.put(directory / "recipes" / row.base, f"build/recipes/{row.base}")
+    if row.without:
+        # The one change that also says what is fetched.
+        chroot.write(f"build/recipes/{row.base}/PKGBUILD", recipe_changes(row), append=True)
     if seed:
         chroot.put(seed, "build/sources/current")
     else:
