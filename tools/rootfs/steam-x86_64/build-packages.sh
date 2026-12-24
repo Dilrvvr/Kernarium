@@ -10,7 +10,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || {
 	printf '%s\n' 'build-packages.sh: native x86-64 Linux is required' >&2; exit 1
 }
-for tool in sudo unshare zstd tar git ip timeout python3; do
+for tool in sudo unshare zstd tar git ip timeout flock taskset python3; do
 	command -v "$tool" >/dev/null || {
 		printf 'build-packages.sh: the build host lacks %s\n' "$tool" >&2; exit 1
 	}

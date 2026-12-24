@@ -6,8 +6,9 @@
 `metadata/rebuilt-packages.tsv` at its pinned commit, installs the build-only root the recipes need (Arch's
 `base-devel` and what they name, from the pinned lists, with every signature checked) and lets makepkg
 fetch and verify the sources in it. `build` (`build-packages.sh`) has no network: it builds each row in that
-root and writes `results/BASE.json` per row and, once every row has one, `receipt.json`. A row that cannot be
-built takes Arch's signed package and the receipt says why; a recipe that is not the pinned one stops the
+root and writes `results/BASE.json` per row and, once every row has one, `receipt.json`. A result stands only
+while what it was made from is the same (own.binding). A row that cannot be built takes Arch's signed package
+and the receipt says why; a recipe that is not the pinned one and a signature that does not hold stop the
 stage. Nothing of that root or of these recipes is part of the image.
 """
 
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
-import hashlib
+import fcntl
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,8 +38,6 @@ import rebuilt_packages as own  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
 
 RECIPE_URL = "https://gitlab.archlinux.org/archlinux/packaging/packages/{}.git"
-# The inputs of this stage, below the prepared inputs.
-DIRECTORY = "own-packages"
 BUILD_USER = 1500
 PACKAGER = "Deckarium image build"
 CHECK_FAILED = "==> ERROR: A failure occurred in check()."
@@ -46,21 +46,32 @@ LINK_JOBS = 4
 # What the wraps of all rows may hold together, and the shape of one that is pinned.
 WRAP_LIMIT = 40 * 1024 * 1024
 WRAP_URL = re.compile(r"^https://[A-Za-z0-9][A-Za-z0-9./_-]*$")
-RULES = 2  # raised when the way a package is built changes, so that nothing built before is reused
+# How much of the end of a run's log is read.
+LOG_TAIL = 20000
+# How long a command waits for the processes of one that has ended to be gone, and flock(1)'s status when they
+# are not.
+LOCK_WAIT = 10
+LOCK_HELD = 75
 
 # Run inside new mount, PID and (unless the sources are fetched) network namespaces:
-# ROOT NETWORK COMMAND VIEW. With a VIEW, /usr is seen through its whiteouts (Chroot.view).
+# ROOT NETWORK COMMAND VIEW. With a VIEW, /usr, /etc and the package database are seen through its whiteouts
+# (Chroot.view).
 ENTER = r"""
 set -e
 root=$1 network=$2 command=$3 view=$4
 if [ -n "$view" ]; then
-	mount -t overlay overlay -o "lowerdir=$root/usr,upperdir=$view/upper,workdir=$view/work" "$root/usr"
+	for top in usr etc var/lib/pacman/local; do
+		work=$view/work/$(printf %s "$top" | tr / -)
+		mkdir -p "$view/upper/$top" "$work"
+		mount -t overlay overlay -o "lowerdir=$root/$top,upperdir=$view/upper/$top,workdir=$work" "$root/$top"
+	done
 fi
 mount --rbind /dev "$root/dev"
 mount --make-rslave "$root/dev"
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/dev/shm"
 mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$root/sys"
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/tmp"
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/var/tmp"
 if [ "$network" = yes ]; then
 	touch "$root/etc/resolv.conf"
 	mount --bind "$(readlink -f /etc/resolv.conf)" "$root/etc/resolv.conf"
@@ -105,9 +116,9 @@ def visible_names(recipe: own.Recipe, selection: list, built_with: set[str]) -> 
 
 
 def hidden_files(root: Path, visible: set[str]) -> list[str]:
-    """What is below usr/ in `root` for packages outside `visible` alone: their files, and whole the
-    directories no visible package has (Python imports an empty one as a package). Relative to usr/, none
-    below another."""
+    """What is in `root` for packages outside `visible` alone: their files below usr/ and etc/, whole the
+    directories no visible package has (Python imports an empty one as a package), and their records in the
+    package database. Relative to the root, none below another."""
     seen, hidden = set(), set()
     for entry in sorted((root / "var/lib/pacman/local").iterdir()):
         if not entry.is_dir():
@@ -117,10 +128,12 @@ def hidden_files(root: Path, visible: set[str]) -> list[str]:
         )
         listing = (entry / "files").read_text(encoding="utf-8", errors="surrogateescape")
         section = listing.partition("%FILES%\n")[2].partition("\n\n")[0]
-        (seen if name in visible else hidden).update(
-            line.removeprefix("usr/").rstrip("/")
+        found = seen if name in visible else hidden
+        found.add(f"var/lib/pacman/local/{entry.name}")
+        found.update(
+            line.rstrip("/")
             for line in section.splitlines()
-            if line.startswith("usr/") and line != "usr/"
+            if line.startswith(("usr/", "etc/")) and line not in ("usr/", "etc/")
         )
     only = hidden - seen
     return sorted(name for name in only if name.rpartition("/")[0] not in only)
@@ -141,6 +154,57 @@ def tree_size(path: Path) -> int:
     return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
 
 
+def cache_digest(directory: Path) -> str:
+    """One digest of every file and link below `directory`, by name and content."""
+    lines = []
+    for path in sorted(directory.rglob("*")):
+        name = path.relative_to(directory).as_posix()
+        if path.is_symlink():
+            lines.append(f"{name}\tlink\t{os.readlink(path)}")
+        elif path.is_file():
+            lines.append(f"{name}\t{lockfile.sha256_file(path)}")
+    return lockfile.sha256_bytes("\n".join(lines).encode("utf-8", "surrogateescape"))
+
+
+def source_identity(path: Path) -> str:
+    """What the receipt shows of one source: a file's SHA-256, or the commits a Git mirror's references name."""
+    if path.is_file():
+        return lockfile.sha256_file(path)
+    references = subprocess.run(
+        ["git", f"--git-dir={path}", "for-each-ref", "--format=%(objectname) %(refname)"],
+        capture_output=True,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        check=True,
+    ).stdout
+    return "git:" + lockfile.sha256_bytes(references)
+
+
+def write_json(path: Path, value: dict) -> None:
+    """A state file takes its name only when it is whole."""
+    partial = path.with_name(f"{path.name}.partial")
+    partial.write_text(json.dumps(value, indent=1) + "\n")
+    os.replace(partial, path)
+
+
+def read_json(path: Path) -> dict:
+    """A state file's contents; none of a file that is not there or not whole, so it is made again."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+@contextmanager
+def stage_lock(work: Path):
+    """One run of the stage at a time in a work root."""
+    with (work / ".stage.lock").open("w") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise own.RebuiltError(f"another run of the stage uses {work}") from None
+        yield
+
+
 def policy(root_policy: str, packages: list[str]) -> str:
     """What the build-only root is made from: the lock's policy and the package files it installs."""
     return lockfile.sha256_bytes("\n".join([root_policy, *packages]).encode())
@@ -150,13 +214,26 @@ def sudo(*command: str) -> None:
     subprocess.run(["sudo", "-n", *command], check=True)
 
 
+def locked(path: Path) -> list[str]:
+    """What runs a command under the lock at `path`."""
+    return ["flock", "--wait", str(LOCK_WAIT), "--conflict-exit-code", str(LOCK_HELD), str(path)]
+
+
 class Chroot:
     """The build-only root, extracted into `work`."""
 
     def __init__(self, archive: Path, digest: str, work: Path):
         self.path = work / "packages-root"
         marker = work / ".packages-root"
-        if not marker.is_file() or marker.read_text() != digest:
+        # Every command holds this lock as long as any process of it lives, also when the stage was killed.
+        self.commands = work / ".commands.lock"
+        self.commands.touch()
+        if (
+            subprocess.run(["sudo", "-n", *locked(self.commands), "true"], check=False).returncode
+            != 0
+        ):
+            raise own.RebuiltError(f"processes of an earlier run still use {work}: end them first")
+        if not self.path.is_dir() or not marker.is_file() or marker.read_text() != digest:
             if lockfile.sha256_file(archive) != digest:
                 raise own.RebuiltError("the build root is not the one that was prepared")
             sudo("rm", "-rf", "--", str(self.path), str(marker))
@@ -187,6 +264,10 @@ class Chroot:
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
+
+    def clear(self) -> None:
+        """An empty /build for the next attempt: its home, sources and output are its own."""
+        sudo("rm", "-rf", "--", str(self.path / "build"))
         self.directories(
             "build",
             "build/home",
@@ -221,7 +302,7 @@ class Chroot:
         )
 
     def view(self, visible: set[str]) -> Path:
-        """A fresh view of /usr without the files of any package outside `visible`, for run()."""
+        """A fresh view of the root without what any package outside `visible` has, for run()."""
         view = self.path.parent / "view"
         sudo("rm", "-rf", "--", str(view))
         sudo("install", "-d", str(view), str(view / "upper"), str(view / "work"))
@@ -234,7 +315,7 @@ class Chroot:
                 "-B",
                 "-c",
                 WHITEOUTS,
-                str(self.path / "usr"),
+                str(self.path),
                 str(view / "upper"),
             ],
             input="".join(f"{name}\n" for name in hidden_files(self.path, visible)),
@@ -252,8 +333,10 @@ class Chroot:
         log: Path | None = None,
         timeout: int = 3600,
         view: Path | None = None,
+        cpus: int = 0,
     ) -> tuple[int, str]:
-        """`command` in the root as the build user: (status, output). A command past `timeout` is stopped."""
+        """`command` in the root as the build user: (status, output). A command past `timeout` is stopped;
+        with `cpus`, it and all it starts run on that many processors."""
         namespaces = [
             "--mount",
             "--pid",
@@ -266,9 +349,11 @@ class Chroot:
         argv = [
             "sudo",
             "-n",
+            *locked(self.commands),
             "timeout",
             "--signal=KILL",
             str(timeout),
+            *(["taskset", "--cpu-list", f"0-{cpus - 1}"] if cpus else []),
             "unshare",
             *namespaces,
             "--",
@@ -285,12 +370,21 @@ class Chroot:
             done = subprocess.run(
                 argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
             )
-            return done.returncode, done.stdout.decode("utf-8", "replace")
-        with log.open("wb") as stream:
-            status = subprocess.run(
-                argv, stdout=stream, stderr=subprocess.STDOUT, check=False
-            ).returncode
-        return status, log.read_text(encoding="utf-8", errors="replace")[-20000:]
+            status, output = done.returncode, done.stdout
+        else:
+            with log.open("wb") as stream:
+                status = subprocess.run(
+                    argv, stdout=stream, stderr=subprocess.STDOUT, check=False
+                ).returncode
+            with log.open("rb") as stream:
+                stream.seek(max(stream.seek(0, os.SEEK_END) - LOG_TAIL, 0))
+                output = stream.read()
+        # Not a failure of the command: it never ran, and no row may take Arch's package for it.
+        if status == LOCK_HELD:
+            raise own.RebuiltError(
+                f"processes of an earlier command still use {self.commands.parent}"
+            )
+        return status, output.decode("utf-8", "replace")
 
     def arch_flags(self) -> tuple[str, str]:
         status, output = self.run(
@@ -334,6 +428,21 @@ class Attempt:
     detail: str = ""
 
 
+def check_without(files: list[str]) -> str:
+    """Appended to a recipe: its check() runs while these files of the unpacked source are out of its sight, and
+    they are back for package(). A file that is not there fails the check."""
+    return (
+        'eval "recipe_$(declare -f check)"\n'
+        "check() {\n"
+        "  local file unseen=()\n"
+        f'  for file in {" ".join(files)}; do unseen+=("$srcdir"/*/"$file"); done\n'
+        '  for file in "${unseen[@]}"; do mv "$file" "$file.unseen"; done\n'
+        "  recipe_check\n"
+        '  for file in "${unseen[@]}"; do mv "$file.unseen" "$file"; done\n'
+        "}\n"
+    )
+
+
 class MakepkgBuilder:
     """Runs makepkg for one row in the root."""
 
@@ -352,10 +461,9 @@ class MakepkgBuilder:
 
     def __call__(self, row: own.Row, attempt: int) -> Attempt:
         chroot, base = self.chroot, row.base
-        source = self.inputs / DIRECTORY
+        source = self.inputs / own.DIRECTORY
+        chroot.clear()
         chroot.write("build/makepkg.conf", makepkg_conf(*self.flags[row.setting], self.jobs))
-        sudo("rm", "-rf", "--", str(chroot.path / "build/out"), str(chroot.path / "build/work"))
-        chroot.directories("build/out", "build/work")
         recipe = chroot.put(source / "recipes" / base, f"build/recipes/{base}")
         sudo("rm", "-rf", "--", str(recipe / ".git"))
         chroot.put(source / "sources" / base, "build/sources/current")
@@ -367,6 +475,8 @@ class MakepkgBuilder:
                 f'arch-meson() {{ command arch-meson "$@" -D {option}; }}\n',
                 append=True,
             )
+        if row.unseen:
+            chroot.write(f"build/recipes/{base}/PKGBUILD", check_without(row.unseen), append=True)
         mirrors = ""
         if row.wraps:
             settings = []
@@ -382,6 +492,7 @@ class MakepkgBuilder:
             log=log,
             timeout=self.timeout,
             view=chroot.view(set(self.record["visible"][base])),
+            cpus=self.jobs,
         )
         if status != 0:
             where = "check" if CHECK_FAILED in text else "build"
@@ -499,119 +610,92 @@ def build_row(
     return entry_for(row, "built", attempts=attempts, files=files)
 
 
-def result_key(
-    row: own.Row, installed: dict, root_digest: str, flags: tuple[str, str], visible: list[str]
-) -> str:
-    parts = [
-        str(RULES),
-        *vars(row).values(),
-        *(f"{n}={p.version}" for n, p in sorted(installed.items())),
-        root_digest,
-        *flags,
-        *visible,
-    ]
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
-
-
-def usable(entry: dict, key: str, output: Path) -> bool:
-    return entry.get("key") == key and all(
+def usable(entry: dict, bound: dict, output: Path) -> bool:
+    """Whether a result was made from what `bound` says and its package files are still there."""
+    return all(entry.get(name) == value for name, value in bound.items()) and all(
         (output / "packages" / record["file"]).is_file()
         and lockfile.sha256_file(output / "packages" / record["file"]) == record["sha256"]
         for record in entry["files"].values()
     )
 
 
-def inputs_record(inputs: Path) -> dict:
-    path = inputs / DIRECTORY / "inputs.json"
-    if not path.is_file():
-        raise own.RebuiltError(
-            "the package inputs are not prepared: run prepare-inputs.py --packages"
-        )
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def build(
     inputs: Path, work: Path, output: Path, *, only: list[str], budget: int, timeout: int, jobs: int
 ) -> int:
     rows = own.read_table()
-    record = inputs_record(inputs)
-    if record["table_sha256"] != own.table_digest():
-        raise own.RebuiltError("the package inputs are of another table: prepare them again")
-    names, repository = own.image_packages(inputs)
-    by_base = own.installed_by_base(names, repository.packages)
-    own.require_in_image(rows, by_base)
     unknown = sorted(set(only) - {row.base for row in rows})
     if unknown:
         raise own.RebuiltError(f"the table has no row {', '.join(unknown)}")
     work.mkdir(parents=True, exist_ok=True)
     (output / "results").mkdir(parents=True, exist_ok=True)
     (output / "logs").mkdir(exist_ok=True)
-    chroot = Chroot(inputs / DIRECTORY / "packages-root.tar.zst", record["root_sha256"], work)
-    arch_c, arch_cxx = chroot.arch_flags()
-    flags = {
-        setting: (own.flags(arch_c, setting), own.flags(arch_cxx, setting))
-        for setting in own.SETTINGS
-    }
-    builder = MakepkgBuilder(chroot, inputs, output, flags, jobs, timeout, record)
-    started = time.monotonic()
-    for row in rows:
-        if only and row.base not in only:
-            continue
-        key = result_key(
-            row,
-            by_base[row.base],
-            record["root_sha256"],
-            flags[row.setting],
-            record["visible"][row.base],
+    with stage_lock(work), package_files._prepare().cache_lock(inputs, exclusive=False):
+        # No receipt stands while rows are built; the next one takes its name whole.
+        (output / own.RECEIPT).unlink(missing_ok=True)
+        record = own.inputs_record(inputs)
+        if record["table_sha256"] != own.table_digest():
+            raise own.RebuiltError("the package inputs are of another table: prepare them again")
+        names, repository = own.image_packages(inputs)
+        by_base = own.installed_by_base(names, repository.packages)
+        own.require_in_image(rows, by_base)
+        chroot = Chroot(
+            inputs / own.DIRECTORY / "packages-root.tar.zst", record["root_sha256"], work
         )
-        result = output / "results" / f"{row.base}.json"
-        if result.is_file() and usable(json.loads(result.read_text()), key, output):
-            continue
-        if budget and time.monotonic() - started > budget:
-            print(f"package stage: time budget reached before {row.base}", flush=True)
-            break
-        began = time.monotonic()
-        recipe = check_recipe(row, inputs / DIRECTORY / "recipes" / row.base)
-        if row.base in record["failed_sources"]:
-            entry = arch_entry(row, "sources", record["failed_sources"][row.base])
-        else:
-            entry = build_row(
-                row, recipe, by_base[row.base], inputs / "arch/packages", output, builder
+        arch_c, arch_cxx = chroot.arch_flags()
+        flags = {
+            setting: (own.flags(arch_c, setting), own.flags(arch_cxx, setting))
+            for setting in own.SETTINGS
+        }
+        bound = {
+            row.base: own.binding(row, by_base[row.base], record, flags[row.setting], jobs)
+            for row in rows
+        }
+        builder = MakepkgBuilder(chroot, inputs, output, flags, jobs, timeout, record)
+        started = time.monotonic()
+        for row in rows:
+            if only and row.base not in only:
+                continue
+            result = output / "results" / f"{row.base}.json"
+            before = read_json(result)
+            if before and usable(before, bound[row.base], output):
+                continue
+            if budget and time.monotonic() - started > budget:
+                print(f"package stage: time budget reached before {row.base}", flush=True)
+                break
+            began = time.monotonic()
+            recipe = check_recipe(row, inputs / own.DIRECTORY / "recipes" / row.base)
+            if row.base in record["failed_sources"]:
+                entry = arch_entry(row, "sources", record["failed_sources"][row.base])
+            else:
+                cached = inputs / own.DIRECTORY / "sources" / row.base
+                if cache_digest(cached) != record["cache"][row.base]:
+                    raise own.RebuiltError(
+                        f"{row.base}: the cached sources are not the ones fetched: prepare them again"
+                    )
+                entry = build_row(
+                    row, recipe, by_base[row.base], inputs / "arch/packages", output, builder
+                )
+            entry.update(bound[row.base], seconds=round(time.monotonic() - began))
+            write_json(result, entry)
+            print(
+                f"package stage: {row.base} {entry['outcome']} {entry['fallback'] or ''} "
+                f"{entry['seconds']} s",
+                flush=True,
             )
-        entry.update(
-            key=key,
-            seconds=round(time.monotonic() - began),
-            sources=record["sources"].get(row.base, {}),
-            sums_only=record["sums_only"].get(row.base, []),
-        )
-        result.write_text(json.dumps(entry, indent=1) + "\n")
-        print(
-            f"package stage: {row.base} {entry['outcome']} {entry['fallback'] or ''} {entry['seconds']} s",
-            flush=True,
-        )
-    return write_receipt(rows, by_base, record, flags, output)
+        return write_receipt(rows, by_base, record, flags, bound, output)
 
 
 def write_receipt(
-    rows: list[own.Row], by_base: dict, record: dict, flags: dict, output: Path
+    rows: list[own.Row], by_base: dict, record: dict, flags: dict, bound: dict, output: Path
 ) -> int:
-    """`receipt.json` once every row has a result of this inputs' root; 0 then, 3 while rows are missing."""
+    """`receipt.json` once every row has a result that stands; 0 then, 3 while rows are missing."""
     entries = []
     for row in rows:
-        path = output / "results" / f"{row.base}.json"
-        if not path.is_file():
-            continue
-        entry = json.loads(path.read_text())
-        if entry.pop("key") == result_key(
-            row,
-            by_base[row.base],
-            record["root_sha256"],
-            flags[row.setting],
-            record["visible"][row.base],
-        ):
+        entry = read_json(output / "results" / f"{row.base}.json")
+        if entry and usable(entry, bound[row.base], output):
             entry.pop("seconds")
             entries.append(entry)
-    (output / own.RECEIPT).unlink(missing_ok=True)
+    entries = own.same_widths(entries)
     built = sum(entry["outcome"] == "built" for entry in entries)
     print(
         f"package stage: {built} built, {len(entries) - built} of Arch's, {len(rows) - len(entries)} to do",
@@ -624,6 +708,7 @@ def write_receipt(
         "table_sha256": own.table_digest(),
         "arch_snapshot": record["arch_snapshot"],
         "root_sha256": record["root_sha256"],
+        "producer": own.producer_digest(),
         "build_tools": record["tools"],
         "flags": {setting: {"CFLAGS": c, "CXXFLAGS": cxx} for setting, (c, cxx) in flags.items()},
         "packages": entries,
@@ -631,7 +716,7 @@ def write_receipt(
     errors = own.receipt_errors(receipt, rows, by_base, own.table_digest())
     if errors:
         raise own.RebuiltError("; ".join(errors[:6]))
-    (output / own.RECEIPT).write_text(json.dumps(receipt, indent=1) + "\n")
+    write_json(output / own.RECEIPT, receipt)
     return 0
 
 
@@ -639,17 +724,20 @@ def fetch_recipe(row: own.Row, directory: Path, *, fetch: bool) -> own.Recipe:
     if not (directory / ".git").is_dir():
         if not fetch:
             raise own.RebuiltError(f"{row.base}: the recipe is not cached")
-        shutil.rmtree(directory, ignore_errors=True)
-        directory.parent.mkdir(parents=True, exist_ok=True)
+        partial = directory.with_name(f"{directory.name}.partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        partial.parent.mkdir(parents=True, exist_ok=True)
         environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        subprocess.run(["git", "init", "--quiet", str(directory)], check=True)
+        subprocess.run(["git", "init", "--quiet", str(partial)], check=True)
         for command in (
             ["fetch", "--quiet", "--depth=1", RECIPE_URL.format(row.base), row.commit],
             ["checkout", "--quiet", "--detach", row.commit],
         ):
             subprocess.run(
-                ["git", "-C", str(directory), *command], check=True, env=environment, timeout=300
+                ["git", "-C", str(partial), *command], check=True, env=environment, timeout=300
             )
+        shutil.rmtree(directory, ignore_errors=True)
+        partial.rename(directory)
     return check_recipe(row, directory)
 
 
@@ -699,8 +787,6 @@ def verify_sources(chroot: Chroot, row: own.Row, options: str, log: Path) -> tup
 def fetch_wraps(chroot: Chroot, row: own.Row, log: Path) -> dict[str, dict[str, str]] | None:
     """Each wrap the row names, as a bare repository beside its sources that holds the one commit the recipe's
     sources name; None when one could not be fetched."""
-    sudo("rm", "-rf", "--", str(chroot.path / "build/work"))
-    chroot.directories("build/work")
     status, _ = chroot.run(
         f"cd /build/recipes/{row.base} && "
         "makepkg --config /build/makepkg.conf --nobuild --noprepare --nodeps --skippgpcheck",
@@ -732,78 +818,83 @@ def fetch_wraps(chroot: Chroot, row: own.Row, log: Path) -> dict[str, dict[str, 
     return wraps
 
 
-def fetch_sources(
-    rows: list[own.Row], chroot: Chroot, directory: Path, output: Path
-) -> tuple[dict, dict, dict, dict]:
-    """makepkg fetches and verifies each recipe's sources inside the root. By base: the digests, the failures,
-    the sources taken on their checksum alone (own.held_by_sums) and the meson wraps."""
-    sources, failed, held, wraps = {}, {}, {}, {}
-    wrapped = 0
+def row_sources(row: own.Row, chroot: Chroot, directory: Path, logs: Path, *, fetch: bool) -> dict:
+    """The record of one row's sources: of the cache when it still holds them as they were fetched, else
+    fetched and verified again. Without `fetch`, only of the cache."""
+    target = directory / "sources" / row.base
+    done = directory / "sources" / f"{row.base}.json"
+    wanted = {"commit": row.commit, "declared": row.sums_only, "offline": row.offline}
+    before = read_json(done)
+    intact = target.is_dir() and before.get("cache") == cache_digest(target)
+    # A failure is tried again whenever the network may be used.
+    if all(before.get(name) == value for name, value in wanted.items()) and (
+        intact or ("failed" in before and not fetch)
+    ):
+        return before
+    if not fetch:
+        raise own.RebuiltError(f"{row.base}: its sources are not cached as they were fetched")
+    record = {
+        **wanted,
+        **download_sources(row, chroot, directory, logs, target if intact else None),
+    }
+    write_json(done, record)
+    return record
+
+
+def download_sources(
+    row: own.Row, chroot: Chroot, directory: Path, logs: Path, seed: Path | None
+) -> dict:
+    """makepkg fetches and verifies a recipe's sources inside the root, from `seed` on when there is one:
+    what was taken, or why nothing was. A signature that does not hold stops the stage."""
+    chroot.clear()
     chroot.write("build/makepkg.conf", makepkg_conf("", "", 1))
+    chroot.put(directory / "recipes" / row.base, f"build/recipes/{row.base}")
+    if seed:
+        chroot.put(seed, "build/sources/current")
+    else:
+        chroot.directories("build/sources/current")
+    status, text = verify_sources(chroot, row, "", logs / f"source-{row.base}.log")
+    bad = own.bad_signatures(text) if status != 0 else []
+    if bad:
+        raise own.RebuiltError(f"{row.base}: a signature does not hold: {'; '.join(bad)}")
+    # A signer's key that the recipe does not carry: the files the table names stand on their checksums.
+    alone = own.held_by_sums(text, row.sums_only) if status != 0 else []
+    if alone:
+        status, text = verify_sources(
+            chroot, row, " --skippgpcheck", logs / f"source-{row.base}-sums.log"
+        )
+    found = {}
+    if status == 0 and row.wraps:
+        found = fetch_wraps(chroot, row, logs / f"wraps-{row.base}.log")
+    if status != 0 or found is None:
+        print(f"package sources: {row.base} failed", flush=True)
+        return {
+            "failed": f"status {status}" if status != 0 else "a meson wrap could not be fetched"
+        }
+    target = directory / "sources" / row.base
+    sudo("rm", "-rf", "--", str(target))
+    sudo("cp", "-a", "--", str(chroot.path / "build/sources/current"), str(target))
+    sudo("chown", "-R", f"{os.getuid()}:{os.getgid()}", str(target))
+    files = {path.name: source_identity(path) for path in sorted(target.iterdir())}
+    files.update({f"wrap-{name}.git": wrap["revision"] for name, wrap in found.items()})
+    print(f"package sources: {row.base} {len(files)}", flush=True)
+    return {"sums_only": alone, "files": files, "cache": cache_digest(target), "wraps": found}
+
+
+def fetch_sources(
+    rows: list[own.Row], chroot: Chroot, directory: Path, logs: Path, *, fetch: bool
+) -> dict[str, dict]:
+    """By base: each row's record of its sources; the meson wraps of all rows stay below WRAP_LIMIT."""
+    records, wrapped = {}, 0
     for row in rows:
-        target = directory / "sources" / row.base
-        done = directory / "sources" / f"{row.base}.json"
-        before = json.loads(done.read_text()) if done.is_file() else {}
-        pinned = (before.get("commit"), before.get("declared"), before.get("offline", "-"))
-        if pinned == (row.commit, row.sums_only, row.offline):
-            sources[row.base] = before["files"]
-            if before["sums_only"]:
-                held[row.base] = before["sums_only"]
-            if row.wraps:
-                wraps[row.base] = before["wraps"]
-                wrapped += sum(tree_size(target / f"wrap-{name}.git") for name in row.wraps)
-            continue
-        chroot.put(directory / "recipes" / row.base, f"build/recipes/{row.base}")
-        sudo("rm", "-rf", "--", str(chroot.path / "build/sources/current"))
-        if target.is_dir():
-            chroot.put(target, "build/sources/current")
-        else:
-            chroot.directories("build/sources/current")
-        status, text = verify_sources(chroot, row, "", output / f"source-{row.base}.log")
-        # A signer's key that the recipe does not carry: the files the table names stand on their checksums.
-        alone = own.held_by_sums(text, row.sums_only) if status != 0 else []
-        if alone:
-            status, text = verify_sources(
-                chroot, row, " --skippgpcheck", output / f"source-{row.base}-sums.log"
-            )
-        found = {}
-        if status == 0 and row.wraps:
-            found = fetch_wraps(chroot, row, output / f"wraps-{row.base}.log")
-        if status != 0 or found is None:
-            failed[row.base] = (
-                f"status {status}" if status != 0 else "a meson wrap could not be fetched"
-            )
-            print(f"package sources: {row.base} failed", flush=True)
-            continue
+        record = records[row.base] = row_sources(row, chroot, directory, logs, fetch=fetch)
         wrapped += sum(
-            tree_size(chroot.path / f"build/sources/current/wrap-{name}.git") for name in found
+            tree_size(directory / "sources" / row.base / f"wrap-{name}.git")
+            for name in record.get("wraps") or {}
         )
         if wrapped > WRAP_LIMIT:
             raise own.RebuiltError(f"the meson wraps hold {wrapped} bytes, more than {WRAP_LIMIT}")
-        sudo("rm", "-rf", "--", str(target))
-        sudo("cp", "-a", "--", str(chroot.path / "build/sources/current"), str(target))
-        sudo("chown", "-R", f"{os.getuid()}:{os.getgid()}", str(target))
-        files = {
-            path.name: lockfile.sha256_file(path) if path.is_file() else "git"
-            for path in sorted(target.iterdir())
-        }
-        files.update({f"wrap-{name}.git": wrap["revision"] for name, wrap in found.items()})
-        record = {
-            "commit": row.commit,
-            "declared": row.sums_only,
-            "offline": row.offline,
-            "sums_only": alone,
-            "files": files,
-            **({"wraps": found} if found else {}),
-        }
-        done.write_text(json.dumps(record) + "\n")
-        sources[row.base] = files
-        if alone:
-            held[row.base] = alone
-        if found:
-            wraps[row.base] = found
-        print(f"package sources: {row.base} {len(files)}", flush=True)
-    return sources, failed, held, wraps
+    return records
 
 
 def fetch(
@@ -813,7 +904,7 @@ def fetch(
     prepare = package_files._prepare()
     repository = prepare.fetch_lists(inputs, lock, fetch=False)
     rows = own.read_table()
-    directory = inputs / DIRECTORY
+    directory = inputs / own.DIRECTORY
     recipes = [fetch_recipe(row, directory / "recipes" / row.base, fetch=fetch) for row in rows]
     listed = lockfile.package_list("first") + lockfile.package_list("packager")
     selection = arch_repo.resolve(repository, tool_names(recipes, repository, listed))
@@ -847,10 +938,19 @@ def fetch(
     logs = directory / "logs"
     logs.mkdir(exist_ok=True)
     (directory / "sources").mkdir(exist_ok=True)
-    sources, failed, held, wraps = fetch_sources(rows, chroot, directory, logs)
+    found = fetch_sources(rows, chroot, directory, logs, fetch=fetch)
     sudo("rm", "-rf", "--", str(work))
-    ships = {item.package.name for item in prepare.resolve_closures(repository)[0]}
-    by_base = own.installed_by_base(own.image_packages(inputs)[0], repository.packages)
+    taken = {base: record for base, record in found.items() if "failed" not in record}
+    image = own.image_packages(inputs)[0]
+    tools = {i.package.name: i.package.version for i in selection if i.package.name not in image}
+    # The builder root's packages are fetched whether or not this stage runs.
+    other_roots = {item.package.name for item in prepare.resolve_closures(repository)[0]}
+    print(
+        f"package inputs: {len(tools)} build tools beyond the image, "
+        f"{len(tools.keys() - other_roots)} of them fetched for these packages alone",
+        flush=True,
+    )
+    by_base = own.installed_by_base(image, repository.packages)
     own.require_in_image(rows, by_base)
     built_with = {
         row.base: own.buildinfo_installed(
@@ -862,21 +962,28 @@ def fetch(
         "arch_snapshot": lock["arch_snapshot"],
         "table_sha256": own.table_digest(),
         "root_sha256": root_digest,
-        "tools": {
-            item.package.name: item.package.version
-            for item in selection
-            if item.package.name not in ships
-        },
-        "sources": sources,
-        "failed_sources": failed,
-        "sums_only": held,
-        "wraps": wraps,
+        "tools": tools,
+        "sources": {base: record["files"] for base, record in taken.items()},
+        "cache": {base: record["cache"] for base, record in taken.items()},
+        "sums_only": {b: r["sums_only"] for b, r in taken.items() if r["sums_only"]},
+        "wraps": {b: r["wraps"] for b, r in taken.items() if r["wraps"]},
+        "failed_sources": {b: r["failed"] for b, r in found.items() if "failed" in r},
         "visible": {
             row.base: visible_names(recipe, selection, built_with[row.base])
             for row, recipe in zip(rows, recipes, strict=True)
         },
     }
-    (directory / "inputs.json").write_text(json.dumps(record, indent=1) + "\n")
+    write_json(directory / "inputs.json", record)
+
+
+def at_least(lowest: int):
+    def number(text: str) -> int:
+        value = int(text)
+        if value < lowest:
+            raise argparse.ArgumentTypeError(f"{text} is below {lowest}")
+        return value
+
+    return number
 
 
 def main() -> int:
@@ -888,12 +995,15 @@ def main() -> int:
         "--only", action="append", default=[], metavar="BASE", help="build these rows alone"
     )
     parser.add_argument(
-        "--budget", type=int, default=0, help="start no further row after this many seconds"
+        "--budget", type=at_least(0), default=0, help="start no further row after this many seconds"
     )
     parser.add_argument(
-        "--timeout", type=int, default=5400, help="stop a row's makepkg after this many seconds"
+        "--timeout",
+        type=at_least(1),
+        default=5400,
+        help="stop a row's makepkg after this many seconds",
     )
-    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--jobs", type=at_least(1), default=os.cpu_count() or 1)
     options = parser.parse_args()
     try:
         return build(
@@ -905,7 +1015,7 @@ def main() -> int:
             timeout=options.timeout,
             jobs=options.jobs,
         )
-    except (OSError, subprocess.SubprocessError, own.RebuiltError, ValueError) as error:
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
         print(f"package stage: {error}", file=sys.stderr)
         return 1
 

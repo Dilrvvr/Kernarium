@@ -10,6 +10,7 @@ was not built is taken from Arch's signed package of the same version and the re
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -29,6 +30,9 @@ import omitted  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
 
 TABLE = HERE / "metadata/rebuilt-packages.tsv"
+# The stage's inputs below the prepared inputs, and the files of its own code.
+DIRECTORY = "own-packages"
+PRODUCER = ("build-packages.sh", "package_stage.py", "rebuilt_packages.py")
 HEADER = "base\tcommit\tpkgbuild\tsetting\tsums_only\toffline\treason"
 RECEIPT = "receipt.json"
 # The provenance record's field for the stage's receipt.
@@ -53,6 +57,7 @@ FALLBACKS = {
     "build": "the build failed",
     "check": "the recipe's check failed twice",
     "contents": "the built package differs from Arch's in the files or libraries it has",
+    "partner": "the package of the other width took Arch's",
 }
 # makepkg's line for one source file, and the heading of a checksum strong enough to stand alone.
 SOURCE_RESULT = re.compile(r"^\s+(.+?) \.\.\. (.*)$")
@@ -62,10 +67,13 @@ MATH_LIBRARIES = frozenset({"libm.so.6", "libmvec.so.1"})
 COMPILER_LIBRARIES = frozenset({"libatomic.so.1", "libgcc_s.so.1"})
 BASE_NAME = lockfile.PACKAGE_NAME
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-# What a recipe needs to build without a network: a meson option that leaves out what downloads, or meson
-# wraps that the fetch stage takes at the commits the recipe's sources name.
+# What a recipe needs to build without a network: a meson option that leaves out what downloads, meson wraps
+# that the fetch stage takes at the commits the recipe's sources name, or files of the unpacked source that
+# check() does not see.
+_FILE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*"
 OFFLINE = re.compile(
-    r"^(-|meson:[a-z][a-z0-9_-]*=[A-Za-z0-9]+|wraps:[A-Za-z0-9_+.-]+(,[A-Za-z0-9_+.-]+)*)$"
+    r"^(-|meson:[a-z][a-z0-9_-]*=[A-Za-z0-9]+|wraps:[A-Za-z0-9_+.-]+(,[A-Za-z0-9_+.-]+)*"
+    rf"|unseen:{_FILE}(,{_FILE})*)$"
 )
 
 
@@ -82,6 +90,14 @@ class Row:
     sums_only: str
     offline: str
     reason: str
+
+    @property
+    def unseen(self) -> list[str]:
+        return (
+            self.offline.removeprefix("unseen:").split(",")
+            if self.offline.startswith("unseen:")
+            else []
+        )
 
     @property
     def wraps(self) -> list[str]:
@@ -189,10 +205,9 @@ def read_srcinfo(text: str) -> Recipe:
     return Recipe(top["pkgbase"], version, tuple(names), tuple(sorted(needs)))
 
 
-def held_by_sums(log: str, declared: str) -> list[str]:
-    """The sources a failed `makepkg --verifysource` may still take, on their checksum alone: every signature
-    that failed did so for a key the recipe does not carry, and each such file is one the table names
-    (`declared`) and whose strong checksum passed. Anything else leaves the failure standing: an empty list."""
+def verification(log: str) -> tuple[set[str], dict[str, list[str]]]:
+    """Of a `makepkg --verifysource` log: the files whose strong checksum passed, and every failure of each
+    file's signature."""
     section, passed, failed = "", set(), {}
     for line in log.splitlines():
         if line.startswith("==> "):
@@ -204,13 +219,30 @@ def held_by_sums(log: str, declared: str) -> list[str]:
         name, result = found[1], found[2]
         if STRONG_SECTION.search(section) and result == "Passed":
             passed.add(name)
-        elif "signatures" in section and not result.startswith("Passed"):
-            failed[name] = result
-    missing_key = all(
-        result.startswith("FAILED (unknown public key ") for result in failed.values()
-    )
+        elif "signatures" in section and result.startswith("FAILED"):
+            failed.setdefault(name, []).append(result)
+    return passed, failed
+
+
+def bad_signatures(log: str) -> list[str]:
+    """The signatures that are there and do not hold: every failure but a key that is missing."""
+    return [
+        f"{name}: {result}"
+        for name, results in verification(log)[1].items()
+        for result in results
+        if not result.startswith("FAILED (unknown public key ")
+    ]
+
+
+def held_by_sums(log: str, declared: str) -> list[str]:
+    """The sources a failed `makepkg --verifysource` may still take, on their checksum alone: every signature
+    that failed did so for a key the recipe does not carry, and each such file is one the table names
+    (`declared`) and whose strong checksum passed. Anything else leaves the failure standing: an empty list."""
+    passed, failed = verification(log)
     named = set() if declared == "-" else set(declared.split())
-    return sorted(failed) if failed and missing_key and set(failed) <= named & passed else []
+    if bad_signatures(log) or not set(failed) <= named & passed:
+        return []
+    return sorted(failed)
 
 
 def members(archive: Path) -> Iterator[tuple[tarfile.TarInfo, tarfile.TarFile]]:
@@ -263,8 +295,8 @@ def package_identity(archive: Path) -> tuple[str, str]:
 
 
 def shape(archive: Path) -> dict[str, str]:
-    """What a package installs: each path with its kind, a link's target and an ELF file's needed libraries.
-    Debug files and the build IDs' links are left out, as Arch ships them in a package of their own."""
+    """What a package installs: each path with its kind (with `+x` when it runs, set-id bits included), a link's
+    target and an ELF file's needed libraries. Debug files and the build IDs' links are left out, as Arch ships them in a package of their own."""
     found: dict[str, str] = {}
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory) / "elf"
@@ -287,6 +319,9 @@ def shape(archive: Path) -> dict[str, str]:
                     elf_class = head[4]
                     needs = sorted(omitted.dynamic(scratch, elf_class)[0])
                     kind = f"elf{elf_class} {' '.join(needs)}"
+                if member.mode & 0o6111:
+                    first, space, rest = kind.partition(" ")
+                    kind = f"{first}+x{space}{rest}"
                 found[path] = kind
     return found
 
@@ -332,6 +367,66 @@ def require_in_image(rows: list[Row], by_base: dict[str, dict]) -> None:
         raise RebuiltError(f"the image installs no package of {', '.join(absent)}")
 
 
+def producer_digest() -> str:
+    """The stage's own code: another of it built nothing that stands."""
+    digests = "".join(lockfile.sha256_file(HERE / name) for name in PRODUCER)
+    return lockfile.sha256_bytes(digests.encode())
+
+
+def inputs_record(inputs: Path) -> dict:
+    """What the fetch stage recorded of the inputs it prepared."""
+    path = inputs / DIRECTORY / "inputs.json"
+    if not path.is_file():
+        raise RebuiltError("the package inputs are not prepared: run prepare-inputs.py --packages")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def binding(row: Row, installed: dict, record: dict, flags: tuple[str, str], jobs: int) -> dict:
+    """What a row's result and its place in the receipt are bound to. `key` is over everything the result is
+    made from; the rest the receipt shows. The stage keeps a result and `verified` imports it only while all
+    of this is the same."""
+    sources = record["sources"].get(row.base, {})
+    sums_only = record["sums_only"].get(row.base, [])
+    made_from = [
+        list(vars(row).values()),
+        {name: package.version for name, package in installed.items()},
+        record["root_sha256"],
+        record["visible"][row.base],
+        list(flags),
+        jobs,
+        sources,
+        sums_only,
+        record["cache"].get(row.base),
+        record["wraps"].get(row.base),
+        record["failed_sources"].get(row.base),
+        producer_digest(),
+    ]
+    key = hashlib.sha256(json.dumps(made_from, sort_keys=True).encode()).hexdigest()
+    return {"key": key, "jobs": jobs, "sources": sources, "sums_only": sums_only}
+
+
+def partner(base: str) -> str:
+    """The package base of the same library for the other width."""
+    return base.removeprefix("lib32-") if base.startswith("lib32-") else f"lib32-{base}"
+
+
+def same_widths(entries: list[dict]) -> list[dict]:
+    """The entries with both widths of a library on one side: ours, or Arch's when either took Arch's."""
+    fell = {e["base"]: e["fallback"] for e in entries if e["outcome"] == "arch"}
+    return [
+        {
+            **e,
+            "outcome": "arch",
+            "fallback": "partner",
+            "files": {},
+            "detail": f"{partner(e['base'])}: {fell[partner(e['base'])]}",
+        }
+        if e["outcome"] == "built" and partner(e["base"]) in fell
+        else e
+        for e in entries
+    ]
+
+
 def receipt_errors(
     receipt: dict, rows: list[Row], by_base: dict[str, dict], digest: str
 ) -> list[str]:
@@ -347,8 +442,16 @@ def receipt_errors(
     if bases != [row.base for row in rows]:
         errors.append("the receipt does not name each row of the table once, in order")
         return errors
+    outcomes = {
+        entry.get("base"): (entry.get("outcome"), entry.get("fallback")) for entry in entries
+    }
     for row, entry in zip(rows, entries, strict=True):
         where, outcome, files = row.base, entry.get("outcome"), entry.get("files") or {}
+        other = outcomes.get(partner(row.base))
+        if other and outcome == "built" and other[0] != "built":
+            errors.append(f"{where}: ours while {partner(row.base)} is Arch's")
+        if entry.get("fallback") == "partner" and (not other or other[1] in (None, "partner")):
+            errors.append(f"{where}: no fallback of the other width to follow")
         if (entry.get("commit"), entry.get("pkgbuild"), entry.get("setting")) != (
             row.commit,
             row.pkgbuild,
@@ -393,8 +496,35 @@ def image_packages(inputs: Path) -> tuple[set[str], object]:
     return names - set(omitted.package_names(omitted.read())), repository
 
 
+def binding_errors(
+    receipt: dict, rows: list[Row], by_base: dict[str, dict], record: dict
+) -> list[str]:
+    """What of a receipt that names each row was not made from these inputs by this code."""
+    errors = []
+    if receipt.get("producer") != producer_digest():
+        errors.append("the receipt is of another version of the stage: build the packages again")
+    if (receipt.get("root_sha256"), receipt.get("build_tools")) != (
+        record["root_sha256"],
+        record["tools"],
+    ):
+        errors.append("the receipt is of another build root")
+    for row, entry in zip(rows, receipt.get("packages") or [], strict=True):
+        flags = (receipt.get("flags") or {}).get(row.setting) or {}
+        bound = binding(
+            row,
+            by_base[row.base],
+            record,
+            (flags.get("CFLAGS"), flags.get("CXXFLAGS")),
+            entry.get("jobs"),
+        )
+        if any(entry.get(name) != value for name, value in bound.items()):
+            errors.append(f"{row.base}: not built from the prepared inputs: build it again")
+    return errors
+
+
 def verified(inputs: Path, directory: Path) -> tuple[dict, dict[str, tuple[Path, str]]]:
-    """A stage's receipt that holds for the table and the pinned day, and the image's packages it replaces."""
+    """A stage's receipt that holds for the table, the pinned day and the prepared inputs, and the image's
+    packages it replaces."""
     rows = read_table()
     names, repository = image_packages(inputs)
     by_base = installed_by_base(names, repository.packages)
@@ -403,6 +533,8 @@ def verified(inputs: Path, directory: Path) -> tuple[dict, dict[str, tuple[Path,
     errors = receipt_errors(receipt, rows, by_base, table_digest())
     if receipt.get("arch_snapshot") != lockfile.read_lock()["arch_snapshot"]:
         errors.append("the receipt is of another Arch day")
+    if not errors:
+        errors = binding_errors(receipt, rows, by_base, inputs_record(inputs))
     if errors:
         raise RebuiltError("; ".join(errors[:6]))
     return receipt, replacements(directory, receipt, names)

@@ -9,11 +9,15 @@ is a real Git repository; only makepkg is a stand-in.
 from __future__ import annotations
 
 import io
+import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +33,7 @@ import omitted  # noqa: E402
 import package_stage  # noqa: E402
 import rebuilt_packages as own  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
+from arch_list_fixture import desc, write_list  # noqa: E402
 from steam_release_fixture import git  # noqa: E402
 
 ZSTD = '#!/bin/sh\nfor last; do :; done\nexec gzip -dc "$last"\n'
@@ -138,11 +143,26 @@ class Table(Case):
                 self.read(row)
 
     def test_a_change_to_build_without_a_network_is_one_of_the_known_kinds(self) -> None:
-        for offline, wraps in (("meson:a-b=disabled", []), ("wraps:glm,stb", ["glm", "stb"])):
+        for offline, wraps, unseen in (
+            ("meson:a-b=disabled", [], []),
+            ("wraps:glm,stb", ["glm", "stb"], []),
+            ("unseen:Lib/test/test_a.py,b.py", [], ["Lib/test/test_a.py", "b.py"]),
+        ):
             with self.subTest(offline):
-                rows = self.read(self.row(offline=offline, reason="why"))
-                self.assertEqual((rows[0].offline, rows[0].wraps), (offline, wraps))
-        for offline in ("meson:a=b c", "meson:a=$(x)", "wraps:", "wraps:a;b", "pip:x"):
+                row = self.read(self.row(offline=offline, reason="why"))[0]
+                self.assertEqual((row.offline, row.wraps, row.unseen), (offline, wraps, unseen))
+        for offline in (
+            "meson:a=b c",
+            "meson:a=$(x)",
+            "wraps:",
+            "wraps:a;b",
+            "pip:x",
+            "unseen:",
+            "unseen:/etc/passwd",
+            "unseen:a/../b",
+            "unseen:a b",
+            "unseen:test_*.py",
+        ):
             with self.subTest(offline), self.assertRaisesRegex(own.RebuiltError, "offline value"):
                 self.read(self.row(offline=offline, reason="why"))
 
@@ -197,6 +217,28 @@ class Recipes(Case):
         return own.Row(
             "thing", head, lockfile.sha256_bytes(PKGBUILD.encode()), "default", "-", "-", "-"
         )
+
+    def test_a_fetch_that_was_dropped_is_done_again(self) -> None:
+        row = self.checkout()
+        upstream, self.recipe = self.recipe, self.directory / "cache/thing"
+        real = subprocess.run
+        dropped = [True]
+
+        def run(argv: list[str], **kwargs):
+            if "fetch" in argv and dropped:
+                dropped.pop()
+                raise subprocess.CalledProcessError(128, argv)
+            return real(argv, **kwargs)
+
+        with (
+            mock.patch.object(package_stage.subprocess, "run", run),
+            mock.patch.object(package_stage, "RECIPE_URL", str(upstream)),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                package_stage.fetch_recipe(row, self.recipe, fetch=True)
+            self.assertFalse(self.recipe.exists())
+            recipe = package_stage.fetch_recipe(row, self.recipe, fetch=True)
+        self.assertEqual(recipe.base, "thing")
 
     def test_the_pinned_recipe_is_read(self) -> None:
         recipe = package_stage.check_recipe(self.checkout(), self.recipe)
@@ -287,7 +329,14 @@ class SumsAlone(unittest.TestCase):
 class Fetching(Case):
     """fetch_sources with a root that answers as makepkg does."""
 
-    def fetch(self, sums_only: str, *logs: str) -> tuple[dict, dict, dict, list[str]]:
+    def setUp(self) -> None:
+        super().setUp()
+        (self.directory / "recipes/thing").mkdir(parents=True)
+        (self.directory / "sources").mkdir()
+
+    def fetch(
+        self, sums_only: str, *logs: str, network: bool = True
+    ) -> tuple[dict, list[tuple[str, bool]]]:
         row = own.Row(
             "thing",
             "a" * 40,
@@ -297,53 +346,86 @@ class Fetching(Case):
             "-",
             "-" if sums_only == "-" else "no key",
         )
-        (self.directory / "recipes/thing").mkdir(parents=True, exist_ok=True)
-        (self.directory / "sources").mkdir(exist_ok=True)
         commands, answers = [], list(logs)
 
-        def run(command: str, **_) -> tuple[int, str]:
-            commands.append(command)
+        def run(command: str, *, network: bool = False, **_) -> tuple[int, str]:
+            commands.append((command, network))
             return (1, answers.pop(0)) if answers else (0, "")
 
         chroot = SimpleNamespace(
             path=self.directory / "root",
             run=run,
+            clear=lambda: None,
             put=lambda *_: None,
             write=lambda *_: None,
             directories=lambda *_: None,
         )
         with mock.patch.object(package_stage, "sudo", self.sudo), mock.patch("builtins.print"):
-            sources, failed, held, _ = package_stage.fetch_sources(
-                [row], chroot, self.directory, self.directory
+            records = package_stage.fetch_sources(
+                [row], chroot, self.directory, self.directory, fetch=network
             )
-        return sources, failed, held, commands
+        return records["thing"], commands
 
     def sudo(self, *argv: str) -> None:
         if argv[0] == "cp":
             Path(argv[-1]).mkdir()
             (Path(argv[-1]) / "a.tar.xz").write_text("source")
+        elif argv[0] == "rm":
+            shutil.rmtree(argv[-1], ignore_errors=True)
 
     def test_a_named_source_is_fetched_again_without_the_signature_check(self) -> None:
-        sources, failed, held, commands = self.fetch("a.tar.xz", makepkg_log(SUMS, MISSING))
-        self.assertEqual((failed, held), ({}, {"thing": ["a.tar.xz"]}))
-        self.assertEqual(["--skippgpcheck" in command for command in commands], [False, True])
-        self.assertEqual(sorted(sources["thing"]), ["a.tar.xz"])
+        record, commands = self.fetch("a.tar.xz", makepkg_log(SUMS, MISSING))
+        self.assertEqual(record["sums_only"], ["a.tar.xz"])
+        self.assertEqual(["--skippgpcheck" in command for command, _ in commands], [False, True])
+        self.assertEqual(sorted(record["files"]), ["a.tar.xz"])
 
-    def test_an_unnamed_source_and_a_bad_signature_fail(self) -> None:
-        bad = makepkg_log(SUMS, "a.tar.xz ... FAILED (bad signature from public key 1)")
-        for name, sums_only, log in (
-            ("unnamed", "-", makepkg_log(SUMS, MISSING)),
-            ("bad", "a.tar.xz", bad),
+    def test_an_unnamed_source_with_a_missing_key_fails(self) -> None:
+        record, commands = self.fetch("-", makepkg_log(SUMS, MISSING))
+        self.assertEqual((record["failed"], len(commands)), ("status 1", 1))
+
+    def test_a_signature_that_does_not_hold_stops_the_stage_and_nothing_is_recorded(self) -> None:
+        bad = "a.tar.xz ... FAILED (bad signature from public key 1)"
+        for name, log in (
+            ("bad", makepkg_log(SUMS, bad)),
+            ("bad before a missing key of the same file", makepkg_log(SUMS, bad, MISSING)),
+            (
+                "a key the recipe does not name",
+                makepkg_log(SUMS, "a.tar.xz ... FAILED (invalid public key 1)"),
+            ),
         ):
             with self.subTest(name):
-                _, failed, held, commands = self.fetch(sums_only, log)
-                self.assertEqual((list(failed), held, len(commands)), (["thing"], {}, 1))
+                with self.assertRaisesRegex(own.RebuiltError, "does not hold"):
+                    self.fetch("a.tar.xz", log)
+                self.assertEqual(list((self.directory / "sources").iterdir()), [])
+
+    def test_cached_sources_are_taken_only_as_they_were_fetched(self) -> None:
+        self.fetch("a.tar.xz", makepkg_log(SUMS, MISSING))
+        self.assertEqual(self.fetch("a.tar.xz", network=False)[1], [])
+        source = self.directory / "sources/thing/a.tar.xz"
+        for name, change in (
+            ("changed", lambda: source.write_text("other")),
+            ("gone", source.unlink),
+            ("one more", lambda: (source.parent / "extra").write_text("x")),
+        ):
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(own.RebuiltError, "not cached"):
+                    self.fetch("a.tar.xz", network=False)
+                self.assertEqual(len(self.fetch("a.tar.xz")[1]), 1)
+
+    def test_without_the_network_a_recorded_failure_stands_and_nothing_else_is_tried(self) -> None:
+        self.fetch("-", makepkg_log(SUMS, MISSING))
+        record, commands = self.fetch("-", network=False)
+        self.assertEqual((record["failed"], commands), ("status 1", []))
+        # Online the failure is tried again.
+        record, commands = self.fetch("-")
+        self.assertEqual((record.get("failed"), len(commands)), (None, 1))
 
     def test_sources_checked_for_another_declaration_are_checked_again(self) -> None:
         self.fetch("a.tar.xz", makepkg_log(SUMS, MISSING))
-        self.assertEqual(self.fetch("a.tar.xz")[3], [])
-        _, failed, _, commands = self.fetch("-", makepkg_log(SUMS, MISSING))
-        self.assertEqual((list(failed), len(commands)), (["thing"], 1))
+        self.assertEqual(self.fetch("a.tar.xz")[1], [])
+        record, commands = self.fetch("-", makepkg_log(SUMS, MISSING))
+        self.assertEqual((record["failed"], len(commands)), ("status 1", 1))
 
 
 def selected(name: str, *depends: str, provides: tuple[str, ...] = ()) -> SimpleNamespace:
@@ -414,7 +496,13 @@ class CleanRoot(Case):
         )
         self.assertEqual(
             package_stage.hidden_files(self.directory, {"seen"}),
-            ["bin/docbook2man", "lib/py/jinja2", "share"],
+            [
+                "etc/x.conf",
+                "usr/bin/docbook2man",
+                "usr/lib/py/jinja2",
+                "usr/share",
+                "var/lib/pacman/local/other-1-1",
+            ],
         )
 
     def test_each_hidden_name_gets_a_whiteout_below_directories_like_the_lower_ones(self) -> None:
@@ -495,6 +583,7 @@ class Wraps(Case):
             path=self.directory,
             write=lambda name, text, append=False: written.append((name, text, append)),
             put=lambda _, name: self.directory / name,
+            clear=lambda: None,
             directories=lambda *_: None,
             view=lambda visible: ("view", sorted(visible)),
             run=lambda command, **options: (ran.append((command, options["view"])), (1, ""))[1],
@@ -529,6 +618,529 @@ class Wraps(Case):
             ],
         )
         self.assertNotIn("GIT_CONFIG", command)
+
+    def test_files_the_table_takes_from_check_are_appended_to_the_recipe(self) -> None:
+        written, _ = self.make("unseen:Lib/test/test_a.py")
+        self.assertEqual(
+            [(name, text) for name, text, append in written if append],
+            [("build/recipes/thing/PKGBUILD", package_stage.check_without(["Lib/test/test_a.py"]))],
+        )
+
+    def check(self, *unseen: str) -> tuple[int, str]:
+        """A recipe's check() under `unseen`, as makepkg runs it; its status and the tests it saw."""
+        source = self.directory / "src/Thing-1/Lib/test"
+        source.mkdir(parents=True, exist_ok=True)
+        for name in ("a.py", "b.py", "c.py"):
+            (source / name).write_text(name)
+        recipe = self.directory / "PKGBUILD"
+        recipe.write_text(
+            'check() {\n  cd Thing-1/Lib/test\n  ls *.py > "$srcdir/seen"\n}\n'
+            + package_stage.check_without([f"Lib/test/{name}" for name in unseen])
+        )
+        script = 'srcdir=$2; cd "$srcdir"; . "$1"; check'
+        done = subprocess.run(
+            ["bash", "-e", "-c", script, "-", str(recipe), str(self.directory / "src")],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(sorted(path.name for path in source.iterdir())[-1], "c.py")
+        seen = self.directory / "src/seen"
+        return done.returncode, seen.read_text() if seen.is_file() else ""
+
+    def test_check_does_not_see_the_files_taken_from_it_and_they_come_back(self) -> None:
+        self.assertEqual(self.check("a.py", "b.py"), (0, "c.py\n"))
+        self.assertEqual(
+            sorted(path.name for path in (self.directory / "src/Thing-1/Lib/test").iterdir()),
+            ["a.py", "b.py", "c.py"],
+        )
+
+    def test_a_file_to_take_from_check_that_is_not_there_fails_it(self) -> None:
+        status, seen = self.check("d.py")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(seen, "")
+
+
+class Stage(Case):
+    """build() and the import on two bases that are the two widths of one library, with a stand-in for the build
+    root that runs makepkg as told. The builder, the stage's files and the receipt are real."""
+
+    BASES = ("lib32-thing", "thing")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.inputs, self.work, self.output = (
+            self.directory / name for name in ("inputs", "work", "output")
+        )
+        self.rows = [
+            own.Row(base, "a" * 40, "b" * 64, "default", "-", "-", "-") for base in self.BASES
+        ]
+        (self.inputs / "arch/packages").mkdir(parents=True)
+        self.packages, cache = {}, {}
+        for base in self.BASES:
+            filename = f"{base}.pkg.tar.zst"
+            package(
+                self.inputs / "arch/packages" / filename,
+                base,
+                "1.2-3",
+                {f"usr/lib/{base}": b"arch"},
+                pkgbuild="b" * 64,
+            )
+            self.packages[base] = SimpleNamespace(version="1.2-3", base=base, filename=filename)
+            sources = self.inputs / own.DIRECTORY / "sources" / base
+            sources.mkdir(parents=True)
+            (sources / "a.tar.xz").write_text(base)
+            cache[base] = package_stage.cache_digest(sources)
+        self.record = {
+            "arch_snapshot": lockfile.read_lock()["arch_snapshot"],
+            "table_sha256": own.table_digest(),
+            "root_sha256": "c" * 64,
+            "tools": {"gcc": "1-1"},
+            "visible": {base: ["gcc"] for base in self.BASES},
+            "sources": {base: {"a.tar.xz": "d" * 64} for base in self.BASES},
+            "cache": cache,
+            "sums_only": {},
+            "wraps": {},
+            "failed_sources": {},
+        }
+        self.flags, self.fail, self.ran, self.cpus = ARCH_FLAGS, {}, [], set()
+        for patch in (
+            mock.patch.object(own, "read_table", lambda: self.rows),
+            mock.patch.object(
+                own,
+                "image_packages",
+                lambda _: (set(self.packages), SimpleNamespace(packages=self.packages)),
+            ),
+            mock.patch.object(
+                package_stage,
+                "check_recipe",
+                lambda row, _: own.Recipe(row.base, "1.2-3", (row.base,), ()),
+            ),
+            mock.patch.object(package_stage, "Chroot", self.root),
+            mock.patch.object(package_stage, "sudo", lambda *_: None),
+            mock.patch("builtins.print"),
+        ):
+            self.enterContext(patch)
+
+    def root(self, _archive: Path, _digest: str, work: Path) -> SimpleNamespace:
+        path = work / "packages-root"
+
+        def clear() -> None:
+            shutil.rmtree(path / "build", ignore_errors=True)
+            for name in ("home", "out"):
+                (path / "build" / name).mkdir(parents=True)
+
+        def run(command: str, *, cpus: int = 0, **_) -> tuple[int, str]:
+            base = command.split("cd /build/recipes/")[1].split(" ")[0]
+            self.ran.append(base)
+            self.cpus.add(cpus)
+            self.assertEqual(list((path / "build/home").iterdir()), [], "another attempt's home")
+            (path / "build/home/left").write_text(base)
+            how = self.fail.get(base)
+            if how == "disk":
+                raise OSError(28, "No space left on device")
+            if how != "missing":
+                made = path / f"build/out/{base}-1.2-3.1.pkg.tar.zst"
+                package(made, base, "1.2-3.1", {f"usr/lib/{base}": b"ours"})
+            return (1 if how == "build" else 0), ""
+
+        return SimpleNamespace(
+            path=path,
+            arch_flags=lambda: (self.flags, self.flags),
+            clear=clear,
+            write=lambda *_, **__: None,
+            put=lambda _, name: path / name,
+            view=lambda _: None,
+            run=run,
+        )
+
+    def stage(self, jobs: int = 1, only: tuple[str, ...] = ()) -> int:
+        (self.inputs / own.DIRECTORY / "inputs.json").write_text(json.dumps(self.record))
+        self.ran.clear()
+        return package_stage.build(
+            self.inputs,
+            self.work,
+            self.output,
+            only=list(only),
+            budget=0,
+            timeout=60,
+            jobs=jobs,
+        )
+
+    def imported(self) -> tuple[dict, list[str]]:
+        receipt, ours = own.verified(self.inputs, self.output)
+        return {entry["base"]: entry for entry in receipt["packages"]}, sorted(ours)
+
+    def test_what_is_built_is_imported_with_the_build_tools_and_on_the_jobs_asked_for(self) -> None:
+        self.assertEqual(self.stage(jobs=3), 0)
+        entries, ours = self.imported()
+        self.assertEqual((ours, self.cpus), (list(self.BASES), {3}))
+        self.assertEqual(own.read_receipt(self.output)["build_tools"], {"gcc": "1-1"})
+
+    def test_a_resume_builds_nothing_and_any_change_of_what_a_row_was_made_from_builds_it_again(
+        self,
+    ) -> None:
+        self.assertEqual(self.stage(), 0)
+        self.assertEqual(self.ran, list(self.BASES))
+        self.assertEqual(self.stage(), 0)
+        self.assertEqual(self.ran, [])
+        cached = self.inputs / own.DIRECTORY / "sources/thing"
+
+        def fetched_again() -> None:
+            (cached / "a.tar.xz").write_text("another")
+            self.record["cache"]["thing"] = package_stage.cache_digest(cached)
+
+        for name, change, rebuilt in (
+            ("sources", lambda: self.record["sources"]["thing"].update(x="e" * 64), ["thing"]),
+            ("cached bytes", fetched_again, ["thing"]),
+            ("wraps", lambda: self.record["wraps"].update(thing={"glm": {}}), ["thing"]),
+            ("visible", lambda: self.record["visible"].update(thing=["gcc", "nasm"]), ["thing"]),
+            ("root", lambda: self.record.update(root_sha256="e" * 64), list(self.BASES)),
+            ("flags", lambda: setattr(self, "flags", ARCH_FLAGS + " -g1"), list(self.BASES)),
+            (
+                "the stage's code",
+                lambda: self.enterContext(
+                    mock.patch.object(own, "producer_digest", lambda: "another")
+                ),
+                list(self.BASES),
+            ),
+        ):
+            with self.subTest(name):
+                change()
+                self.assertEqual(self.stage(), 0)
+                self.assertEqual(self.ran, rebuilt)
+                self.imported()
+        self.assertEqual(self.stage(jobs=4), 0)
+        self.assertEqual(self.ran, list(self.BASES))
+
+    def test_a_source_that_now_fails_takes_archs_without_a_build(self) -> None:
+        self.assertEqual(self.stage(), 0)
+        self.record["failed_sources"] = {"thing": "status 1"}
+        self.assertEqual(self.stage(), 0)
+        entries, ours = self.imported()
+        self.assertEqual((self.ran, entries["thing"]["fallback"], ours), ([], "sources", []))
+
+    def test_cached_sources_that_changed_stop_the_build(self) -> None:
+        (self.inputs / own.DIRECTORY / "sources/thing/a.tar.xz").write_text("changed")
+        with self.assertRaisesRegex(own.RebuiltError, "not the ones fetched"):
+            self.stage()
+
+    def test_no_receipt_stands_during_a_rebuild_and_an_old_one_is_not_imported(self) -> None:
+        self.assertEqual(self.stage(), 0)
+        old = (self.output / own.RECEIPT).read_text()
+        self.record["root_sha256"] = "e" * 64
+        self.fail = {"thing": "disk"}
+        with self.assertRaisesRegex(OSError, "No space"):
+            self.stage()
+        self.assertFalse((self.output / own.RECEIPT).exists())
+        (self.output / own.RECEIPT).write_text(old)
+        with self.assertRaisesRegex(own.RebuiltError, "another build root"):
+            self.imported()
+        self.record["root_sha256"] = "c" * 64
+        self.record["sources"]["thing"] = {"a.tar.xz": "e" * 64}
+        (self.inputs / own.DIRECTORY / "inputs.json").write_text(json.dumps(self.record))
+        with self.assertRaisesRegex(own.RebuiltError, "thing: not built from the prepared inputs"):
+            self.imported()
+        with (
+            mock.patch.object(own, "producer_digest", lambda: "another"),
+            self.assertRaisesRegex(own.RebuiltError, "another version of the stage"),
+        ):
+            self.imported()
+        receipt = json.loads(old)
+        receipt["packages"][1]["commit"] = "f" * 40
+        (self.output / own.RECEIPT).write_text(json.dumps(receipt))
+        self.record["sources"]["thing"] = {"a.tar.xz": "d" * 64}
+        (self.inputs / own.DIRECTORY / "inputs.json").write_text(json.dumps(self.record))
+        with self.assertRaisesRegex(own.RebuiltError, "not the recipe"):
+            self.imported()
+
+    def test_both_widths_take_archs_when_either_does_and_a_mix_is_refused(self) -> None:
+        for fallen, follower in (self.BASES, self.BASES[::-1]):
+            with self.subTest(fallen):
+                shutil.rmtree(self.output, ignore_errors=True)
+                self.fail = {fallen: "build"}
+                self.assertEqual(self.stage(), 0)
+                entries, ours = self.imported()
+                self.assertEqual((entries[fallen]["fallback"], ours), ("build", []))
+                self.assertEqual(
+                    [entries[follower][key] for key in ("outcome", "fallback", "detail")],
+                    ["arch", "partner", f"{fallen}: build"],
+                )
+        # Its own result is kept, and a receipt that takes it beside Arch's other width is refused.
+        built = json.loads((self.output / f"results/{self.BASES[0]}.json").read_text())
+        self.assertEqual(built["outcome"], "built")
+        built.pop("seconds")
+        receipt = json.loads((self.output / own.RECEIPT).read_text())
+        receipt["packages"][0] = built
+        (self.output / own.RECEIPT).write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(own.RebuiltError, "ours while thing is Arch's"):
+            self.imported()
+
+    def test_a_package_that_was_not_made_takes_archs(self) -> None:
+        self.fail = {"thing": "missing"}
+        self.assertEqual(self.stage(), 0)
+        entry = self.imported()[0]["thing"]
+        self.assertEqual((entry["fallback"], entry["detail"]), ("contents", "not made: thing"))
+
+    def test_a_torn_result_and_a_damaged_package_are_made_again(self) -> None:
+        self.assertEqual(self.stage(), 0)
+        (self.output / "results/thing.json").write_text('{"base":')
+        self.assertEqual(self.stage(), 0)
+        self.assertEqual(self.ran, ["thing"])
+        next((self.output / "packages").glob("lib32-thing-*")).write_bytes(b"torn")
+        self.assertEqual(self.stage(only=("thing",)), 3)
+        self.assertFalse((self.output / own.RECEIPT).exists())
+        self.assertEqual(self.stage(), 0)
+        self.assertEqual(self.ran, ["lib32-thing"])
+
+    def test_one_run_at_a_time_uses_a_work_root(self) -> None:
+        self.work.mkdir()
+        with package_stage.stage_lock(self.work):
+            with self.assertRaisesRegex(own.RebuiltError, "another run"):
+                self.stage()
+
+    def test_limits_below_what_they_bound_are_refused(self) -> None:
+        for option, value in (("--jobs", "0"), ("--timeout", "0"), ("--budget", "-1")):
+            place = str(self.directory / "place")
+            argv = ["stage", "--inputs", place, "--work", place, "--output", place, option, value]
+            with (
+                self.subTest(option),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch("sys.stderr", io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                package_stage.main()
+
+
+class RunLine(Case):
+    """What a command in the root is started with."""
+
+    def argv(self, *, status: int = 0, **options) -> list[str]:
+        seen: list[list[str]] = []
+        chroot = package_stage.Chroot.__new__(package_stage.Chroot)
+        chroot.path, chroot.commands = self.directory / "root", self.directory / "commands.lock"
+
+        def run(argv: list[str], **kwargs) -> SimpleNamespace:
+            seen.append(argv)
+            if "stdout" in kwargs and hasattr(kwargs["stdout"], "write"):
+                kwargs["stdout"].write(b"x" * 30000 + b"the end")
+            return SimpleNamespace(returncode=status, stdout=b"")
+
+        with mock.patch.object(package_stage.subprocess, "run", run):
+            self.output = chroot.run("true", **options)[1]
+        return seen[0]
+
+    def test_only_a_fetch_has_the_network_and_the_jobs_bound_every_process(self) -> None:
+        self.assertIn("--net", self.argv())
+        self.assertNotIn("--net", self.argv(network=True))
+        self.assertNotIn("taskset", self.argv())
+        argv = self.argv(cpus=3)
+        self.assertEqual(argv[argv.index("taskset") + 1 :][:3], ["--cpu-list", "0-2", "unshare"])
+        self.assertEqual(argv[:3], ["sudo", "-n", "flock"])
+
+    def test_a_command_that_never_ran_for_a_held_lock_is_no_result(self) -> None:
+        with self.assertRaisesRegex(own.RebuiltError, "earlier command"):
+            self.argv(status=package_stage.LOCK_HELD)
+
+    def test_a_log_is_read_from_its_end(self) -> None:
+        self.argv(log=self.directory / "log")
+        self.assertEqual(len(self.output), package_stage.LOG_TAIL)
+        self.assertTrue(self.output.endswith("the end"))
+
+
+class KilledRun(Case):
+    """The stage killed during a command: what it started still holds the work root."""
+
+    def stub(self, name: str, text: str) -> None:
+        path = self.directory / "bin" / name
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def test_a_work_root_is_not_used_while_processes_of_a_killed_run_live(self) -> None:
+        pid_file = self.directory / "pid"
+        self.stub("sudo", '#!/bin/sh\nshift\nexec "$@"\n')
+        self.stub("timeout", '#!/bin/sh\nshift 2\nexec "$@"\n')
+        self.stub("unshare", f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
+        # flock(1) --wait SECONDS --conflict-exit-code STATUS FILE COMMAND: the command inherits the locked file.
+        self.stub(
+            "flock",
+            f"#!{sys.executable}\n"
+            "import fcntl, os, sys, time\n"
+            "wait, held_status, name, command = float(sys.argv[2]), int(sys.argv[4]), sys.argv[5], sys.argv[6:]\n"
+            "held = os.open(name, os.O_RDWR | os.O_CREAT)\n"
+            "deadline = time.monotonic() + wait\n"
+            "while True:\n"
+            "    try:\n"
+            "        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "        break\n"
+            "    except BlockingIOError:\n"
+            "        if time.monotonic() >= deadline:\n"
+            "            sys.exit(held_status)\n"
+            "        time.sleep(0.01)\n"
+            "os.set_inheritable(held, True)\n"
+            "os.execvp(command[0], command)\n",
+        )
+        work = self.directory / "work"
+        (work / "packages-root").mkdir(parents=True)
+        (work / ".packages-root").write_text("digest")
+        driver = subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+                "import package_stage\n"
+                "work = Path(sys.argv[2])\n"
+                "root = package_stage.Chroot(work / 'none', 'digest', work)\n"
+                "root.run('true', log=work / 'log')\n",
+                str(ROOT / "tools/rootfs/steam-x86_64"),
+                str(work),
+            ]
+        )
+        self.addCleanup(driver.wait, 5)
+        self.addCleanup(driver.kill)
+        deadline = time.monotonic() + 20
+        while not (pid_file.is_file() and pid_file.read_text().strip()):
+            self.assertLess(time.monotonic(), deadline, "the command did not start")
+            time.sleep(0.02)
+        left = int(pid_file.read_text())
+        try:
+            driver.kill()
+            driver.wait(5)
+            with (
+                mock.patch.object(package_stage, "LOCK_WAIT", 0.2),
+                self.assertRaisesRegex(own.RebuiltError, "earlier run"),
+            ):
+                package_stage.Chroot(work / "none", "digest", work)
+        finally:
+            os.kill(left, signal.SIGKILL)
+        # The kill is not waited for: the check waits for the lock itself.
+        package_stage.Chroot(work / "none", "digest", work)
+
+
+class Preparing(Case):
+    """fetch() on a synthetic day: the lists, the package files and the recipe's commit are real; the build root
+    is a stand-in, and prepare-base.sh is not run."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.inputs = self.directory / "inputs"
+        own_inputs = self.inputs / own.DIRECTORY
+        recipe = own_inputs / "recipes/thing"
+        recipe.mkdir(parents=True)
+        git(recipe, "init", "-q", ".")
+        (recipe / "PKGBUILD").write_text(PKGBUILD)
+        (recipe / ".SRCINFO").write_text(
+            "pkgbase = thing\n\tpkgver = 1.2\n\tpkgrel = 3\n\npkgname = thing\n"
+        )
+        git(recipe, "add", ".")
+        git(recipe, "commit", "-q", "-m", "recipe")
+        self.row = own.Row(
+            "thing",
+            git(recipe, "rev-parse", "HEAD").strip(),
+            lockfile.sha256_bytes(PKGBUILD.encode()),
+            "default",
+            "-",
+            "-",
+            "-",
+        )
+        cache = self.inputs / "arch/packages"
+        cache.mkdir(parents=True)
+        listed = []
+        # gcc is also the builder root's and lib32-left an image package that metadata/omitted.tsv drops.
+        for name in ("base-devel", "gcc", "thing", "lib32-left", "tool"):
+            path = cache / f"{name}-1-1-x86_64.pkg.tar.zst"
+            package(path, name, "1-1", {".BUILDINFO": b"installed = gcc-1-1-x86_64\n"})
+            Path(f"{path}.sig").write_bytes(f"signature of {name}".encode())
+            listed.append(
+                desc(
+                    name,
+                    csize=path.stat().st_size,
+                    sha256=lockfile.sha256_file(path),
+                    depends=("gcc",) if name == "base-devel" else (),
+                )
+            )
+        lock = lockfile.read_lock()
+        for repository, rows in (
+            ("core", listed),
+            ("extra", [desc("unused")]),
+            ("multilib", [desc("lib32-unused")]),
+        ):
+            listing = write_list(self.inputs / "arch" / f"{repository}.db", rows)
+            lock["arch_repositories"][repository] = lockfile.sha256_file(listing)
+        lists = {
+            "first": ["thing"],
+            "builder": ["gcc"],
+            "packager": ["base-devel", "tool", "lib32-left"],
+        }
+        self.commands: list[bool] = []
+        real = subprocess.run
+
+        def process(argv: list[str], **kwargs):
+            if argv[0] != "bash":
+                return real(argv, **kwargs)
+            (own_inputs / ".sums").write_text("a" * 64 + "  own-packages/packages-root.tar.zst\n")
+            return subprocess.CompletedProcess(argv, 0)
+
+        def sudo(command: str, *args: str) -> None:
+            if command == "rm":
+                shutil.rmtree(args[-1], ignore_errors=True)
+            elif command == "cp":
+                shutil.copytree(args[-2], args[-1])
+
+        for patch in (
+            mock.patch.object(lockfile, "read_lock", lambda: lock),
+            mock.patch.object(lockfile, "package_list", lambda name: lists[name]),
+            mock.patch.object(lockfile, "image_packages", lambda: ["thing", "lib32-left"]),
+            mock.patch.object(
+                omitted,
+                "read",
+                lambda: [omitted.Entry("package", "lib32-left", "lib32-left", "1-1", "a test")],
+            ),
+            mock.patch.object(own, "read_table", lambda: [self.row]),
+            mock.patch.object(package_stage, "Chroot", self.root),
+            mock.patch.object(package_stage, "sudo", sudo),
+            mock.patch.object(package_stage.subprocess, "run", process),
+            mock.patch("builtins.print"),
+        ):
+            self.enterContext(patch)
+        self.lock = lock
+
+    def root(self, _archive: Path, _digest: str, work: Path) -> SimpleNamespace:
+        path = work / "packages-root"
+        current = path / "build/sources/current"
+
+        def run(command: str, *, network: bool = False, **_) -> tuple[int, str]:
+            self.commands.append(network)
+            (current / "a.tar.xz").write_text("source")
+            return 0, ""
+
+        return SimpleNamespace(
+            path=path,
+            run=run,
+            clear=lambda: shutil.rmtree(path, ignore_errors=True),
+            write=lambda *_: None,
+            put=lambda *_: None,
+            directories=lambda *_: current.mkdir(parents=True),
+        )
+
+    def prepare(self, *, fetch: bool = True) -> dict:
+        self.commands.clear()
+        package_stage.fetch(self.inputs, self.lock, "policy", 0, fetch=fetch)
+        return json.loads((self.inputs / own.DIRECTORY / "inputs.json").read_text())
+
+    def test_the_build_tools_are_what_the_build_root_has_and_the_image_does_not(self) -> None:
+        record = self.prepare()
+        self.assertEqual(sorted(record["tools"]), ["base-devel", "gcc", "lib32-left", "tool"])
+
+    def test_an_offline_preparation_runs_no_command_with_the_network(self) -> None:
+        first = self.prepare()
+        self.assertEqual(self.commands, [True])
+        self.assertEqual(self.prepare(fetch=False), first)
+        self.assertEqual(self.commands, [])
+        (self.inputs / own.DIRECTORY / "sources/thing/a.tar.xz").unlink()
+        with self.assertRaisesRegex(own.RebuiltError, "not cached"):
+            self.prepare(fetch=False)
+        self.assertEqual(self.commands, [])
 
 
 class Outcomes(Case):
@@ -581,13 +1193,6 @@ class Outcomes(Case):
             record["sha256"], lockfile.sha256_file(self.output / "packages" / record["file"])
         )
 
-    def test_a_result_of_another_view_of_the_root_is_built_again(self) -> None:
-        keys = [
-            package_stage.result_key(self.row, self.installed, "root", ("-O2", "-O2"), visible)
-            for visible in (["gcc"], ["gcc", "lib32-gcc-libs"])
-        ]
-        self.assertNotEqual(*keys)
-
     def test_a_failed_check_runs_once_more(self) -> None:
         entry = self.build(self.builder("check"))
         self.assertEqual((entry["outcome"], entry["attempts"], self.attempts), ("built", 2, [1, 2]))
@@ -619,6 +1224,19 @@ class Outcomes(Case):
                 entry = self.build(self.builder(files=files))
                 self.assertEqual((entry["outcome"], entry["fallback"]), ("arch", "contents"))
                 self.assertIn(said, entry["detail"])
+
+    def test_a_script_that_no_longer_runs_differs(self) -> None:
+        shapes = []
+        for mode in (0o755, 0o644):
+            archive = self.directory / f"{mode}.pkg.tar.zst"
+            with tarfile.open(archive, "w:gz") as stream:
+                entry = tarfile.TarInfo("usr/bin/tool")
+                entry.mode = mode
+                stream.addfile(entry, io.BytesIO())
+            shapes.append(own.shape(archive))
+        self.assertEqual(
+            own.compare_shapes(*shapes), ["usr/bin/tool: file+x where Arch's has file"]
+        )
 
     def test_only_the_compilers_own_libraries_may_differ(self) -> None:
         def needs(*names: str) -> dict[str, str]:

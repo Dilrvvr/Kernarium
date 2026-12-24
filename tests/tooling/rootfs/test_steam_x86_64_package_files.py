@@ -150,9 +150,11 @@ class PackageFiles(unittest.TestCase):
     def test_a_package_of_ours_replaces_archs_and_adds_no_package_to_the_image(self) -> None:
         ours = self.directory / "ours.pkg.tar.zst"
         ours.write_bytes(archive((("file", "usr/lib/libbase.so.1", "our base library\n"),)))
+        tool = self.directory / "tool.pkg.tar.zst"
+        tool.write_bytes(archive((("file", "usr/bin/cc", "our compiler\n"),)))
         files = package_files.expected(
             self.inputs,
-            {"base": (ours, "1-1.1"), "builder-only": (ours, "1-1.1")},
+            {"base": (ours, "1-1.1"), "builder-only": (tool, "1-1.1")},
         )
         self.assertEqual(files["usr/lib/libbase.so.1"], ("file", sha(b"our base library\n")))
         self.assertNotIn("usr/lib/libbase.so", files)

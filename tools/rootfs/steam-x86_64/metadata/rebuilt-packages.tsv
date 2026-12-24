@@ -10,7 +10,9 @@
 # recipe holds them alone), what the recipe needs to build without a network
 # (`meson:OPTION` passes an upstream option that leaves out what downloads,
 # `wraps:NAMES` has the fetch stage take those meson wraps at the commits the
-# recipe's sources name), and why a row is an exception (`-` for none).
+# recipe's sources name, `unseen:FILES` moves those files of the unpacked source
+# out of check()'s sight while it runs), and why a row is an exception (`-` for
+# none).
 base	commit	pkgbuild	setting	sums_only	offline	reason
 alsa-lib	b7c4f63e457401f54f4e050a1da8361b9eaf4443	f052590ae4062614ef56db5da9773bbe8fbfc41d00a0daa2ee1f648707b547fb	default	-	-	-
 bash	45f3f3f99f3211563f70fe8018429c90caaf9e03	0a3b824137ce9a3dfcf3c892b3b0568e89fab9366e443e584831fc1463966497	default	-	-	-
@@ -55,7 +57,7 @@ pcre2	c6f5054b2c806fde18d3604421d456a68b465f98	082c9e5fa697b414cea05bfaed01d9cb8
 pipewire	850c1958c6adc0cf0a189d1c4528f5910e1069e4	4e155286f2df610bc2a7fe4db00e5264d7fd1fef1f260432d6ad5b2c8fd16143	default	-	-	-
 pixman	f6421bbef8b32a9ae77a37d97b7979f0dabaf57f	53201854e21e7a1c1a1684de1fe87b9edaccb81b445ff7be14b627f2db2b25a6	vect	-	-	its combiners vectorise only with these options
 plasma-workspace	3d16ebba638c410746e55d31d43e1287382b2199	56fa2eff61f0c6091f6499c31c756660ae90c33dcf6bac9441de047545e579d8	default	-	-	-
-python	7ee0848e07f195e3865494e22948ceee208be1e7	2e17c034d07b3cedcbbcb3bd5b3bf02c3c3100e024706b8d66cd6b94f2ddd6af	default	-	-	-
+python	7ee0848e07f195e3865494e22948ceee208be1e7	2e17c034d07b3cedcbbcb3bd5b3bf02c3c3100e024706b8d66cd6b94f2ddd6af	default	-	unseen:Lib/test/test_urllib2.py,Lib/test/test_urllibnet.py	Its tests test_urllib2 and test_urllibnet need a network and are left out
 qt6-base	070299bbd137a648d9da9d430eefb7ac47a55f1c	fa3c902bb00fb1f5a3b7021d5016d6ef6aa190d3944e261d5e2c6756abc9afc4	default	-	-	-
 qt6-declarative	bb7232937de2a57f38e6a997632e0a70ae31c520	2f7edb57331a49e9fba6751ad52523ce50e4b9bf3ea598013a4f8b7d4235373d	default	-	-	-
 qt6-shadertools	eab2e3c5441433ac4e093f3b1e687da9a68cc264	3c33676531d7a4a8443a1717082c111bd3dd431b71b21de6bcd345d6d64f6cf0	default	-	-	-
