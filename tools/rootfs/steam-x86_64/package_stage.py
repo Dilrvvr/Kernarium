@@ -105,24 +105,25 @@ def visible_names(recipe: own.Recipe, selection: list, built_with: set[str]) -> 
 
 
 def hidden_files(root: Path, visible: set[str]) -> list[str]:
-    """The files below usr/ of every package installed in `root` that is not in `visible`, relative to usr/."""
-    files = []
+    """What is below usr/ in `root` for packages outside `visible` alone: their files, and whole the
+    directories no visible package has (Python imports an empty one as a package). Relative to usr/, none
+    below another."""
+    seen, hidden = set(), set()
     for entry in sorted((root / "var/lib/pacman/local").iterdir()):
         if not entry.is_dir():
             continue
         name = (
             (entry / "desc").read_text(encoding="utf-8").split("%NAME%\n", 1)[1].split("\n", 1)[0]
         )
-        if name in visible:
-            continue
         listing = (entry / "files").read_text(encoding="utf-8", errors="surrogateescape")
         section = listing.partition("%FILES%\n")[2].partition("\n\n")[0]
-        files += [
-            line.removeprefix("usr/")
+        (seen if name in visible else hidden).update(
+            line.removeprefix("usr/").rstrip("/")
             for line in section.splitlines()
-            if line.startswith("usr/") and not line.endswith("/")
-        ]
-    return files
+            if line.startswith("usr/") and line != "usr/"
+        )
+    only = hidden - seen
+    return sorted(name for name in only if name.rpartition("/")[0] not in only)
 
 
 def read_wrap(path: Path, base: str) -> tuple[str, str]:

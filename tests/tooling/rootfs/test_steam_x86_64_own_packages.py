@@ -399,18 +399,22 @@ class CleanRoot(Case):
             "%FILES%\n" + "".join(f"{f}\n" for f in files) + "\n%BACKUP%\n"
         )
 
-    def test_the_files_below_usr_of_every_other_package_are_hidden(self) -> None:
-        self.installed("seen", "usr/bin/cc")
+    def test_what_other_packages_alone_have_below_usr_is_hidden_directories_whole(self) -> None:
+        both = ("usr/", "usr/bin/", "usr/lib/", "usr/lib/py/")
+        self.installed("seen", *both, "usr/bin/cc", "usr/lib/py/yaml/", "usr/lib/py/yaml/a.py")
         self.installed(
-            "docbook-utils",
+            "other",
             "etc/x.conf",
-            "usr/",
-            "usr/bin/",
+            *both,
             "usr/bin/docbook2man",
+            "usr/lib/py/jinja2/",
+            "usr/lib/py/jinja2/__init__.py",
+            "usr/share/",
             "usr/share/a b",
         )
         self.assertEqual(
-            package_stage.hidden_files(self.directory, {"seen"}), ["bin/docbook2man", "share/a b"]
+            package_stage.hidden_files(self.directory, {"seen"}),
+            ["bin/docbook2man", "lib/py/jinja2", "share"],
         )
 
     def test_each_hidden_name_gets_a_whiteout_below_directories_like_the_lower_ones(self) -> None:
@@ -418,16 +422,18 @@ class CleanRoot(Case):
         (lower / "lib/private").mkdir(parents=True)
         (lower / "lib/private").chmod(0o700)
         (lower / "lib/private/x").write_text("x")
+        (lower / "lib/private/whole/inside").mkdir(parents=True)
         upper.mkdir()
         # The device node needs root; a file stands for it.
         stub = "import os\nos.mknod = lambda path, *_: open(path, 'x').close()\n"
         subprocess.run(
             [sys.executable, "-I", "-c", stub + package_stage.WHITEOUTS, str(lower), str(upper)],
-            input="lib/private/x\nlib/private/gone\n",
+            input="lib/private/x\nlib/private/gone\nlib/private/whole\n",
             text=True,
             check=True,
         )
-        self.assertEqual([p.name for p in (upper / "lib/private").iterdir()], ["x"])
+        self.assertEqual(sorted(p.name for p in (upper / "lib/private").iterdir()), ["whole", "x"])
+        self.assertTrue((upper / "lib/private/whole").is_file())
         self.assertEqual((upper / "lib/private").stat().st_mode & 0o777, 0o700)
 
 
