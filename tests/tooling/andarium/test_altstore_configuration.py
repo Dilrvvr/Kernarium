@@ -49,9 +49,11 @@ CONFIG_DIRECTORIES = ("Andarium/Config", "GuestHost/Config")
 
 # The settings of the application target that AltStore resolves differently from Release.
 DIFFERENCES = {
+    "APP_BUILD_NUMBER",
     "APP_ICON_NAME",
     "ASSETCATALOG_COMPILER_APPICON_NAME",
     "BUNDLE_IDENTIFIER_SUFFIX",
+    "CURRENT_PROJECT_VERSION",
     "DISTRIBUTION_CONDITIONS",
     "DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES",
     "DISTRIBUTION_PLIST_DEFINITION",
@@ -59,6 +61,7 @@ DIFFERENCES = {
     "INFOPLIST_PREPROCESSOR_DEFINITIONS",
     "PRODUCT_BUNDLE_IDENTIFIER",
     "SWIFT_ACTIVE_COMPILATION_CONDITIONS",
+    "VERSION_INFO_STRING",
 }
 
 # What each token-list setting may differ by, as (AltStore only, Release only). A setting that
@@ -521,12 +524,23 @@ class AltStoreConfiguration(unittest.TestCase):
         self.assertEqual(
             unnamed,
             {
+                "APP_BUILD_NUMBER",
                 "APP_ICON_NAME",
                 "ASSETCATALOG_COMPILER_APPICON_NAME",
                 "BUNDLE_IDENTIFIER_SUFFIX",
+                "CURRENT_PROJECT_VERSION",
                 "PRODUCT_BUNDLE_IDENTIFIER",
+                "VERSION_INFO_STRING",
             },
         )
+
+    def test_altstores_build_number_is_above_releases(self) -> None:
+        numbers = {
+            configuration: int(settings("Andarium", configuration)["CURRENT_PROJECT_VERSION"])
+            for configuration in ("Debug", "Release", "AltStore")
+        }
+        self.assertEqual(numbers["Debug"], numbers["Release"])
+        self.assertGreater(numbers["AltStore"], numbers["Release"])
 
     def test_the_bundle_identifier_is_releases_with_pal_appended(self) -> None:
         release = settings("Andarium", "Release")["PRODUCT_BUNDLE_IDENTIFIER"]

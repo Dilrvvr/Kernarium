@@ -369,9 +369,9 @@ struct WhatsNewCatalogTests {
             notes(
                 date: "2026-11-12",
                 entry: #"""
-                "id": "file-browser", "title": "File browser", "text": "T", "symbol": "folder.fill",
-                "place": "sessionSettings", "requirement": {"memoryAboveMiB": 4096}
-                """#))
+                    "id": "file-browser", "title": "File browser", "text": "T", "symbol": "folder.fill",
+                    "place": "sessionSettings", "requirement": {"memoryAboveMiB": 4096}
+                    """#))
         let release = try #require(decoded.first)
         #expect(release.build == 6 && release.version == "1.0 (6)" && release.date == "2026-11-12")
         #expect(release.entries.first?.title == "File browser")
@@ -425,7 +425,9 @@ struct WhatsNewCatalogTests {
         let copy = try decode(notes(entry: entry + #", "requirement": {"feature": "clipboard"}"#))
         #expect(copy.first?.entries.first?.requirement == WhatsNewRequirement(feature: .clipboard))
         // A word that is not a feature, and one that no longer is, refuse the notes.
-        for feature in [#""Pad""#, #""120Hz""#, #""highRefresh""#, #""""#, "3", "null", #"["addToHomeScreen"]"#, "true"] {
+        for feature in [
+            #""Pad""#, #""120Hz""#, #""highRefresh""#, #""""#, "3", "null", #"["addToHomeScreen"]"#, "true",
+        ] {
             #expect(throws: (any Error).self, "\(feature)") {
                 try decode(notes(entry: entry + #", "requirement": {"feature": \#(feature)}"#))
             }
@@ -475,8 +477,8 @@ struct WhatsNewCatalogTests {
         let named = releases.flatMap(\.entries).compactMap(\.requirement)
         #expect(named.contains { $0.device == .pad })
         // The entry about a feature that only some devices show. Every feature
-        // has one.
-        let unwritten: Set<WhatsNewFeature> = []
+        // has one but wide color, which this version does not offer.
+        let unwritten: Set<WhatsNewFeature> = [.wideColor]
         #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases).subtracting(unwritten))
     }
 
@@ -507,7 +509,8 @@ struct WhatsNewCatalogTests {
         let entries = releases.flatMap(\.entries)
         #expect(!entries.contains { ["keep-media-playing", "picture-in-picture"].contains($0.id) })
         let words = entries.flatMap { [$0.id, $0.title, $0.text ?? ""] + $0.points }
-        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Dynamic Island", "Background on Home"] {
+        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Dynamic Island", "Background on Home"]
+        {
             #expect(!words.contains { $0.localizedCaseInsensitiveContains(word) }, Comment(rawValue: word))
         }
         let current = try #require(releases.first { $0.build == 19 })
@@ -522,9 +525,10 @@ struct WhatsNewCatalogTests {
         let releases = try bundledNotes()
         let current = try #require(releases.first { $0.build == 19 })
         #expect(current.version.hasPrefix("1.2"))
-        #expect(current.entries.map(\.id) == [
-            "screen-area", "jit", "keep-media-playing", "picture-in-picture", "send-feedback", "build-19-fixes",
-        ])
+        #expect(
+            current.entries.map(\.id) == [
+                "screen-area", "jit", "keep-media-playing", "picture-in-picture", "send-feedback", "build-19-fixes",
+            ])
         let media = try #require(current.entries.first { $0.id == "keep-media-playing" })
         #expect(media.title == "Keep media playing" && media.symbol == "music.note")
         #expect(media.text?.contains("Lock Screen") == true && media.text?.contains("Dynamic Island") == true)
@@ -545,15 +549,17 @@ struct WhatsNewCatalogTests {
     @Test func versionOnePointThreeNamesItsFeaturesAndPointsHighRefreshAtDisplay() throws {
         let current = try #require(bundledNotes().first { $0.build == 20 })
         #expect(current.version == "1.3 (20)")
-        #expect(current.entries.map(\.id) == [
-            "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
-            "jit-status", "security-patch", "build-20-fixes",
-        ])
+        #expect(
+            current.entries.map(\.id) == [
+                "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
+                "jit-status", "security-patch", "build-20-fixes",
+            ])
         let everyBuild = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
-        #expect(try #require(everyBuild.first { $0.build == 20 }).entries.map(\.id) == [
-            "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
-            "security-patch", "build-20-fixes",
-        ])
+        #expect(
+            try #require(everyBuild.first { $0.build == 20 }).entries.map(\.id) == [
+                "profiles", "display", "performance", "clipboard", "port-forwarding", "host-speech", "apple-pencil",
+                "security-patch", "build-20-fixes",
+            ])
         // One performance entry in each build, in the same place: the JIT's file words it for the builds that
         // bundle it, in place of the one the file of every build holds.
         for (release, text) in [
@@ -645,7 +651,8 @@ struct WhatsNewCatalogTests {
 
     @Test func theDayIsAGregorianDayWhateverTheReadersCalendar() throws {
         let release = try #require(decode(notes(date: "2026-11-12")).first)
-        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: try #require(release.day))
+        let parts = Calendar(identifier: .gregorian).dateComponents(
+            [.year, .month, .day], from: try #require(release.day))
         #expect(parts.year == 2026 && parts.month == 11 && parts.day == 12)
     }
 
@@ -722,7 +729,9 @@ struct WhatsNewCatalogTests {
 
     @Test func noReleaseAtOrBeforeTheLastBuildWithoutARecordHasNotes() throws {
         for build in [1, 4, 5] {
-            #expect(throws: WhatsNewCatalog.Problem.releaseBeforeNotes(build: build)) { try decode(notes(build: build)) }
+            #expect(throws: WhatsNewCatalog.Problem.releaseBeforeNotes(build: build)) {
+                try decode(notes(build: build))
+            }
         }
         #expect(try decode(notes(build: 6)).count == 1)
     }
