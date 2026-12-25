@@ -721,6 +721,35 @@ struct FaceIDLinkSyncTests {
         #expect(rig.model.faceID.added)
     }
 
+    /// iOS did not know the face, and its sheet is still there when the sensor asks for the next try.
+    @Test func theNextTryOfAMissIsOnTheSameCardOnceTheSheetHasGone() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.lastOutcome == .match })
+        let tag = try #require(rig.issuedTag)
+        rig.asker.held = true
+        rig.auth(tag: tag)
+        await rig.tap()
+        rig.model.applicationActive = false
+        rig.sync.willResignActive()
+        rig.asker.answer(.notRecognized)
+        #expect(await rig.eventually { rig.link.lastOutcome == .miss })
+        rig.auth(tag: tag)
+        #expect(await rig.eventually { rig.model.faceID.request?.stage == .notRecognized })
+        #expect(rig.link.results.count == 2, "the next try is not refused")
+        rig.model.applicationActive = true
+        rig.sync.didBecomeActive()
+        #expect(rig.model.faceID.request?.stage == .notRecognized)
+        await rig.tap()
+        #expect(rig.asker.asked == 3)
+        rig.asker.answer(.matched)
+        #expect(await rig.eventually { rig.link.lastOutcome == .match && rig.model.faceID.request == nil })
+        #expect(rig.link.results.count == 3)
+    }
+
     /// iOS took only the window's keys, or only the scene's activity, and told the application nothing of it.
     @Test(arguments: [true, false])
     func aYesWaitsForThePlaceWhereNoEdgeOfTheApplicationCame(told: Bool) async throws {

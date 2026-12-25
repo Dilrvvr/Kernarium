@@ -619,6 +619,108 @@ struct BiometricHostTests {
         clean()
     }
 
+    /// The sensor asks for the next try at once, while iOS's own sheet of the missed check is still leaving: the
+    /// control keeps what it says, and takes the person's next tap once they can act, whatever tells of it.
+    @Test(arguments: [SheetStep.saysActive, .saysChanged, .look])
+    func theNextTryOfAMissWaitsForIOSsSheetToGo(edge: SheetStep) throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        let serial = try tap()
+        host.applicationWillResignActive()
+        env.presentationHolds = false
+        host.finishCheck(serial: serial, result: .notRecognized)
+        host.presentationMayHaveChanged()
+        host.received(h.sensor.auth(tag: tag))
+        let shown = env.shown.count
+        for _ in 0..<4 {
+            env.advance(BiometricHost.lookMilliseconds)
+            host.advance()
+            host.presentationMayHaveChanged()
+            host.applicationDidBecomeActive()
+        }
+        #expect(lastAnswer?.outcome == .miss && env.shown.count == shown && env.ended == 0, "nothing more is said")
+        #expect(h.begin() == .refused(.withdrawn), "and nothing can be begun")
+        env.presentationHolds = true
+        switch edge {
+        case .saysActive: host.applicationDidBecomeActive()
+        case .saysChanged: host.presentationMayHaveChanged()
+        default:
+            #expect(try #require(host.nextWake) <= env.now + BiometricHost.lookMilliseconds)
+            env.advance(BiometricHost.lookMilliseconds)
+            host.advance()
+        }
+        #expect(env.shown.count == shown + 1 && env.shown.last?.continuing == true && env.ended == 0)
+        host.finishCheck(serial: try tap(), result: .matched)
+        #expect(lastAnswer?.number == 3 && lastAnswer?.outcome == .match)
+        clean()
+    }
+
+    enum Leaving: CaseIterable { case background, pause, cover, place, minute, sensor, link }
+
+    /// A next try that waits is over with everything that ends a request on the screen.
+    @Test(arguments: Leaving.allCases)
+    func aNextTryThatWaitsEndsWithItsPlaceItsMinuteAndAndroid(leaving: Leaving) throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        let serial = try tap()
+        env.presentationHolds = false
+        host.finishCheck(serial: serial, result: .notRecognized)
+        host.received(h.sensor.auth(tag: tag))
+        let shown = env.shown.count
+        switch leaving {
+        case .background: host.presentationLost()
+        case .pause: host.setPaused(true)
+        case .cover:
+            env.presentationCovered = true
+            host.presentationMayHaveChanged()
+        case .place:
+            env.presentation = BiometricPresentation()
+            host.applicationDidBecomeActive()
+        case .minute:
+            env.advance(BiometricHost.requestMilliseconds)
+            host.advance()
+        case .sensor: host.received(h.sensor.cancel())
+        case .link: host.linkEnded()
+        }
+        let last: BiometricFrame.Outcome =
+            switch leaving {
+            case .background, .pause, .cover, .place: .cancel
+            case .minute: .timeout
+            case .sensor, .link: .miss
+            }
+        #expect(lastAnswer?.outcome == last && env.ended == 1)
+        host.setPaused(false)
+        env.presentationCovered = false
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        host.advance()
+        #expect(env.shown.count == shown && lastAnswer?.outcome == last, "nothing comes back")
+        clean()
+    }
+
+    /// iOS's sheet was closed, and Android's lock screen asks again by itself before the sheet has gone.
+    @Test func aScanAskedWhileAClosedSheetLeavesIsKeptAsOneAskedAfterIt() throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        let serial = try tap()
+        host.applicationWillResignActive()
+        env.presentationHolds = false
+        host.finishCheck(serial: serial, result: .cancelled)
+        env.advance(500)
+        host.received(h.sensor.auth(tag: tag))
+        host.presentationMayHaveChanged()
+        let shown = env.shown.count
+        env.advance(500)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(lastAnswer?.outcome == .cancel && h.sensor.outstanding == 3 && env.shown.count == shown)
+        host.personAsksAgain()
+        #expect(env.shown.count == shown + 1)
+        host.finishCheck(serial: try tap(), result: .matched)
+        #expect(lastAnswer?.number == 3 && lastAnswer?.outcome == .match)
+        clean()
+    }
+
     @Test func aMissWithNoNextRequestEndsTheControlAfterTwoSeconds() throws {
         let tag = try h.pairedTag()
         host.received(h.sensor.auth(tag: tag))
