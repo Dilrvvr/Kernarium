@@ -236,9 +236,10 @@ Release is used by Archive (`xcodebuild -project Andarium/Andarium.xcodeproj
 AltStore, for the AltStore PAL marketplace, is archived by the
 `AndariumAltStore` scheme. `Config/AltStore.xcconfig` includes Release and
 differs in these ways only: the bundle identifier is Release's with `.pal`
-appended, the app icon is `DuskEmber`, the `ALTSTORE` and `NO_JIT` conditions
-leave out `JitDebugger`, the StikDebug link, every JIT surface of the app
-(Home's row and card, the boot question, the Stats tag) and the `stikdebug`
+appended, the build number is its own, above Release's
+(`APP_BUILD_NUMBER`), the app icon is `DuskEmber`, the `ALTSTORE` and `NO_JIT`
+conditions leave out `JitDebugger`, the StikDebug link, every JIT surface of
+the app (Home's row and card, the boot question, the Stats tag) and the `stikdebug`
 scheme of `Info.plist`, the files that hold the JIT's words (`JIT.xcstrings`,
 `WhatsNewJIT.xcstrings`, `WhatsNewJIT.json`) are not in the bundle, there is
 no update notice (so no `altstore` or `sidestore` scheme), What's New lists
