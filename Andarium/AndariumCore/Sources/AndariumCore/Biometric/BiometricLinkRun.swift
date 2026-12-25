@@ -116,6 +116,8 @@ public final class BiometricLinkRun {
 
     /// Android is about to start (or start again).
     public func guestWillStart() { run { host.guestWillStart() } }
+    /// Android is stopping, powering off or restarting: the sensor's end is not told as a loss.
+    public func guestIsGoingDown() { run { host.guestIsGoingDown() } }
     /// Android completed its boot: the link opens.
     public func guestDidBoot() { run { host.guestDidBoot() } }
     /// Android booted and the record of it could not be written: no link opens for this boot.

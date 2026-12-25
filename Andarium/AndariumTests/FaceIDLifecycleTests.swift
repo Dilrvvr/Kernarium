@@ -454,6 +454,40 @@ final class FaceIDRunLifecycleTests {
         finish(rig)
     }
 
+    // MARK: Android's end
+
+    private func ends(_ rig: Rig) {
+        rig.runtime.faceIDLink?.linkEvent(.opened)
+        rig.runtime.faceIDLink?.linkEvent(.lost)
+    }
+
+    @Test func aLossInAnAndroidThatRunsIsSaid() throws {
+        let rig = try rig()
+        rig.runtime.beginInputProbe()
+        try begin(rig)
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        ends(rig)
+        #expect(rig.model.faceID.linkLost && rig.model.faceID.failure == .linkLost)
+        finish(rig)
+    }
+
+    /// init's line that Android powers off or restarts comes before the sensor's end, whoever asked for it.
+    @Test func aLossInAnAndroidThatPowersOffOrRestartsIsNotSaidAndTheNextBootsOwnIs() throws {
+        let rig = try rig()
+        rig.runtime.beginInputProbe()
+        try begin(rig)
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        rig.runtime.androidGoingDown()
+        ends(rig)
+        #expect(!rig.model.faceID.linkLost && rig.model.faceID.failure == nil)
+        rig.runtime.guestRestarted(.began(restart: 1))
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(rig.link.opens == 2)
+        ends(rig)
+        #expect(rig.model.faceID.linkLost && rig.model.faceID.failure == .linkLost)
+        finish(rig)
+    }
+
     // MARK: Recovery
 
     @Test func theLinkOpensOnlyForANormalBootOfTheRun() throws {

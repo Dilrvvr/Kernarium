@@ -250,6 +250,8 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
         screen.bootBegan()
         run.guestWillStart()
     }
+    /// Android is stopping, powering off or restarting: its sensor goes with it, and nothing is said of that.
+    func guestIsGoingDown() { run.guestIsGoingDown() }
     func guestDidBoot() { run.guestDidBoot() }
     func guestDidStop() { run.guestDidStop() }
     /// Android booted and the guest's record could not say so: no link opens for this boot.

@@ -756,6 +756,7 @@ final class LiveRuntime: RuntimeDriver {
         // A boot that waits for the return is let go: it ends at its stop.
         pauseEffects.launchHold?.open()
         if runActive, let stop = runStop {
+            faceIDLink?.guestIsGoingDown()
             // The run returns, and `finished` reports it as the person's.
             if stop.request() { pauseEffects.deliverStop(stop) }
             return
@@ -1807,6 +1808,7 @@ final class LiveRuntime: RuntimeDriver {
         androidIsGoingDown = true
         updateAndroidTurnWatch()
         edges.androidGoingDown()
+        faceIDLink?.guestIsGoingDown()
         updateGuestRotation()
     }
 
@@ -3108,6 +3110,7 @@ final class LiveRuntime: RuntimeDriver {
             (UIScene.willDeactivateNotification, { $0.faceIDLink?.willResignActive() }),
             (UIScene.didActivateNotification, { $0.faceIDLink?.didBecomeActive() }),
             (UIWindow.didResignKeyNotification, { $0.faceIDLink?.presentationMayHaveChanged() }),
+            (UIWindow.didBecomeKeyNotification, { $0.faceIDLink?.presentationMayHaveChanged() }),
         ]
         observers += seat.map { name, edge in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in

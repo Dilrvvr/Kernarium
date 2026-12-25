@@ -670,8 +670,11 @@ wait).
   manifest names the `biometric` boot option (`ReleaseBootOptions.biometric`)
   and nowhere else. A match is answered only for a request that a person has
   tapped and that iOS (`LAContext`) has accepted for that request, within the
-  sensor's 60 seconds; a request nobody acts on is cancelled or left
-  unanswered. A tap, a key or a button acts on the control the person saw (the
+  sensor's 60 seconds; iOS's yes waits for the application to be active
+  again, however long its sheet takes to leave. A request nobody acts on is
+  cancelled or left unanswered. A loss of the sensor is told only in an
+  Android that runs, never in one that stops, powers off or restarts. A tap,
+  a key or a button acts on the control the person saw (the
   showing it was drawn for), never on the request the model holds when it
   runs, and a request is shown, acted on and answered only where Android's
   picture is uncovered (no sheet, alert, Settings, busy or low-space screen,

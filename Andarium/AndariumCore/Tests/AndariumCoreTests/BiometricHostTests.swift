@@ -77,6 +77,53 @@ struct BiometricHostTests {
         #expect(env.opens == opens && env.lost == 1)
     }
 
+    /// Android stops, powers off or restarts: its sensor goes with it.
+    @Test(arguments: [false, true]) func aSensorThatGoesWithAnAndroidThatIsGoingDownIsNotToldAsALoss(asked: Bool) {
+        h.bringUp()
+        if asked { host.received(h.sensor.enrol()) }
+        host.guestIsGoingDown()
+        #expect(env.ended == 0, "what Android still asks is Android's to end")
+        host.linkEnded()
+        #expect(host.linkState == .over)
+        #expect(env.lost == 0)
+        #expect(env.ended == (asked ? 1 : 0), "a control does not outlive its sensor")
+        // The boot that follows is another one: its own loss is told.
+        host.guestWillStart()
+        host.guestDidBoot()
+        host.linkOpened()
+        host.linkEnded()
+        #expect(env.lost == 1)
+    }
+
+    @Test func aSensorThatNeverAnswersAnAndroidThatIsGoingDownIsNotToldEither() {
+        host.guestWillStart()
+        host.guestDidBoot()
+        host.guestIsGoingDown()
+        env.advance(BiometricHost.connectMilliseconds)
+        host.advance()
+        #expect(host.linkState == .over)
+        #expect(env.lost == 0)
+    }
+
+    @Test func anAndroidThatStaysUpAfterAllIsToldItsLossOnce() {
+        h.bringUp()
+        host.guestIsGoingDown()
+        host.linkEnded()
+        #expect(env.lost == 0)
+        host.guestDidBoot()
+        host.guestDidBoot()
+        #expect(env.lost == 1)
+        #expect(host.linkState == .over && env.opens == 1, "the sensor takes one host in a boot")
+    }
+
+    @Test func aLossBeforeAndroidGoesDownIsToldOnce() {
+        h.bringUp()
+        host.linkEnded()
+        host.guestIsGoingDown()
+        host.guestDidBoot()
+        #expect(env.lost == 1)
+    }
+
     @Test func aRetryThatFallsDueAfterTheFiveSecondsIsNoOpen() {
         host.guestWillStart()
         host.guestDidBoot()
@@ -1125,7 +1172,8 @@ struct BiometricHostTests {
         #expect(h.sensor.outstanding == 1)
         host.finishCheck(serial: serial, result: .matched)
         #expect(lastAnswer == nil, "iOS's yes waits for the application to be in front again")
-        #expect(host.nextWake == env.now + BiometricHost.returnMilliseconds)
+        #expect(
+            host.nextWake == env.now + BiometricHost.requestMilliseconds, "only the request's own minute is waited for")
         env.presentationHolds = true
         host.applicationDidBecomeActive()
         #expect(lastAnswer?.outcome == .match)
@@ -1133,18 +1181,93 @@ struct BiometricHostTests {
         clean()
     }
 
-    @Test func anApplicationThatIsNotBackInASecondIsACancelNotAMatch() throws {
+    /// iOS says yes while its sheet is still on the screen; how long the sheet then takes to leave is iOS's.
+    @Test(arguments: [Int64(0), 400, 1_000, 1_250, 5_000, 30_000])
+    func aYesWaitsForTheApplicationHoweverLongTheSheetTakesToLeave(sheet: Int64) throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        env.advance(1_500)
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        env.advance(900)
+        host.finishCheck(serial: serial, result: .matched)
+        // Whatever wakes the machine meanwhile, nothing is answered and nothing is taken from the screen.
+        for _ in 0..<4 {
+            env.advance(sheet / 4)
+            host.advance()
+        }
+        #expect(lastAnswer == nil && env.resolved.isEmpty && env.ended == 0 && env.abandoned == 0)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.map(\.outcome) == [.match])
+        #expect(lastAnswer?.tag != nil, "a setup's match carries its tag")
+        #expect(env.resolved.map(\.end) == [.matched])
+        clean()
+    }
+
+    /// The application and the scene say active one after the other, and the window may be the key one again last.
+    @Test func aYesIsDeliveredAtTheEdgeAtWhichThePersonCanActAgain() throws {
         h.bringUp()
         host.received(h.sensor.enrol())
         let serial = try tap()
         env.presentationHolds = false
         host.applicationWillResignActive()
         host.finishCheck(serial: serial, result: .matched)
-        env.advance(BiometricHost.returnMilliseconds)
-        host.advance()
+        env.advance(1_200)
+        host.applicationDidBecomeActive()
+        host.applicationDidBecomeActive()
+        host.presentationMayHaveChanged()
+        #expect(lastAnswer == nil, "the window is not the key one yet")
+        env.presentationHolds = true
+        host.presentationMayHaveChanged()
+        #expect(h.sensor.answers.map(\.outcome) == [.match])
+        clean()
+    }
+
+    @Test func aYesWhoseApplicationLeavesForGoodIsACancelAndNoMatchLater() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.advance(700)
+        host.presentationLost()
         #expect(lastAnswer?.outcome == .cancel)
-        #expect(h.sensor.outstanding == 0)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.count == 1)
         #expect(env.resolved.map(\.end) == [.withdrawn])
+        clean()
+    }
+
+    @Test func aRequestThatAndroidEndsWhileItsYesWaitsEndsWithoutAnAnswer() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        host.received(h.sensor.cancel())
+        #expect(env.resolved.map(\.end) == [.withdrawn])
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.isEmpty && host.nextWake == nil && env.lost == 0)
+        clean()
+    }
+
+    @Test func aYesThatWaitedIsNoMatchInAnotherPresentation() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.presentation = BiometricPresentation()
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
         clean()
     }
 
@@ -1291,7 +1414,7 @@ struct BiometricHostTests {
         clean()
     }
 
-    // MARK: The minute and the second are met where the answer is sent
+    // MARK: The minute is met where the answer is sent
 
     @Test func aTapAtTheEndOfTheMinuteIsRefusedBeforeAnythingIsRead() {
         h.bringUp()
@@ -1319,31 +1442,15 @@ struct BiometricHostTests {
         clean()
     }
 
-    @Test func aYesThatReturnsAfterTheSecondIsNoMatchWhereNoTimerRan() throws {
+    @Test func aYesThatWaitedIsDeliveredOnce() throws {
         h.bringUp()
         host.received(h.sensor.enrol())
         let serial = try tap()
         env.presentationHolds = false
         host.applicationWillResignActive()
         host.finishCheck(serial: serial, result: .matched)
-        // A busy main thread: the application is active again well past the second, and no timer has run.
-        env.advance(BiometricHost.returnMilliseconds + 248)
-        env.presentationHolds = true
-        host.applicationDidBecomeActive()
-        #expect(lastAnswer?.outcome == .cancel)
-        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
-        #expect(env.resolved.map(\.end) == [.withdrawn])
-        clean()
-    }
-
-    @Test func aYesThatReturnsJustInsideTheSecondIsDeliveredOnce() throws {
-        h.bringUp()
-        host.received(h.sensor.enrol())
-        let serial = try tap()
-        env.presentationHolds = false
-        host.applicationWillResignActive()
-        host.finishCheck(serial: serial, result: .matched)
-        env.advance(BiometricHost.returnMilliseconds - 1)
+        // A busy main thread: no timer has run, and the application is active again late.
+        env.advance(1_248)
         env.presentationHolds = true
         host.applicationDidBecomeActive()
         #expect(lastAnswer?.outcome == .match)
@@ -1352,70 +1459,36 @@ struct BiometricHostTests {
         clean()
     }
 
-    @Test func aSecondThatEndsWhileTheDeviceIsReadOnReturnIsNoMatch() throws {
+    @Test func aMinuteThatEndsWhileTheDeviceIsReadOnReturnIsNoMatch() throws {
         h.bringUp()
         host.received(h.sensor.enrol())
         let serial = try tap()
         env.presentationHolds = false
         host.applicationWillResignActive()
         host.finishCheck(serial: serial, result: .matched)
-        env.advance(BiometricHost.returnMilliseconds - 1)
+        env.advance(BiometricHost.requestMilliseconds - 1)
         env.presentationHolds = true
         env.onReadDomain = { [env] in env.advance(2) }
         host.applicationDidBecomeActive()
-        #expect(lastAnswer?.outcome == .cancel)
-        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
+        #expect(h.sensor.answers.map(\.outcome) == [.timeout])
         clean()
     }
 
-    @Test func aSlowReadAfterAnInactiveYesDoesNotMoveTheSecondOfReturn() throws {
+    @Test(arguments: [false, true]) func aYesIsStillAMatchWhereTheReadsAreSlow(away: Bool) throws {
         h.bringUp()
         host.received(h.sensor.enrol())
         let serial = try tap()
-        env.presentationHolds = false
-        host.applicationWillResignActive()
-        let yes = env.now
-        // The reads after iOS's yes take a quarter second.
-        env.onReadDomain = { [env] in env.advance(250) }
+        env.onReadDomain = { [env] in env.advance(1_500) }
+        if away {
+            env.presentationHolds = false
+            host.applicationWillResignActive()
+        }
         host.finishCheck(serial: serial, result: .matched)
-        env.onReadDomain = nil
-        #expect(lastAnswer == nil, "iOS's yes waits for the application to be in front again")
-        #expect(
-            host.nextWake == yes + BiometricHost.returnMilliseconds, "the second began at the yes, not after the reads")
-        // The application is back 861 ms after the reads ended, 1,111 ms after the yes: the second is over.
-        env.advance(yes + 1_111 - env.now)
-        env.presentationHolds = true
-        host.applicationDidBecomeActive()
-        #expect(lastAnswer?.outcome == .cancel)
-        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
-        #expect(env.resolved.map(\.end) == [.withdrawn])
-        clean()
-    }
-
-    @Test func readsThatOutlastTheSecondOfReturnEndItAtOnce() throws {
-        h.bringUp()
-        host.received(h.sensor.enrol())
-        let serial = try tap()
-        env.presentationHolds = false
-        host.applicationWillResignActive()
-        env.onReadDomain = { [env] in env.advance(BiometricHost.returnMilliseconds + 100) }
-        host.finishCheck(serial: serial, result: .matched)
-        env.onReadDomain = nil
-        #expect(lastAnswer?.outcome == .cancel, "no second was left to wait for")
-        #expect(host.nextWake == nil)
-        #expect(h.sensor.outstanding == 0)
-        clean()
-    }
-
-    @Test func aYesIsStillAMatchWhereTheReadsAreSlowAndThePersonNeverLeft() throws {
-        h.bringUp()
-        host.received(h.sensor.enrol())
-        let serial = try tap()
-        // The application stays in front: the reads take longer than the second of return, which is only for
-        // an application that was away.
-        env.onReadDomain = { [env] in env.advance(BiometricHost.returnMilliseconds + 500) }
-        host.finishCheck(serial: serial, result: .matched)
-        #expect(lastAnswer?.outcome == .match)
+        if away {
+            env.presentationHolds = true
+            host.applicationDidBecomeActive()
+        }
+        #expect(h.sensor.answers.map(\.outcome) == [.match])
         clean()
     }
 
@@ -1430,8 +1503,47 @@ struct BiometricHostTests {
         env.advance(200)
         env.presentationHolds = true
         host.applicationDidBecomeActive()
-        #expect(h.sensor.answers.count == 1)
-        #expect(lastAnswer?.outcome != .match)
+        #expect(h.sensor.answers.map(\.outcome) == [.timeout])
+        clean()
+    }
+
+    @Test func theMinuteEndsAYesWhoseApplicationNeverComesBack() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        let wake = try #require(host.nextWake)
+        env.advance(wake - env.now)
+        host.advance()
+        #expect(h.sensor.answers.map(\.outcome) == [.timeout])
+        #expect(env.resolved.map(\.end) == [.withdrawn])
+        clean()
+    }
+
+    /// Settings' first page of a setup asks for one and withdraws it at once, and its next page asks again.
+    @Test func aSetupThatIsWithdrawnAtOnceLeavesTheNextOneItsOwnActAndAnswer() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let first = shownNow
+        env.advance(31)
+        host.received(h.sensor.cancel())
+        #expect(env.ended == 1)
+        env.advance(93)
+        host.received(h.sensor.enrol())
+        #expect(env.shown.map(\.continuing) == [false, false], "the second is a control of its own")
+        // A tap that was made for the control of the first begins nothing.
+        #expect(host.beginCheck(shown: first) == .refused(.withdrawn))
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.advance(1_100)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.map(\.number) == [2])
+        #expect(h.sensor.answers.map(\.outcome) == [.match])
         clean()
     }
 
