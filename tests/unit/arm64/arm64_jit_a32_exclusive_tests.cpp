@@ -9,6 +9,7 @@
  * of a fused run that is taken, or a store whose condition fails, discards the
  * run and executes the load-exclusive again semantically, so a loop whose other
  * path reaches a store-exclusive without a new load still ends. */
+#include "arm64_exclusive_retry.hpp"
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "watchdog.hpp"
@@ -28,8 +29,10 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <pthread.h>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -948,7 +951,12 @@ void ordinary_store_beats_the_reservation(unsigned long generation) {
 constexpr std::uint32_t arm_clrex = 0xf57f'f01fU;
 constexpr std::uint32_t arm_ldr_r5_r0 = 0xe590'5000U; // ldr r5, [r0]
 
-/* One block of an executor over `fixture`'s address space. */
+/* One block of an executor over `fixture`'s address space.
+ *
+ * The executor keeps the address of the state it ran until another is run or
+ * the run ends, and writes through it then. So it runs a copy the Stepper
+ * keeps for each state of the caller (one vCPU each), copied in and back
+ * around each block, and a caller's state may be a local that dies first. */
 struct Stepper final {
   Stepper(Fixture &fixture, std::uint64_t pc)
       : generation{fixture.generation()} {
@@ -957,13 +965,37 @@ struct Stepper final {
   ~Stepper() { executor.end_execution(); }
   EngineEvent block(arm64::CpuState &cpu) {
     executed = 0;
-    return executor.run_a32_block(cpu, memory, generation, executed);
+    auto &held = states[&cpu];
+    held = cpu;
+    const auto event =
+        executor.run_a32_block(held, memory, generation, executed);
+    // The FPSR goes back with the state, and the host's environment with it.
+    arm64::restore_native_fp_environment(held);
+    cpu = held;
+    return event;
   }
+  std::map<const arm64::CpuState *, arm64::CpuState> states;
   ::uml::cpu::arm64::JitExecutor executor;
   ::uml::memory::StaticGuestMemory memory;
   unsigned long generation;
   std::size_t executed{};
 };
+
+/* The end of a Stepper's run writes nothing into a state it was handed, which
+ * may be a local that has died by then. */
+void stepper_runs_a_state_of_its_own(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {arm_svc});
+  auto cpu = Fixture::task(false);
+  {
+    Stepper stepper{fixture, cpu.pc};
+    require(stepper.block(cpu) == EngineEvent::system_call);
+    // What an executor clears of the state it holds as its run ends.
+    cpu.jit_reservation.cleared = true;
+    cpu.jit_reservation.renew = true;
+  }
+  require(cpu.jit_reservation.cleared && cpu.jit_reservation.renew);
+}
 
 /* The words that end the monitor name the key as well as the size: a store of
  * zero to each. */
@@ -1167,17 +1199,96 @@ struct Interference final {
  * not run away from. */
 constexpr unsigned most_rounds = 8;
 
+/* The same for a loop that counts in several registers, each of which the
+ * rounds raise by one: zero unless every counter is higher by the same
+ * number of rounds. */
+[[nodiscard]] unsigned
+more_rounds(const std::array<std::uint64_t, 31> &native,
+            const std::array<std::uint64_t, 31> &control,
+            std::span<const unsigned> counters) {
+  unsigned rounds = 0U;
+  auto expected = control;
+  for (const auto counter : counters) {
+    if (counter >= 15U)
+      return 0U;
+    const auto more = native[counter] - control[counter];
+    if (more == 0U || more > most_rounds || (rounds != 0U && more != rounds))
+      return 0U;
+    rounds = static_cast<unsigned>(more);
+    expected[counter] += more;
+  }
+  return expected == native ? rounds : 0U;
+}
+
 [[nodiscard]] unsigned
 more_rounds(const std::array<std::uint64_t, 31> &native,
             const std::array<std::uint64_t, 31> &control, unsigned counter) {
-  if (counter >= 15U)
-    return 0U;
-  const auto more = native[counter] - control[counter];
-  if (more == 0U || more > most_rounds)
-    return 0U;
-  auto expected = control;
-  expected[counter] += more;
-  return expected == native ? static_cast<unsigned>(more) : 0U;
+  return more_rounds(native, control, std::span<const unsigned>{&counter, 1U});
+}
+
+/* One pass of a linked loop through the dispatcher: how it ended, in how
+ * many dispatches, the state it ended in, and the words at the program's
+ * data when it ended, the loop's own at offset 0 and the predecessor's store
+ * at offset 64. */
+struct LinkedLoopPass final {
+  EngineEvent event{};
+  unsigned dispatches{};
+  arm64::CpuState cpu{};
+  std::uint32_t memory{};
+  std::uint32_t side{};
+  /* The guest instructions the pass retired, over all its dispatches. */
+  std::size_t retired{};
+};
+
+/* How many dispatches a pass takes. Once the links are trained (from the
+ * third pass of a program), a loop that is a link target is one dispatch,
+ * from its predecessor through its own branch back to the system call,
+ * however many rounds it goes round, and one that is not (the run that
+ * overwrites a third register) is the predecessor's dispatch and the loop's,
+ * or more. Before that the links are made on the way and any number does. */
+enum class PassDispatches { any, one, several };
+
+[[nodiscard]] constexpr PassDispatches
+dispatches_of_a_pass(bool link_target, unsigned round) {
+  return round < 2U ? PassDispatches::any
+                    : link_target ? PassDispatches::one : PassDispatches::several;
+}
+
+[[nodiscard]] constexpr bool
+dispatches_are(PassDispatches expected, unsigned dispatches) {
+  return expected == PassDispatches::any ||
+         (expected == PassDispatches::one ? dispatches == 1U : dispatches >= 2U);
+}
+
+/* What the loop of a pass is: the registers it counts in (see more_rounds),
+ * the guest instructions one round of it retires, from its load to its branch
+ * back, and the dispatches its pass takes. */
+struct LoopShape final {
+  std::span<const unsigned> counters;
+  unsigned round_words{};
+  PassDispatches dispatches{};
+};
+
+/* The pass of a loop whose fused store lost its reservation (see more_rounds)
+ * is the control's own end of the program, in registers, flags, pc, memory and
+ * the monitor the stores end, with the loop's counters higher by the rounds
+ * it went round more, the retired count higher by the words of those rounds,
+ * the dispatches of any pass of the loop, and the predecessor's store as it
+ * made it. Any other pass is not a loss. */
+[[nodiscard]] bool a_lost_linked_pass(const LinkedLoopPass &pass,
+                                      const BlockRun &control,
+                                      const LoopShape &shape) {
+  if (pass.event != EngineEvent::system_call || !control.finished ||
+      pass.cpu.nzcv != control.nzcv || pass.cpu.pc != control.pc ||
+      pass.memory != control.memory || pass.side != 0x1234U ||
+      pass.cpu.exclusive_size != 0U || pass.cpu.exclusive_key != 0U ||
+      pass.cpu.jit_reservation.cleared ||
+      !dispatches_are(shape.dispatches, pass.dispatches))
+    return false;
+  const auto rounds =
+      more_rounds(pass.cpu.registers, control.registers, shape.counters);
+  return rounds != 0U &&
+         pass.retired == control.retired + std::size_t{rounds} * shape.round_words;
 }
 
 /* A program of one ISA and the shape of its loop: the load-exclusive, the
@@ -2426,6 +2537,7 @@ void linked_run_puts_back_what_it_overwrote(unsigned long generation) {
                 key::a32_key(code_base + loop_offset), code)
                 .code.link_target_safe == !three);
 
+    arm64::CpuState vcpu{};
     Stepper stepper{fixture, Fixture::task(false).pc};
     const auto start = [&](std::size_t offset, std::uint32_t expected) {
       return start_state(false, offset,
@@ -2433,26 +2545,56 @@ void linked_run_puts_back_what_it_overwrote(unsigned long generation) {
                           {7, 43}, {8, data_base + 64}, {9, 2},
                           {14, code_base + loop_offset}});
     };
-    const auto pass = [&](std::size_t offset, bool holds) {
+    // The loop counts in r4, and in r5 when it has the third register, and a
+    // round is its seven words (eight with the third register's `add`).
+    const std::array<unsigned, 2> counted{4U, 5U};
+    const auto counters = std::span<const unsigned>{counted}.first(three ? 2U : 1U);
+    // A pass whose fused store lost its reservation went round once more and
+    // is run again (a_lost_linked_pass); only a pass that holds reaches it.
+    // Each attempt starts from the words as the row first wrote them.
+    const auto pass = [&](std::size_t offset, bool holds, unsigned round) {
       const std::uint32_t expected = holds ? 41U : 42U;
-      auto cpu = start(offset, expected);
-      fixture.data32(0, 41);
-      unsigned dispatches = 0;
-      auto event = EngineEvent::continued;
-      while (event == EngineEvent::continued && dispatches < 100U) {
-        event = stepper.block(cpu);
-        ++dispatches;
-      }
-      require(event == EngineEvent::system_call);
-      const auto memory = fixture.read32(0);
-      fixture.data32(0, 41);
-      const auto control = run_blocks(fixture, start(offset, expected), true);
-      require(control.finished && cpu.registers == control.registers &&
-              cpu.nzcv == control.nzcv && memory == control.memory);
+      const LoopShape shape{counters, three ? 8U : 7U,
+                            holds ? dispatches_of_a_pass(!three, round)
+                                  : PassDispatches::any};
+      std::optional<BlockRun> control;
+      const auto native = [&] {
+        vcpu = start(offset, expected);
+        LinkedLoopPass seen{EngineEvent::continued, 0, {}};
+        fixture.data32(0, 41);
+        fixture.data32(64, 0);
+        while (seen.event == EngineEvent::continued && seen.dispatches < 100U) {
+          seen.event = stepper.block(vcpu);
+          seen.retired += stepper.executed;
+          ++seen.dispatches;
+        }
+        seen.cpu = vcpu;
+        seen.memory = fixture.read32(0);
+        seen.side = fixture.read32(64);
+        if (!control) {
+          fixture.data32(0, 41);
+          control = run_blocks(fixture, start(offset, expected), true);
+        }
+        return seen;
+      };
+      const auto run = run_exclusive(native, [&](const LinkedLoopPass &seen) {
+        return holds && a_lost_linked_pass(seen, *control, shape);
+      });
+      require(!run.lost, "the store was lost in every attempt");
+      const auto &seen = run.result;
+      const auto &cpu = seen.cpu;
+      require(seen.event == EngineEvent::system_call);
+      require(control->finished && cpu.registers == control->registers &&
+              cpu.nzcv == control->nzcv && seen.memory == control->memory);
+      require(seen.retired == control->retired);
       require(cpu.registers[4] == 101U && cpu.registers[9] == 200U);
-      require(cpu.registers[3] == 41U && fixture.read32(64) == 0x1234U);
-      require(memory == (holds ? 42U : 43U));
-      return dispatches;
+      require(cpu.registers[3] == 41U && seen.side == 0x1234U);
+      require(seen.memory == (holds ? 42U : 43U));
+      if (holds)
+        require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U &&
+                !cpu.jit_reservation.cleared);
+      require(dispatches_are(shape.dispatches, seen.dispatches));
+      return seen.dispatches;
     };
     // The loop is translated first, entered on its own and taking its store.
     {
@@ -2462,13 +2604,198 @@ void linked_run_puts_back_what_it_overwrote(unsigned long generation) {
     }
     for (unsigned round = 0; round < 4U; ++round) {
       for (const auto offset : {direct_offset, indirect_offset}) {
-        const auto dispatches = pass(offset, true);
-        if (round >= 2U)
-          require(three ? dispatches >= 2U : dispatches == 1U);
-        (void)pass(offset, false);
+        (void)pass(offset, true, round);
+        (void)pass(offset, false, round);
       }
     }
   }
+}
+
+/* What the two rows above run a pass again for is a store that lost its
+ * reservation and nothing else: a pass is a loss when the loop's counters
+ * are all higher than the control's by one number of rounds, up to
+ * most_rounds, and nothing else of the pass differs from the control's end.
+ * A pass that differs in any other observable, one that went round more than
+ * most_rounds times and one that did not go round at all are no loss and are
+ * run no more; a loss is run again at most exclusive_attempts times. */
+void a_lost_linked_pass_is_run_again_and_nothing_else() {
+  std::array<std::uint64_t, 31> control{};
+  for (unsigned index = 0; index < control.size(); ++index)
+    control[index] = 0x100U + index;
+  const std::array<unsigned, 1> one{4U};
+  const std::array<unsigned, 2> two{4U, 5U};
+  const auto raised = [&](unsigned rounds, std::span<const unsigned> counters) {
+    auto native = control;
+    for (const auto counter : counters)
+      native[counter] += rounds;
+    return native;
+  };
+  for (unsigned rounds = 1; rounds <= most_rounds; ++rounds) {
+    require(more_rounds(raised(rounds, one), control, one) == rounds);
+    require(more_rounds(raised(rounds, one), control, 4U) == rounds);
+    require(more_rounds(raised(rounds, two), control, two) == rounds);
+  }
+  require(more_rounds(control, control, one) == 0U);
+  require(more_rounds(control, control, two) == 0U);
+  require(more_rounds(raised(most_rounds + 1U, one), control, one) == 0U);
+  require(more_rounds(raised(most_rounds + 1U, two), control, two) == 0U);
+  // Fewer than the control's, in either counter.
+  auto below = control;
+  below[4] -= 1U;
+  require(more_rounds(below, control, one) == 0U);
+  below = raised(2, two);
+  below[5] = control[5] - 1U;
+  require(more_rounds(below, control, two) == 0U);
+  // A counter that is not the loop's, or only one of two raised, or by another
+  // number, or any other register different.
+  require(more_rounds(raised(1, one), control, 6U) == 0U);
+  require(more_rounds(raised(1, one), control, two) == 0U);
+  auto unequal = raised(2, two);
+  unequal[5] += 1U;
+  require(more_rounds(unequal, control, two) == 0U);
+  for (unsigned index = 0; index < control.size(); ++index) {
+    if (index != 4U) {
+      auto other = raised(1, one);
+      other[index] ^= 1U;
+      require(more_rounds(other, control, one) == 0U);
+    }
+    if (index != 4U && index != 5U) {
+      auto other = raised(1, two);
+      other[index] ^= 1U;
+      require(more_rounds(other, control, two) == 0U);
+    }
+  }
+  // A counter among the registers the engine keeps for itself is no counter.
+  for (const unsigned counter : {15U, 16U, 30U}) {
+    auto native = control;
+    native[counter] += 1U;
+    require(more_rounds(native, control, counter) == 0U);
+  }
+
+  BlockRun ended;
+  ended.finished = true;
+  ended.retired = 100U;
+  ended.registers = control;
+  ended.nzcv = 0x6000'0000U;
+  ended.memory = 42U;
+  ended.pc = 0x1234'5678U;
+  const LoopShape shape_two{two, 8U, PassDispatches::any};
+  const LoopShape shape_one{one, 7U, PassDispatches::any};
+  LinkedLoopPass lost{EngineEvent::system_call, 1, {}, 42U, 0x1234U, 108U};
+  lost.cpu.registers = raised(1, two);
+  lost.cpu.nzcv = ended.nzcv;
+  lost.cpu.pc = ended.pc;
+  require(a_lost_linked_pass(lost, ended, shape_two));
+  // The pass is the loop's with one counter, and the dispatches it took are
+  // none of the shape when none is asked for.
+  auto lost_one = lost;
+  lost_one.cpu.registers = raised(3, one);
+  lost_one.dispatches = 7;
+  lost_one.retired = 100U + 3U * 7U;
+  require(a_lost_linked_pass(lost_one, ended, shape_one));
+  // A pass that did not go round: the store was made.
+  auto stored = lost;
+  stored.cpu.registers = control;
+  stored.retired = ended.retired;
+  require(!a_lost_linked_pass(stored, ended, shape_two));
+  // The dispatches of a trained pass: one for a loop that is a link target,
+  // more for one that is not, and any number before the links are trained.
+  const LoopShape linked_shape{two, 8U, PassDispatches::one};
+  const LoopShape unlinked_shape{two, 8U, PassDispatches::several};
+  require(a_lost_linked_pass(lost, ended, linked_shape));
+  require(!a_lost_linked_pass(lost, ended, unlinked_shape));
+  auto lost_twice = lost;
+  lost_twice.dispatches = 2;
+  require(!a_lost_linked_pass(lost_twice, ended, linked_shape));
+  require(a_lost_linked_pass(lost_twice, ended, unlinked_shape));
+  lost_twice.dispatches = 100;
+  require(!a_lost_linked_pass(lost_twice, ended, linked_shape));
+  require(a_lost_linked_pass(lost_twice, ended, unlinked_shape));
+  lost_twice.dispatches = 0;
+  require(!a_lost_linked_pass(lost_twice, ended, linked_shape));
+  require(!a_lost_linked_pass(lost_twice, ended, unlinked_shape));
+  require(dispatches_of_a_pass(true, 0) == PassDispatches::any);
+  require(dispatches_of_a_pass(false, 1) == PassDispatches::any);
+  require(dispatches_of_a_pass(true, 2) == PassDispatches::one);
+  require(dispatches_of_a_pass(true, 3) == PassDispatches::one);
+  require(dispatches_of_a_pass(false, 2) == PassDispatches::several);
+  require(dispatches_of_a_pass(false, 3) == PassDispatches::several);
+  // Each observable of a loss, taken alone to another value.
+  std::vector<LinkedLoopPass> others;
+  const auto other = [&](auto change) {
+    auto pass = lost;
+    change(pass);
+    others.push_back(std::move(pass));
+  };
+  other([](LinkedLoopPass &pass) { pass.event = EngineEvent::continued; });
+  other([](LinkedLoopPass &pass) { pass.event = EngineEvent::breakpoint; });
+  other([](LinkedLoopPass &pass) { pass.event = EngineEvent::memory_fault; });
+  other([](LinkedLoopPass &pass) { pass.cpu.nzcv ^= 0x4000'0000U; });
+  other([](LinkedLoopPass &pass) { pass.cpu.nzcv = 0; });
+  other([](LinkedLoopPass &pass) { ++pass.cpu.pc; });
+  other([](LinkedLoopPass &pass) { pass.cpu.pc = 0; });
+  other([](LinkedLoopPass &pass) { ++pass.memory; });
+  other([](LinkedLoopPass &pass) { --pass.memory; });
+  other([](LinkedLoopPass &pass) { pass.memory = 43U; });
+  other([](LinkedLoopPass &pass) { pass.side = 0; });
+  other([](LinkedLoopPass &pass) { pass.side ^= 1U; });
+  for (unsigned index = 0; index < control.size(); ++index)
+    other([&](LinkedLoopPass &pass) { pass.cpu.registers[index] ^= 1U; });
+  other([&](LinkedLoopPass &pass) { pass.cpu.registers = raised(0, two); });
+  other([&](LinkedLoopPass &pass) {
+    pass.cpu.registers = raised(most_rounds + 1U, two);
+  });
+  other([&](LinkedLoopPass &pass) { pass.cpu.registers = raised(1, one); });
+  other([&](LinkedLoopPass &pass) {
+    pass.cpu.registers = raised(2, two);
+    pass.cpu.registers[5] = control[5] + 1U;
+  });
+  // The monitor the stores end: a size or a key left, or a clearing standing.
+  other([](LinkedLoopPass &pass) { pass.cpu.exclusive_size = 4; });
+  other([](LinkedLoopPass &pass) { pass.cpu.exclusive_size = 8; });
+  other([](LinkedLoopPass &pass) { pass.cpu.exclusive_key = 1; });
+  other([](LinkedLoopPass &pass) { pass.cpu.exclusive_key = ~std::uintptr_t{0}; });
+  other([](LinkedLoopPass &pass) { pass.cpu.jit_reservation.cleared = true; });
+  // The retired count: one word more or fewer, none of the rounds' words, the
+  // control's alone, and the words of a round more than the registers say.
+  other([](LinkedLoopPass &pass) { ++pass.retired; });
+  other([](LinkedLoopPass &pass) { --pass.retired; });
+  other([](LinkedLoopPass &pass) { pass.retired = 100U; });
+  other([](LinkedLoopPass &pass) { pass.retired = 0; });
+  other([](LinkedLoopPass &pass) { pass.retired += 8U; });
+  for (const auto &pass : others) {
+    require(!a_lost_linked_pass(pass, ended, shape_two));
+    // It is the last run: not run again, and no loss.
+    unsigned runs = 0;
+    const auto once = run_exclusive(
+        [&] { return ++runs == 1 ? pass : stored; },
+        [&](const LinkedLoopPass &seen) {
+          return a_lost_linked_pass(seen, ended, shape_two);
+        });
+    require(runs == 1 && once.attempts == 1 && !once.lost);
+  }
+  // The words of a round are the shape's: a pass of seven words a round is no
+  // loss of a loop of eight, nor the reverse.
+  require(!a_lost_linked_pass(lost, ended, {two, 7U, PassDispatches::any}));
+  require(!a_lost_linked_pass(lost, ended, {two, 9U, PassDispatches::any}));
+  // A control that did not finish is no control.
+  auto unfinished = ended;
+  unfinished.finished = false;
+  require(!a_lost_linked_pass(lost, unfinished, shape_two));
+  const auto is_lost = [&](const LinkedLoopPass &seen) {
+    return a_lost_linked_pass(seen, ended, shape_two);
+  };
+  // A loss is run again, and the run that stored ends it.
+  unsigned runs = 0;
+  const auto retried =
+      run_exclusive([&] { return ++runs < 3 ? lost : stored; }, is_lost);
+  require(runs == 3 && retried.attempts == 3 && !retried.lost);
+  // A store lost in every run is run exclusive_attempts times and is still a
+  // loss.
+  runs = 0;
+  const auto never = run_exclusive([&] { ++runs; return lost; }, is_lost);
+  require(runs == exclusive_attempts && never.attempts == exclusive_attempts &&
+          never.lost);
 }
 
 /* The same loop in Thumb, entered by a predecessor that stores and sets r4 and
@@ -2523,6 +2850,9 @@ void linked_thumb_run_rolls_back_and_follows_a_code_change(
               key::t32_key(code_base + loop_offset), code)
               .code.link_target_safe);
 
+  // Two vCPUs on the one executor.
+  arm64::CpuState looping{};
+  arm64::CpuState stopped{};
   Stepper stepper{fixture, Fixture::task(true).pc};
   const auto start = [&](std::size_t offset, std::uint32_t expected) {
     return start_state(true, offset,
@@ -2530,18 +2860,20 @@ void linked_thumb_run_rolls_back_and_follows_a_code_change(
                         {7, 43}, {8, data_base + 64}, {9, 2},
                         {14, (code_base + loop_offset) | 1U}});
   };
-  struct Pass final {
-    EngineEvent event{};
-    unsigned dispatches{};
-    arm64::CpuState cpu{};
-  };
-  const auto pass = [&](std::size_t offset, bool holds) {
-    Pass result{EngineEvent::continued, 0, start(offset, holds ? 41U : 42U)};
+  const auto pass = [&](std::size_t offset, bool holds,
+                        arm64::CpuState &vcpu) {
+    vcpu = start(offset, holds ? 41U : 42U);
+    LinkedLoopPass result{EngineEvent::continued, 0, {}};
     fixture.data32(0, 41);
+    fixture.data32(64, 0);
     while (result.event == EngineEvent::continued && result.dispatches < 100U) {
-      result.event = stepper.block(result.cpu);
+      result.event = stepper.block(vcpu);
+      result.retired += stepper.executed;
       ++result.dispatches;
     }
+    result.cpu = vcpu;
+    result.memory = fixture.read32(0);
+    result.side = fixture.read32(64);
     return result;
   };
   // The loop is translated first, entered on its own and taking its store.
@@ -2550,24 +2882,51 @@ void linked_thumb_run_rolls_back_and_follows_a_code_change(
     fixture.data32(0, 41);
     require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
   }
+  // A pass of the fused run whose store lost its reservation went round once
+  // more, and is run again (a_lost_linked_pass); after the code changed
+  // there is no fused run to lose.
   const auto finishes = [&](bool linked) {
+    const std::array<unsigned, 1> counted{4U};
     for (unsigned round = 0; round < 4U; ++round) {
       for (const auto offset : {direct_offset, indirect_offset}) {
         for (const bool holds : {true, false}) {
-          const auto result = pass(offset, holds);
-          const auto memory = fixture.read32(0);
+          // A round of the loop is seven instructions, and the links of a pass
+          // are trained from the third.
+          const LoopShape shape{counted, 7U,
+                                linked && holds ? dispatches_of_a_pass(true, round)
+                                                : PassDispatches::any};
+          std::optional<BlockRun> control;
+          const auto native = [&] {
+            auto seen = pass(offset, holds, looping);
+            if (!control) {
+              fixture.data32(0, 41);
+              control =
+                  run_blocks(fixture, start(offset, holds ? 41U : 42U), true);
+            }
+            return seen;
+          };
+          const auto run =
+              run_exclusive(native, [&](const LinkedLoopPass &seen) {
+                return linked && holds &&
+                       a_lost_linked_pass(seen, *control, shape);
+              });
+          require(!run.lost, "the store was lost in every attempt");
+          const auto &result = run.result;
           require(result.event == EngineEvent::system_call);
           require(result.cpu.registers[3] == 41U &&
                   result.cpu.registers[4] == 101U &&
                   result.cpu.registers[9] == 200U);
-          require(memory == (holds ? 42U : 43U) && fixture.read32(64) == 0x1234U);
-          if (linked && holds && round >= 2U)
-            require(result.dispatches == 1U);
-          fixture.data32(0, 41);
-          const auto control =
-              run_blocks(fixture, start(offset, holds ? 41U : 42U), true);
-          require(control.finished && result.cpu.registers == control.registers &&
-                  result.cpu.nzcv == control.nzcv && memory == control.memory);
+          require(result.memory == (holds ? 42U : 43U) && result.side == 0x1234U);
+          require(dispatches_are(shape.dispatches, result.dispatches));
+          require(control->finished &&
+                  result.cpu.registers == control->registers &&
+                  result.cpu.nzcv == control->nzcv &&
+                  result.memory == control->memory);
+          require(result.retired == control->retired);
+          if (linked && holds)
+            require(result.cpu.exclusive_size == 0U &&
+                    result.cpu.exclusive_key == 0U &&
+                    !result.cpu.jit_reservation.cleared);
         }
       }
     }
@@ -2576,7 +2935,7 @@ void linked_thumb_run_rolls_back_and_follows_a_code_change(
 
   fixture.code16(compare_offset, {bkpt});
   for (const auto offset : {direct_offset, indirect_offset}) {
-    const auto result = pass(offset, true);
+    const auto result = pass(offset, true, stopped);
     require(result.event == EngineEvent::breakpoint);
     // The control: every instruction a dispatch of its own, on the same code.
     const auto memory = fixture.read32(0);
@@ -2629,10 +2988,11 @@ void fused_run_without_an_exit_is_a_link_target(unsigned long generation) {
   require(linkable(loop_offset, 6, false));
   require(linkable(0x80, 8, true));
 
+  arm64::CpuState cpu{};
   Stepper stepper{fixture, Fixture::task(false).pc};
   for (unsigned pass = 0; pass < 6U; ++pass) {
     fixture.data32(0, 40);
-    auto cpu = Fixture::task(false);
+    cpu = Fixture::task(false);
     cpu.registers[0] = data_base;
     cpu.registers[4] = 1;
     cpu.registers[9] = 2;
@@ -2667,9 +3027,10 @@ void store_free_entry_chains_into_stores(unsigned long generation) {
                  {0xe580'1000U,  // str r1, [r0]
                   0xe254'4001U,  // subs r4, r4, #1
                   arm_branch(ne, loop_word + 2, loop_word), arm_svc});
+  arm64::CpuState cpu{};
   Stepper stepper{fixture, Fixture::task(false).pc};
   const auto pass = [&] {
-    auto cpu = Fixture::task(false);
+    cpu = Fixture::task(false);
     cpu.registers[0] = data_base;
     cpu.registers[4] = 20;
     unsigned dispatches = 0;
@@ -2713,9 +3074,11 @@ void store_free_entry_under_a_reservation_tracks_the_store(
   fixture.code32(store_offset, {0xe188'3f96U,           // strex r3, r6, [r8]
                                 arm_svc});
   fixture.data32(64, 9);
+  arm64::CpuState writer_cpu{};
   Stepper writer{fixture, Fixture::task(false).pc};
   const auto write_once = [&] {
-    auto cpu = Fixture::task(false);
+    auto &cpu = writer_cpu;
+    cpu = Fixture::task(false);
     cpu.registers[8] = data_base + 64U;
     for (unsigned dispatch = 0; dispatch < 10U; ++dispatch)
       if (writer.block(cpu) == EngineEvent::system_call)
@@ -3414,6 +3777,7 @@ int main(int argc, char **argv) {
   ROW(rollback_leaves_the_state_at_the_load(0x1a32'0470, false));
   ROW(rollback_leaves_the_state_at_the_load(0x1a32'0471, true));
   ROW(linked_run_puts_back_what_it_overwrote(0x1a32'0480));
+  ROW(a_lost_linked_pass_is_run_again_and_nothing_else());
   ROW(linked_thumb_run_rolls_back_and_follows_a_code_change(0x1a32'04b0));
   ROW(fused_run_without_an_exit_is_a_link_target(0x1a32'0481));
   ROW(byte_and_halfword_runs(0x1a32'0404));
@@ -3421,6 +3785,7 @@ int main(int argc, char **argv) {
   ROW(two_threads_count_exactly(0x1a32'0407));
   ROW(two_threads_through_kuser_cmpxchg(0x1a32'040a));
   ROW(ordinary_store_beats_the_reservation(0x1a32'0408));
+  ROW(stepper_runs_a_state_of_its_own(0x1a32'048f));
   ROW(monitor_ends_as_a_whole(0x1a32'0490));
   ROW(clrex_ends_its_block(0x1a32'0491));
   ROW(clrex_in_an_it_block(0x1a32'0492));

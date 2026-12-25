@@ -98,18 +98,50 @@ nonisolated extension JitStatus {
 }
 
 #if !NO_JIT
+/// Where this process runs, for the words of Home's JIT status: in its own
+/// installation, or inside another application (`HostedRun`), where nothing
+/// is opened from StikDebug's list and a new process means the host's.
+nonisolated enum JitHosting: Equatable, Sendable {
+    /// An ordinary install.
+    case installed
+    /// Another application hosts this process; `name` is what it shows for
+    /// itself, nil where it gives none (`HostedRun.hostDisplayName`). The name
+    /// is drawn in the status and goes nowhere else.
+    case hosted(name: String?)
+
+    /// Where the process runs whose executable the system says is at
+    /// `executablePath` and whose main bundle is at `mainBundlePath`
+    /// (`HostedRun.isHosted`); the name is the host's own, read from its
+    /// Info.plist.
+    static func of(executablePath: String?, mainBundlePath: String?) -> JitHosting {
+        guard let executablePath,
+            HostedRun.isHosted(executablePath: executablePath, mainBundlePath: mainBundlePath)
+        else { return .installed }
+        return .hosted(name: HostedRun.hostDisplayName(executablePath: executablePath))
+    }
+}
+
 extension JitStatus.State {
     /// The row's look: its mark, title and the one step, with the words the
     /// design gave each state.
-    var look: JitStatusLook {
-        switch self {
-        case .off: .off
-        case .preparing: .preparing
-        case .active: .active
-        case .needsReopen: .needsReopen
-        case .failed: .failed
-        case .waiting: .waiting
-        case .timedOut: .timedOut
+    var look: JitStatusLook { look(hosting: .installed) }
+
+    /// The row's look where the process runs as `hosting` says. Only the
+    /// steps that send the person to StikDebug's list change in a hosted run,
+    /// where it holds the host and not Andarium: the off state, the CPU or
+    /// memory that changed, and a preparation that failed.
+    func look(hosting: JitHosting) -> JitStatusLook {
+        switch (self, hosting) {
+        case (.off, .hosted): .offHosted
+        case (.needsReopen, .hosted(let name)): .needsReopenHosted(by: name)
+        case (.failed, .hosted(let name)): .failedHosted(by: name)
+        case (.off, _): .off
+        case (.preparing, _): .preparing
+        case (.active, _): .active
+        case (.needsReopen, _): .needsReopen
+        case (.failed, _): .failed
+        case (.waiting, _): .waiting
+        case (.timedOut, _): .timedOut
         }
     }
 }

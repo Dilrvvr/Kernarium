@@ -11,26 +11,57 @@ it). The blocks the framework allocates for the component have the maximum
 input size, but a client of the block model allocates its own: CTS
 DecoderBlockModelTest uses blocks of 1 MiB, so the first QBUF failed, the
 decoder went into the error state and MediaCodec.stop() threw. Copy a
-block smaller than the maximum input size into a block of a pooled linear
-allocator, once per input, and queue the copy. A secure block is left alone.
+block smaller than the coded buffers the device negotiated into a block
+of a pooled linear allocator, once per input, and queue the copy. A secure
+block is left alone.
+
+The size to compare with is the one the device settled on when the
+decoder started, which the decoder reports, and not the maximum input
+size. The maximum follows the picture size up when a stream steps up (720p
+to 4K, say), while the blocks a client keeps stay as large as they were
+and the device still takes them: against the maximum, every input in them
+would be copied, and each copy takes a pooled block of the larger size, up
+to 9 of 4 MiB at the framework's limit of pending inputs for a stream
+configured at 1080p or less (13 above). The pooled block is as large as
+the device's buffers: the device refuses a packet above that size, so a
+larger block would only hold what it cannot decode.
+
+The device reads a queued buffer after VIDIOC_QBUF has returned, and the
+decode request was the copy's only owner, so the pool handed the block
+to the next input while the device had yet to read it: the next packet
+overwrote the first bytes of the queued one. Hold every queued input
+block until its buffer is dequeued or the input queue stops.
+
+The driver passes the device no data offset, so the device reads a coded
+buffer from its first byte: a packet at an offset into its block was
+decoded together with everything before it. A client of the block model
+that puts its packets one after another in one block had every earlier
+picture decoded again, and the decoder failed on the repeated output.
+Stage such a packet as well, which puts it at the start of its block.
 ---
- components/DecodeComponent.cpp                | 53 ++++++++++++++++++-
- .../v4l2_codec2/components/DecodeComponent.h  |  4 ++
- 2 files changed, 56 insertions(+), 1 deletion(-)
+ components/DecodeComponent.cpp                | 63 ++++++++++++++++++-
+ components/DecodeInterface.cpp                |  1 +
+ .../v4l2_codec2/components/DecodeComponent.h  |  6 ++
+ .../v4l2_codec2/components/VideoDecoder.h     |  4 ++
+ v4l2/V4L2Decoder.cpp                          | 13 +++-
+ v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h   | 11 ++++
+ 6 files changed, 95 insertions(+), 3 deletions(-)
 
 diff --git a/components/DecodeComponent.cpp b/components/DecodeComponent.cpp
-index a428ce80628236b58204302899967be38c4eb758..85db1e782a4e654af59138316a738a6ed399533c 100644
+index a428ce80628236b58204302899967be38c4eb758..80bba291d876fcc8668fd538d78e77320ab999fc 100644
 --- a/components/DecodeComponent.cpp
 +++ b/components/DecodeComponent.cpp
-@@ -11,6 +11,7 @@
+@@ -11,7 +11,9 @@
  #include <inttypes.h>
  #include <linux/videodev2.h>
  #include <stdint.h>
 +#include <string.h>
  
++#include <algorithm>
  #include <memory>
  
-@@ -309,6 +310,7 @@ void DecodeComponent::releaseTask() {
+ #include <C2.h>
+@@ -309,6 +311,7 @@ void DecodeComponent::releaseTask() {
  
      mWeakThisFactory.InvalidateWeakPtrs();
      mDecoder = nullptr;
@@ -38,11 +69,12 @@ index a428ce80628236b58204302899967be38c4eb758..85db1e782a4e654af59138316a738a6e
  }
  
  c2_status_t DecodeComponent::setListener_vb(const std::shared_ptr<C2Component::Listener>& listener,
-@@ -496,10 +498,59 @@ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work)
+@@ -496,10 +499,68 @@ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work)
      processWorkBuffer(bitstreamId, linearBlock);
  }
  
-+bool DecodeComponent::stageInput(const C2ConstLinearBlock& input, C2ConstLinearBlock* staged) {
++bool DecodeComponent::stageInput(const C2ConstLinearBlock& input, size_t stagedSize,
++                                 C2ConstLinearBlock* staged) {
 +    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
 +
 +    if (!mInputStagingPool) {
@@ -54,26 +86,29 @@ index a428ce80628236b58204302899967be38c4eb758..85db1e782a4e654af59138316a738a6e
 +        c2_status_t status = CreateCodec2BlockPool(C2PlatformAllocatorStore::DMABUFHEAP,
 +                                                   std::move(sharedThis), &mInputStagingPool);
 +        if (status != C2_OK) {
-+            ALOGE("Failed to create the pool for staging small input blocks: %d", status);
++            ALOGE("Failed to create the pool for staging input blocks: %d", status);
 +            return false;
 +        }
 +    }
 +
 +    std::shared_ptr<C2LinearBlock> block;
 +    c2_status_t status = mInputStagingPool->fetchLinearBlock(
-+            mIntfImpl->getInputBufferSize(),
-+            C2MemoryUsage(C2MemoryUsage::CPU_READ | C2MemoryUsage::CPU_WRITE), &block);
++            stagedSize, C2MemoryUsage(C2MemoryUsage::CPU_READ | C2MemoryUsage::CPU_WRITE), &block);
 +    if (status != C2_OK) {
-+        ALOGE("Failed to fetch a block for staging a small input block: %d", status);
++        ALOGE("Failed to fetch a block for staging an input block: %d", status);
 +        return false;
 +    }
 +
 +    C2WriteView writeView = block->map().get();
 +    C2ReadView readView = input.map().get();
-+    if (writeView.error() != C2_OK || readView.error() != C2_OK ||
-+        writeView.capacity() < readView.capacity()) {
-+        ALOGE("Failed to map the blocks for staging a small input block: %d, %d",
++    if (writeView.error() != C2_OK || readView.error() != C2_OK) {
++        ALOGE("Failed to map the blocks for staging an input block: %d, %d",
 +              writeView.error(), readView.error());
++        return false;
++    }
++    if (writeView.capacity() < readView.capacity()) {
++        ALOGE("An input of %zu bytes does not fit the %zu bytes of the device's coded buffers",
++              static_cast<size_t>(readView.capacity()), static_cast<size_t>(writeView.capacity()));
 +        return false;
 +    }
 +    memcpy(writeView.base(), readView.data(), readView.capacity());
@@ -83,13 +118,18 @@ index a428ce80628236b58204302899967be38c4eb758..85db1e782a4e654af59138316a738a6e
 +
  void DecodeComponent::processWorkBuffer(const int32_t bitstreamId,
                                          const C2ConstLinearBlock& linearBlock) {
-+    // The device takes a coded buffer in a dma-buf as large as the buffers it negotiated, and the
-+    // client of the block model may hand over a smaller block, which the device refuses. Such a
-+    // block is staged in a pooled block of the negotiated size; the blocks the component
-+    // allocates itself are that large and are queued as they are.
++    // The device takes a coded buffer in a dma-buf as large as the buffers it negotiated, and reads
++    // it from its first byte, since the driver passes it no data offset. A client may hand over a
++    // smaller block (the block model), which the device refuses, or data at an offset into its
++    // block, of which the device would read everything before it as well. Such an input is staged
++    // at the start of a pooled block; any other is queued as it is, whatever the maximum input
++    // size has grown to since the decoder started. The pooled block is as large as the device's
++    // buffers: the device refuses a packet above that size, so a larger block would only hold what
++    // it cannot decode.
 +    C2ConstLinearBlock input = linearBlock;
-+    if (!mIsSecure && input.capacity() < mIntfImpl->getInputBufferSize() &&
-+        !stageInput(linearBlock, &input)) {
++    const size_t deviceSize = mDecoder->codedBufferSize();
++    const bool inPlace = input.capacity() >= deviceSize && input.offset() == 0;
++    if (!mIsSecure && !inPlace && !stageInput(linearBlock, deviceSize, &input)) {
 +        reportError(C2_NO_MEMORY);
 +        return;
 +    }
@@ -99,25 +139,135 @@ index a428ce80628236b58204302899967be38c4eb758..85db1e782a4e654af59138316a738a6e
      if (!buffer) {
          reportError(C2_CORRUPTED);
          return;
+diff --git a/components/DecodeInterface.cpp b/components/DecodeInterface.cpp
+index d882db3342bada2a134e20fdb1170942471f3e40..de5e076e70de30fdac01b9ce16f5d480c6bcdc2a 100644
+--- a/components/DecodeInterface.cpp
++++ b/components/DecodeInterface.cpp
+@@ -590,6 +590,7 @@ HalPixelFormat DecodeInterface::getOutputPixelFormat() const {
+ }
+ 
+ size_t DecodeInterface::getInputBufferSize() const {
++    Lock lock = this->lock();
+     return mMaxInputSize->value;
+ }
+ 
 diff --git a/components/include/v4l2_codec2/components/DecodeComponent.h b/components/include/v4l2_codec2/components/DecodeComponent.h
-index 23dd78cf4526a396ec80cfd662475d63892987a8..911128efd067e9930d5c4e3bb045a046eaf00911 100644
+index 23dd78cf4526a396ec80cfd662475d63892987a8..6c249ec7110346ba582060839fe48a93637fd9b6 100644
 --- a/components/include/v4l2_codec2/components/DecodeComponent.h
 +++ b/components/include/v4l2_codec2/components/DecodeComponent.h
-@@ -69,6 +69,8 @@ protected:
+@@ -69,6 +69,10 @@ protected:
      void processCSDWork(const int32_t bitstreamId, const C2Work* work);
      void processWork(const int32_t bitstreamId, const C2Work* work);
      void processWorkBuffer(const int32_t bitstreamId, const C2ConstLinearBlock& linearBlock);
-+    // Copy |input| into a block of the size the device takes, for a client's block that is smaller.
-+    bool stageInput(const C2ConstLinearBlock& input, C2ConstLinearBlock* staged);
++    // Copy |input| to the start of a pooled block of |stagedSize| bytes, for an input that the
++    // device cannot read in place.
++    bool stageInput(const C2ConstLinearBlock& input, size_t stagedSize,
++                    C2ConstLinearBlock* staged);
  
      // Get the buffer pool.
      std::unique_ptr<VideoFramePool> getVideoFramePool(const ui::Size& size,
-@@ -104,6 +106,8 @@ protected:
+@@ -104,6 +108,8 @@ protected:
      std::shared_ptr<Listener> mListener;
  
      std::unique_ptr<VideoDecoder> mDecoder;
-+    // The pool of the blocks a smaller input block of the client is staged in, created on first use.
++    // The pool of the blocks an input is staged in, created on first use.
 +    std::shared_ptr<C2BlockPool> mInputStagingPool;
      // The queue of works that haven't processed and sent to |mDecoder|.
      std::queue<std::unique_ptr<C2Work>> mPendingWorks;
      // The works whose input buffers are sent to |mDecoder|. The key is the
+diff --git a/components/include/v4l2_codec2/components/VideoDecoder.h b/components/include/v4l2_codec2/components/VideoDecoder.h
+index 623a9ada6e81dacb25f7c5826da15f12873e6a4f..dede9f7ac75a111fbbb5b50f8d0ef9c8eca046ba 100644
+--- a/components/include/v4l2_codec2/components/VideoDecoder.h
++++ b/components/include/v4l2_codec2/components/VideoDecoder.h
+@@ -36,6 +36,10 @@ public:
+ 
+     virtual ~VideoDecoder();
+ 
++    // The size in bytes of the coded buffers the device negotiated, which a block queued to it must
++    // be at least as large as. It does not change after the decoder starts.
++    virtual size_t codedBufferSize() const = 0;
++
+     virtual void decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB decodeCb) = 0;
+     virtual void drain(DecodeCB drainCb) = 0;
+     virtual void flush() = 0;
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index 83fad685e1cd020046159a7ee54f6605c593c0e4..6a8144be3582f1bb7f0405729b59e082b8f73e15 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -211,6 +211,7 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
+         return false;
+     }
+     ALOG_ASSERT(format->fmt.pix_mp.pixelformat == inputPixelFormat);
++    mCodedBufferSize = format->fmt.pix_mp.plane_fmt[0].sizeimage;
+ 
+     if (mInputQueue->allocateBuffers(kNumInputBuffers, V4L2_MEMORY_DMABUF) == 0) {
+         ALOGE("Failed to allocate input buffer.");
+@@ -511,7 +512,8 @@ void V4L2Decoder::pumpDecodeRequest() {
+             return;
+         }
+ 
+-        mLastDmaBufferId[inputBuffer->bufferId()] = *dma_buf_id;
++        const size_t v4l2Id = inputBuffer->bufferId();
++        mLastDmaBufferId[v4l2Id] = *dma_buf_id;
+ 
+         auto request = std::move(mDecodeRequests.front());
+         mDecodeRequests.pop();
+@@ -539,6 +541,7 @@ void V4L2Decoder::pumpDecodeRequest() {
+             return;
+         }
+ 
++        mInputAtDevice[v4l2Id] = std::move(request.buffer);
+         mPendingDecodeCbs.insert(std::make_pair(bitstreamId, std::move(request.decodeCb)));
+     }
+ }
+@@ -586,7 +589,10 @@ void V4L2Decoder::flush() {
+     }
+     mFrameAtDevice.clear();
+ 
+-    mInputQueue->streamoff();
++    // The device may read an input until its queue has stopped.
++    if (mInputQueue->streamoff()) {
++        mInputAtDevice.clear();
++    }
+ 
+     // Streamon both V4L2 queues.
+     mInputQueue->streamon();
+@@ -641,6 +647,9 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
+ 
+         inputDequeued = true;
+ 
++        // The device has read the input, so its block may be used again.
++        mInputAtDevice.erase(dequeuedBuffer->bufferId());
++
+         // Run the corresponding decode callback.
+         int32_t id = dequeuedBuffer->getTimeStamp().tv_sec;
+         ALOGV("DQBUF from input queue, bitstreamId=%d", id);
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+index 3a35831e9e86fcaa7edd51202e47429cefda64c3..ae77375e5633cbd82db175bdde754d096584efa2 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -45,6 +45,7 @@ public:
+             GetOutputFormatCB getOutputFormatCb = GetOutputFormatCB());
+     ~V4L2Decoder() override;
+ 
++    size_t codedBufferSize() const override { return mCodedBufferSize; }
+     void decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB decodeCb) override;
+     void drain(DecodeCB drainCb) override;
+     void flush() override;
+@@ -150,6 +151,16 @@ private:
+     ui::Size mCodedSize;
+     Rect mVisibleRect;
+ 
++    // The size of the coded buffers the device settled on for the input queue: the smallest dma-buf
++    // it takes.
++    size_t mCodedBufferSize = 0;
++
++    // The input buffers queued to the device, mapped using V4L2 buffer ID. The device reads the
++    // dma-buf of one after VIDIOC_QBUF has returned, so its block is held until the buffer is
++    // dequeued or the input queue stops: a block staged from a pool has no other owner, and the
++    // pool would hand it to the next input. At most kNumInputBuffers are held.
++    std::map<size_t, std::unique_ptr<ConstBitstreamBuffer>> mInputAtDevice;
++
+     // Currently enqueued frame at the deocder device, mapped using V4L2 buffer ID.
+     std::map<size_t, std::unique_ptr<VideoFrame>> mFrameAtDevice;
+ 

@@ -15,14 +15,33 @@ final class LiveMediaSettings {
 
 /// What the runtime keeps while Android's media is passed through: the one
 /// guest run's reader, observers and card, which exist only for an image that
-/// offers the passthrough.
+/// offers the passthrough. A build without background modes
+/// (`NO_BACKGROUND_MODES`) keeps only the effects: nothing observes the
+/// guest's sound or the audio session for a policy that never keeps a guest
+/// behind the screen.
 @MainActor
 final class LiveMedia {
     var effects: LiveMediaEffects?
-    var audio: AudioActivityBridge?
     /// Where the output's state is read from: the runtime, unless a test says
     /// otherwise.
-    var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = AudioActivityBridge.runtimeState
+    var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = LiveMedia.runtimeAudioState
+    /// Whether the guest gave its sound output something audible within the last `window`: the runtime's answer,
+    /// unless a test says otherwise.
+    var audioHeard: @MainActor (_ window: Duration) -> Bool = LiveMedia.runtimeAudioHeard
+
+    static func runtimeAudioState() -> (stream: Int32, silence: Int32)? {
+        var stream: Int32 = 0
+        var silence: Int32 = 0
+        guard kernarium_runtime_loader_audio_activity(&stream, &silence) == 0 else { return nil }
+        return (stream, silence)
+    }
+
+    static func runtimeAudioHeard(within window: Duration) -> Bool {
+        kernarium_runtime_loader_audio_heard(UInt32(window / .milliseconds(1))) == 1
+    }
+
+    #if !NO_BACKGROUND_MODES
+    var audio: AudioActivityBridge?
     var session: AudioSessionObserver?
     var channel: MediaChannel?
     /// The card and the commands belong to the process: iOS keeps the handlers
@@ -35,8 +54,10 @@ final class LiveMedia {
     var active = false
     /// How often a guest kept behind its screen is written back.
     nonisolated static let syncInterval: Duration = .seconds(60)
+    #endif
 }
 
+#if !NO_BACKGROUND_MODES
 /// The minute's write-back of a guest kept behind its screen, for the run that
 /// began it: a run that ended or restarted takes its minute with it, and the
 /// next `update` of the run that stands begins another.
@@ -82,6 +103,7 @@ final class MediaMinuteSync {
 
     var isRunning: Bool { task != nil }
 }
+#endif
 
 extension LiveRuntime {
     /// The mode in force: the person's choice where it works on this image,
@@ -89,6 +111,17 @@ extension LiveRuntime {
     var effectiveBackgroundMode: BackgroundMode {
         guard let model else { return .pause }
         return model.backgroundOffer.effective(model.guest?.background ?? .default)
+    }
+
+    /// Whether something plays in Android now (`KeyBarSlidePacer.somethingPlays`): what the runtime says at this
+    /// moment of the guest's sound output and of what was heard, and the media session as last read. False where
+    /// the runtime cannot say.
+    var androidPlays: Bool {
+        guard let output = media.audioState() else { return false }
+        return KeyBarSlidePacer.somethingPlays(
+            outputRuns: output.stream == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED),
+            heard: media.audioHeard(KeyBarSlidePacer.heardWindow),
+            sessionPlays: pause.mediaState.session?.isPlaying == true)
     }
 
     /// What the run is doing, for the rule's first condition.
@@ -106,21 +139,30 @@ extension LiveRuntime {
     /// keeps it. iOS's interruptions and route changes, and the guest's sound,
     /// are observed on every image (`beginSessionObserver`,
     /// `beginSoundObserver`): a window that is kept for a guest that plays
-    /// needs the sound whether or not the image has a reader.
+    /// needs the sound whether or not the image has a reader. A build without
+    /// background modes has no window and no reader: it observes neither (the
+    /// sound that plays in front is the output's own, and the policy has no
+    /// use for what the output says of it), and the run still owns the work it
+    /// asks of the runtime.
     func beginMedia() {
+        #if NO_BACKGROUND_MODES
+        pauseEffects.owner.advance()
+        #else
         beginSessionObserver()
         // After the channel, where there is one, so that it hears what the
         // output already is.
         defer { beginSoundObserver() }
         guard let model, model.mediaPassthroughOffered, !media.active,
-              let source = makeMediaSource(operations)
+            let source = makeMediaSource(operations)
         else { return }
         media.active = true
         pauseEffects.owner.advance()
-        let center = media.nowPlaying ?? NowPlayingCenter(
-            sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
-            apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
-            handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
+        let center =
+            media.nowPlaying
+            ?? NowPlayingCenter(
+                sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
+                apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
+                handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
         center.refresh = { [weak self] in self?.updateNowPlaying() }
         media.nowPlaying = center
         // The pictures of the source, where it has any, for the card.
@@ -128,8 +170,10 @@ extension LiveRuntime {
         let channel = MediaChannel(source: source, pause: pause, timers: LivePauseTimers())
         media.channel = channel
         media.effects?.dispatch = { [weak channel] op, package in channel?.send(op, to: package) }
+        #endif
     }
 
+    #if !NO_BACKGROUND_MODES
     /// The guest's sound, as the runtime reports it, reaches the policy (and
     /// the reader's channel where there is one) on every image.
     private func beginSoundObserver() {
@@ -151,9 +195,13 @@ extension LiveRuntime {
         media.session = session
         session.start()
     }
+    #endif
 
     /// The run ended: what it showed goes, and what it held.
     func endMedia() {
+        #if NO_BACKGROUND_MODES
+        pauseEffects.owner.advance()
+        #else
         media.session?.stop()
         media.session = nil
         media.audio?.uninstall()
@@ -170,6 +218,7 @@ extension LiveRuntime {
         media.minute.stop()
         media.cardTimer?.cancel()
         media.cardTimer = nil
+        #endif
     }
 
     /// The guest restarted itself and its new kernel is up: nothing of what the
@@ -178,9 +227,11 @@ extension LiveRuntime {
     func guestRestartedMedia() {
         pauseEffects.owner.advance()
         pause.guestDidRestart()
+        #if !NO_BACKGROUND_MODES
         media.channel?.reset()
         media.audio?.reset()
         media.audio?.sync()
+        #endif
     }
 
     // MARK: What the host shows
@@ -188,11 +239,15 @@ extension LiveRuntime {
     /// What the host knows of the media, or the phase, changed: the card and
     /// the commands follow, and so does the minute's write-back.
     func mediaChanged() {
+        #if !NO_BACKGROUND_MODES
         updateNowPlaying()
         updateMediaSync()
+        #endif
+        model?.updateOutputMix()
         updateSpaceWatch()
     }
 
+    #if !NO_BACKGROUND_MODES
     /// Shows the card the plan decides, and looks at it again when it ages: a
     /// paused card goes ten minutes after the media last played.
     func updateNowPlaying() {
@@ -200,7 +255,8 @@ extension LiveRuntime {
         let now = MonotonicClock.continuousSeconds()
         let state = pause.mediaState
         let plan = NowPlayingPlan.make(
-            state: state, mode: effectiveBackgroundMode, now: now, appLabel: center.appLabel(for: state.session?.package))
+            state: state, mode: effectiveBackgroundMode, now: now,
+            appLabel: center.appLabel(for: state.session?.package))
         center.show(plan, now: now, run: pause.guestRun)
         media.cardTimer?.cancel()
         media.cardTimer = nil
@@ -233,4 +289,5 @@ extension LiveRuntime {
         guard pause.keepsGuestRunning else { return }
         pauseEffects.syncGuest(reason: "memory warning")
     }
+    #endif
 }

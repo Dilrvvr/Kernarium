@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -41,17 +42,35 @@ constexpr std::array<std::string_view, 5> storagePrefixes {
 	"ubd", "initrd", "root=", "rootfstype=", "--aot-release="};
 constexpr std::string_view bootDevicesPrefix{"androidboot.boot_devices="};
 
+/* What `step` throws of the release's own files is a SystemImageError. Of the
+ * system's failures only a file that is not there says that. */
+template <typename Step> auto releaseStep(Step &&step)
+{
+	try {
+		return step();
+	} catch (const std::invalid_argument &error) {
+		throw SystemImageError(error.what());
+	} catch (const std::system_error &error) {
+		if (error.code() != std::errc::no_such_file_or_directory &&
+		    error.code() != std::errc::not_a_directory)
+			throw;
+		throw SystemImageError(error.what());
+	}
+}
+
 void validateSystemDisk(const Layout &layout, const std::filesystem::path &path)
 {
 	struct stat details {};
 	if (lstat(path.c_str(), &details) != 0 || !S_ISREG(details.st_mode))
-		throw std::invalid_argument(
+		throw SystemImageError(
 			"the Android system disk is not a regular file: " + path.string());
 	if (access(path.c_str(), R_OK) != 0)
-		throw std::invalid_argument("the Android system disk is not readable");
+		throw SystemImageError("the Android system disk is not readable");
 	validateUbdPath(path, "Android system disk");
-	const File disk(path);
-	verifyGpt(disk, layout.systemGpt(), "the Android system disk");
+	releaseStep([&] {
+		const File disk(path);
+		verifyGpt(disk, layout.systemGpt(), "the Android system disk");
+	});
 }
 
 /* The ramdisk of a kernel-less boot image v4 that fills `available` bytes from
@@ -162,6 +181,19 @@ FileRange rootBootRamdisk(const File &file)
 	return range;
 }
 
+/* What `step` throws of the root image is a RootImageError, so that a caller
+ * tells it from a failure of the system or the data disk. */
+template <typename Step> auto rootImageStep(Step &&step)
+{
+	try {
+		return step();
+	} catch (const std::invalid_argument &error) {
+		throw RootImageError(error.what());
+	} catch (const std::system_error &error) {
+		throw RootImageError(error.what());
+	}
+}
+
 std::array<std::byte, bootloaderMessageSize> readBootloaderMessage(
 	const Layout &layout, const std::filesystem::path &dataDisk)
 {
@@ -205,11 +237,16 @@ bool startsWithAny(std::string_view argument,
 
 } // namespace
 
+Layout readReleaseLayout(const std::filesystem::path &release)
+{
+	return releaseStep([&] { return readLayout(release / releaseLayout); });
+}
+
 Storage::Storage(std::filesystem::path release, std::filesystem::path dataDisk)
 	: release_(requireAbsolute(std::move(release), "Android release")),
 	  systemDisk_(release_ / releaseSystemDisk),
 	  dataDisk_(requireAbsolute(std::move(dataDisk), "Android data disk")),
-	  layout_(readLayout(release_ / releaseLayout))
+	  layout_(readReleaseLayout(release_))
 {
 	validate();
 }
@@ -239,16 +276,18 @@ BootSelection Storage::selectBoot(BootMode requestedMode, RootMode root) const
 	if (root != RootMode::off && root != RootMode::on)
 		throw std::invalid_argument("unknown Android root mode");
 	validate();
-	const File system(systemDisk_);
-	const auto stock = bootRamdisk(system, layout_.systemPartition("init_boot"));
-	const auto recovery = bootRamdisk(system, layout_.systemPartition("recovery"));
+	const auto [stock, recovery] = releaseStep([this] {
+		const File system(systemDisk_);
+		return std::pair{
+			bootRamdisk(system, layout_.systemPartition("init_boot")),
+			bootRamdisk(system, layout_.systemPartition("recovery"))};
+	});
 	/* Opened once: what is validated below is this descriptor's file. */
 	const std::optional<File> rootImage = root == RootMode::on
-		? openRootImage(release_)
+		? rootImageStep([this] { return openRootImage(release_); })
 		: std::optional<File>{};
 	if (root == RootMode::on && !rootImage)
-		throw std::invalid_argument(
-			"this Android release carries no root boot image");
+		throw RootImageError("this Android release carries no root boot image");
 	auto selected = requestedMode;
 	if (requestedMode == BootMode::automatic) {
 		const auto message = readBootloaderMessage(layout_, dataDisk_);
@@ -266,8 +305,10 @@ BootSelection Storage::selectBoot(BootMode requestedMode, RootMode root) const
 	if (root == RootMode::off)
 		return BootSelection{selected, stock, {}};
 	const auto image = release_ / releaseRootBootImage;
-	validateUbdPath(image, "Android root boot image");
-	return BootSelection{selected, rootBootRamdisk(*rootImage), image};
+	return rootImageStep([&] {
+		validateUbdPath(image, "Android root boot image");
+		return BootSelection{selected, rootBootRamdisk(*rootImage), image};
+	});
 }
 
 bool Storage::consumeBootloaderCommand() const
@@ -342,46 +383,6 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label)
 			" path is unusable as a UBD device");
 }
 
-std::string withoutQuotes(std::string_view text)
-{
-	std::string plain;
-	plain.reserve(text.size());
-	for (const char character : text)
-		if (character != '"' && character != '\'')
-			plain.push_back(character);
-	return plain;
-}
-
-/* Whether `word`, quotes removed, is one the launcher sets itself: it starts
- * with `prefix`, or `prefix` ends in `=` and the word is that key with no value.
- * Android's init reads a bare key as an empty property and keeps the first word
- * of a key, so a bare key ahead of the launcher's own word would shadow it. */
-static bool namesPrefix(std::string_view word, std::string_view prefix)
-{
-	if (word.starts_with(prefix))
-		return true;
-	return prefix.ends_with('=') &&
-	       word == prefix.substr(0, prefix.size() - 1);
-}
-
-bool carriesPrefix(std::string_view text, std::string_view prefix)
-{
-	constexpr std::string_view separators{" \n\t"};
-	std::size_t cursor = 0;
-	while (cursor < text.size()) {
-		const auto begin = text.find_first_not_of(separators, cursor);
-		if (begin == std::string_view::npos)
-			break;
-		const auto end = std::min(text.find_first_of(separators, begin),
-					  text.size());
-		if (namesPrefix(withoutQuotes(text.substr(begin, end - begin)),
-				prefix))
-			return true;
-		cursor = end;
-	}
-	return false;
-}
-
 /* Android's reader groups words that stand between two `"` and removes
  * the quotes, so a group that spans white space, or a quote that never
  * closes, is one argument there but several (or a different one) in the
@@ -393,8 +394,7 @@ static bool hasQuotedGroup(std::string_view text)
 	for (const char character : text) {
 		if (character == '"')
 			open = !open;
-		else if (open && (character == ' ' || character == '\n' ||
-				  character == '\t'))
+		else if (open && isCommandLineSeparator(character))
 			return true;
 	}
 	return open;
@@ -407,7 +407,7 @@ std::vector<std::string> readKernelCommandLine(
 	struct stat details {};
 	if (lstat(path.c_str(), &details) != 0 || !S_ISREG(details.st_mode) ||
 	    details.st_size < 0)
-		throw std::runtime_error(
+		throw SystemImageError(
 			"the kernel command line is missing or unsafe: " +
 			path.string());
 	std::string text(static_cast<std::size_t>(details.st_size), '\0');
@@ -424,24 +424,24 @@ std::vector<std::string> readKernelCommandLine(
 	 * none for the comparisons below: a bare key with one after it would pass
 	 * as another word and shadow the launcher's own. */
 	if (text.find('\0') != std::string::npos)
-		throw std::invalid_argument(
+		throw SystemImageError(
 			"the release kernel command line contains a NUL byte");
 
 	/* Before any word is dropped or the launcher appends its own. */
 	if (hasQuotedGroup(text))
-		throw std::invalid_argument(
+		throw SystemImageError(
 			"the release kernel command line has a quoted group that "
 			"spans words or a quote that never closes");
 
 	std::vector<std::string> arguments;
 	bool bootDevices = false;
-	constexpr std::string_view separators{" \n\t"};
 	std::size_t cursor = 0;
 	while (cursor < text.size()) {
-		const auto begin = text.find_first_not_of(separators, cursor);
+		const auto begin =
+			text.find_first_not_of(commandLineSeparators, cursor);
 		if (begin == std::string::npos)
 			break;
-		cursor = std::min(text.find_first_of(separators, begin),
+		cursor = std::min(text.find_first_of(commandLineSeparators, begin),
 			text.size());
 		const std::string_view written{text.data() + begin,
 			cursor - begin};
@@ -463,18 +463,18 @@ std::vector<std::string> readKernelCommandLine(
 			continue;
 		for (const auto prefix : launcherPrefixes)
 			if (namesPrefix(argument, prefix))
-				throw std::invalid_argument(
+				throw SystemImageError(
 					"the release kernel command line sets " +
 					std::string{prefix} +
 					", which the launcher fixes");
 		if (startsWithAny(argument, storagePrefixes))
-			throw std::invalid_argument(
+			throw SystemImageError(
 				"the release kernel command line sets " +
 				argument +
 				", which names a block device or ramdisk the launcher fixes");
 		if (argument.starts_with(bootDevicesPrefix)) {
 			if (argument != bootDevicesArgument || bootDevices)
-				throw std::invalid_argument(
+				throw SystemImageError(
 					"the release kernel command line must name exactly " +
 					std::string{bootDevicesArgument} + " once");
 			bootDevices = true;
@@ -482,10 +482,10 @@ std::vector<std::string> readKernelCommandLine(
 		arguments.emplace_back(written);
 	}
 	if (arguments.empty())
-		throw std::invalid_argument(
+		throw SystemImageError(
 			"the release kernel command line is empty");
 	if (!bootDevices)
-		throw std::invalid_argument(
+		throw SystemImageError(
 			"the release kernel command line lacks " +
 			std::string{bootDevicesArgument});
 	return arguments;

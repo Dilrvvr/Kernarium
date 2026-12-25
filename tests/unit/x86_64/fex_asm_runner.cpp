@@ -483,6 +483,7 @@ struct Configuration final {
 	bool force_wrap{};
 	bool timestamp_faults{};
 	std::optional<std::uint64_t> resume_at{};
+	std::optional<std::uint64_t> read_fault{};
 	uml::cpu::x86_64::ExecutionMode mode{
 		uml::cpu::x86_64::ExecutionMode::long64};
 };
@@ -632,6 +633,17 @@ template<std::unsigned_integral Value>
 			error = "FEX_X87REDUCEDPRECISION selects a reduced-precision "
 				"x87 mode the engine does not implement";
 			return false;
+		}
+		if (key == "UML_X86_CORPUS_READ_FAULT") {
+			std::uint64_t address{};
+			const auto parsed = std::from_chars(value.data(),
+				value.data() + value.size(), address, 16);
+			if (configuration.read_fault || parsed.ec != std::errc{} ||
+				parsed.ptr != value.data() + value.size()) {
+				error = "invalid corpus read fault address";
+				return false;
+			}
+			configuration.read_fault = address;
 		}
 		cursor = static_cast<std::size_t>(value_end - bytes.begin()) + 1U;
 	}
@@ -904,6 +916,11 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
 {
 	if (opcode.empty() || opcode.front() != std::byte{0xf4})
 		return std::nullopt;
+	if (configuration.read_fault) {
+		print_result("result_mismatch", retired, cpu.rip, opcode,
+			"reached HLT before expected read fault", test);
+		return 1;
+	}
 	std::string status;
 	std::string detail;
 	const auto passed = compare_registers(configuration, cpu, status, detail);
@@ -911,6 +928,28 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
 		print_result(status, retired, cpu.rip, opcode, detail, test);
 		if (capture_results)
 			report_stop_state(cpu, {});
+	}
+	return passed ? 0 : 1;
+}
+
+[[nodiscard]] std::optional<int> finish_at_read_fault(
+	const Configuration &configuration, uml::cpu::x86_64::CpuState &cpu,
+	std::span<const std::byte> opcode, const uml::cpu::FaultInfo &fault,
+	std::size_t retired, bool quiet_success, std::string_view test)
+{
+	if (!configuration.read_fault)
+		return std::nullopt;
+	std::string status = "result_mismatch";
+	std::string detail = "wrong access kind or address for expected read fault";
+	const auto matching_fault = fault.access == uml::memory::MemoryAccess::read &&
+		fault.address == *configuration.read_fault && !fault.alignment;
+	const auto passed = matching_fault &&
+		compare_registers(configuration, cpu, status, detail);
+	if (!passed || !quiet_success) {
+		if (passed)
+			detail = "read fault with expected state";
+		print_result(status, retired, cpu.rip, opcode, detail, test);
+		report_stop_state(cpu, fault);
 	}
 	return passed ? 0 : 1;
 }
@@ -972,12 +1011,13 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
  * --require-growth then requires to have happened. */
 uml::cpu::x86_64::jit::FexEngineOptions jit_options{};
 bool require_growth = false;
-/* --code-buffer-bytes fixes each address space's code buffer at a small size,
- * so that a compile finds it full and starts it over; --require-wraps then
- * requires at least that many of those restarts. */
+/* --code-pool-bytes gives the engine a small code pool, whole from the start,
+ * so that it gives segments up; --require-wraps then requires at least that
+ * many of them. */
 std::uint64_t required_wraps = 0;
-/* --require-splits requires at least that many units too large for the
- * fixed buffer, which the engine then compiles from fewer instructions. */
+/* --require-splits requires at least that many units too large for a
+ * segment of the pool, which the engine then compiles from fewer
+ * instructions. */
 std::uint64_t required_splits = 0;
 /* --emitted-registers: check that no block FEXCore emits for the corpus
  * names x18 (fex_emitted_registers.hpp). */
@@ -1139,31 +1179,39 @@ public:
 		uml::cpu::ExecutionResult out{};
 		std::size_t done = 0;
 		while (done < limit) {
-			BuildResult built{};
-			const Program *program{};
-			if (dispatch_ == Dispatch::cached) {
-				if (prepared_code_changes_ != sequences_.code_changes)
-					prepare();
-				const auto selected = executor_.select_program(memory_,
-					cpu.rip, cpu.execution_mode);
-				built.status = selected.status;
-				built.fault_address = selected.fault_address;
-				program = selected.program;
+			ExecuteResult result{};
+			if (cpu.execution_mode ==
+					uml::cpu::x86_64::ExecutionMode::compat32 &&
+				!cpu.flat_segments) {
+				result = segment_step(cpu, memory_, executor_, {}, 0, 1);
 			} else {
-				built = build(memory_, cpu.rip, cpu.execution_mode);
-				program = &built.program;
+				BuildResult built{};
+				const Program *program{};
+				if (dispatch_ == Dispatch::cached) {
+					if (prepared_code_changes_ != sequences_.code_changes)
+						prepare();
+					const auto selected = executor_.select_program(
+						memory_, cpu.rip, cpu.execution_mode);
+					built.status = selected.status;
+					built.fault_address = selected.fault_address;
+					program = selected.program;
+				} else {
+					built = build(memory_, cpu.rip, cpu.execution_mode);
+					program = &built.program;
+				}
+				if (built.status != BuildStatus::built || program == nullptr) {
+					using uml::cpu::ExitReason;
+					out.reason = built.status == BuildStatus::fetch_fault ?
+						ExitReason::memory_fault :
+						ExitReason::illegal_instruction;
+					if (built.status == BuildStatus::fetch_fault)
+						out.fault = {built.fault_address,
+							uml::memory::MemoryAccess::execute};
+					break;
+				}
+				result = execute(*program, cpu, memory_, executor_,
+					limit - done);
 			}
-			if (built.status != BuildStatus::built || program == nullptr) {
-				using uml::cpu::ExitReason;
-				out.reason = built.status == BuildStatus::fetch_fault ?
-					ExitReason::memory_fault :
-					ExitReason::illegal_instruction;
-				if (built.status == BuildStatus::fetch_fault)
-					out.fault = {built.fault_address, uml::memory::MemoryAccess::execute};
-				break;
-			}
-			const auto result = execute(*program, cpu, memory_, executor_,
-				limit - done);
 			done += result.retired_instructions;
 			if (dispatch_ == Dispatch::cached) {
 				prepared_code_changes_ =
@@ -1274,7 +1322,7 @@ private:
 	std::optional<JitHarness> small_buffer;
 	if (configuration.force_wrap) {
 		auto options = jit_options;
-		options.code_buffer_bytes = 65536;
+		options.code_pool_bytes = 65536;
 		small_buffer.emplace(options);
 	}
 	auto &harness = small_buffer ? *small_buffer : jit_harness();
@@ -1323,6 +1371,11 @@ private:
 			const auto marker = memory.snapshot(cpu.rip, 1);
 			if (!marker.empty() && marker.front() == std::byte{0xf4})
 				continue;
+		}
+		if (result.reason == uml::cpu::ExitReason::memory_fault) {
+			if (const auto finished = finish_at_read_fault(configuration, cpu,
+				memory.snapshot(cpu.rip, 15), result.fault, retired, quiet_success, test))
+				return *finished;
 		}
 		const auto status = result.reason ==
 			uml::cpu::ExitReason::memory_fault ? "memory_fault" :
@@ -1375,41 +1428,49 @@ private:
 			retired, quiet_success, test))
 			return *finished;
 
-		uml::cpu::x86_64::gadgets::BuildResult built{};
-		const uml::cpu::x86_64::gadgets::Program *program{};
-		if (dispatch == Dispatch::cached) {
-			if (prepared_code_changes != sequences.code_changes)
-				prepare();
-			const auto selected = executor.select_program(
-				memory, cpu.rip, cpu.execution_mode);
-			built.status = selected.status;
-			built.fault_address = selected.fault_address;
-			program = selected.program;
+		uml::cpu::x86_64::gadgets::ExecuteResult result{};
+		/* As the runtime does, a 32-bit program whose ES, SS or DS is not
+		 * flat runs one instruction at a time after its exact check. */
+		if (cpu.execution_mode == uml::cpu::x86_64::ExecutionMode::compat32 &&
+			!cpu.flat_segments) {
+			result = uml::cpu::x86_64::gadgets::segment_step(cpu, memory,
+				executor, {}, 0, 1);
 		} else {
-			built = uml::cpu::x86_64::gadgets::build(
-				memory, cpu.rip, cpu.execution_mode);
-			program = &built.program;
-		}
-		if (built.status != uml::cpu::x86_64::gadgets::BuildStatus::built ||
-			program == nullptr) {
-			std::string_view status = "illegal_instruction";
-			std::string_view detail = "decoder rejected opcode";
-			if (built.status ==
-				uml::cpu::x86_64::gadgets::BuildStatus::fetch_fault) {
-				status = "memory_fault";
-				detail = "instruction fetch fault";
-			} else if (built.status ==
-				uml::cpu::x86_64::gadgets::BuildStatus::allocation_failure) {
-				status = "allocation_failure";
-				detail = "gadget allocation failed";
+			uml::cpu::x86_64::gadgets::BuildResult built{};
+			const uml::cpu::x86_64::gadgets::Program *program{};
+			if (dispatch == Dispatch::cached) {
+				if (prepared_code_changes != sequences.code_changes)
+					prepare();
+				const auto selected = executor.select_program(
+					memory, cpu.rip, cpu.execution_mode);
+				built.status = selected.status;
+				built.fault_address = selected.fault_address;
+				program = selected.program;
+			} else {
+				built = uml::cpu::x86_64::gadgets::build(
+					memory, cpu.rip, cpu.execution_mode);
+				program = &built.program;
 			}
-			print_result(status, retired, cpu.rip, opcode, detail, test);
-			report_stop_state(cpu, {built.fault_address, uml::memory::MemoryAccess::execute});
-			return 1;
+			if (built.status != uml::cpu::x86_64::gadgets::BuildStatus::built ||
+				program == nullptr) {
+				std::string_view status = "illegal_instruction";
+				std::string_view detail = "decoder rejected opcode";
+				if (built.status ==
+					uml::cpu::x86_64::gadgets::BuildStatus::fetch_fault) {
+					status = "memory_fault";
+					detail = "instruction fetch fault";
+				} else if (built.status ==
+					uml::cpu::x86_64::gadgets::BuildStatus::allocation_failure) {
+					status = "allocation_failure";
+					detail = "gadget allocation failed";
+				}
+				print_result(status, retired, cpu.rip, opcode, detail, test);
+				report_stop_state(cpu, {built.fault_address, uml::memory::MemoryAccess::execute});
+				return 1;
+			}
+			result = uml::cpu::x86_64::gadgets::execute(*program, cpu,
+				memory, executor, instruction_limit - retired);
 		}
-		const auto remaining = instruction_limit - retired;
-		const auto result = uml::cpu::x86_64::gadgets::execute(
-			*program, cpu, memory, executor, remaining);
 		retired += result.retired_instructions;
 		if (dispatch == Dispatch::cached)
 			prepared_code_changes = executor.prepared_code_changes();
@@ -1422,6 +1483,11 @@ private:
 			const auto marker = memory.snapshot(cpu.rip, 1);
 			if (!marker.empty() && marker.front() == std::byte{0xf4})
 				continue;
+		}
+		if (result.event == uml::cpu::EngineEvent::memory_fault) {
+			if (const auto finished = finish_at_read_fault(configuration, cpu,
+				memory.snapshot(cpu.rip, 15), result.fault, retired, quiet_success, test))
+				return *finished;
 		}
 		if (result.event != uml::cpu::EngineEvent::continued) {
 			const auto status = result.event ==
@@ -1436,8 +1502,9 @@ private:
 				vector_general_protection : result.vector;
 			return 1;
 		}
-		if (result.instruction_budget_exhausted)
-			break;
+		/* The limit is the loop's: an instruction the engine runs on its
+		 * own, as after a segment check, reports its budget of one as
+		 * spent. */
 	}
 #endif
 	print_result("instruction_limit", retired, cpu.rip,
@@ -1922,10 +1989,11 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 #if UML_FEX_ASM_JIT
 	uml::testing::fex::EmittedRegisterScan emitted_registers;
 	if (check_emitted_registers) {
-		/* The engine installs FEXCore's executable-memory hooks with its
-		 * first context; wrap them before any case compiles. */
-		(void)jit_harness().begin(uml::cpu::x86_64::ExecutionMode::long64,
-			1);
+		/* An engine installs FEXCore's executable-memory hooks with its
+		 * first context, and takes its code pool with it. A first engine
+		 * installs them; wrap them before the harness's engine exists. */
+		(void)JitHarness{uml::cpu::x86_64::jit::FexEngineOptions{}}.begin(
+			uml::cpu::x86_64::ExecutionMode::long64, 1);
 		uml::testing::fex::EmittedRegisterScan::install();
 	}
 #endif
@@ -2039,20 +2107,20 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 	}
 	if (wraps < required_wraps) {
 		print_result("no_wrap", 0, 0, {},
-			"fewer compiles than required found the code buffer full");
+			"fewer segments than required were given up");
 		++failures;
 	}
 	if (splits < required_splits) {
 		print_result("no_split", 0, 0, {},
-			"fewer units than required were too large for the code buffer");
+			"fewer units than required were too large for a segment");
 		++failures;
 	}
 	if (check_emitted_registers && wraps != 0) {
-		/* A buffer that starts over writes new blocks over the old ones
-		 * the scan has not read, and leaves old bytes after the new. */
+		/* A segment that starts over writes new blocks over old ones the
+		 * scan has not read, and leaves old bytes after the new. */
 		print_result("wrapped", 0, 0, {},
-			"the code buffer started over during the scan; give the run "
-			"a larger --code-buffer-bytes");
+			"the code pool gave a segment up during the scan; give the "
+			"run a larger --code-pool-bytes");
 		++failures;
 	}
 #if UML_X86_TRANSLATED_CODE_REFERENCE
@@ -3342,6 +3410,115 @@ struct RetirementCase final {
 			.read_only = {{data + page_size, data + 2 * page_size}},
 			.expected_memory = {{data + page_size - bit.reach, std::move(unit)}}});
 	}
+	/* A fault between a shift or multiply and the instruction that replaces
+	 * its flags must report the flags of the instruction that completed,
+	 * which only an engine that recorded them can. Each case runs
+	 * mov $0x30000000, %ebx, loads RAX (EAX in compatibility mode), sets
+	 * ZF and PF with cmp %eax, %eax, runs `work`, then `fault`, which reads
+	 * or writes the absent page, then an ADD that replaces the flags. */
+	struct FlagsAtFault final {
+		std::string_view name;
+		std::uint64_t value;
+		std::vector<std::uint8_t> work;
+		std::size_t work_instructions;
+		std::vector<std::uint8_t> fault;
+		uml::memory::MemoryAccess access;
+		std::uint64_t mask;
+		std::uint64_t flags;
+		bool compat{};
+	};
+	using uml::cpu::x86_64::rflags_carry;
+	using uml::cpu::x86_64::rflags_overflow;
+	using uml::cpu::x86_64::rflags_sign;
+	/* A shift by one defines all flags but AF; by more, OF too. */
+	constexpr auto by_one = rflags_carry | rflags_parity | rflags_zero |
+		rflags_sign | rflags_overflow;
+	constexpr auto by_more = by_one & ~rflags_overflow;
+	constexpr auto multiplied = rflags_carry | rflags_overflow;
+	const std::vector<std::uint8_t> load{0x48, 0x8b, 0x0b};
+	const std::vector<std::uint8_t> store{0x48, 0x89, 0x0b};
+	const std::vector<std::uint8_t> add_from{0x48, 0x03, 0x13};
+	constexpr auto read = uml::memory::MemoryAccess::read;
+	const FlagsAtFault flags_at_fault[]{
+		{"shl-64-flags-at-a-load-fault", 0x8000'0000'0000'0001ULL,
+			{0x48, 0xd1, 0xe0}, 1, load, read, by_one,
+			rflags_carry | rflags_overflow},
+		{"shr-32-flags-at-a-load-fault", 0x8000'0000'0000'0003ULL,
+			{0xd1, 0xe8}, 1, load, read, by_one, rflags_carry},
+		{"sar-64-flags-at-a-store-fault", 0x8000'0000'0000'0000ULL,
+			{0x48, 0xc1, 0xf8, 0x3f}, 1, store,
+			uml::memory::MemoryAccess::write, by_more,
+			rflags_sign | rflags_parity},
+		{"shl-32-flags-at-a-memory-add-fault", 0x1000'0000ULL,
+			{0xc1, 0xe0, 0x04}, 1, add_from, read, by_more,
+			rflags_carry | rflags_zero | rflags_parity},
+		{"shl-8-flags-at-a-load-fault", 0x81, {0xd0, 0xe0}, 1, load, read,
+			by_one, rflags_carry | rflags_overflow},
+		{"sar-16-flags-at-a-memory-add-fault", 0x8001, {0x66, 0xd1, 0xf8}, 1,
+			add_from, read, by_one,
+			rflags_carry | rflags_sign | rflags_parity},
+		/* add %rax, %rax; shl $1, %rax: the shift replaces the ADD's flags
+		 * and keeps its own. */
+		{"shl-64-after-add-flags-at-a-load-fault", 0x4000'0000'0000'0000ULL,
+			{0x48, 0x01, 0xc0, 0x48, 0xd1, 0xe0}, 2, load, read, by_one,
+			rflags_carry | rflags_zero | rflags_parity |
+				rflags_overflow},
+		/* add %rax, %rax; shl $64, %rax, whose masked count is zero: the
+		 * ADD's flags remain. */
+		{"add-64-flags-after-a-zero-shift-at-a-load-fault",
+			0x8000'0000'0000'0000ULL,
+			{0x48, 0x01, 0xc0, 0x48, 0xc1, 0xe0, 0x40}, 2, load, read,
+			by_one, rflags_carry | rflags_zero | rflags_parity |
+				rflags_overflow},
+		{"imul-64-flags-at-a-load-fault", 0x7fff'ffff'2345'6789ULL,
+			{0x48, 0x0f, 0xaf, 0xc0}, 1, load, read, multiplied, multiplied},
+		{"imul-32-flags-at-a-memory-add-fault", 0x2345'6789ULL,
+			{0x0f, 0xaf, 0xc0}, 1, add_from, read, multiplied, multiplied},
+		{"imul-64-without-overflow-flags-at-a-load-fault", 3,
+			{0x48, 0x0f, 0xaf, 0xc0}, 1, load, read, multiplied, 0},
+		{"compat32-shl-flags-at-a-load-fault", 0x8000'0001ULL, {0xd1, 0xe0},
+			1, {0x8b, 0x0b}, read, by_one,
+			rflags_carry | rflags_overflow, true},
+		{"compat32-imul-flags-at-a-load-fault", 0x2345'6789ULL,
+			{0x0f, 0xaf, 0xc0}, 1, {0x8b, 0x0b}, read, multiplied, multiplied,
+			true},
+	};
+	for (const auto &row : flags_at_fault) {
+		/* mov $0x30000000, %ebx */
+		std::vector<std::uint8_t> code{0xbb, 0x00, 0x00, 0x00, 0x30};
+		if (row.compat) {
+			/* mov $value, %eax */
+			code.push_back(0xb8);
+			const auto value = le32(row.value);
+			code.insert(code.end(), value.begin(), value.end());
+		} else {
+			/* movabs $value, %rax */
+			code.insert(code.end(), {0x48, 0xb8});
+			for (unsigned byte = 0; byte != 8; ++byte)
+				code.push_back(static_cast<std::uint8_t>(
+					row.value >> (byte * 8)));
+		}
+		code.insert(code.end(), {0x39, 0xc0});
+		code.insert(code.end(), row.work.begin(), row.work.end());
+		const auto at = code_address + code.size();
+		code.insert(code.end(), row.fault.begin(), row.fault.end());
+		/* add %eax, %edx, or add %rax, %rdx */
+		if (!row.compat)
+			code.push_back(0x48);
+		code.insert(code.end(), {0x01, 0xc2, 0xf4});
+		cases.push_back({.name = row.name,
+			.code = std::move(code),
+			.status = "memory_fault",
+			.retired = 3 + row.work_instructions,
+			.address = at,
+			.mode = row.compat ? compat32 : long64,
+			.stop_state = flags_are(row.mask, row.flags),
+			/* The JIT leaves a shift's or multiply's flags out when a
+			 * later instruction in the block replaces them, so every
+			 * row that expects a flag set differs on it. */
+			.jit_gap = row.flags != 0 ? fault_state_gap : std::string_view{},
+			.fault = FaultSite{0x3000'0000, row.access}});
+	}
 	return cases;
 }
 
@@ -3561,7 +3738,7 @@ int main(int argc, char **argv)
 		} else if (option == "--require-growth") {
 			require_growth = true;
 			++index;
-		} else if (option == "--code-buffer-bytes" ||
+		} else if (option == "--code-pool-bytes" ||
 			option == "--require-wraps" || option == "--require-splits") {
 			const std::string_view value{argv[index + 1]};
 			std::uint64_t parsed_value{};
@@ -3570,10 +3747,10 @@ int main(int argc, char **argv)
 			if (parsed.ec != std::errc{} ||
 				parsed.ptr != value.data() + value.size() ||
 				parsed_value == 0 ||
-				(option == "--code-buffer-bytes" &&
+				(option == "--code-pool-bytes" &&
 					(parsed_value % 16384 != 0 || parsed_value > UINT32_MAX))) {
 				print_result("malformed_input", 0, 0, {},
-					"--code-buffer-bytes needs a size in whole 16 KiB "
+					"--code-pool-bytes needs a size in whole 16 KiB "
 					"pages and --require-wraps and --require-splits a "
 					"positive count");
 				return 2;
@@ -3583,7 +3760,7 @@ int main(int argc, char **argv)
 			else if (option == "--require-splits")
 				required_splits = parsed_value;
 			else
-				jit_options.code_buffer_bytes =
+				jit_options.code_pool_bytes = jit_options.code_pool_start_bytes =
 					static_cast<std::uint32_t>(parsed_value);
 			index += 2;
 #if UML_X86_TRANSLATED_CODE_REFERENCE
@@ -3634,7 +3811,7 @@ int main(int argc, char **argv)
 #if UML_FEX_ASM_JIT
 		"usage: runner [--exclusions LIST] [--clobber-calls] "
 		"[--code-size-per-node BYTES] [--require-growth] "
-		"[--code-buffer-bytes BYTES] [--require-wraps COUNT] "
+		"[--code-pool-bytes BYTES] [--require-wraps COUNT] "
 		"[--require-splits COUNT] "
 		"[--emitted-registers] [--switch-sweep] CORPUS | "
 #else

@@ -1,5 +1,85 @@
 [
   {
+    "build": 27,
+    "version": "1.4 (27)",
+    "entries": [
+      {
+        "id": "face-id",
+        "title": "Face ID and Touch ID",
+        "text": "Use Face ID or Touch ID to unlock Android and sign in to apps. Turn it on under Security on Home.",
+        "symbol": "faceid",
+        "requirement": {
+          "feature": "faceID"
+        }
+      },
+      {
+        "id": "performance-1-4",
+        "title": "Performance",
+        "text": "Apps open up to 5% faster than in 1.3.",
+        "symbol": "speedometer"
+      },
+      {
+        "id": "clipboard-1-4",
+        "title": "Clipboard",
+        "text": "Android and this device can now share copied text in both directions without tapping each time. Turn on Clipboard under Capabilities on Home.",
+        "symbol": "doc.on.clipboard.fill",
+        "requirement": {
+          "feature": "clipboard"
+        }
+      },
+      {
+        "id": "device-discovery",
+        "title": "Device discovery",
+        "text": "Android apps can now find printers, speakers and other devices on your local network. Turn on Device discovery under Capabilities on Home.",
+        "symbol": "dot.radiowaves.left.and.right"
+      },
+      {
+        "id": "voiceover-keys",
+        "title": "VoiceOver",
+        "text": "With VoiceOver on, Back, Home, Overview, Volume, Settings and Power appear as keys at the bottom of the screen instead of on the side. If you choose iOS voices in Android’s text-to-speech settings, Android can also speak with VoiceOver’s voice.",
+        "symbol": "accessibility",
+        "requirement": {
+          "feature": "keyBar"
+        }
+      },
+      {
+        "id": "languages",
+        "title": "Languages",
+        "text": "Andarium is now also in Arabic, French, German, Korean, Polish, Portuguese (Brazil), Russian, Turkish, Ukrainian and Vietnamese. New Android profiles use this device’s language by default, or the language you set for Andarium in iOS Settings.",
+        "symbol": "globe"
+      },
+      {
+        "id": "text-to-speech",
+        "title": "Text to speech",
+        "text": "New Android profiles use this device’s voices by default. In a profile you already have, choose iOS voices in Android’s text-to-speech settings.",
+        "symbol": "speaker.wave.2.fill",
+        "requirement": {
+          "feature": "hostSpeech"
+        }
+      },
+      {
+        "id": "security-patch-1-4",
+        "title": "Security patch",
+        "text": "Android’s security patch level is now December 1, 2026.",
+        "symbol": "checkmark.shield.fill"
+      },
+      {
+        "id": "build-27-fixes",
+        "title": "Fixes and improvements",
+        "points": [
+          "Fixed crashes in some 32-bit apps that show web pages",
+          "Fewer freezes while another app prepares its graphics",
+          "Fewer freezes when opening Android’s system screens for the first time",
+          "Fixed Android sometimes having no sound until you restart it",
+          "Fixed Android sometimes staying silent after a call or after sound from another app",
+          "VoiceOver no longer speaks at the same time as Android’s screen reader",
+          "On iPhone, Andarium’s notices rotate with Android"
+        ],
+        "symbol": "wrench.and.screwdriver.fill"
+      }
+    ]
+  },
+  {
     "build": 20,
     "version": "1.3 (20)",
     "entries": [
@@ -86,18 +166,6 @@
         "requirement": {
           "feature": "screenArea"
         }
-      },
-      {
-        "id": "keep-media-playing",
-        "title": "Keep media playing",
-        "text": "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in the Dynamic Island. It is the default choice under Background on Home.",
-        "symbol": "music.note"
-      },
-      {
-        "id": "picture-in-picture",
-        "title": "Picture in Picture",
-        "text": "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home.",
-        "symbol": "pip.fill"
       },
       {
         "id": "send-feedback",

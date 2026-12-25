@@ -47,9 +47,11 @@ struct LiveMediaGateTests {
         let systemDirectory = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
         let release = try SystemFolder.release(in: systemDirectory)
         let storage = TwoDiskStorage(
-            locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: systemDirectory)
+            locations: GuestLocations(directory: directory), release: release.identity,
+            releaseDirectory: systemDirectory)
         var host = HostDevice(
-            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 41_000_000_000)
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 41_000_000_000)
         host.supportsPictureInPicture = pictureInPicture
         var guest = Guest.fresh(on: host)
         guest.background = background
@@ -65,6 +67,31 @@ struct LiveMediaGateTests {
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")))
         model.driver = runtime
         return Rig(model: model, runtime: runtime)
+    }
+
+    /// What the host knows of Android's media changes through `mediaChanged`, which has the mix decided again.
+    @Test func aChangeOfTheMediaDecidesTheMixAgain() throws {
+        let rig = try rig()
+        let driver = StubDriver(plan: nil)
+        rig.model.driver = driver
+        rig.model.voiceOverRunning = { true }
+        let talkBack = ScreenReader.services[0]
+        let reader = rig.model.session.reader
+        reader.apply(
+            read: ScreenReaderState(installedService: talkBack, enabledServices: [talkBack]), reader.beginRead())
+        #expect(reader.isOn && driver.outputMixes.isEmpty)
+        rig.runtime.mediaChanged()
+        #expect(driver.outputMixes == [.on])
+        driver.androidMediaPlays = true
+        rig.runtime.mediaChanged()
+        #expect(driver.outputMixes == [.on, .offNow])
+    }
+
+    /// The runtime is given the mix as its number (`KERNARIUM_RUNTIME_AUDIO_MIX_*`).
+    @Test func theMixValuesAreTheRuntimes() {
+        #expect(AudioOutputMix.off.rawValue == Int(KERNARIUM_RUNTIME_AUDIO_MIX_OFF))
+        #expect(AudioOutputMix.on.rawValue == Int(KERNARIUM_RUNTIME_AUDIO_MIX_ON))
+        #expect(AudioOutputMix.offNow.rawValue == Int(KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW))
     }
 
     @Test func anImageWithoutTheMediaBridgeMakesNothingWhateverThePersonChose() throws {
@@ -94,10 +121,54 @@ struct LiveMediaGateTests {
         #expect(rig.runtime.media.session == nil && rig.runtime.media.audio == nil)
     }
 
+    /// The key bar's slide on Volume sends its steps at once while something plays: what the runtime says at the
+    /// question, on every image and whether or not the output was observed, of whether a sound was heard in the last
+    /// half second, and the media session where the output runs unheard.
+    @Test func somethingPlaysIsWhatWasHeardAtTheQuestionAndTheSessionsWord() throws {
+        let rig = try rig(background: .pause)
+        var state: (stream: Int32, silence: Int32)?
+        var heard = false
+        var windows: [Duration] = []
+        rig.runtime.media.audioState = { state }
+        rig.runtime.media.audioHeard = {
+            windows.append($0)
+            return heard
+        }
+        rig.runtime.pause.guestDidStart()
+        // As the session screen's keys ask it.
+        let keys = SessionView.actions(of: rig.model)
+        let asked = { (stream: Int, sounded: Bool) -> Bool in
+            state = (Int32(stream), Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
+            heard = sounded
+            #expect(keys.androidPlays() == rig.runtime.androidPlays)
+            return rig.runtime.androidPlays
+        }
+        // No runtime to say: not known.
+        #expect(!rig.runtime.androidPlays && !keys.androidPlays())
+        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, true))
+        // The output runs on for seconds after its last sound, as after a pause or a notification.
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, false))
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, false))
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, false))
+        // A sound heard just now counts though the output stopped since.
+        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, true))
+        // A player at volume 0 is heard by nothing, and its session says it plays.
+        let session = MediaSession(
+            package: "com.example.music", state: AndroidPlayback.playing, positionMs: 1_000, speed: 1,
+            updatedMs: 0, actions: [.play, .pause], usage: 1, playbackType: MediaSession.localPlayback,
+            title: "Tone", artist: "Probe", album: "Album", durationMs: -1, artworkID: nil, source: .dump)
+        rig.runtime.pause.mediaSessionDidChange(session, uptimeMs: nil, guestRun: rig.runtime.pause.guestRun)
+        #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, false))
+        // A session alone does not: the output went to standby.
+        #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, false))
+        #expect(!windows.isEmpty && windows.allSatisfy { $0 == .milliseconds(500) })
+    }
+
     @Test func theSoundOfAGuestWithNoReaderReachesThePolicyAndRestartsWithTheGuest() throws {
         let rig = try rig(background: .pictureInPicture)
         var state: (stream: Int32, silence: Int32)? = (
-            Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED), Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
+            Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED), Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND)
+        )
         rig.runtime.media.audioState = { state }
         rig.runtime.pause.guestDidStart()
         rig.runtime.beginMedia()
@@ -198,7 +269,8 @@ struct LiveMediaGateTests {
         window.supported = { true }
         rig.model.start(.normal)
         let view = GuestMetalView(frame: .zero, device: nil)
-        rig.runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+        rig.runtime.viewDidLayout(
+            view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
         try #require(await until { rig.runtime.runActive }, "the run never started")
 
         #expect(rig.model.guest?.background == .pictureInPicture)

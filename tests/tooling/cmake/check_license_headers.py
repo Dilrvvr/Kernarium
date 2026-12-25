@@ -95,8 +95,16 @@ LOCATIONS = (
         every_file=True,
     ),
     location(
+        r"^tests/integration/android/biometric/host/",
+        {GPL},
+        "the fingerprint sensor's host runner and phone stand-in run on the Mac and "
+        "import GPL-2.0-or-later modules, so rule 3 applies; the probe app beside them is "
+        "Apache-2.0",
+        every_file=True,
+    ),
+    location(
         r"^tests/integration/android/"
-        r"(bluetooth|gamepad|getdents|locale_speech|location|microg|motion|oldapp|sms|speech|storage|webgl)/",
+        r"(biometric|gamepad|getdents|locale_speech|location|microg|motion|oldapp|sms|speech|storage|webgl|webview_renderer)/",
         {"Apache-2.0"},
         "the Android test and probe apps are built in the Android tree and are Apache-2.0",
         every_file=True,

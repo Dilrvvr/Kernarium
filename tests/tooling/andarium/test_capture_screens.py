@@ -209,8 +209,29 @@ class CaptureLanguageTests(unittest.TestCase):
 
     def test_every_language_of_the_application_is_offered(self):
         self.assertEqual(
-            sorted(self.script.LANGUAGES), ["ar", "en", "es", "ja", "zh-Hans", "zh-Hant"]
+            sorted(self.script.LANGUAGES),
+            ["ar", "de", "en", "es", "fr", "ja", "ko", "pl", "pt-BR", "ru", "tr", "uk", "vi"]
+            + ["zh-Hans", "zh-Hant"],
         )
+
+    def test_the_nine_newer_languages_are_shown_with_their_own_region(self):
+        locales = {
+            "ru": "ru_RU",
+            "tr": "tr_TR",
+            "uk": "uk_UA",
+            "de": "de_DE",
+            "fr": "fr_FR",
+            "vi": "vi_VN",
+            "pt-BR": "pt_BR",
+            "pl": "pl_PL",
+            "ko": "ko_KR",
+        }
+        for language, locale in locales.items():
+            with self.subTest(language=language):
+                self.assertEqual(
+                    self.shot.launch_arguments(language)[2:],
+                    ["-AppleLanguages", f"({language})", "-AppleLocale", locale],
+                )
 
     def test_spanish_is_shown_with_the_locale_of_spain(self):
         self.assertEqual(
@@ -226,7 +247,7 @@ class CaptureLanguageTests(unittest.TestCase):
 
     def test_an_unknown_language_is_refused_by_the_command_line(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            self.script.main(["--language", "fr", "--list"])
+            self.script.main(["--language", "it", "--list"])
 
     def test_the_new_shots_of_the_localization_are_listed(self):
         listing = io.StringIO()
@@ -244,8 +265,13 @@ class WhatsNewShotTests(unittest.TestCase):
         shot = next(shot for shot in script.SHOTS if shot.id == "whatsnew-open-unsupported")
         notes = REPOSITORY / "Andarium/Andarium/Shared"
         releases = script.json.loads((notes / "WhatsNew.json").read_text(encoding="utf-8"))
-        # The Preview bundles the JIT's file too. An addition that replaces an entry adds none.
-        additions = script.json.loads((notes / "WhatsNewJIT.json").read_text(encoding="utf-8"))
+        # The Preview bundles the files of the additions too (the JIT's and the background modes'). An
+        # addition that replaces an entry adds none.
+        additions = [
+            addition
+            for name in ("WhatsNewBackground.json", "WhatsNewJIT.json")
+            for addition in script.json.loads((notes / name).read_text(encoding="utf-8"))
+        ]
         newer = sum(
             len(release["entries"])
             for release in releases + [a for a in additions if "replaces" not in a]

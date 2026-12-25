@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Bluetooth for the guest is compiled into every configuration of the application.
+"""The application carries no Bluetooth setting in any configuration.
 
-Andarium.xcconfig sets the `ANDARIUM_BLUETOOTH` compilation condition
-(`BLUETOOTH_CONDITION`) for every configuration, and the application target
-carries the usage text iOS shows when the person turns Bluetooth LE on, in
-Debug, Release and AltStore alike: a Release or AltStore archive without
-either is refused by `scripts/check-release-archive.py`, and so is one with the
-text but no code. The cases ask `xcodebuild -showBuildSettings` of the tracked
-project; the preview inherits the condition (its screens show the row) but has
-no `Live/` code and no usage text. The project has no configuration besides
-those three (`andarium-feedback-receiver-setting` holds that), so there is none
-to carry less.
+Andarium.xcconfig defines no `ANDARIUM_BLUETOOTH` compilation condition and
+the application target carries no Bluetooth usage text, in Debug, Release and
+AltStore alike (the preview too): an archive with the text or with code that
+loads CoreBluetooth is refused by `scripts/check-release-archive.py`. The
+cases ask `xcodebuild -showBuildSettings` of the tracked project. The project
+has no configuration besides those three (`andarium-feedback-receiver-setting`
+holds that), so there is none to carry more.
 """
 
 from __future__ import annotations
@@ -28,9 +25,10 @@ from pathlib import Path
 ROOT = Path(".")
 PROJECT = "Andarium/Andarium.xcodeproj"
 CONDITION = "ANDARIUM_BLUETOOTH"
-USAGE_KEY = "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription"
-# The key of the peripheral role, which the feature does not use.
-PERIPHERAL_KEY = "INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription"
+USAGE_KEYS = (
+    "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription",
+    "INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription",
+)
 
 
 def settings(target: str, configuration: str) -> dict[str, str]:
@@ -61,29 +59,26 @@ def settings(target: str, configuration: str) -> dict[str, str]:
 
 @unittest.skipUnless(shutil.which("xcodebuild"), "needs Xcode")
 class BluetoothSetting(unittest.TestCase):
-    def test_the_application_compiles_bluetooth_in_every_configuration(self) -> None:
-        for configuration in ("Debug", "Release", "AltStore"):
-            with self.subTest(configuration=configuration):
-                found = settings("Andarium", configuration)
-                self.assertIn(CONDITION, found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
+    def test_no_target_compiles_bluetooth_in_any_configuration(self) -> None:
+        for target in ("Andarium", "AndariumPreview"):
+            for configuration in ("Debug", "Release", "AltStore"):
+                if target == "AndariumPreview" and configuration == "AltStore":
+                    continue
+                with self.subTest(target=target, configuration=configuration):
+                    found = settings(target, configuration)
+                    self.assertNotIn(
+                        CONDITION, found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split()
+                    )
 
-    def test_the_application_carries_the_usage_text_in_every_configuration(self) -> None:
-        texts = {}
-        for configuration in ("Debug", "Release", "AltStore"):
-            with self.subTest(configuration=configuration):
-                found = settings("Andarium", configuration)
-                texts[configuration] = found.get(USAGE_KEY, "")
-                self.assertTrue(texts[configuration].strip(), f"{configuration} has no {USAGE_KEY}")
-                self.assertNotIn(PERIPHERAL_KEY, found)
-        self.assertEqual(texts["Debug"], texts["Release"])
-        self.assertEqual(texts["AltStore"], texts["Release"])
-
-    def test_the_preview_has_the_condition_and_no_usage_text(self) -> None:
-        for configuration in ("Debug", "Release"):
-            with self.subTest(configuration=configuration):
-                found = settings("AndariumPreview", configuration)
-                self.assertIn(CONDITION, found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
-                self.assertEqual(found.get(USAGE_KEY, ""), "")
+    def test_no_target_carries_a_usage_text_in_any_configuration(self) -> None:
+        for target in ("Andarium", "AndariumPreview"):
+            for configuration in ("Debug", "Release", "AltStore"):
+                if target == "AndariumPreview" and configuration == "AltStore":
+                    continue
+                with self.subTest(target=target, configuration=configuration):
+                    found = settings(target, configuration)
+                    for key in USAGE_KEYS:
+                        self.assertNotIn(key, found)
 
 
 def main() -> int:

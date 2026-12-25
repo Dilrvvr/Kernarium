@@ -18,6 +18,21 @@
             </intent-filter>
             <meta-data android:name="android.speech.tts" android:resource="@xml/tts_engine" />
         </service>
+        <!-- Settings' Text-to-speech page asks both before it lists the languages and plays a sample. -->
+        <activity android:name=".SpeechVoiceDataActivity" android:exported="true"
+            android:directBootAware="true" android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.speech.tts.engine.CHECK_TTS_DATA" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".SpeechSampleTextActivity" android:exported="true"
+            android:directBootAware="true" android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.speech.tts.engine.GET_SAMPLE_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
         <!-- The Settings theme also keeps the status bar icons dark over a light title bar. -->
         <activity android:name=".SpeechAboutActivity" android:exported="true"
             android:directBootAware="true"

@@ -5,7 +5,10 @@
 # target-files verifier searches for the example HALs' service definitions.
 # The adb daemon stays readable the same way: the verifier looks in it for the
 # launch properties that its p0011 topics read (the host application's key and
-# the TCP policy), which a build without those topics would lack.
+# the TCP policy), which a build without those topics would lack. So does the
+# non-secure KeyMint service: the verifier looks in it for the name of the private
+# fingerprint token service that its p0005 topics register.
 0 .*\.rc$
 0 .*\.xml$
 0 .*bin/adbd$
+0 .*bin/hw/android\.hardware\.security\.keymint-service\.nonsecure$

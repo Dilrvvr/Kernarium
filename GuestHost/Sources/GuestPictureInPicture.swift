@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_BACKGROUND_MODES
+
 import AVFoundation
 import AVKit
 import CoreMedia
@@ -57,6 +59,65 @@ final class FrameRelay: @unchecked Sendable {
             MainActor.assumeIsolated { handler?(frame) }
         }
     }
+}
+
+/// The format description the window's samples share. CoreMedia refuses a
+/// sample whose buffer does not match its description, and the description
+/// carries the buffer's colour attachments: the primaries, the transfer
+/// function and the colour space. A buffer the runtime tagged as Display P3
+/// has them and an untagged one has none, so the description is made again
+/// when the size or any of those values differs from the buffer it was made
+/// from, not only when a buffer gains or loses a tag. An sRGB picture is never
+/// tagged: it costs three attachment lookups, and the description stays.
+struct PictureInPictureSampleFormat {
+    /// The values of the attachments a description is made from.
+    private struct Tagging: Equatable {
+        let primaries: String?
+        let transfer: String?
+        let space: String?
+
+        init(_ buffer: CVPixelBuffer) {
+            primaries = CVBufferCopyAttachment(
+                buffer, kCVImageBufferColorPrimariesKey, nil) as? String
+            transfer = CVBufferCopyAttachment(
+                buffer, kCVImageBufferTransferFunctionKey, nil) as? String
+            if let value = CVBufferCopyAttachment(buffer, kCVImageBufferCGColorSpaceKey, nil),
+                CFGetTypeID(value) == CGColorSpace.typeID
+            {
+                space = unsafeDowncast(value, to: CGColorSpace.self).name as String?
+            } else {
+                space = nil
+            }
+        }
+    }
+
+    private var format: CMVideoFormatDescription?
+    private var size = CMVideoDimensions(width: 0, height: 0)
+    private var tagging: Tagging?
+
+    /// The description for this buffer, or nil when CoreMedia refuses one.
+    mutating func description(for pixelBuffer: CVPixelBuffer) -> CMVideoFormatDescription? {
+        let bufferSize = CMVideoDimensions(
+            width: Int32(CVPixelBufferGetWidth(pixelBuffer)),
+            height: Int32(CVPixelBufferGetHeight(pixelBuffer))
+        )
+        let bufferTagging = Tagging(pixelBuffer)
+        if format == nil || bufferSize.width != size.width ||
+            bufferSize.height != size.height || bufferTagging != tagging {
+            var created: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &created
+            ) == noErr, let created else { return nil }
+            format = created
+            size = bufferSize
+            tagging = bufferTagging
+        }
+        return format
+    }
+
+    mutating func reset() { format = nil }
 }
 
 /// How frames reach the Picture in Picture layer.
@@ -296,8 +357,7 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
     private let closeWindow: (AVPictureInPictureController) -> Void
     private var guestRunning = false
     private var starting = false
-    private var format: CMVideoFormatDescription?
-    private var formatSize = CMVideoDimensions(width: 0, height: 0)
+    private var sampleFormat = PictureInPictureSampleFormat()
     private var resignObserver: NSObjectProtocol?
     private var framesShown = 0
     /// Whose callbacks are heard. A callback of the controller reaches the main
@@ -450,7 +510,7 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         }
         mirror.disarm()
         feed?.flushRemovingDisplayedImage()
-        format = nil
+        sampleFormat.reset()
         if let resignObserver {
             NotificationCenter.default.removeObserver(resignObserver)
             self.resignObserver = nil
@@ -468,18 +528,7 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
             width: Int32(CVPixelBufferGetWidth(pixelBuffer)),
             height: Int32(CVPixelBufferGetHeight(pixelBuffer))
         )
-        if format == nil || size.width != formatSize.width ||
-            size.height != formatSize.height {
-            var created: CMVideoFormatDescription?
-            guard CMVideoFormatDescriptionCreateForImageBuffer(
-                allocator: kCFAllocatorDefault,
-                imageBuffer: pixelBuffer,
-                formatDescriptionOut: &created
-            ) == noErr, let created else { return }
-            format = created
-            formatSize = size
-        }
-        guard let format else { return }
+        guard let format = sampleFormat.description(for: pixelBuffer) else { return }
         var timing = CMSampleTimingInfo(
             duration: .invalid,
             presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
@@ -695,3 +744,5 @@ final class GuestPictureInPictureAnchorView: UIView {
         hosted.frame = bounds
     }
 }
+
+#endif

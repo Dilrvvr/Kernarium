@@ -551,7 +551,12 @@ struct PortForwardingRowTests {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3
         format.opaque = true
-        let image = UIGraphicsImageRenderer(bounds: row.view.bounds, format: format).image { _ in
+        let image = UIGraphicsImageRenderer(bounds: row.view.bounds, format: format).image { context in
+            // A row that is not a whole number of pixels high (40.5 points at
+            // scale 3, on an iPad) leaves its last pixel row outside the
+            // view: black on an opaque image, and one ink from edge to edge.
+            UIColor.white.setFill()
+            context.fill(row.view.bounds.insetBy(dx: -1, dy: -1))
             _ = row.view.drawHierarchy(in: row.view.bounds, afterScreenUpdates: true)
         }
         return Drawn(parts: try Self.parts(of: image), size: size, label: try #require(label))

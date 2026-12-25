@@ -855,8 +855,21 @@ class WarningReadingTests(unittest.TestCase):
 
 class ProbeServerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.server = runner.ProbeServer()
+        self.server = runner.ProbeServer(poll_interval=0.02)
         self.addCleanup(self.server.close)
+
+    def test_default_poll_interval_is_stdlib_default(self) -> None:
+        seen: list[float] = []
+        original = runner.http.server.ThreadingHTTPServer.serve_forever
+
+        def spy(httpd, poll_interval=0.5):
+            seen.append(poll_interval)
+            return original(httpd, poll_interval=poll_interval)
+
+        with mock.patch.object(runner.http.server.ThreadingHTTPServer, "serve_forever", spy):
+            server = runner.ProbeServer()
+            server.close()
+        self.assertEqual(seen, [0.5])
 
     def get(self, path: str = "/generate_204") -> tuple[int, dict[str, str], bytes]:
         connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)
@@ -1200,7 +1213,7 @@ class WarningSectionTests(unittest.TestCase):
             runner.check_warning_after_wake(guest)
 
     def test_a_page_answer_section_needs_a_request_at_the_server(self) -> None:
-        server = runner.ProbeServer()
+        server = runner.ProbeServer(poll_interval=0.02)
         self.addCleanup(server.close)
         guest = self.stubbed()
         with self.assertRaisesRegex(
@@ -1214,7 +1227,7 @@ class WarningSectionTests(unittest.TestCase):
     def test_a_page_answer_section_needs_the_current_networks_probe_to_receive_the_answer(
         self,
     ) -> None:
-        server = runner.ProbeServer()
+        server = runner.ProbeServer(poll_interval=0.02)
         self.addCleanup(server.close)
         scenario = "/sfixed01"
         probe = (
@@ -1258,7 +1271,7 @@ class WarningSectionTests(unittest.TestCase):
     def test_the_page_sections_delete_every_setting_and_the_reverse_even_when_one_fails(
         self,
     ) -> None:
-        server = runner.ProbeServer()
+        server = runner.ProbeServer(poll_interval=0.02)
         self.addCleanup(server.close)
         guest = self.stubbed(ui=[CLEAR_SCREEN])
         report = runner.Report()
@@ -3860,7 +3873,7 @@ class SimulatedSectionTests(unittest.TestCase):
         output = contextlib.redirect_stdout(io.StringIO())
         output.__enter__()
         self.addCleanup(output.__exit__, None, None, None)
-        self.server = runner.ProbeServer()
+        self.server = runner.ProbeServer(poll_interval=0.02)
         self.addCleanup(self.server.close)
 
     def guest(self, **faults: object) -> SimulatedGuest:
@@ -4146,7 +4159,7 @@ class SimulatedForcedEvaluationTests(unittest.TestCase):
         output = contextlib.redirect_stdout(io.StringIO())
         output.__enter__()
         self.addCleanup(output.__exit__, None, None, None)
-        self.server = runner.ProbeServer()
+        self.server = runner.ProbeServer(poll_interval=0.02)
         self.addCleanup(self.server.close)
 
     def guest(self, **faults: object) -> SimulatedGuest:

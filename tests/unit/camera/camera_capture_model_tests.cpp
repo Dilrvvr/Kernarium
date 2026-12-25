@@ -4,6 +4,7 @@
 // reviewer counter-example of the earlier choosers is a named test built from
 // the reviewer's table, and the invariants hold over generated tables (the seed
 // is in a failure's message).
+#include "exposure_control.hpp"
 #include "front_tables.hpp"
 #include "photo_dimensions.hpp"
 #include "require.hpp"
@@ -981,6 +982,13 @@ void aResizeSetsTheDurationsThenTheSizeAndRestoresTheOldTimingOnARefusal()
             "a resize that does not change the rate has no timing to restore");
     FakeStream rateOnly;
     require(resizeStream(rateOnly.steps(true, false)) == Resizing::resized && rateOnly.size == 640, "a rate alone");
+    require(rateOnly.log == std::vector<std::string> {"snapshot", "durations"} && rateOnly.device.timing.minimum == FakeDevice::fps(15),
+            "a rate alone is the device's durations, with no configuration of the session");
+    FakeStream rateRefused;
+    rateRefused.refuseDurations = true;
+    require(resizeStream(rateRefused.steps(true, false)) == Resizing::durationsRefused && rateRefused.device.timing == before &&
+                rateRefused.log == std::vector<std::string> {"snapshot", "durations", "restore"},
+            "and a refusal of it puts the timing back with none either");
 }
 
 // R4 (recheck7): what the backend remembers of a camera's stream and settings. A change the device refused is undone
@@ -997,8 +1005,13 @@ struct FakeBackend {
     bool applied {};
     bool refuseSize {};
     DeviceTiming saved;
+    // The camera's place in the session (the FakeSession's input and outputs), a still on its way, and the exposure the backend
+    // tracks for the open of the camera: it ends exactly when the camera's input leaves the session.
+    ExposureTracker tracker;
+    bool stillInFlight {};
     FakeBackend()
     {
+        session.input = session.video = true;
         // 640x480 at 15 fps running, a 1/10 s manual exposure having made the maximum duration 1/10 s.
         device.timing.format = 1;
         device.durations(FakeDevice::fps(15), FakeDevice::fps(10));
@@ -1086,9 +1099,31 @@ struct FakeBackend {
         if (cache.timingWritten() && applied) apply(appliedExposure, true);
         return true;
     }
+    // removeFromSession's decision as the glue takes it: the outputs asked go, and the input with the last of them
+    // (cameraLeavesSession), and what is tracked of the camera's exposure with the input (cameraInputLeft).
+    void removeFromSession(bool video, bool photo)
+    {
+        if (video) session.video = false;
+        if (photo) session.photo = false;
+        if (!cameraLeavesSession(session.input, session.video, session.photo)) return;
+        session.input = false;
+        tracker.reset();
+    }
+    // stopVideo: the photo output goes too unless a still is on its way.
+    void stopVideo()
+    {
+        removeFromSession(true, !stillInFlight);
+        cache.video = false;
+    }
+    // A still is delivered (releaseStill): a camera that does not stream leaves with its photo output.
+    void deliverStill()
+    {
+        stillInFlight = false;
+        if (!cache.video && session.photo) removeFromSession(false, true);
+    }
     bool admitStream(std::uint32_t width, std::uint32_t height, std::uint32_t rate)
     {
-        const AdmitPlan plan {.addInput = true, .activate = true, .addVideo = true, .addPhoto = false};
+        const AdmitPlan plan {.addInput = !session.input, .activate = true, .addVideo = true, .addPhoto = false};
         auto steps = session.steps(plan);
         const auto base = steps.restoreTiming;
         steps.restoreTiming = [&] {
@@ -1101,7 +1136,7 @@ struct FakeBackend {
         cache.width = width;
         cache.height = height;
         cache.frameRate = rate;
-        if (stale && applied) apply(appliedExposure, true);
+        if (settingsWrittenAgain(applied, false, stale, plan.addInput || plan.addVideo)) apply(appliedExposure, true);
         return true;
     }
     bool start(std::uint32_t width, std::uint32_t height, std::uint32_t rate)
@@ -1163,6 +1198,121 @@ void aRestoreThatIsRefusedLeavesNothingInTheCacheTrue()
             "after it, the cache stands for what the device holds");
     backend.device.writes.clear();
     require(backend.start(640, 480, 15) && backend.device.writes.empty(), "and an identical request writes nothing");
+}
+
+// R4 (exposure round): stopVideo takes the camera's input out of the session, and the settings and the fact that they were
+// applied survive it, as does the device's own state. The stream started again at the same format is an admission that adds
+// the input, and writes the settings once more though they compare equal: what the backend held of the manual exposure for
+// the open went with it, and the device may hold another.
+void aStreamStartedAgainAfterItWasStoppedWritesTheExposureAgain()
+{
+    FakeBackend backend;
+    backend.stopVideo();
+    require(!backend.session.input, "the camera left the session with its last output");
+    backend.device.writes.clear();
+    require(backend.cache.pathFor(640, 480, 15) == StreamCache::Path::admit, "a stopped stream is admitted again");
+    require(backend.start(640, 480, 15), "it starts at the same format");
+    require(backend.written("exposure") == 1 && backend.device.timing.exposure == (ManualExposure {true, FakeDevice::fps(10), 100.0f}),
+            "the manual exposure is written again, though the settings are the ones applied");
+    backend.device.writes.clear();
+    require(backend.start(640, 480, 15) && backend.device.writes.empty(), "and the request that follows writes nothing");
+    // A camera nothing was applied to has nothing to write.
+    FakeBackend fresh;
+    fresh.applied = false;
+    fresh.stopVideo();
+    fresh.device.writes.clear();
+    require(fresh.start(640, 480, 15) && fresh.written("exposure") == 0, "a camera never applied is not written");
+}
+
+// M2 of the review of the exposure work: what the backend tracks of a camera's exposure ends exactly when the camera's input
+// leaves the session. A stream that stops while a still is on its way leaves the input in, and the manual exposure the
+// device holds and the still reports stays: the stream started again adds no input and the tracker still states the
+// exposure. Its video output is added with durations that may have cut the exposure short, so it is written again.
+void aStreamStoppedWhileAStillIsOnItsWayKeepsTheExposureItAsked()
+{
+    constexpr std::uint64_t start = 10'000'000'000ull, millisecond = 1'000'000ull;
+    FakeBackend backend;
+    backend.session.photo = true;
+    backend.stillInFlight = true;
+    backend.tracker.begin(CameraExposureMode::manual, start, ExposureReading {65'000'000, 56});
+    backend.tracker.reached(backend.tracker.call(), start + 50 * millisecond);
+    const auto stated = [&](std::uint64_t at) {
+        ExposureFrameInput in;
+        in.captureNanoseconds = in.nowNanoseconds = at;
+        in.attachment = in.device = {66'428'000, 56};
+        in.deviceMode = CameraExposureMode::manual;
+        in.frameDurationNanoseconds = 33'333'333;
+        return backend.tracker.resolveFrame(in);
+    };
+    backend.stopVideo();
+    require(backend.session.input && backend.session.photo && !backend.session.video, "the still keeps the camera's input in the session");
+    require(stated(start + 100 * millisecond).reading.nanoseconds == 65'000'000, "and what was asked of the exposure is still what is stated");
+    // The stream starts again at the same format while the still is on its way: the input is in, so none is added, and the
+    // device's exposure is written again for the video that is added.
+    backend.device.writes.clear();
+    require(backend.start(640, 480, 15), "the stream starts again");
+    require(!backend.session.log.empty() && std::count(backend.session.log.begin(), backend.session.log.end(), "addInput") == 0,
+            "no input is added: it never left");
+    require(backend.written("exposure") == 1, "the exposure is written again for the video's durations");
+    require(stated(start + 150 * millisecond).reading.nanoseconds == 65'000'000, "and the exposure asked is stated still");
+    // The other order: the still is delivered with no stream running, and the camera leaves with its photo output.
+    FakeBackend delivered;
+    delivered.session.photo = true;
+    delivered.stillInFlight = true;
+    delivered.tracker.begin(CameraExposureMode::manual, start, ExposureReading {65'000'000, 56});
+    delivered.tracker.reached(delivered.tracker.call(), start + 50 * millisecond);
+    delivered.stopVideo();
+    delivered.deliverStill();
+    require(!delivered.session.input && !delivered.session.photo, "the camera leaves with the still's delivery");
+    ExposureFrameInput in;
+    in.captureNanoseconds = in.nowNanoseconds = start + 200 * millisecond;
+    in.attachment = in.device = {66'428'000, 56};
+    in.deviceMode = CameraExposureMode::manual;
+    require(delivered.tracker.resolveFrame(in).reading.nanoseconds == 66'428'000, "nothing is waited for or stated as asked after the camera left");
+    delivered.device.writes.clear();
+    require(delivered.start(640, 480, 15) && delivered.written("exposure") == 1, "and the stream that starts again writes the exposure once more");
+}
+
+// A camera that only takes stills leaves the session with the delivery of its last still, and the exposure it tracked goes
+// with it; a camera that streams keeps its input and what is tracked of it through the still's delivery.
+void aStillOnlyCameraEndsItsOpenWithItsLastStill()
+{
+    constexpr std::uint64_t start = 10'000'000'000ull, millisecond = 1'000'000ull;
+    FakeBackend backend;
+    backend.stopVideo();
+    require(!backend.session.input, "no stream: the camera is out of the session");
+    backend.session.input = true;
+    backend.session.photo = true;
+    backend.stillInFlight = true;
+    backend.tracker.begin(CameraExposureMode::manual, start, ExposureReading {65'000'000, 56});
+    const auto ticket = backend.tracker.call();
+    backend.deliverStill();
+    require(!backend.session.input && !backend.session.photo, "the still-only camera leaves with its last still");
+    backend.tracker.reached(ticket, start + 20 * millisecond);
+    ExposureFrameInput in;
+    in.captureNanoseconds = in.nowNanoseconds = start + 100 * millisecond;
+    in.attachment = in.device = {66'428'000, 56};
+    in.deviceMode = CameraExposureMode::manual;
+    require(backend.tracker.resolvePhoto(in).reading.nanoseconds == 66'428'000, "it left no exposure behind, and no late answer of the open counts");
+    // A streaming camera keeps what is tracked when a still is delivered.
+    FakeBackend streaming;
+    streaming.session.photo = true;
+    streaming.stillInFlight = true;
+    streaming.tracker.begin(CameraExposureMode::manual, start, ExposureReading {65'000'000, 56});
+    streaming.tracker.reached(streaming.tracker.call(), start + 20 * millisecond);
+    streaming.deliverStill();
+    require(streaming.session.input && streaming.session.video, "a streaming camera stays in the session");
+    require(streaming.tracker.resolvePhoto(in).reading.nanoseconds == 65'000'000, "and its exposure is the one asked");
+}
+
+void theSettingsAreWrittenAgainOnlyWhereTheDeviceMayHaveLostThem()
+{
+    for (const bool format : {false, true})
+        for (const bool timing : {false, true})
+            for (const bool input : {false, true}) {
+                require(!settingsWrittenAgain(false, format, timing, input), "nothing was applied: nothing to write");
+                require(settingsWrittenAgain(true, format, timing, input) == (format || timing || input), "applied: written where the device may have lost it");
+            }
 }
 
 // The guest's request for stabilization in video mode equals the settings a new connection's cache holds, so an apply
@@ -2888,6 +3038,10 @@ int main()
     aFormatThatSupportsNoModeLeavesTheConnectionAloneAndSaysSoOnce();
     aRefusedFirstJoinWithARefusedRestoreIsWrittenAgainByTheNextJoin();
     theStreamCacheSaysWhatIsKnown();
+    aStreamStartedAgainAfterItWasStoppedWritesTheExposureAgain();
+    aStreamStoppedWhileAStillIsOnItsWayKeepsTheExposureItAsked();
+    aStillOnlyCameraEndsItsOpenWithItsLastStill();
+    theSettingsAreWrittenAgainOnlyWhereTheDeviceMayHaveLostThem();
     aSpansWholeRatesSnapToTheNearWholeNumber();
     aRateAHairOutsideASpanIsProgrammedFromTheSpansOwnDuration();
     theOfferedRatesAreWholeRatesUpToTheCap();

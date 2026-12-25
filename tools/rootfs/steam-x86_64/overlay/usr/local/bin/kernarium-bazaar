@@ -1,0 +1,84 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The Bazaar icon of the desktop: starts Bazaar, the store of Flathub's apps, and on the first click
+# installs it from Flathub first, with a window that says so.
+set -u
+# The words, in the language of the person's Steam.
+# shellcheck disable=SC1091
+. "${0%/*}/../libexec/kernarium-messages.sh"
+app=io.github.kolunmi.Bazaar
+# The installer's message is kept in memory: on a full disk it could not be written to the person's.
+log="${XDG_RUNTIME_DIR:-/tmp}/kernarium-bazaar.log"
+installed()
+{
+    flatpak info --system "$app" >/dev/null 2>&1 || flatpak info --user "$app" >/dev/null 2>&1
+}
+# The store runs with the install's lock released. A store that ends badly at once did not start, and the
+# window says so; one that ran for a while and ended is the person's to start again.
+launch()
+{
+    exec 9>&-
+    started=$(date +%s)
+    flatpak run "$app"
+    status=$?
+    if [ "$status" -ne 0 ] && [ $(($(date +%s) - started)) -lt 20 ]; then
+        kdialog --title Bazaar --error "$MSG_BAZAAR_START_FAIL"
+    fi
+    exit "$status"
+}
+if installed; then
+    launch
+fi
+# A second click while the first installs says so and does nothing else. The lock is the kernel's, so
+# an install that was ended (the session, the power) leaves none behind, and the next click installs again.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/kernarium-bazaar.lock"
+if ! flock -n 9; then
+    kdialog --title Bazaar --msgbox "$MSG_BAZAAR_ALREADY"
+    exit 0
+fi
+# The click that held the lock before this one may have finished the install.
+if installed; then
+    launch
+fi
+# The system's Flatpak store is on the data disk, bound by the start when it had room. When it had not, it
+# is bound now if the person made room since, and otherwise nothing is installed into the image's read-only copy.
+if ! mountpoint -q /var/lib/flatpak && ! sudo -n python3 -B /usr/local/libexec/kernarium-storage.py --bind-flatpak >/dev/null 2>&1; then
+    kdialog --title Bazaar --error "$MSG_BAZAAR_NO_SPACE"
+    exit 1
+fi
+# Any answer from Flathub is a network; no answer is none.
+if ! curl --silent --output /dev/null --max-time 10 https://dl.flathub.org/; then
+    kdialog --title Bazaar --sorry "$MSG_BAZAAR_OFFLINE"
+    exit 1
+fi
+# kdialog answers with the bus name and the object path of its window.
+progress=$(kdialog --title Bazaar --progressbar "$MSG_BAZAAR_INSTALLING" 0 2>/dev/null) || progress=
+bus=${progress%% *}
+window=${progress#* }
+if [ -n "$progress" ]; then
+    # The install does not stop with the window, so the window offers no button that says it would.
+    dbus-send --session --type=method_call --dest="$bus" "$window" org.kde.kdialog.ProgressDialog.showCancelButton boolean:false >/dev/null 2>&1 || true
+fi
+if flatpak install --system --noninteractive --assumeyes flathub "$app" >"$log" 2>&1; then
+    result=0
+else
+    result=$?
+fi
+if [ -n "$progress" ]; then
+    dbus-send --session --type=method_call --dest="$bus" "$window" org.kde.kdialog.ProgressDialog.close >/dev/null 2>&1 || true
+fi
+if [ "$result" -ne 0 ]; then
+    # Bazaar and its runtimes need about a gigabyte; with less than half of that left, the disk is the reason.
+    free=$(df --output=avail -k /var/lib/flatpak 2>/dev/null | tail -n 1 | tr -d ' ')
+    case $free in
+    '' | *[!0-9]*) free=1048576 ;;
+    esac
+    if [ "$free" -lt 524288 ]; then
+        kdialog --title Bazaar --error "$MSG_BAZAAR_NO_SPACE"
+        exit 1
+    fi
+    reason=$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)
+    kdialog --title Bazaar --error "${MSG_BAZAAR_FAILED}${reason:-$MSG_BAZAAR_TRY_LATER}"
+    exit 1
+fi
+launch

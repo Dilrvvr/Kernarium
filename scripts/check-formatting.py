@@ -30,7 +30,14 @@ CONFIG = {
     "cmake": ".gersemirc",
 }
 SWIFT_FORMAT = ["/usr/bin/xcrun", "swift-format"]
-SWIFT_VERSION = b"6.4.4"
+# What Ruff's formatter is told apart from the configuration and the files.
+RUFF_FORMAT = ("format", "--no-cache", "--no-respect-gitignore", "--no-force-exclude")
+# The Xcode builds the style checks are validated with, each with the swift-format it
+# ships. repository-environment-portability refuses a build named anywhere else.
+XCODE_BUILDS = {
+    ("27.2", "27B52"): "6.4.4",
+    ("27.3", "27C47"): "6.4.4",
+}
 GIT_BLOB_BATCH_SIZE = 64
 
 
@@ -127,9 +134,26 @@ def verify_tools(root, override=None):
     return prefix / "bin"
 
 
+def verify_xcode(root):
+    """The build of the selected Xcode and its swift-format, both from XCODE_BUILDS."""
+    command = ["/usr/bin/xcrun", "xcodebuild", "-version"]
+    found = invoke(command, root, timeout=5).decode(errors="replace").strip()
+    for (version, build), swift_format in XCODE_BUILDS.items():
+        if found == f"Xcode {version}\nBuild version {build}":
+            return build, swift_format
+    raise ValueError(
+        f"{' '.join(found.split())} is not a validated build: add its row to XCODE_BUILDS in "
+        "scripts/check-formatting.py with the version `xcrun swift-format --version` prints, "
+        "and commit the row only after `cmake --workflow --preset check-style` passes with it"
+    )
+
+
 def verify_swift(root):
-    if invoke([*SWIFT_FORMAT, "--version"], root).strip() != SWIFT_VERSION:
-        raise ValueError(f"Xcode swift-format {SWIFT_VERSION.decode()} is required")
+    """The selected Xcode build, once its swift-format is the one recorded for it."""
+    build, expected = verify_xcode(root)
+    if invoke([*SWIFT_FORMAT, "--version"], root).strip() != expected.encode():
+        raise ValueError(f"Xcode swift-format {expected} is required")
+    return build
 
 
 def revision(root, value):
@@ -253,6 +277,10 @@ class Selection:
                 (queries[query], data) for query, data in git_blobs(self.root, queries).items()
             )
 
+    def warn(self, message):
+        """Say why a path is left out; a caller may hold it back."""
+        print(message, file=sys.stderr)
+
     def matching_candidates(self, languages):
         for path in self.candidates:
             file = Path(path)
@@ -283,7 +311,7 @@ class Selection:
                     source = POLICY["safe_path"](self.root, path)
                 except ValueError as error:
                     if str(error).startswith("refusing symlink:"):
-                        print(error, file=sys.stderr)
+                        self.warn(str(error))
                         continue
                     raise
                 if not source.exists():
@@ -329,10 +357,7 @@ def format_one(selection, tools, job, ranges, config):
     elif family == "python":
         command = [
             tools / "ruff",
-            "format",
-            "--no-cache",
-            "--no-respect-gitignore",
-            "--no-force-exclude",
+            *RUFF_FORMAT,
             "--config",
             config,
             "--stdin-filename",

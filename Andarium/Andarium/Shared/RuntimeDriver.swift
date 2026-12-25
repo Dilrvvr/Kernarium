@@ -85,6 +85,25 @@ struct AppAlert: Identifiable, Equatable {
     let id = UUID()
     var title: String
     var message: String
+    /// The alert also offers to open Settings at ADB over network.
+    var opensAdbSettings = false
+}
+
+/// What the alert says when ADB over network turns itself on at a boot.
+enum AdbStartupWords {
+    static let title = String(
+        localized: "ADB over network is on",
+        comment: "Title of the alert after ADB over network turned on at a start of Android.")
+    static let message = String(
+        localized: "Start with Android turned it on. Android asks before a new computer or app connects.",
+        comment: "Text of the alert titled ADB over network is on. Start with Android is the switch in Settings.")
+    /// Opens Andarium's own Settings; `Open Settings` elsewhere opens the iOS
+    /// app, which some translations name.
+    static let openSettings = String(
+        localized: "adbAlert.openSettings", defaultValue: "Open Settings",
+        comment:
+            "Button of the alert titled ADB over network is on. It opens Andarium's own Settings, not the iOS Settings app."
+    )
 }
 
 /// Settings' Install APK asks whether to install an app Android refused for
@@ -109,9 +128,9 @@ enum PermissionPrompt: Identifiable, Equatable {
     /// The location is refused, restricted, off or approximate; the words
     /// follow the access (`LocationWords.alert`).
     case location
-    /// Bluetooth is refused or restricted; the words follow the access
-    /// (`BluetoothWords.alert`).
-    case bluetooth
+    /// The local network is refused, which only the person can change in
+    /// Settings.
+    case localNetwork
 
     var id: Self { self }
 }
@@ -124,6 +143,12 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest
     /// Deletes the guest and everything it stored, its choices included.
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws
+    /// Erase's first step: the guest's Face ID consent is turned off in its settings on disk, and the generation
+    /// its tags were made under is retired, before anything is deleted. Throws, with nothing deleted, where that
+    /// cannot be done; the model publishes the switch off once it returns, before `erase`.
+    func withdrawFaceIDConsent() async throws
+    /// The guest's choices as the disk says them now; nil where there are none. Throws where they cannot be read.
+    func readGuestBack() throws -> Guest?
     /// Incomplete storage's Repair: writes the settings file and nothing else.
     func repairSettings(_ guest: Guest) async throws -> Guest
     /// What Set Up would be refused over, without changing anything; nil when
@@ -185,6 +210,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// Settings' "When hot" changed (`AppModel.heatLimitOn`): Android is told
     /// how hot the device is, or nothing, at once.
     func setHeatLimit(_ on: Bool)
+    /// Whether Android's media plays, as its session was last read.
+    var androidMediaPlays: Bool { get }
+    /// Whether the guest's playback mixes with other audio
+    /// (`AppModel.updateOutputMix`): told as it changes.
+    func setAudioOutputMix(_ mix: AudioOutputMix)
     /// The choice in force changed while the guest runs (Settings has Home's
     /// row): what stood on the old one is let go of, and the next leave reads
     /// the new one (`PauseController.backgroundModeChanged`).
@@ -203,9 +233,6 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// The guest kernel's counters that bear on a stall (`GuestProcFiles`), as
     /// entries for the bug report; empty when the guest cannot be read now.
     func guestStallFiles() async -> [BugReportArchive.Entry]
-    /// The bug report's words about Bluetooth (`BluetoothReport`); nil for a driver with no Bluetooth session in
-    /// this build, and for a run that made none.
-    func bluetoothReportEntry() -> BugReportArchive.Entry?
     /// Installs the app at `url`, which the caller can read, into the guest:
     /// an .apk, or a file that holds an app in parts (.apks, .xapk, .apkm).
     /// Its size is read once the file is in hand, since an iCloud file has
@@ -249,9 +276,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// Opens Android's Accessibility page on the guest's screen.
     func openAccessibilitySettings() async throws
     /// Opens the listener of ADB over the network on the device's network
-    /// addresses. Throws when it cannot (`AdbError.io(EADDRINUSE)` for a
-    /// port in use).
-    func startAdbOverNetwork() throws
+    /// addresses. When `authenticateWithHostKey` is true (Recovery mode),
+    /// incoming connections perform host-key authentication against the
+    /// guest's `adbd` so external clients can connect without a prompt.
+    /// When `loopbackOnly` is true, the listener binds `127.0.0.1` only.
+    func startAdbOverNetwork(authenticateWithHostKey: Bool, loopbackOnly: Bool) throws
     /// Closes the listener and every computer's connection through it.
     func stopAdbOverNetwork()
     /// The listener is open. It is not after it ended on its own (iOS can end
@@ -300,10 +329,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     #if FEEDBACK_MAIL
     /// The running boot's bounded console tail, from this driver's own callback.
     func startConsoleOutput() -> String?
-    /// The guest's display as the host presents it now, at the guest's own
-    /// pixels and nothing of the application's screens over it; nil when no
-    /// guest runs or the display is not there.
-    func captureGuestDisplay() -> UIImage?
+    /// The guest's display as the host presents it now, as a PNG file at the
+    /// pixels of the display view and nothing of the application's screens
+    /// over it; nil when no guest runs, the display is not there or the
+    /// picture could not be made.
+    func captureGuestDisplay() async -> Data?
     /// Seconds the guest has run in this session; nil while none runs.
     func runningSeconds() -> Int?
     #endif
@@ -342,9 +372,21 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// The runtime's port forwarding; nil where the driver carries none, and
     /// Settings then offers none.
     var portForwarding: (any PortForwardingSource)? { get }
+    /// The runtime's device search on the local network; nil where the driver
+    /// carries none, and Settings then offers none.
+    var localDiscovery: (any LocalDiscoverySource)? { get }
+    /// Asks Recovery to reboot to Android or back into Recovery.
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome
+    /// Asks Recovery to power off via ADB shell.
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome
+    /// Reads Recovery's diagnostic logs over ADB shell when available.
+    func recoveryGuestLogs() async -> RecoveryGuestLogs
 }
 
 extension RuntimeDriver {
+    /// A driver with no files has no consent to withdraw and nothing to read back.
+    func withdrawFaceIDConsent() async throws {}
+    func readGuestBack() throws -> Guest? { nil }
     func smsSenderRules() async -> GuestSms.SenderRules? { .legacy }
     /// A driver with no image to ask lists no old app: the feature is not offered.
     func listOldApps(limit: Duration?) async -> OldAppListing { .unavailable }
@@ -355,21 +397,31 @@ extension RuntimeDriver {
     func awaitAndroidReady(homeReached: Bool) async -> AndroidAppReadiness.Outcome { .timedOut }
     /// A driver with no guest to read adds nothing.
     func guestStallFiles() async -> [BugReportArchive.Entry] { [] }
-    /// A driver with no Bluetooth session, and a build that has none, says nothing of it.
-    func bluetoothReportEntry() -> BugReportArchive.Entry? { nil }
     /// A driver with no session record has nothing to tell.
     func setNetworkNotice(_ denial: NetworkDenial?) {}
     /// A driver with no thermal session tells Android nothing either way.
     func setHeatLimit(_ on: Bool) {}
+    /// A driver with no media reader and no runtime sound has neither.
+    var androidMediaPlays: Bool { false }
+    func setAudioOutputMix(_ mix: AudioOutputMix) {}
     func backgroundModeChanged() {}
     /// A driver with no JIT decision of its own holds no root choices for one.
     var releasesRootChoicesAtJitDecision: Bool { false }
+    /// Convenience overloads defaulting `authenticateWithHostKey` / `loopbackOnly` to false.
+    func startAdbOverNetwork() throws { try startAdbOverNetwork(authenticateWithHostKey: false, loopbackOnly: false) }
+    func startAdbOverNetwork(authenticateWithHostKey: Bool) throws {
+        try startAdbOverNetwork(authenticateWithHostKey: authenticateWithHostKey, loopbackOnly: false)
+    }
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome { .acknowledged }
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome { .acknowledged }
+    func recoveryGuestLogs() async -> RecoveryGuestLogs { RecoveryGuestLogs() }
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }
     var rootApkURL: URL? { nil }
     func installRootApp() async throws { throw CancellationError() }
     var guestShell: (any GuestShell)? { nil }
     var portForwarding: (any PortForwardingSource)? { nil }
+    var localDiscovery: (any LocalDiscoverySource)? { nil }
     func currentSessionRecord() -> SessionRecord? { nil }
     func retireRunRecord() {}
     func bootScreenClosed() {}
@@ -379,7 +431,7 @@ extension RuntimeDriver {
     #if FEEDBACK_MAIL
     func startConsoleOutput() -> String? { nil }
     /// A driver with no display has no picture, and no run to time.
-    func captureGuestDisplay() -> UIImage? { nil }
+    func captureGuestDisplay() async -> Data? { nil }
     func runningSeconds() -> Int? { nil }
     #endif
 }

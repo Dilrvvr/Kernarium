@@ -41,10 +41,10 @@ uml_add_tooling_test(
 
 # The AOT guest runner against scripted guests: it fails every incomplete or
 # failed run instead of reporting "identical".
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME arm64-aot-guest-runner
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_guest_runner.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_guest_runner.py
+    COUNT 3
     LABELS cpu
     TIMEOUT 240
 )
@@ -376,6 +376,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         TIMEOUT 60
     )
 endif()
+
+# The native oracle archives, their generators and the kernel-visible
+# snapshot of an SVE2 Linux host; none of it needs that host.
+uml_add_tooling_test(
+    NAME arm64-native-oracle-archives
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_native_oracle_archives.py
+    LABELS cpu
+    TIMEOUT 600
+)
+
+# How the oracle reads an llvm-mc's version (the freshness tests below skip
+# unless it is the pinned one).
+uml_add_tooling_test(
+    NAME arm64-llvm-oracle-version
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_a64_llvm_oracle.py
+    LABELS cpu
+    TIMEOUT 120
+)
 
 # The bounded generator runner's process-group rules (the generators below
 # run their commands through it).

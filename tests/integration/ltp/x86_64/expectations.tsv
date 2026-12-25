@@ -3,7 +3,6 @@ syscalls	arch_prctl01	pass	The x86 guest implements ARCH_GET_CPUID and ARCH_SET_
 syscalls	epoll_create01	pass	The x86-64 ABI has the legacy epoll_create syscall, and both raw and libc checks pass
 syscalls	epoll_create02	pass	The x86-64 ABI has the legacy epoll_create syscall, and all error checks pass
 syscalls	futimesat01	pass	The x86-64 ABI has the legacy futimesat syscall, and every subcase passes
-syscalls	getrusage04	pass	The x86 guest reports no hypervisor, so the accounting check runs and passes
 syscalls	prctl10	pass	PR_GET_TSC and PR_SET_TSC control the emulated x86 timestamp counter, and every subcase passes
 syscalls	ptrace07	pass	The x86-only check that PTRACE_SETREGSET rejects bad XSTATE headers passes
 syscalls	signal06	pass	The x86-only FPU-state-across-signal check passes
@@ -11,5 +10,9 @@ syscalls	ustat01	pass	The x86-64 ABI has the obsolete ustat syscall, and the loo
 syscalls	ustat02	pass	The x86-64 ABI has the obsolete ustat syscall, and every error check passes
 mm	mmapstress08	pass	The x86-only mapping stress passes
 cve	cve-2017-15537	pass	The x86-only XSTATE regset reserved-bit check passes
+cve	cve-2017-17053	pass	The x86-64 guest implements the local descriptor table ABI, and the check passes
 power_management_tests	runpwtests04	pass	The x86 guest is a supported architecture, and the sched_mc checks pass
 power_management_tests	runpwtests06	pass	The x86 guest is a supported architecture, and the timer-migration checks pass
+syscalls	epoll_create03	pass	The x86-64 ABI has the legacy epoll_create syscall, and both checks pass
+syscalls	mmap23	pass	The x86-64 guest runs the architecture-specific check and it passes
+syscalls	mmap24	pass	The x86-64 guest runs the architecture-specific check and it passes

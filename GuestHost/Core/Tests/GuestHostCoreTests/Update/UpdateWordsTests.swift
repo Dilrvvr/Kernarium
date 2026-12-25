@@ -16,7 +16,9 @@ private final class Anchor {}
 /// either name a language or launch with controlled language preferences,
 /// so the results do not depend on the machine's language.
 struct UpdateWordsTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    private static let languages = [
+        "ja", "zh-Hans", "zh-Hant", "es", "ar", "pt-BR", "ru", "tr", "uk", "de", "fr", "vi", "pl", "ko",
+    ]
 
     private static let resources: URL = Bundle(for: Anchor.self).bundleURL
         .deletingLastPathComponent().appendingPathComponent("GuestHostCore_GuestHostCore.bundle")
@@ -84,7 +86,7 @@ struct UpdateWordsTests {
         let titles = (["en"] + Self.languages).map { language in
             UpdateWords.$language.withValue(Locale(identifier: language)) { UpdateWords.cardTitle }
         }
-        #expect(Set(titles).count == 6)
+        #expect(Set(titles).count == titles.count)
     }
 
     #if os(macOS)
@@ -159,17 +161,18 @@ struct UpdateWordsTests {
     @Test(arguments: ["es", "ar"])
     func updateWordsInALanguageRequireAnApplicationThatOffersIt(language: String) {
         let preferences = [language, "en"]
-        let deckarium = Bundle.preferredLocalizations(from: ["en", "ja", "zh-Hans", "zh-Hant"], forPreferences: preferences)
-        let andarium = Bundle.preferredLocalizations(from: deckarium + [language], forPreferences: preferences)
-        let deckariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(deckarium)) {
+        let without = Bundle.preferredLocalizations(
+            from: ["en", "ja", "zh-Hans", "zh-Hant"], forPreferences: preferences)
+        let offering = Bundle.preferredLocalizations(from: without + [language], forPreferences: preferences)
+        let withoutTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(without)) {
             UpdateWords.cardTitle
         }
-        let andariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(andarium)) {
+        let offeringTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(offering)) {
             UpdateWords.cardTitle
         }
-        #expect(deckariumTitle == "Update available")
-        #expect(andariumTitle == text("Update available", in: language))
-        #expect(andariumTitle != deckariumTitle)
+        #expect(withoutTitle == "Update available")
+        #expect(offeringTitle == text("Update available", in: language))
+        #expect(offeringTitle != withoutTitle)
         #expect(UpdateWords.applicationLocale([]).identifier == "en")
         #expect(UpdateWords.applicationLocale(["Base"]).identifier == "en")
     }
@@ -201,6 +204,8 @@ struct UpdateWordsTests {
             "Checks once a day. Sends no account, identifier or usage data.",
         ] as [String.LocalizationValue] {
             let english = text(word, in: "en")
+            // German says "Updates", as English does.
+            if language == "de" && english == "Updates" { continue }
             #expect(text(word, in: language) != english, "\(language) says \"\(english)\" in English")
         }
     }
@@ -240,8 +245,9 @@ struct UpdateWordsTests {
         let version = text("Version \("1.1 (16)")", in: language)
         #expect(withoutBidiMarks(version).contains("1.1 (16)"))
         let ios = text("iOS \("26.0") or later", in: language)
-        // Arabic keeps the name and the version on one line with a no-break space.
-        #expect(withoutBidiMarks(ios).contains(language == "ar" ? "iOS\u{00A0}26.0" : "iOS 26.0"))
+        // Arabic, German and French keep the name and the version on one line with a no-break space.
+        let kept = ["ar", "de", "fr"].contains(language)
+        #expect(withoutBidiMarks(ios).contains(kept ? "iOS\u{00A0}26.0" : "iOS 26.0"))
         let tool = text("Update with \("AltStore")", in: language)
         #expect(withoutBidiMarks(tool).contains("AltStore"))
         let footnote = text("Checks once a day. Sends no account, identifier or usage data.", in: language)

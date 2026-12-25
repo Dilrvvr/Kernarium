@@ -50,6 +50,9 @@ struct SessionPreset: Equatable {
     var portForwardPage = false
     var portForwardOpen: Int?
     var portForwardAdd = false
+    /// Settings opens with the confirmation of a Recovery control up (the preview):
+    /// "reboot", "reboot-recovery", "power-off" or "force-stop".
+    var recoveryConfirm: String?
     var powerMenu = false
     var leftEdge = false
     var guestScreen: GuestScreen = .home
@@ -72,6 +75,9 @@ enum GuestScreen: Equatable {
 final class SessionState {
     /// ADB over network is on: the listener runs.
     var adb = false
+    /// In Recovery, whether ADB forwarding binds to `127.0.0.1` only (USB `iproxy`
+    /// & this device) or all IPv4 interfaces (`0.0.0.0`). Defaults to loopback-only.
+    var recoveryAdbScope: AdbBindScope = .loopbackOnly
     /// The device's address on the local network while `adb` is on; nil
     /// without one.
     var adbAddress: String?
@@ -88,11 +94,17 @@ final class SessionState {
     let oldApps = OldAppsState()
     /// What the session knows of port forwarding (`PortForwarding.swift`).
     let portForwarding = PortForwardingState()
+    /// iOS refuses Andarium the local network, as the device search's row on
+    /// Home last heard (`AppModel+LocalDiscovery.swift`).
+    var localNetworkRefused = false
     var showStats = false
     var readout = Readout()
     /// The side keys are open. The session owns it because a touch on the
     /// guest's display, which is another view, closes them.
     var sideKeysOpen = false
+    /// How often VoiceOver was asked to go to Android's screen, which the display follows as this rises
+    /// (`GuestDisplayAccessibility.focusRequests`).
+    var displayFocusRequests = 0
     /// The side the closed side keys are on, as they last chose it. They
     /// report it as they appear and move, in whatever form the keys are at the
     /// moment, so that a change of form that ends where it began leaves it.
@@ -108,18 +120,44 @@ final class SessionState {
     /// itself reaches the guest and closes them. Setting it is the keys
     /// reporting a side.
     var keysEdge: KeysEdge? {
-        get { keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
+        get { keyBarShowing ? .bottom : keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
         set {
             keysOnAnEdge = newValue != nil
             if let newValue { keysSide = newValue }
         }
     }
+    /// The key bar is up under Android's screen, in place of the side keys
+    /// (`AppModel.keyBarShown`); then the way back names it.
+    var keyBarShowing = false
     /// Android's screen reader in this session: what Android last said of it,
     /// a change under way and the card that asks about it.
     let reader = ScreenReaderSession()
     /// The text message being written in the bar over Android, and how the
     /// last send went. It lasts for this run.
     let textMessage = TextMessageState()
+    /// What the run keeps of the key bar: its space, once VoiceOver has run in it
+    /// (`AppModel+KeyBar.swift`).
+    var keyBarRun = KeyBarRun()
+    /// The key bar's Volume channel; made as the bar first shows (from a view's body, so not
+    /// observed), ended with the run.
+    @ObservationIgnored var keyBarVolume: KeyBarVolume?
+    /// The navigation exchange under way for the bar.
+    @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
+    /// The end in time of the bar's request for VoiceOver's focus on its Settings key, which starts with the
+    /// ask (`AppModel.settingsDismissed`).
+    @ObservationIgnored var keyBarAskTimer: Task<Void, Never>?
+    /// The sentence that says what the keys are now, which the bar's coming up in this run owes the person,
+    /// held while an alert is up (`AppModel.followVoiceOver`).
+    @ObservationIgnored var keyBarSentenceWaiting: String?
+    /// VoiceOver's focus is on the Volume key, by its own notice of where it landed or by an adjustment
+    /// made there: a level read as it landed is said only meanwhile.
+    @ObservationIgnored var keyBarFocusOnVolume = false
+    /// What of the window the open text message bar and its keyboard cover (`KeyBar.textBarCovers`); the
+    /// key bar's keys under it are out of the accessibility tree. A bar that closes in the moment it came up can leave
+    /// what it covered here, for iOS drops a view's second change within one frame: `openTextBarCovers` is asked.
+    var textBarCovers: [CGRect] = []
+    /// What the text message bar covers now: nothing while it is closed.
+    var openTextBarCovers: [CGRect] { textMessage.isOpen ? textBarCovers : [] }
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -143,7 +181,8 @@ final class AppModel {
             if lifecycle.phase != oldValue.phase {
                 // The notice belongs to the boot screen: any other screen has
                 // no start under way to call slow.
-                if case .booting = lifecycle.phase {} else {
+                if case .booting = lifecycle.phase {
+                } else {
                     if case .booting = oldValue.phase { driver?.bootScreenClosed() }
                     slowStart.finish()
                     confirmingStop = false
@@ -154,6 +193,9 @@ final class AppModel {
                 refreshLocationNotice()
             }
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
+            // The switch is the guest's choice: another guest, or none, brings its own.
+            if lifecycle.guest?.faceID != oldValue.guest?.faceID { faceID.on = lifecycle.guest?.faceID ?? false }
+            if lifecycle.phase != oldValue.phase, lifecycle.phase == .home { refreshFaceIDAvailability() }
             // A call to StikDebug that waits for a debugger has nothing to start
             // once Home is left or the virtual machine is erased.
             if case .waiting = jit.call, lifecycle.phase != .home || lifecycle.guest == nil {
@@ -181,13 +223,21 @@ final class AppModel {
     var system: SystemInfo
     /// Whether Android's media is passed through to iOS on this system
     /// (`MediaPassthrough`): the system's own answer, which a preview or a test
-    /// that plays another sets.
+    /// that plays another sets. A build without background modes
+    /// (`NO_BACKGROUND_MODES`) has no use for the passthrough: false.
     var mediaPassthroughOffered: Bool
+    #if NO_BACKGROUND_MODES
+    /// The AltStore configuration has no background mode: the modes that keep
+    /// Android running behind the screen are never offered, and nothing lets
+    /// the guest's stored choice reach the mode in force.
+    let backgroundModes = BackgroundModeAvailability.off
+    #else
     /// Whether the two modes that keep Android running behind the screen are
     /// offered (`BackgroundModeAvailability`): on, unless a test's launch turns
     /// them off. Off, nothing lets the guest's stored choice reach the mode in
     /// force or the section that offers it.
     var backgroundModes = BackgroundModeAvailability.on
+    #endif
     /// What the runtime behind the screens can do; a screen shows only the
     /// controls whose capability exists.
     var capabilities: Capabilities
@@ -223,9 +273,20 @@ final class AppModel {
         }
     }
     var sheet: SheetKind? {
-        didSet { if oldValue == nil, sheet != nil, refusesSheets { sheet = nil } }
+        didSet {
+            if sheet != nil { displayCovered() }
+            if oldValue == nil, sheet != nil, refusesSheets { sheet = nil }
+        }
     }
+    /// This copy of the application carries no usable system, so no runtime was
+    /// made (`driver` stays nil) and nothing can run a guest: a start would
+    /// only act out a boot, as the preview app does, and end on a blank
+    /// session. Start and Set Up are off; the launch's alert says why.
+    var carriesNoSystem = false
     var startBlocked = false
+    /// The free space the refused start asked for, which the alert names: the
+    /// verdict's own figure, so the alert never says another one than refused it.
+    var startBlockedNeededBytes: UInt64 = Limits.startReserveBytes
     /// Erase guest is asking to be confirmed.
     var confirmingErase = false
     /// Set Up was refused over files that are already there (UI owed: the key
@@ -302,14 +363,21 @@ final class AppModel {
     var statedNativeScale: Double?
     var statedDisplayPoints: CGSize?
     var statedMaximumFramesPerSecond: Int?
+    var statedDisplayGamutIsP3: Bool?
     /// What the scene reads of the screen the window is on. A caller that
-    /// does not read the frame rate leaves it as it was.
-    func screenDidChange(nativeScale: Double, maximumFramesPerSecond: Int? = nil) {
+    /// does not read the frame rate or the gamut leaves it as it was.
+    func screenDidChange(
+        nativeScale: Double, maximumFramesPerSecond: Int? = nil, displayGamutIsP3: Bool? = nil
+    ) {
         let scale = statedNativeScale ?? nativeScale
         if screenNativeScale != scale { screenNativeScale = scale }
         if let rate = statedMaximumFramesPerSecond ?? maximumFramesPerSecond,
-           screenMaximumFramesPerSecond != rate {
+            screenMaximumFramesPerSecond != rate
+        {
             screenMaximumFramesPerSecond = rate
+        }
+        if let gamut = statedDisplayGamutIsP3 ?? displayGamutIsP3, screenShowsDisplayP3 != gamut {
+            screenShowsDisplayP3 = gamut
         }
     }
     /// What Home reads of the window: the display's size as the guest will
@@ -331,6 +399,14 @@ final class AppModel {
     /// is held at rotation zero and its display follows the scene. The scene's
     /// root sets it (`SessionOrientationPolicy`). Never a saved guest setting.
     var hostDrivesGuestRotation = false
+    /// How Android has turned its screen, and which turn the views over its picture draw (`AppModel.androidTurn`).
+    /// Only the turn drawn is observed (`shownAndroidTurn`): a finger on one of Andarium's own views counts here and
+    /// redraws nothing.
+    @ObservationIgnored var turnPresenter = AndroidTurnPresenter()
+    /// The turn the views draw, as the presenter has it; written only where it changes.
+    var shownAndroidTurn = AndroidTurn.upright
+    /// The session's cards, keys and message bar over Android's picture, which are asked where they are.
+    let touchCoverViews = TouchCovers()
     /// The guest follows the device's orientation, as iOS reports it: the device
     /// is an iPhone, whose interface stays portrait while the guest turns with
     /// the device, or the launch states it (a Mac test). Where the interface
@@ -488,7 +564,7 @@ final class AppModel {
         guard let screen else { return nil }
         return GuestEdges.need(
             for: screen, bottomDeferred: bottomDeferred, area: option, pixelsPerPoint: pixelsPerPoint,
-            previous: previous)
+            previous: previous, keyBar: keyBarGivesRoom)
     }
 
     /// What this scene needs of Android, which the runtime states to it; nil with a
@@ -504,7 +580,7 @@ final class AppModel {
     var needForArea: EdgesNeed? {
         if let need = areaNeed { return need }
         guard let last = lastSettledNeed, let screen,
-              last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)
+            last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)
         else { return nil }
         return last
     }
@@ -542,6 +618,21 @@ final class AppModel {
     /// scene's safe area.
     var guestArea: CGRect? {
         if let plan = sessionPlan { return plan.guest }
+        let area = guestAreaBeforeKeyBar
+        // The key bar's room comes off whichever area the rule gave, the safe area
+        // included, which the scene's layout then no longer places by itself.
+        guard keyBarGivesRoom, let screen else { return area }
+        return KeyBar.guest(area ?? screen.safeArea, safeArea: screen.safeArea, pad: screen.device == .pad)
+    }
+
+    /// Android's picture along the glass's height, which is the person's width while Android is sideways, where it is
+    /// not the safe area: the side its prompt leaves free is the glass's top in both turns.
+    var sidewaysPictureSpan: PictureSpan? {
+        guard sessionPlan == nil, let screen, let area = guestArea else { return nil }
+        return PictureSpan(length: area.height, past: screen.safeArea.minY - area.minY)
+    }
+
+    private var guestAreaBeforeKeyBar: CGRect? {
         guard let screen, screen.fillsScreen else { return nil }
         switch guestAreaKind {
         case .safe: return nil
@@ -557,7 +648,8 @@ final class AppModel {
     /// folding display's plan places them itself (`SessionPlan.hud`).
     var hudLift: CGFloat {
         guard sessionPlan == nil, guestAreaKind == .whole, let screen, screen.fillsScreen,
-              let layout = needForArea?.layout else { return 0 }
+            let layout = needForArea?.layout
+        else { return 0 }
         return layout.hudLift
     }
 
@@ -570,6 +662,12 @@ final class AppModel {
     }
 
     var edgesNoticeShowing: Bool { edgesNoticeKind != nil }
+
+    /// Says that iOS keeps a connected controller's Guide button (`GamepadGuideButtonNotice`), made by the runtime
+    /// once a controller shows. Nil before iOS 27, which leaves the button to the application.
+    var guideButtonNotice: GamepadGuideButtonNotice?
+
+    var guideButtonNoticeShowing: Bool { guideButtonNotice?.isShowing == true }
 
     func dismissEdgesNotice() {
         edgesNoticeDismissed = true
@@ -612,12 +710,14 @@ final class AppModel {
     /// size, which the guest's framework applies only where it is its display's own.
     func edgesToldAtBoot(for mode: StartMode) -> EdgesPayload? {
         guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, let need = edgesNeed,
-              need.layout != nil, need.payload.body != nil
+            need.layout != nil, need.payload.body != nil
         else { return nil }
         // A window keeps the safe rectangle the system draws, and takes its corners after boot.
         if let screen, !screen.fillsScreen { return nil }
         if edgesBootMarker?.consume() == true {
-            print("Andarium: the last start told Android the screen's shape at boot and ended before Android was up: this start tells none")
+            print(
+                "Andarium: the last start told Android the screen's shape at boot and ended before Android was up: this start tells none"
+            )
             return nil
         }
         return need.payload
@@ -666,9 +766,13 @@ final class AppModel {
             if FoldReportWait.awaitsHinge(screen) { bound = max(bound, hingeReportBound) }
             if waited >= bound {
                 if FoldReportWait.awaitsHinge(screen) {
-                    print("Andarium: the hinge did not report within \(Self.milliseconds(waited)) ms: this start is made from the scene as it is")
+                    print(
+                        "Andarium: the hinge did not report within \(Self.milliseconds(waited)) ms: this start is made from the scene as it is"
+                    )
                 } else {
-                    print("Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot")
+                    print(
+                        "Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot"
+                    )
                 }
                 return
             }
@@ -697,10 +801,11 @@ final class AppModel {
     /// changed since the start, tells nothing, and the guest starts as it does without it.
     func edgesBootTelling(width: Int, height: Int) -> (payload: EdgesPayload, value: String)? {
         guard edgesLink.outcome == .boot, let held = edgesLink.held, let need = edgesNeed, need.payload == held,
-              let layout = need.layout,
-              let expected = GuestDisplayLayout(scale: resolution, points: layout.guest.size, nativeScale: screenNativeScale),
-              expected.width == width, expected.height == height,
-              let value = EdgesBootValue.value(for: held, width: width, height: height)
+            let layout = need.layout,
+            let expected = GuestDisplayLayout(
+                scale: resolution, points: layout.guest.size, nativeScale: screenNativeScale),
+            expected.width == width, expected.height == height,
+            let value = EdgesBootValue.value(for: held, width: width, height: height)
         else { return nil }
         return (held, value)
     }
@@ -733,7 +838,7 @@ final class AppModel {
         guard option != areaInForce else { return displayPoints }
         if let size = statedGuestSize(for: option) { return size }
         // Option 1 on a display that does not fold, which nothing states: the session's safe area.
-        if option == .safeArea, let screen, screen.fillsScreen { return screen.safeArea.size }
+        if option == .safeArea, let screen, screen.fillsScreen { return sizeLessKeyBar(screen.safeArea.size) }
         return displayPoints
     }
 
@@ -744,6 +849,7 @@ final class AppModel {
         didSet {
             statisticsGate.reset()
             if oldValue !== session { oldValue.reader.end() }
+            updateOutputMix()
         }
     }
     /// The release notes: Info's history and the ribbon above Start after an
@@ -873,11 +979,25 @@ final class AppModel {
         runOnJit = jitAvailable ? engine == .jit : nil
     }
     #if !NO_JIT
+    /// Whether this process runs in its own installation or inside another
+    /// application, and the name that application shows for itself; Home's
+    /// status words the steps that send the person to StikDebug by it
+    /// (`JitStatus.State.look(hosting:)`). The application reads it once at
+    /// launch (`HostedRun`); the preview and a test state it.
+    var jitHosting = JitHosting.installed
     /// The row's look for that state, where a runtime that cannot prepare
-    /// JIT memory says so (it has nothing to be mended by).
+    /// JIT memory says so (it has nothing to be mended by). A hosted run's
+    /// words for the off state start at the button "Turn on JIT", so they are
+    /// used only where Home offers it (`jitTurnOnOffered`); where it does not
+    /// (a launch that keeps the gadgets, a build that counts no attached
+    /// debugger) the state reads as an ordinary install's does, and no
+    /// sentence names a button that is not there. The steps of the needs-reopen
+    /// and failed states keep their hosted words wherever they are drawn.
     var jitLook: JitStatusLook {
         let state = jitStatus.state
-        return state == .failed && jitCoordinator.preparationUnsupported ? .unsupported : state.look
+        if state == .failed && jitCoordinator.preparationUnsupported { return .unsupported }
+        let hosting = state == .off && !jitTurnOnOffered ? JitHosting.installed : jitHosting
+        return state.look(hosting: hosting)
     }
     #endif
     /// Reads whether a debugger that serves the request is attached now. The
@@ -962,7 +1082,10 @@ final class AppModel {
     }
     /// A long task the screens wait for.
     var busy: BusyState? {
-        didSet { if busy == nil { busyOverSheet = false } }
+        didSet {
+            if busy != nil { displayCovered() }
+            if busy == nil { busyOverSheet = false }
+        }
     }
     /// A sheet that stands over the screens draws the overlay of the task under
     /// way itself, and the screens do not: set for the task a sheet starts,
@@ -999,9 +1122,10 @@ final class AppModel {
     /// Says what a text message came to aloud, for VoiceOver, and tells whether
     /// the announcement was spoken to its end; a test collects the words and
     /// reports the end itself.
-    @ObservationIgnored var textMessageAnnouncer: @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
-        VoiceOver.announce($0, finished: $1)
-    }
+    @ObservationIgnored var textMessageAnnouncer:
+        @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+            VoiceOver.announce($0, finished: $1)
+        }
     /// VoiceOver runs. A line counts as told only when VoiceOver has said it.
     @ObservationIgnored var textMessageVoiceOver: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// The scene is active: a line counts as told only while it is (the bar reports it).
@@ -1019,6 +1143,7 @@ final class AppModel {
     var spacePause: SpacePause? {
         // The pause for space that held a request to open an Android app is over.
         didSet {
+            if spacePause != nil { displayCovered() }
             if oldValue != nil, spacePause == nil { androidAppsHoldEnded(.space) }
             if oldValue == nil, spacePause != nil { androidAppsSpacePaused() }
         }
@@ -1029,17 +1154,28 @@ final class AppModel {
     var alert: AppAlert? {
         get { alerts.first }
         set {
-            guard let newValue else { return alerts = [] }
-            guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else { return }
+            guard let newValue else {
+                alerts = []
+                return alertsAnswered()
+            }
+            guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else {
+                return
+            }
             alerts.append(newValue)
+            displayCovered()
             if alerts.count == 1, !alertWaits { closeSheets() }
         }
     }
     private var alerts: [AppAlert] = []
     /// The answer to `alert`: only the one that was on screen goes.
     func answerAlert(_ id: AppAlert.ID) {
-        if alerts.first?.id == id { alerts.removeFirst() }
+        guard alerts.first?.id == id else { return }
+        alerts.removeFirst()
+        if alerts.isEmpty { alertsAnswered() }
     }
+    /// The root does not offer the alert yet: it waits behind what `alertWaits` names, and behind a sentence of the run
+    /// that VoiceOver is still speaking, whose end its own title would cut.
+    var alertOfferWaits: Bool { alertWaits || session.reader.runStartAnnouncing }
     /// The alert is not offered yet, and closes nothing: a Send feedback sheet
     /// is open, with a draft and perhaps something of its own over it, or the
     /// share sheet of a bug report, whose closing deletes the report.
@@ -1081,6 +1217,9 @@ final class AppModel {
     /// `rootActionCapture` before it writes, and the start it makes takes it;
     /// a start that does not begin drops it.
     @ObservationIgnored private(set) var rootBeforeStart: RootState?
+    /// `rootBeforeStart` as it was when the runtime took the run, kept for a runtime that cannot prepare what the
+    /// guest runs from (`runEnded`).
+    @ObservationIgnored private var rootBeforeRun: RootState?
     @ObservationIgnored var rootActionCapture: RootState?
     /// While a start waits at the JIT decision (the question can stay up for
     /// as long as the person leaves it), the guest is saved with these root
@@ -1098,6 +1237,10 @@ final class AppModel {
     /// it says the start ended.
     @ObservationIgnored var previewBootGate: (@MainActor (BootKind) async -> Bool)?
     #endif
+    /// How long Recovery reboot or power-off waits for a restart or stop event
+    /// once ADB accepts or drops the command.
+    @ObservationIgnored var recoveryControlWaitLimit: Duration = .seconds(15)
+    @ObservationIgnored var recoveryDropWaitLimit: Duration = .seconds(5)
     /// The preview's frozen boot screen shows the start's own clock, which runs.
     @ObservationIgnored var previewClockRuns = false
     #if ANDARIUM_PREVIEW
@@ -1130,25 +1273,30 @@ final class AppModel {
     var rootAvailable = false
     /// The alert that asks before root is turned on is up (`Model+Root.swift`).
     var rootWarningShowing = false
+    /// Face ID in Android: the switch, a request of Android's sensor on screen
+    /// and what a failed scan says (`FaceID.swift`).
+    var faceID = FaceIDState() {
+        didSet {
+            // The request is what the device's keys and buttons, and Android's turn, answer to.
+            if faceID.request != oldValue.request { faceIDRequestDidChange?() }
+        }
+    }
+    /// The device application's: a request appeared, changed its stage or went.
+    @ObservationIgnored var faceIDRequestDidChange: (@MainActor () -> Void)?
+    @ObservationIgnored var faceIDRequestNumber = 0
+    /// What the link to Android's sensor did last, for a bug report.
+    @ObservationIgnored var faceIDReport = BiometricReport()
+    @ObservationIgnored var faceIDFailureExpiry: Task<Void, Never>?
+    /// What asks iOS when the person taps; a preview gives its own.
+    @ObservationIgnored var faceIDChecker: any FaceIDChecking = SystemFaceIDCheck()
+    /// What the device has and whether the switch can be turned on, which only the device
+    /// application gives (`refreshFaceIDAvailability`).
+    @ObservationIgnored var faceIDAvailabilityReader: (@MainActor () -> (HostBiometry?, FaceIDAvailability))?
     /// The release this copy carries turns the host's safe-mode argument into
     /// Android's safe mode (`ReleaseBootOptions`): Home offers "Start in safe
     /// mode" only then. The device application reads it from the staged
     /// release; nothing else sets it.
     var rootSafeModeAvailable = false
-    /// Whether the launch offers Bluetooth LE for the guest
-    /// (`BluetoothLEAvailability`): off in every shipped build, on only where a
-    /// harness launch says so. Without it nothing shows the row or makes a
-    /// session, iOS is never asked, and the guest's stored switch is neither
-    /// read into behaviour nor changed.
-    var bluetoothLE = BluetoothLEAvailability.off
-    /// The build has Bluetooth for the guest and the release this copy carries
-    /// names it (`ReleaseBootOptions.bluetooth`). The device application reads
-    /// it from the staged release; a preview screen sets it.
-    var bluetoothReleaseOffers = false
-    /// Whether Bluetooth LE is offered here: the launch makes it available and
-    /// the build and release have it. Home shows the Bluetooth row, and the
-    /// feedback says where it stands, only then.
-    var bluetoothOffered: Bool { bluetoothLE.isOn && bluetoothReleaseOffers }
     /// The release this copy carries names the clipboard
     /// (`ReleaseBootOptions.clipboard`): only then has a run the bridge, and
     /// Home a Clipboard row. The device application reads it from the staged
@@ -1157,6 +1305,35 @@ final class AppModel {
     /// `ClipboardFeature`'s two values, which tests state otherwise.
     var clipboardSyncOffered = ClipboardFeature.automaticSyncOffered
     var clipboardCopiesWithoutSync = ClipboardFeature.androidCopiesWithoutSync
+    /// What the last read showed of iOS's setting for reading what other apps copied, whether iOS has ever asked,
+    /// whether a Deny turned the switch off, whether the person was guided or told since the switch was turned on,
+    /// and the pasteboard's change count after the application last wrote to it (`ClipboardAccessPreference` keeps
+    /// all five for the install). While stopped the Clipboard switch shows off, and a run that starts sends and
+    /// takes nothing.
+    var clipboardAccess = ClipboardAccessPreference.State.unknown
+    var clipboardIOSHasAsked = false
+    var clipboardStopped = false
+    var clipboardGuideOver = false
+    var clipboardOwnWrite: Int?
+    /// The guided setup of the reads since the switch was turned on (`Model+Clipboard.swift`), for a sheet to show.
+    var clipboardSetup = ClipboardSetup()
+    /// The device's side of it. The device application has one (`ClipboardTurnOn`); a preview or a test without one
+    /// guides nobody.
+    @ObservationIgnored var clipboardDevice: (any ClipboardSetupDevice)?
+    /// The setup's last step under way, so that a test can wait for it.
+    @ObservationIgnored var clipboardSetupTask: Task<Void, Never>?
+    /// The address of the setup's Copy page while its sheet is to show it, and the wait for that page's first load.
+    var clipboardCopyPageURL: URL?
+    @ObservationIgnored var clipboardCopyPageWait: Task<Void, Never>?
+    @ObservationIgnored var clipboardCopyPageFailed = false
+    @ObservationIgnored var clipboardCopyPageSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+    /// The notice over the session that leads to the Settings for reading copied text (`ClipboardNotice.swift`), or
+    /// nil.
+    var clipboardSettingsNotice: ClipboardSettingsNotice?
+    /// The run's clipboard reads on when the application is next in front: the notice's Open Settings.
+    @ObservationIgnored var clipboardResumesReads: (@MainActor () -> Void)?
     /// The run's clipboard, for the Paste control on the offer's card: set while
     /// a run has the capability (a release that offers the clipboard), and nil
     /// otherwise.
@@ -1232,7 +1409,14 @@ final class AppModel {
     /// Settings is open over the session. A sheet has the keys, so the guest
     /// does not hold the keyboard focus meanwhile.
     var sessionSettingsOpen = false {
-        didSet { if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false } }
+        didSet {
+            if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false }
+            if sessionSettingsOpen, !oldValue {
+                displayCovered()
+            } else if oldValue, !sessionSettingsOpen {
+                settingsClosing()
+            }
+        }
     }
     /// The share sheet of a bug report is up over the session.
     var shareSheetUp = false
@@ -1270,6 +1454,33 @@ final class AppModel {
         !sessionSettingsOpen && !session.textMessage.isOpen && sheet == nil && alert == nil
             && legacyInstallQuestion == nil && !shareSheetUp && !askingToTurnOffHeatLimit
     }
+    /// Android's picture is what a person sees and can act on: nothing of the application's own is over it. That
+    /// is more than the keys: the busy overlay, the low-space screen and the screen reader's card cover the picture
+    /// and leave the keys to the guest.
+    var guestPictureUncovered: Bool {
+        guestHasKeys && busy == nil && spacePause == nil && session.reader.card == nil
+    }
+    /// A screen, sheet, alert or question of the application's own is over the whole of Android's picture. The text
+    /// message bar is over a part of it (`SessionState.openTextBarCovers`).
+    var guestPictureUnderModal: Bool {
+        #if FEEDBACK_MAIL
+        if feedbackSheetOpen || feedbackFromBoot { return true }
+        #endif
+        return sessionSettingsOpen || sheet != nil || (alert != nil && !alertOfferWaits)
+            || legacyInstallQuestion != nil || shareSheetUp || askingToTurnOffHeatLimit || busy != nil
+            || spacePause != nil || session.reader.card != nil
+    }
+    /// What of the window takes its own touches over Android's picture now, for VoiceOver's display to leave to it
+    /// (`GuestDisplayView.accessibilityCovers`): everything under a screen, sheet or alert, else the
+    /// cards, the keys over the picture and the text message bar with its keyboard. To be asked when it is needed: a
+    /// view whose body reads it hears of no card that moves.
+    var touchCovers: [CGRect] {
+        guard !guestPictureUnderModal else {
+            let reach: CGFloat = 100_000
+            return [CGRect(x: -reach, y: -reach, width: 2 * reach, height: 2 * reach)]
+        }
+        return touchCoverViews.places
+    }
     /// An Android application captured the pointer and the guest should have
     /// the pointer lock; the scene's root asks iOS for it.
     var pointerLockWanted = false
@@ -1292,20 +1503,6 @@ final class AppModel {
     /// preview's system mode have one; a preview without it takes the access
     /// as given.
     @ObservationIgnored var camera: CameraController?
-    /// How far iOS lets Andarium use the device's Bluetooth, and `unavailable`
-    /// for a device that has none (the Simulator).
-    var bluetoothAccess = BluetoothAccess.unavailable
-    /// The person went to Settings to allow Bluetooth: when Andarium is active
-    /// again with access, the switch they tapped on turns on.
-    var bluetoothAwaitsSettings = false
-    /// The Bluetooth switch is on and iOS's question about it is on screen, or
-    /// about to be. A switch that is on while iOS has not been asked and no
-    /// question is under way is a choice made under access that has ended, and
-    /// it goes off.
-    private var bluetoothAsking = false
-    /// Asks iOS about Bluetooth. The device application has one; a preview
-    /// takes the access as given.
-    @ObservationIgnored var bluetooth: BluetoothController?
     /// Asks the runtime what a live camera session of this host holds out of
     /// the GPU's budget, for every budget the memory policy has
     /// (`MemoryPolicy.withCameraReserve`). The device application has one, and
@@ -1385,19 +1582,39 @@ final class AppModel {
     @ObservationIgnored var openAddress: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
     private var persistTask: Task<Void, Never>?
     /// The Android operation under way (a bug report, an install), which the
-    /// overlay's Cancel stops, and the run it belongs to.
-    private var operation: Task<Void, Never>?
+    /// overlay's Cancel stops, and the run it belongs to. A test waits on it.
+    private(set) var operation: Task<Void, Never>?
     private var operationEpoch = 0
     private var operationCancelled = false
     /// Looks after ADB over network while it is on.
     private var adbWatcher: Task<Void, Never>?
+    /// Turns ADB over network on after a boot, for Start with Android.
+    @ObservationIgnored private var adbKeeper: Task<Void, Never>?
     private var readingUsbDebugging = false
     private var readingStorage = false
     /// How often the watcher looks while ADB over network is on: the address
     /// every time, the USB debugging setting every fifth. A test shortens it.
     var adbWatchInterval = Duration.seconds(2)
+    /// How long Start with Android waits between readings of USB debugging, and
+    /// how many it makes. A test shortens both.
+    @ObservationIgnored var adbKeepStep = Duration.seconds(2)
+    @ObservationIgnored var adbKeepAttempts = 30
+    /// Settings, opened by an alert, scrolls to this section when it appears.
+    var settingsScrollRequest: String?
+    /// What the runtime was last told of the mix (`updateOutputMix`); nil until
+    /// it was told to mix, and it is told nothing before that.
+    @ObservationIgnored var toldOutputMix: AudioOutputMix?
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// How long the bar's request for VoiceOver's focus on its Settings key may stay open, and what waits it out;
+    /// a test makes the time its own.
+    @ObservationIgnored var keyBarAskLimit = KeyBarFocusReturn.bound
+    @ObservationIgnored var keyBarAskSleep: @MainActor @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
+    }
+    /// VoiceOver's state as the root last read it, which views and the guest's area
+    /// observe (`followVoiceOver`); `voiceOverRunning` is not observed.
+    var voiceOverIsOn = false
     /// Whether Switch Control is running; a test answers for it.
     @ObservationIgnored var switchControlRunning: @MainActor () -> Bool = { UIAccessibility.isSwitchControlRunning }
     /// What VoiceOver is told of its own accord; a test collects it.
@@ -1408,17 +1625,41 @@ final class AppModel {
     /// speech of the element it lands on after the screen change would cut a
     /// queued or default announcement off), and tells whether the sentence was
     /// spoken to its end; a test collects the words and reports the end itself.
-    @ObservationIgnored var runStartAnnouncer: @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
-        VoiceOver.announce($0, priority: .high, finished: $1)
-    }
+    @ObservationIgnored var runStartAnnouncer:
+        @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+            VoiceOver.announce($0, priority: .high, finished: $1)
+        }
     /// How long the card and the display wait for that sentence's end before
     /// they go on without it, where VoiceOver never reports one. The sentence
     /// takes about seven seconds at VoiceOver's default rate; the bound leaves
     /// room for slower speech and longer languages.
     @ObservationIgnored var runStartBound: Duration = .seconds(15)
+    /// Says at high priority what comes before Android's screen reader is turned on or off, and tells whether it was
+    /// spoken to its end; a test collects the words and reports the end itself.
+    @ObservationIgnored var handOverAnnouncer:
+        @MainActor (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+            VoiceOver.announce($0, priority: .high, finished: $1)
+        }
+    /// How long a change waits for the end of those words, all of them together, before it goes on without it: they
+    /// take about eight seconds at VoiceOver's default rate.
+    @ObservationIgnored var handOverBound: Duration = .seconds(15)
+    /// How long the display is the touch area before the reader is turned on, once those words are spoken: iOS'
+    /// words for a direct-touch area end a few seconds after VoiceOver lands there, and Android's reader speaks its
+    /// first words some four seconds after the change.
+    @ObservationIgnored var handOverWait: Duration = .milliseconds(2500)
+    /// How long the display says no more than its name to VoiceOver after a reader was turned on, once the way back
+    /// has been spoken: Android's reader speaks its first words three to five seconds after the change.
+    @ObservationIgnored var handOverQuiet: Duration = .seconds(10)
+    /// How long VoiceOver waits, once a reader is off, to say so: the reader's own last words are being spoken.
+    @ObservationIgnored var handBackPause: Duration = .seconds(2)
     /// The preview's mock guest screen reader, where no runtime is behind the
     /// screens; nil in the application.
     @ObservationIgnored var screenReaderStandIn: (any ScreenReaderStandIn)?
+    /// The preview's mock guest shell, which the key bar's Volume and the gesture navigation
+    /// run through where no runtime is behind the screens; nil in the application.
+    @ObservationIgnored var guestShellStandIn: (any GuestShell)?
+    /// The wait between the tries of the navigation exchange Android did not answer.
+    @ObservationIgnored var keyBarNavigationRetry: Duration = .seconds(3)
     /// How often the loop reads while VoiceOver runs; a test shortens it.
     @ObservationIgnored var screenReaderWatchInterval = Duration.seconds(3)
     @ObservationIgnored var voiceOverObserver: NSObjectProtocol?
@@ -1453,6 +1694,7 @@ final class AppModel {
                     reopenAdbListenerIfLost()
                     androidAppsApplicationBecameActive()
                     portForwardingBecameActive()
+                    localDiscoveryBecameActive()
                 }
             }
         }
@@ -1514,11 +1756,18 @@ final class AppModel {
     /// the scene says (`screenDidChange`, on connection and on every move
     /// between screens), and then 120 on a ProMotion iPhone or iPad.
     private(set) var screenMaximumFramesPerSecond = 60
+    /// Whether the screen the window is on has a Display P3 gamut: standard
+    /// until the scene says (`screenDidChange`, on connection and on every move
+    /// between screens).
+    private(set) var screenShowsDisplayP3 = false
     /// The host can show the 120 Hz display: an iPhone or an iPad. An iPad app
     /// on a Mac or on a Vision Pro has none that the display link can pace, so
     /// nothing of the setting is offered or asked there (the gate the list of
     /// Android's apps uses).
-    var hostOffersHighRefresh: Bool {
+    var hostOffersHighRefresh: Bool { hostIsPhoneOrPad }
+    /// The host is an iPhone or an iPad and not an iPad app on a Mac or a Vision Pro: the question 120 Hz and
+    /// wide colour both ask of it.
+    private var hostIsPhoneOrPad: Bool {
         host.idiom != .mac && padAppHost.hasHomeScreen
     }
     /// Whether "120 Hz" is on offer: the screen shows at least 100 frames a
@@ -1575,8 +1824,76 @@ final class AppModel {
     /// whatever the start asked).
     func runStarted(withHighRefresh granted: Bool) {
         runHasHighRefresh = granted
-        // The runtime runs the guest now: the root choices the start made stand.
+        // The runtime runs the guest now: the root choices the start made stand, unless it cannot prepare the guest.
+        rootBeforeRun = rootBeforeStart
         rootBeforeStart = nil
+    }
+
+    // MARK: Wide colour
+
+    /// This version of the application offers wide colour. The build says so;
+    /// a test or the preview states another version.
+    var versionOffersWideColour = WideColour.isOffered
+    /// The installed Android release names wide colour
+    /// (`ReleaseBootOptions.wideColour`): its composer takes the Display P3
+    /// gamut at ten bits. False for a release made before it, and while no
+    /// release is installed.
+    var releaseOffersWideColour = false
+    /// The host is the iOS Simulator, which has no wide colour to offer. The
+    /// build says so; a test or the preview states another host.
+    var wideColourHostIsSimulator = AppModel.builtForSimulator
+    private static var builtForSimulator: Bool {
+        #if targetEnvironment(simulator)
+        true
+        #else
+        false
+        #endif
+    }
+    /// Why the Display sheet's "Wide colour" cannot be changed, nil where it
+    /// can: this version, the release, the screen the window is on and the host
+    /// decide it.
+    /// The stored choice is never changed by it.
+    var wideColourUnavailable: WideColour.Unavailable? {
+        WideColour.unavailable(
+            versionOffersIt: versionOffersWideColour, releaseNamesIt: releaseOffersWideColour,
+            screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: wideColourHostIsSimulator,
+            isMacOrVision: !hostIsPhoneOrPad)
+    }
+    /// Whether the switch can be changed: Home's Display row opens the sheet
+    /// for it, as it does for the 120 Hz switch.
+    var wideColourOffered: Bool { wideColourUnavailable == nil }
+    /// The Display sheet's "Wide colour": whether the next Android start asks
+    /// for the Display P3 gamut at ten bits. On is the default, so a person
+    /// who never opens the sheet has it. Kept for the install
+    /// (`WideColourPreference`).
+    var wideColourOn = true
+    /// The launch decided it (automation): the value belongs to that run and
+    /// is not kept.
+    var wideColourDecidedByLaunch = false
+    /// What is kept of the setting across launches; nil where the launch
+    /// decided it.
+    var wideColourToKeep: Bool? { wideColourDecidedByLaunch ? nil : wideColourOn }
+    /// Whether a start asks for wide colour: the setting is on and the offer
+    /// holds, in whatever the run starts in; each boot's mark says whether that boot has it, and a
+    /// recovery boot never does. The runtime decides at the start against the display's own
+    /// view and the run has what it granted, for as long as it runs: a window
+    /// that moves to another screen needs nothing of the application.
+    func asksForWideColour() -> Bool {
+        WideColour.asksAtBoot(
+            isOn: wideColourOn, versionOffersIt: versionOffersWideColour, releaseNamesIt: releaseOffersWideColour,
+            screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: wideColourHostIsSimulator,
+            isMacOrVision: !hostIsPhoneOrPad)
+    }
+    /// What the installed release names among its boot options is what the Display sheet offers
+    /// (`ReleaseBootOptions.wideColour`).
+    func adoptReleaseBootOptions(_ options: ReleaseBootOptions?) {
+        releaseOffersWideColour = options?.wideColour == true
+    }
+    /// The Display sheet's "Wide colour". It applies at the next start (the
+    /// sheet opens from Home, which shows only while no guest runs).
+    func setWideColour(_ on: Bool) {
+        guard on != wideColourOn else { return }
+        wideColourOn = on
     }
 
     /// The thermal policy holds the device hot (iOS's critical state, the
@@ -1612,9 +1929,14 @@ final class AppModel {
         lifecycle = Lifecycle(guest: guest)
         self.host = host
         self.system = system
+        #if NO_BACKGROUND_MODES
+        mediaPassthroughOffered = false
+        #else
         mediaPassthroughOffered = MediaPassthrough.isOffered(system: system)
+        #endif
         self.capabilities = capabilities
         self.createRequirementBytes = createRequirementBytes
+        faceID.on = guest?.faceID ?? false
         snapshots.app = self
         profiles.app = self
         jitCoordinator.host = self
@@ -1632,6 +1954,10 @@ final class AppModel {
             case .jit: offersJit
             case .updateNotice: offersUpdateNotice
             case .hostSpeech: offersHostSpeech
+            case .faceID: offersFaceID
+            case .wideColor: wideColourOffered
+            case .keyBar: keyBarApplies
+            case .clipboard: clipboardRowShown
             }
         }
     }
@@ -1666,6 +1992,13 @@ final class AppModel {
         #endif
     }
 
+    /// Opens the Send feedback sheet, in a build that can send it (`offersSendFeedback`).
+    func openSendFeedback() {
+        #if FEEDBACK_MAIL
+        feedbackSheetOpen = true
+        #endif
+    }
+
     var guest: Guest? {
         get { lifecycle.guest }
         set {
@@ -1680,9 +2013,13 @@ final class AppModel {
     /// Settings' section, the runtime's `effectiveBackgroundMode`): with the
     /// modes off it is Pause alone.
     var backgroundOffer: BackgroundModeOffer {
+        #if NO_BACKGROUND_MODES
+        BackgroundModeOffer(mediaPassthrough: false, pictureInPicture: false, availability: backgroundModes)
+        #else
         BackgroundModeOffer(
             mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture,
             availability: backgroundModes)
+        #endif
     }
 
     /// The choice in force for the guest, or nil without one.
@@ -1690,6 +2027,7 @@ final class AppModel {
         guest.map { backgroundOffer.effective($0.background) }
     }
 
+    #if !NO_BACKGROUND_MODES
     /// "When you leave", on Home and in the session's Settings: the choice is
     /// the guest's own, one stored value, and the next leave reads it. While
     /// Android runs, the runtime lets go of what stood on the old choice at
@@ -1705,6 +2043,7 @@ final class AppModel {
         guard let before, let after = backgroundModeInForce, before != after else { return }
         driver?.backgroundModeChanged()
     }
+    #endif
 
     var phase: Phase {
         get { lifecycle.phase }
@@ -1768,9 +2107,15 @@ final class AppModel {
     func refreshExistingStorage() {
         existingStorage = driver?.setUpRefusal()
     }
-    /// Less free space than Android's first start wants: Home says so before
-    /// a start would fail.
-    var lowSpace: Bool { !host.hasRoom(for: Limits.firstStartReserveBytes) }
+    /// The free space the next start needs, the figure the start verdict asks
+    /// for (`StartPlan.startReserveBytes`): Android's first start wants more
+    /// than a start of the data it has written. With no guest yet, the one Set
+    /// Up makes would start for the first time.
+    var nextStartReserveBytes: UInt64 { guest == nil ? Limits.firstStartReserveBytes : plan.startReserveBytes }
+
+    /// Less free space than the next start needs: Home says so before a start
+    /// would fail, with the figure the start would ask.
+    var lowSpace: Bool { !host.hasRoom(for: nextStartReserveBytes) }
 
     /// What a start of the guest would be, for the words on Start.
     func bootKind(_ mode: StartMode) -> BootKind {
@@ -1829,8 +2174,19 @@ final class AppModel {
     /// (`applyRootFallback`) does not go on as if it were saved.
     @discardableResult
     func persistNow() -> Bool {
+        guard let saved = guest else {
+            persistTask?.cancel()
+            return false
+        }
+        return persist(saved)
+    }
+
+    /// Writes `candidate` as the guest's choices, which the model holds as they are until it is written: a choice
+    /// that must outlast the process is published only once this says it was.
+    func persist(_ candidate: Guest) -> Bool {
         persistTask?.cancel()
-        guard let driver, var saved = guest else { return false }
+        guard let driver else { return false }
+        var saved = candidate
         if let held = rootHeldForJitDecision { saved.root = held }
         do {
             try driver.save(saved)
@@ -1842,6 +2198,7 @@ final class AppModel {
     }
 
     func create(_ guest: Guest) {
+        guard !carriesNoSystem else { return }
         guard let driver else {
             #if ANDARIUM_PREVIEW
             if let refusal = previewSetUpRefusal {
@@ -1858,7 +2215,8 @@ final class AppModel {
         runBusy(
             BusyState(
                 title: String(localized: "Creating virtual machine"),
-                detail: String(localized: "Setting up Andarium with \(Formats.size(gib: guest.effectiveCapacityGiB))."), progress: 0
+                detail: String(localized: "Setting up Andarium with \(Formats.size(gib: guest.effectiveCapacityGiB))."),
+                progress: 0
             ),
             failure: String(localized: "The virtual machine could not be created")
         ) { progress in
@@ -1924,7 +2282,9 @@ final class AppModel {
             // The data is what the update started from: its apps may differ.
             androidApps.invalidated()
         } catch {
-            alert = AppAlert(title: String(localized: "The virtual machine could not be restored"), message: error.localizedDescription)
+            alert = AppAlert(
+                title: String(localized: "The virtual machine could not be restored"),
+                message: error.localizedDescription)
         }
         refreshPlan()
     }
@@ -1932,6 +2292,9 @@ final class AppModel {
     /// Erase guest: everything the guest stored is deleted, its choices
     /// included, and Andarium returns to the first-launch screen.
     func erase() {
+        // A copy with no usable system cannot delete what the guest stored: it would only forget the guest in
+        // memory and show the files again at the next launch.
+        guard !carriesNoSystem else { return }
         // A virtual machine whose settings are missing has files and no guest:
         // its erase deletes them like any other.
         guard let driver else {
@@ -1945,7 +2308,9 @@ final class AppModel {
             return
         }
         runBusy(
-            BusyState(title: String(localized: "Erasing virtual machine"), detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0),
+            BusyState(
+                title: String(localized: "Erasing virtual machine"),
+                detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0),
             failure: String(localized: "The virtual machine could not be erased")
         ) { progress in
             // The answer of a port forwarding request out of the last run is
@@ -1955,7 +2320,15 @@ final class AppModel {
             // A choice saved a moment after the last change must not come
             // back after the files are gone.
             self.persistTask?.cancel()
+            // The consent goes first, on disk and then in memory, before any data does: an erase that fails
+            // after its data went leaves a guest whose switch is Off, which nothing can write back On.
+            try await driver.withdrawFaceIDConsent()
+            // Not through `guest`, which would schedule a save of it after the files are gone; the lifecycle's
+            // observer publishes the switch from the guest's choice.
+            self.lifecycle.guest?.faceID = false
+            self.eraseUnfinished = true
             try await driver.erase(progress: progress)
+            self.eraseUnfinished = false
             self.lifecycle.erase()
             self.edgesGuestErased()
             self.smsSender.forget()
@@ -1966,6 +2339,31 @@ final class AppModel {
             self.sheet = nil
             self.refreshPlan()
             self.refreshExistingStorage()
+        }
+    }
+
+    /// An erase turned the consent off and did not finish: the guest's files are not what the model holds. Nothing
+    /// starts from it until the erase is finished or the settings are read back.
+    private(set) var eraseUnfinished = false
+
+    /// Whether a start may go on: it does where no erase is unfinished, or where the guest the disk says now is
+    /// read back (and the person is told where it cannot be).
+    private func settleUnfinishedErase() -> Bool {
+        guard eraseUnfinished else { return true }
+        guard let driver else {
+            eraseUnfinished = false
+            return true
+        }
+        do {
+            // The consent alone: a choice made since is saved a moment later and is newer than the file.
+            if let onDisk = try driver.readGuestBack() { lifecycle.guest?.faceID = onDisk.faceID }
+            eraseUnfinished = false
+            return true
+        } catch {
+            alert = AppAlert(
+                title: String(localized: "The virtual machine could not be erased"),
+                message: error.localizedDescription)
+            return false
         }
     }
 
@@ -2091,10 +2489,12 @@ final class AppModel {
 
     // MARK: ADB over network
 
-    /// ADB over network may be switched on: the guest's USB debugging is on.
-    /// The preview has no guest to ask and says yes unless a screen says no.
+    /// ADB over network may be switched on: in a normal boot the guest's USB
+    /// debugging must be on; in Recovery Andarium authenticates incoming peers
+    /// with its host key directly.
     var adbOverNetworkAvailable: Bool {
-        driver == nil ? session.usbDebugging != false : session.usbDebugging == true
+        if case .running(.recovery) = phase { return capabilities.adbOverNetwork }
+        return driver == nil ? session.usbDebugging != false : session.usbDebugging == true
     }
 
     /// The file browser may list and move files: Android has its storage up.
@@ -2106,18 +2506,31 @@ final class AppModel {
     }
 
     /// The toggle in Settings. Turning it on opens the listener on the
-    /// device's network addresses, which the guest's USB debugging being on
-    /// allows; turning it off, USB debugging going off, or the run ending
-    /// closes it. It lasts for this run only.
+    /// device's network addresses (when USB debugging is on in a normal run,
+    /// or directly in Recovery using host-key authentication); turning it off,
+    /// USB debugging going off in a normal run, or the run ending or restarting
+    /// closes it. It lasts for this run only; `keepAdbOverNetwork` turns it on
+    /// again at the next boot, and turning it off by hand in a normal run
+    /// clears that too.
     func setAdbOverNetwork(_ on: Bool) {
         guard capabilities.adbOverNetwork else { return }
         guard on else {
+            // Recovery offers no Start with Android: its switch leaves the choice.
+            if phase != .running(.recovery) { guest?.keepAdbOverNetwork = false }
+            adbKeeper?.cancel()
             stopAdbOverNetwork()
             return
         }
-        guard !session.adb, case .running(.normal) = phase, adbOverNetworkAvailable else { return }
+        let isRecovery: Bool
+        switch phase {
+        case .running(.normal): isRecovery = false
+        case .running(.recovery): isRecovery = true
+        default: return
+        }
+        guard !session.adb, adbOverNetworkAvailable else { return }
+        let loopbackOnly = isRecovery && session.recoveryAdbScope == .loopbackOnly
         do {
-            try driver?.startAdbOverNetwork()
+            try driver?.startAdbOverNetwork(authenticateWithHostKey: isRecovery, loopbackOnly: loopbackOnly)
         } catch {
             session.adbProblem = AdbNetworkMessages.cannotStart(error)
             return
@@ -2125,21 +2538,37 @@ final class AppModel {
         withAnimation(.snappy) {
             session.adb = true
             session.adbProblem = nil
-            session.adbAddress = driver?.localNetworkAddress() ?? (driver == nil ? SessionState.previewAddress : nil)
+            session.adbAddress =
+                loopbackOnly
+                ? nil
+                : (driver?.localNetworkAddress() ?? (driver == nil ? SessionState.previewAddress : nil))
         }
         watchAdbOverNetwork()
     }
 
+    /// Switches Recovery's ADB forwarding between loopback-only (`127.0.0.1`)
+    /// and local network (`0.0.0.0`), restarting any active listener so the
+    /// bind address and existing connections update immediately.
+    func setRecoveryAdbScope(_ scope: AdbBindScope) {
+        guard session.recoveryAdbScope != scope else { return }
+        let wasOn = session.adb
+        if wasOn { stopAdbOverNetwork() }
+        session.recoveryAdbScope = scope
+        if wasOn, case .running(.recovery) = phase {
+            setAdbOverNetwork(true)
+        }
+    }
+
     /// The listener ended on its own, which iOS can do to a listening socket
-    /// while the application is suspended: while the switch is on and Android
-    /// runs, it is opened again once the application is active, with the
+    /// while the application is suspended: while the switch is on and the
+    /// guest runs, it is opened again once the application is active, with the
     /// connections already made. When that cannot be done the switch goes off
     /// and says why, as a start that failed does. The driver decides whether
     /// the run still lives and its guest is awake, in the one step that opens
     /// the listener: the model's own phase is told of a run's end later than
     /// the runtime's thread publishes it.
     func reopenAdbListenerIfLost() {
-        guard session.adb, applicationActive, case .running(.normal) = phase, let driver, !driver.adbListening
+        guard session.adb, applicationActive, case .running = phase, let driver, !driver.adbListening
         else { return }
         do {
             _ = try driver.reopenAdbOverNetwork()
@@ -2149,11 +2578,61 @@ final class AppModel {
         }
     }
 
+    /// Whether ADB over network turns itself on at every boot of Android.
+    var keepsAdbOverNetwork: Bool { guest?.keepAdbOverNetwork ?? false }
+
+    /// Opens Settings at the ADB over network section, over the running
+    /// Android that the alert spoke of. Settings can be refused
+    /// (`refusesSheets`), and then no scroll is left for one opened later.
+    func openAdbSettings() {
+        guard case .running(.normal) = phase else { return }
+        sessionSettingsOpen = true
+        if sessionSettingsOpen { settingsScrollRequest = "developer" }
+    }
+
+    /// Start with Android. It takes effect at the next boot: switching it on
+    /// opens nothing in this run.
+    func setKeepAdbOverNetwork(_ on: Bool) {
+        guard capabilities.adbOverNetwork else { return }
+        guest?.keepAdbOverNetwork = on
+        if !on { adbKeeper?.cancel() }
+    }
+
+    /// Android is up. With Start with Android set, asks the guest for its USB
+    /// debugging setting until it answers, `adbKeepAttempts` times at most,
+    /// and turns ADB over network on when the setting is on. A guest that does
+    /// not answer holds each reading to its own limit, so the wait can last
+    /// minutes. An answer of off clears the choice (`refreshUsbDebugging`).
+    func adbOverNetworkBootFinished() {
+        adbKeeper?.cancel()
+        guard keepsAdbOverNetwork, driver != nil, capabilities.adbOverNetwork else { return }
+        adbKeeper = Task { [weak self] in
+            for _ in 0..<(self?.adbKeepAttempts ?? 0) {
+                guard let self, !Task.isCancelled else { return }
+                if session.adb { return }
+                await refreshUsbDebugging()
+                // Switched off, or the run ended, while the setting was read.
+                guard !Task.isCancelled, keepsAdbOverNetwork, case .running(.normal) = phase, spacePause == nil
+                else { return }
+                if adbOverNetworkAvailable {
+                    setAdbOverNetwork(true)
+                    if session.adb {
+                        alert = AppAlert(
+                            title: AdbStartupWords.title, message: AdbStartupWords.message, opensAdbSettings: true)
+                    }
+                    return
+                }
+                try? await Task.sleep(for: adbKeepStep)
+            }
+        }
+    }
+
     /// Closes the listener and switches the toggle off.
     func stopAdbOverNetwork() {
         adbWatcher?.cancel()
         adbWatcher = nil
         driver?.stopAdbOverNetwork()
+        withdrawAdbAlert()
         guard session.adb || session.adbAddress != nil else { return }
         withAnimation(.snappy) {
             session.adb = false
@@ -2161,10 +2640,20 @@ final class AppModel {
         }
     }
 
+    /// The alert that ADB over network is on, shown or waiting its turn, goes:
+    /// it no longer holds, and its button belongs to the run it was said in.
+    private func withdrawAdbAlert() {
+        guard alerts.contains(where: \.opensAdbSettings) else { return }
+        alerts.removeAll(where: \.opensAdbSettings)
+        if alerts.isEmpty { alertsAnswered() }
+    }
+
     /// The run is over or starts again: nothing about the guest's settings
     /// holds for the next one.
     private func endAdbOverNetwork() {
+        adbKeeper?.cancel()
         stopAdbOverNetwork()
+        session.recoveryAdbScope = .loopbackOnly
         session.usbDebugging = nil
         session.storageReady = nil
         session.adbProblem = nil
@@ -2175,30 +2664,39 @@ final class AppModel {
     /// The preview keeps the one it was given.
     func refreshAdbAddress() {
         guard session.adb, let driver else { return }
+        if case .running(.recovery) = phase, session.recoveryAdbScope == .loopbackOnly {
+            if session.adbAddress != nil { session.adbAddress = nil }
+            return
+        }
         let address = driver.localNetworkAddress()
         if session.adbAddress != address { session.adbAddress = address }
     }
 
     /// Reads the guest's USB debugging setting. ADB over network ends when
-    /// it is off.
+    /// it is off, and Start with Android is cleared.
     func refreshUsbDebugging() async {
         // A guest paused for space is not asked: a connection waits for it.
         guard capabilities.adbOverNetwork, let driver, case .running(.normal) = phase,
-              spacePause == nil, !readingUsbDebugging else { return }
+            spacePause == nil, !readingUsbDebugging
+        else { return }
         readingUsbDebugging = true
         defer { readingUsbDebugging = false }
         let current = session
         let value = await driver.usbDebugging()
         guard session === current, case .running(.normal) = phase, let value else { return }
         if current.usbDebugging != value { current.usbDebugging = value }
-        if !value, current.adb { stopAdbOverNetwork() }
+        if !value {
+            if keepsAdbOverNetwork { guest?.keepAdbOverNetwork = false }
+            if current.adb { stopAdbOverNetwork() }
+        }
     }
 
     /// Reads whether Android has its internal storage up, until it has: once
     /// it is, it stays up for the run.
     func refreshStorage() async {
         guard let driver, case .running(.normal) = phase, spacePause == nil, !readingStorage,
-              session.storageReady != true else { return }
+            session.storageReady != true
+        else { return }
         readingStorage = true
         defer { readingStorage = false }
         let current = session
@@ -2265,6 +2763,7 @@ final class AppModel {
     /// `finished` does not run for a cancelled operation.
     func runOperation<Output: Sendable>(
         _ state: BusyState, failure: String,
+        cancellable: Bool = true,
         ending: ((Output) -> BusyWords)? = nil,
         failed: (@MainActor (String) -> Void)? = nil,
         _ work: @escaping @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> Output,
@@ -2275,7 +2774,9 @@ final class AppModel {
         let epoch = operationEpoch
         operationCancelled = false
         var state = state
-        state.cancel = BusyCancel { [weak self] in self?.cancelOperation() }
+        if cancellable {
+            state.cancel = BusyCancel { [weak self] in self?.cancelOperation() }
+        }
         busy = state
         operation = Task { [weak self] in
             guard let self else { return }
@@ -2388,10 +2889,11 @@ final class AppModel {
     /// A normal session of a runtime that can make a bug report, with the
     /// guest's one adb channel free.
     var canCreateBugReport: Bool {
-        capabilities.bugReport && fileBrowser?.busy != true && {
-            if case .running(.normal) = phase { return true }
-            return false
-        }()
+        capabilities.bugReport && fileBrowser?.busy != true
+            && {
+                if case .running(.normal) = phase { return true }
+                return false
+            }()
     }
 
     /// What making a bug report does, whoever asks for it: Android's report,
@@ -2399,19 +2901,21 @@ final class AppModel {
     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         let root = rootReportEntry()
         let location = locationReportEntry()
-        let bluetooth = driver?.bluetoothReportEntry()
         let entitlements = EntitlementReport.entry(host.memoryEntitlements)
-        return { [driver, diagnosticsDirectory, metricKitDirectory, diagnosticsContainers, plays = playsBugReport] update in
-            let file = if let driver, !plays {
-                try await driver.createBugReport(update: update)
-            } else {
-                try await Self.playBugReport(update)
-            }
+        let faceID = faceIDReport.entry()
+        return {
+            [driver, diagnosticsDirectory, metricKitDirectory, diagnosticsContainers, plays = playsBugReport] update in
+            let file =
+                if let driver, !plays {
+                    try await driver.createBugReport(update: update)
+                } else {
+                    try await Self.playBugReport(update)
+                }
             // The host's records and the guest's counters travel inside
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = stalls + [root, location, bluetooth, entitlements].compactMap { $0 }
+                let guest = stalls + [root, location, entitlements, faceID].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
@@ -2501,7 +3005,8 @@ final class AppModel {
         guard busy == nil else { return }
         guard fileBrowser?.busy != true else {
             alert = AppAlert(
-                title: Self.installFailure, message: String(localized: "Wait for the file transfer to finish, then install the app."))
+                title: Self.installFailure,
+                message: String(localized: "Wait for the file transfer to finish, then install the app."))
             return
         }
         let name = url.lastPathComponent
@@ -2525,7 +3030,8 @@ final class AppModel {
         runOperation(
             BusyState(title: String(localized: "Installing app"), detail: detail, progress: 0),
             failure: Self.installFailure,
-            ending: { (result: ApkInstallResult) in result.outcome.words(fileName: name, oldAppHint: result.oldAppHint) },
+            ending: { (result: ApkInstallResult) in result.outcome.words(fileName: name, oldAppHint: result.oldAppHint)
+            },
             { [driver] update in
                 defer {
                     endAccess()
@@ -2568,7 +3074,8 @@ final class AppModel {
     /// attempt reads the file and checks the room afresh.
     private func installAskingAboutLegacyApps(
         detail: String,
-        attempt: (_ bypassLowTargetSdkBlock: Bool, _ update: @escaping @Sendable (BusyUpdate) -> Void) async throws -> ApkInstallOutcome
+        attempt: (_ bypassLowTargetSdkBlock: Bool, _ update: @escaping @Sendable (BusyUpdate) -> Void) async throws ->
+            ApkInstallOutcome
     ) async throws -> LegacyInstallEnd {
         let epoch = operationEpoch
         var flow = LegacyInstallFlow()
@@ -2622,7 +3129,8 @@ final class AppModel {
                 // itself, so these are the same words. A later route to
                 // `.failed` for another cause needs words of its own: these
                 // would name the wrong one.
-                case .failed: throw AdbFailure(message: PackageInstallMessages.message(forCode: PackageInstallAnswer.tooOldCode))
+                case .failed:
+                    throw AdbFailure(message: PackageInstallMessages.message(forCode: PackageInstallAnswer.tooOldCode))
                 }
             }
         }
@@ -2674,7 +3182,8 @@ final class AppModel {
     /// What one attempt of the preview's install does instead of
     /// `playInstall`, for a preview that plays how the install can end.
     @ObservationIgnored
-    var previewInstallAttempt: (@Sendable (_ bypassLowTargetSdkBlock: Bool, _ update: @Sendable (BusyUpdate) -> Void) async throws -> Void)?
+    var previewInstallAttempt:
+        (@Sendable (_ bypassLowTargetSdkBlock: Bool, _ update: @Sendable (BusyUpdate) -> Void) async throws -> Void)?
     /// How the preview's install ends; an install ends as installed by default.
     @ObservationIgnored
     var previewInstallOutcome = ApkInstallOutcome.installed
@@ -2691,7 +3200,16 @@ final class AppModel {
     /// place of the runtime's (`ScriptedPortForwarding`); not in a Release app.
     @ObservationIgnored
     var scriptedPortForwarding: ScriptedPortForwarding?
+    /// The device search a preview or a test plays in place of the runtime's.
+    @ObservationIgnored
+    var scriptedLocalDiscovery: ScriptedLocalDiscovery?
     #endif
+    /// The device search's row shows, so its permission is watched.
+    @ObservationIgnored
+    var localDiscoveryRowShown = false
+    /// Andarium is in the background, where nothing is watched.
+    @ObservationIgnored
+    var localDiscoveryInBackground = false
     /// The runtime's check at the latest return to the front, which a test waits for.
     @ObservationIgnored
     var portForwardingCheck: Task<Void, Never>?
@@ -2735,8 +3253,188 @@ final class AppModel {
             try await Task.sleep(for: .milliseconds(100))
             update(BusyUpdate(progress: Double(step) / 20 * 0.8))
         }
-        update(BusyUpdate(detail: String(localized: "The virtual machine is installing the app\u{2026}"), cancellable: false))
+        update(
+            BusyUpdate(
+                detail: String(localized: "The virtual machine is installing the app\u{2026}"), cancellable: false))
         try await Task.sleep(for: .milliseconds(1200))
+    }
+
+    // MARK: Recovery operations
+
+    static let recoveryActionFailure = String(localized: "Recovery command failed")
+    static let recoveryLogFailure = String(localized: "Recovery log not saved")
+
+    /// Reboots Recovery to Android or back into Recovery.
+    func rebootRecovery(to target: RecoveryRebootTarget) {
+        guard busy == nil, case .running(.recovery) = phase,
+            capabilities.offersRecoveryActions(in: .recovery)
+        else { return }
+        guard let driver else {
+            restart()
+            if target == .recovery { bootTracker.noteRecovery() }
+            return
+        }
+        let controlWait = recoveryControlWaitLimit
+        let dropWait = recoveryDropWaitLimit
+        let title =
+            target == .system
+            ? String(localized: "Rebooting to Android")
+            : String(localized: "Rebooting to Recovery")
+        // No Cancel: Recovery carries the request out from the moment it is written, and closing the
+        // stream cannot recall it. The exchange is bounded (`GuestAdb`), and so is the wait after it.
+        runOperation(
+            BusyState(title: title, detail: String(localized: "Waiting for Recovery\u{2026}"), progress: nil),
+            failure: Self.recoveryActionFailure,
+            cancellable: false,
+            ending: { (outcome: RecoveryControlOutcome) in
+                let detail =
+                    outcome == .connectionDropped
+                    ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
+                    : String(localized: "Recovery didn\u{2019}t restart in time. Check the Recovery screen.")
+                return BusyWords(title: String(localized: "Result unknown"), detail: detail, style: .warning)
+            },
+            { _ in
+                let outcome = try await driver.rebootFromRecovery(to: target)
+                try await Task.sleep(for: outcome == .connectionDropped ? dropWait : controlWait)
+                return outcome
+            }
+        )
+    }
+
+    /// Powers off the Recovery session via ADB.
+    func powerOffRecovery() {
+        guard busy == nil, case .running(.recovery) = phase,
+            capabilities.offersRecoveryActions(in: .recovery)
+        else { return }
+        guard let driver else {
+            powerOff()
+            return
+        }
+        let controlWait = recoveryControlWaitLimit
+        let dropWait = recoveryDropWaitLimit
+        // No Cancel, as for a reboot.
+        runOperation(
+            BusyState(
+                title: String(localized: "Powering off Recovery"),
+                detail: String(localized: "Waiting for Recovery\u{2026}"),
+                progress: nil),
+            failure: Self.recoveryActionFailure,
+            cancellable: false,
+            ending: { (outcome: RecoveryControlOutcome) in
+                let detail =
+                    outcome == .connectionDropped
+                    ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
+                    : String(localized: "Recovery didn\u{2019}t power off in time. Check the Recovery screen.")
+                return BusyWords(title: String(localized: "Result unknown"), detail: detail, style: .warning)
+            },
+            { _ in
+                let outcome = try await driver.powerOffFromRecovery()
+                try await Task.sleep(for: outcome == .connectionDropped ? dropWait : controlWait)
+                return outcome
+            }
+        )
+    }
+
+    /// Force-stops a hung Recovery session immediately.
+    func forceStopRecovery() {
+        guard busy == nil, case .running(.recovery) = phase,
+            capabilities.offersRecoveryActions(in: .recovery)
+        else { return }
+        sessionSettingsOpen = false
+        guard let driver else {
+            runEnded(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: nil)
+            return
+        }
+        let wait = recoveryControlWaitLimit
+        runOperation(
+            BusyState(
+                title: String(localized: "Stopping Recovery"),
+                detail: String(localized: "Stopping the virtual machine\u{2026}"),
+                progress: nil),
+            failure: Self.recoveryActionFailure,
+            cancellable: false,
+            ending: { (_: Void) in
+                BusyWords(
+                    title: String(localized: "Result unknown"),
+                    detail: String(
+                        localized:
+                            "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."
+                    ),
+                    style: .warning)
+            },
+            { _ in
+                // A restart or the run's end may have taken the operation over before it began.
+                try Task.checkCancellation()
+                driver.stopGuest()
+                try await Task.sleep(for: wait)
+            }
+        )
+    }
+
+    /// Makes the file of a Recovery log from what was read for it; a test puts its own here.
+    @ObservationIgnored var stageRecoveryLog: @Sendable (RecoveryLogInputs) throws -> URL = {
+        try RecoveryLogStaging.stage($0)
+    }
+
+    /// Collects masked host and Recovery logs into a text file and shares it. The main actor
+    /// reads the values once, as the person asks; masking and writing run on a worker, and not
+    /// at all for a collection that a restart or the run's end took over.
+    func saveRecoveryLog() {
+        guard busy == nil, case .running(.recovery) = phase,
+            capabilities.offersRecoveryLog(in: .recovery)
+        else { return }
+        let identifiers = driver?.guestIdentifiers() ?? .none
+        let inputs = RecoveryLogInputs(
+            appVersion: system.appVersion, system: system, hostRecord: currentRecoverySessionRecord(),
+            guestLogs: RecoveryGuestLogs(), containers: diagnosticsContainers, identifiers: identifiers,
+            folder: BugReportStaging.directory)
+        let stage = stageRecoveryLog
+        runOperation(
+            BusyState(
+                title: String(localized: "Saving recovery log"),
+                detail: String(localized: "Collecting logs from Recovery\u{2026}"),
+                progress: nil),
+            failure: Self.recoveryLogFailure,
+            { [driver, inputs] _ in
+                var inputs = inputs
+                inputs.guestLogs =
+                    if let driver {
+                        await driver.recoveryGuestLogs()
+                    } else {
+                        RecoveryGuestLogs(
+                            commandLine: "console=ttyAMA0 kernarium.recovery=1",
+                            lastInstall: "/cache/recovery/last_install",
+                            recoveryLog: "Starting recovery...\nReady.")
+                    }
+                // A restart or the run's end that came during the collection took the operation
+                // over: nothing is masked or written for it.
+                try Task.checkCancellation()
+                let file = try await Task.detached(priority: .userInitiated) { [inputs] in
+                    try stage(inputs)
+                }.value
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: file)
+                    throw CancellationError()
+                }
+                return file
+            },
+            finished: { [weak self] file in self?.share(file) }
+        )
+    }
+
+    /// The record of the boot under way as the Recovery log gives it: one reading of it, bound to
+    /// this boot by `BootRecordBinding`, from the file and else from the runtime's own record, and
+    /// only while it says the guest is running.
+    private func currentRecoverySessionRecord() -> SessionRecord? {
+        guard let bootRecord else { return nil }
+        var record = diagnosticsDirectory.flatMap {
+            bootRecord.read(at: $0.appendingPathComponent(BugReportAttachments.sessionRecord)).record
+        }
+        if record?.running != true {
+            record = driver?.currentSessionRecord().flatMap { bootRecord.current(.present($0)).record }
+        }
+        guard let record, record.running else { return nil }
+        return record
     }
 
     /// Starts the guest in `mode`. Start on an update that did not finish
@@ -2754,7 +3452,9 @@ final class AppModel {
         // Home's call to StikDebug is waiting for a debugger: no start goes
         // while it does, and nothing is written for one (`startWaitsForStikDebug`).
         guard !jitCoordinator.startWaitsForStikDebug else { return }
+        guard !carriesNoSystem else { return }
         guard !snapshotActivity.holdsGuestFiles else { return }
+        guard settleUnfinishedErase() else { return }
         // A pause of root decided from the previous session's record and not
         // saved yet is settled first: the run's own record replaces that one.
         // Without it saved, no run begins (the alert says why).
@@ -2776,8 +3476,9 @@ final class AppModel {
             // Whether this start asks for the Magisk ramdisk. Nothing of it is
             // saved: which ramdisk a boot used is the runtime's record of that
             // boot (`SessionRecord.ramdisk`).
-            let rooted = guest?.bootsRooted(
-                mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
+            let rooted =
+                guest?.bootsRooted(
+                    mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
             let reading = clock()
             slowStart.begin(at: reading, kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
             startTimeline = StartTimeline(at: reading)
@@ -2806,6 +3507,7 @@ final class AppModel {
             // The runtime holds the stored forwards from the start, so they are
             // installed with the network (`PortForwardingSource`).
             handPortForwardsToRuntime()
+            handLocalDiscoveryToRuntime()
             if let driver, var begun = guest {
                 // The choices are written before the runtime is handed the
                 // start. A start with root whose write failed begins without
@@ -2837,13 +3539,16 @@ final class AppModel {
                 edgesRunBegan(told: told)
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
-        case .lowSpace: startBlocked = true
+        case let .lowSpace(neededBytes, _):
+            startBlockedNeededBytes = neededBytes
+            startBlocked = true
         // The screens offer no start the plan refuses (`StartPlan.allowsStart`),
         // so one that arrives anyway, from a keyboard or a launch, is ignored
         // without a message: Home already says what the guest waits for.
         case .unfinishedUpdate, .blocked: break
         case .needsNewerChip:
-            alert = AppAlert(title: DeviceRequirement.title, message: DeviceRequirement.explanation(deviceName: host.name))
+            alert = AppAlert(
+                title: DeviceRequirement.title, message: DeviceRequirement.explanation(deviceName: host.name))
         case .noGuest: break
         case .relaunchRequired: break
         }
@@ -2881,6 +3586,7 @@ final class AppModel {
         androidAppsBootFinished(recovery: kind == .recovery)
         // The forwards bound with the network: what each does is read now.
         portForwardingBootFinished()
+        if kind != .recovery { adbOverNetworkBootFinished() }
     }
 
     func powerOff() {
@@ -2900,6 +3606,10 @@ final class AppModel {
         runOnJit = nil
         androidAppsRunEnded()
         abandonOperation()
+        // Settings goes with the run's screen and SwiftUI writes nothing back to its flag, which would keep it shut in
+        // the next run. No key bar is left to take VoiceOver's focus back.
+        sessionSettingsOpen = false
+        displayCovered()
         fileBrowser?.reset()
         endAdbOverNetwork()
         endTextMessageSession()
@@ -2914,27 +3624,44 @@ final class AppModel {
         cameraNotice.runEnded()
         endLocationRun()
         endClipboardNotice()
+        // Whether the runtime could not prepare what the guest runs from, at the first boot of this run: the guest
+        // never ran. A restart in place that cannot be prepared follows a boot that did.
+        let firstBoot = (bootRecord?.restarts ?? 0) == 0
+        let cannotPrepare =
+            switch end.cause {
+            case .noSpace?, .unpreparedFiles?, .cameraMemory?, .damagedApp?: firstBoot
+            case .rootImage?, .outOfMemory?, .setupFailed?, .unsupportedSetup?, .screenNotReady?, .unexplained?, nil:
+                false
+            }
+        // A root image that cannot be used stops the first boot before the guest runs too. What the run decides
+        // about root for it stands (`rootRunEnded`), so it is not among the causes above.
+        let guestNeverRan = cannotPrepare || (firstBoot && end.cause == .rootImage)
         // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
-        // next start (`edgesBootMarker`), unless the host would not give the guest its memory: the guest never ran
-        // it. A start that failed before the guest ran armed nothing, and leaves what an earlier boot owes alone.
+        // next start (`edgesBootMarker`), unless the guest never ran it: the host would not give its memory, or the
+        // start could not be prepared. A start that failed before the runtime armed nothing, and leaves what an
+        // earlier boot owes alone.
         if edgesBootToldAtStart {
             edgesBootToldAtStart = false
             edgesLink = EdgesLink()
-            if end.memoryRefusedMiB != nil { edgesBootMarker?.disarm() }
+            if end.memoryRefusedMiB != nil || guestNeverRan { edgesBootMarker?.disarm() }
         }
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false
         bootRun &+= 1
-        // A start that ended before the runtime ran leaves the root choices
-        // as its own action found them: the card that offered the answer
-        // stands again. A run that began keeps what it decided.
-        if end.beforeRuntime, let captured = rootBeforeStart { guest?.root = captured }
+        // A start whose guest never ran (it ended before the runtime, or could
+        // not be prepared) leaves the root choices as its own action found
+        // them: the card that offered the answer stands again. A run that
+        // began keeps what it decided.
+        if cannotPrepare, let captured = rootBeforeRun { guest?.root = captured }
+        if end.beforeRuntime || cannotPrepare, let captured = rootBeforeStart { guest?.root = captured }
         rootBeforeStart = nil
+        rootBeforeRun = nil
         rootHeldForJitDecision = nil
         if end.poweredOff {
             sheet = nil
             sessionPreset = SessionPreset()
+            keyBarRunEnded()
             let showStats = session.showStats
             session = SessionState()
             session.showStats = showStats
@@ -2945,7 +3672,10 @@ final class AppModel {
         // The run changed the data disk: what Home states of the storage is
         // what the disk holds now, not what it held when the guest loaded.
         if let driver { lifecycle.guest?.usedBytes = driver.measuredUsedBytes() }
+        // The failure screen says of a failed start with root that it paused Root.
+        let rootWasPaused = guest?.root.paused == true
         rootRunEnded(end)
+        runEnd.rootPaused = !rootWasPaused && guest?.root.paused == true
         persistNow()
         refreshPlan()
     }
@@ -2962,6 +3692,8 @@ final class AppModel {
     func restart() {
         androidAppsRunEnded()
         abandonOperation()
+        // As at the end of a run: Settings goes with the screen, and its flag with it.
+        sessionSettingsOpen = false
         fileBrowser?.reset()
         endAdbOverNetwork()
         endTextMessageSession()
@@ -2975,10 +3707,18 @@ final class AppModel {
         beginLocationRun()
         frozenBootStage = nil
         sessionPreset = SessionPreset()
+        // The restart is inside the run: the room the key bar took stays, so that Android
+        // boots at the size it had, and is asked about its navigation again once it is up. The
+        // old shell's tasks and the Volume channel go with the guest that ended.
+        var keyBar = session.keyBarRun
+        keyBar.guestRestarted()
+        keyBarRunEnded()
         let showStats = session.showStats
         session = SessionState()
         session.showStats = showStats
+        session.keyBarRun = keyBar
         session.portForwarding.busy = portForwardingRequestOut
+        syncKeyBarShowing()
         statisticsMeter = StatsMeter()
         bootTracker = BootTracker()
         rootAppInstalling = false
@@ -3121,32 +3861,6 @@ final class AppModel {
     var interfaceFeedbackPlays: Bool {
         if hapticsSilencedByLaunch { return false }
         return true
-    }
-
-    /// Whether Home has the Clipboard row: a release that offers the clipboard,
-    /// in a version that offers automatic sync.
-    var clipboardRowShown: Bool { clipboardOffered && clipboardSyncOffered }
-
-    /// The Clipboard switch as the screens show it: the guest's choice, which
-    /// is off until the person turns it on, and only where the row is shown.
-    var clipboardShownOn: Bool { clipboardRowShown && guest?.clipboard == true }
-
-    /// Whether a run with the switch `switchOn` writes Android's copies to this
-    /// device (`ClipboardFeature`).
-    func clipboardReceivesAndroidCopies(switchOn: Bool) -> Bool {
-        ClipboardFeature.receivesAndroidCopies(
-            switchOn: switchOn, syncOffered: clipboardSyncOffered, withoutSync: clipboardCopiesWithoutSync)
-    }
-
-    /// The Clipboard switch. It exists on Home, so it can only change between
-    /// runs, and the start reads it (`LiveRuntime`). It asks iOS for nothing:
-    /// the pasteboard is read only where the person pastes.
-    func setClipboard(_ on: Bool) {
-        // Where nothing draws the row, what the guest stored stays as it is for
-        // the version and release that draw it.
-        guard clipboardRowShown, guest != nil else { return }
-        guest?.clipboard = on
-        persistNow()
     }
 
     /// The Haptics switch. It asks for nothing and applies at once, in a run
@@ -3394,100 +4108,6 @@ final class AppModel {
     /// turns on when Andarium is active again with access.
     func openCameraSettings() {
         cameraAwaitsSettings = cameraAccess.refuses
-        openSettings()
-    }
-
-    // MARK: Bluetooth
-
-    /// The Bluetooth switch as the screens show it: the guest's choice is on and
-    /// iOS lets Andarium use the radio, or has not been asked yet and the
-    /// question is under way. Access that was refused or taken away, or a
-    /// device without Bluetooth, shows it off.
-    var bluetoothShownOn: Bool {
-        guard bluetoothLE.isOn, guest?.bluetooth == true else { return false }
-        switch bluetoothAccess {
-        case .allowed: return true
-        case .notDetermined: return bluetoothAsking
-        case .unavailable, .restricted, .denied: return false
-        }
-    }
-
-    /// The Bluetooth switch. It exists on Home, so it can only change between
-    /// runs, and the start reads it. Turning it on asks iOS for access at once,
-    /// the first time. After a refusal there is nothing to ask: the person is
-    /// told why and, where Settings has the way out, offered Andarium's page
-    /// there.
-    func setBluetooth(_ on: Bool) {
-        // With Bluetooth LE not available nothing draws the row, and what the
-        // guest stored stays as it is for the version that offers it.
-        guard bluetoothLE.isOn, guest != nil else { return }
-        guard on else {
-            bluetoothAwaitsSettings = false
-            bluetoothAsking = false
-            guest?.bluetooth = false
-            persistNow()
-            return
-        }
-        switch bluetoothAccess {
-        case .unavailable:
-            return
-        case .restricted, .denied:
-            permissionPrompt = .bluetooth
-        case .notDetermined:
-            guest?.bluetooth = true
-            bluetoothAsking = true
-            persistNow()
-            // The controller asks iOS and reports the answer to
-            // `bluetoothAccessChanged`. A preview without one has no system
-            // prompt to show and takes it as given.
-            if let bluetooth { bluetooth.setOn(true) } else { bluetoothAccessChanged(.allowed) }
-        case .allowed:
-            guest?.bluetooth = true
-            persistNow()
-        }
-    }
-
-    /// iOS answered the Bluetooth question, or the person changed Andarium's
-    /// access in Settings. A refusal takes the choice back with it, and a
-    /// device without Bluetooth keeps it; access the person went to Settings to
-    /// give turns the switch they tapped on.
-    func bluetoothAccessChanged(_ access: BluetoothAccess) {
-        // Nothing reads iOS's access without the launch's value, and a stored
-        // switch is not taken back by an access nobody asked about.
-        guard bluetoothLE.isOn else { return }
-        bluetoothAccess = access
-        switch access {
-        case .unavailable:
-            // No Bluetooth to share is not a choice taken back: the row shows
-            // the switch off and disabled, and a start asks for nothing
-            // (`BluetoothStart`).
-            break
-        case .restricted, .denied:
-            if guest?.bluetooth == true {
-                guest?.bluetooth = false
-                persistNow()
-            }
-        case .allowed:
-            if bluetoothAwaitsSettings, guest != nil, guest?.bluetooth != true {
-                guest?.bluetooth = true
-                persistNow()
-            }
-        case .notDetermined:
-            if !bluetoothAsking, guest?.bluetooth == true {
-                guest?.bluetooth = false
-                persistNow()
-            }
-        }
-        if access != .notDetermined {
-            bluetoothAwaitsSettings = false
-            bluetoothAsking = false
-        }
-    }
-
-    /// The alert's Open Settings: for a refusal, the switch the person tapped
-    /// turns on when Andarium is active again with access.
-    func openBluetoothSettings() {
-        bluetoothAwaitsSettings = bluetoothAccess.refuses
         openSettings()
     }
 

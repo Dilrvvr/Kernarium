@@ -28,6 +28,7 @@
  * code from its data. */
 
 #include "a64_register_operands.hpp"
+#include "cpu/x86_64/jit/jit_cache_geometry.hpp"
 
 #include <FEXCore/Utils/AllocatorHooks.h>
 
@@ -36,10 +37,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace uml::testing::fex {
@@ -63,6 +66,16 @@ public:
 				state.original.InvalidateInstructionCache,
 		});
 		state.installed = true;
+	}
+
+	/* Called for every block that parses, with its guest RIP, its code
+	 * words and which of them the walk reached. */
+	using Observer = std::function<void(std::uint64_t rip,
+		const std::uint32_t *words, const std::vector<bool> &reached)>;
+
+	void observe(Observer observer)
+	{
+		observer_ = std::move(observer);
 	}
 
 	/* Checks every block placed since the previous call. */
@@ -125,6 +138,14 @@ private:
 		auto &state = shared();
 		void *mapping = state.original.Allocate(size);
 		if (mapping != nullptr) {
+			/* The owner serves released memory again as it was, and a
+			 * walk reads the unused parts of a code pool: no old bytes
+			 * may lie there. */
+			if (size >= minimum_code_buffer) {
+				FEXCore::Allocator::ScopedExecutableWrite write;
+				std::memset(FEXCore::Allocator::WritableAlias(mapping), 0,
+					size);
+			}
 			std::lock_guard lock{state.mutex};
 			state.buffers[reinterpret_cast<std::uintptr_t>(mapping)] =
 				Buffer{size, 0};
@@ -152,16 +173,27 @@ private:
 		state.original.Free(mapping, size);
 	}
 
+	/* A code pool is written segment by segment, so blocks go on at the next
+	 * segment after a gap; a buffer that is not a pool has nothing there. */
+	static std::size_t past_gap(std::size_t offset)
+	{
+		constexpr auto segment = uml::cpu::x86_64::jit::code_pool_segment_bytes;
+		return (offset / segment + 1U) * segment;
+	}
+
 	/* The end of the blocks from a buffer's start, or its size when they
 	 * do not parse. */
 	[[nodiscard]] static std::size_t written(std::uintptr_t base,
 		std::size_t buffer_size)
 	{
 		std::size_t offset = 0;
+		std::size_t end = 0;
 		while (offset + 4U <= buffer_size) {
 			const auto header = read<std::uint32_t>(base + offset);
-			if (header == 0U)
-				return offset;
+			if (header == 0U) {
+				offset = past_gap(offset);
+				continue;
+			}
 			const auto tail = offset + header;
 			if (header < 8U || header % 8U != 0U ||
 			    tail + tail_size > buffer_size)
@@ -171,8 +203,9 @@ private:
 				return buffer_size;
 			offset = std::min(buffer_size, static_cast<std::size_t>(
 				(offset + size + 15U) & ~std::uint64_t{15}));
+			end = offset;
 		}
-		return buffer_size;
+		return end;
 	}
 
 	template<typename Value>
@@ -184,15 +217,18 @@ private:
 		return value;
 	}
 
-	/* Walks blocks from `from` until the unused, zeroed end of the
-	 * buffer. Returns false when a block does not parse. */
+	/* Walks blocks from `from` to the end of the buffer, over its unused,
+	 * zeroed parts. Returns false when a block does not parse. */
 	bool walk(std::uintptr_t base, Buffer &buffer, std::size_t from)
 	{
 		std::size_t offset = from;
+		std::size_t end = from;
 		while (offset + 4U <= buffer.size) {
 			const auto header = read<std::uint32_t>(base + offset);
-			if (header == 0U)
-				break;
+			if (header == 0U) {
+				offset = past_gap(offset);
+				continue;
+			}
 			const auto tail = offset + header;
 			if (header < 8U || header % 8U != 0U ||
 			    tail + tail_size > buffer.size)
@@ -204,8 +240,9 @@ private:
 				return false;
 			check_block(base, offset, header, rip);
 			offset = (offset + size + 15U) & ~std::size_t{15};
+			end = offset;
 		}
-		buffer.scanned = offset;
+		buffer.scanned = end;
 		return true;
 	}
 
@@ -242,6 +279,8 @@ private:
 			if (!overlap)
 				break;
 		}
+		if (observer_)
+			observer_(rip, words, reached);
 		for (std::size_t index = 0; index < count; ++index) {
 			if (!reached[index])
 				continue;
@@ -358,6 +397,7 @@ private:
 	std::size_t code_words_{};
 	std::size_t reached_words_{};
 	std::size_t failures_{};
+	Observer observer_;
 };
 
 } // namespace uml::testing::fex

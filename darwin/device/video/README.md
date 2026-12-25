@@ -37,6 +37,8 @@ image aliases `/dev/video-dec0` for CEF). The wire contract is in
   the first `LAST` buffer.
 - **Input and errors.** Input is complete Annex B access units, JPEG images, or
   VP9 packets/superframes; coded packets wait when no capture buffer is free.
+  A coded buffer is as large as the picture needs (at most the 8 MiB packet),
+  or the larger size the client asks for in `SET_PARAMS`, up to 8 MiB.
   VP9 headers are validated across every frame of a packet before reaching
   hardware (`vp9_stream.hpp`, `video_decoder.mm`); intra-only VP9 size changes
   are unsupported. Hardware decode errors fail pictures until the client seeks.
@@ -79,6 +81,21 @@ with pure capability/control tables (`encoder_capabilities.cpp`,
   `VIRTIO_VIDEO_EVENT_ERROR` (guest recovers via `QUEUE_CLEAR`). Concurrent
   streams are capped at 8 or the platform limit. `UML_VIDEO_ACTIVITY_LOG` logs
   encoder activity marked `encoder`.
+- **End of the process.** The capability discovery's thread is ended for the
+  rest of the process before the process ends (`encoder_discovery_exit.hpp`):
+  the macOS launcher's finish settles it after the services stop, and every
+  end that unwinds nothing reaches it through the exit drain, as a
+  `EncoderDiscoveryExitDrain` registers it (macOS launcher, Kernarium run). A
+  Kernarium run's own end leaves it running: the process goes on and the next
+  run finds the answer. The wait is at most 2 s; a hardware encoder that does
+  not answer ends the process with the discovery as it was, after a line on
+  stderr. An encoder that ends waits at most 2 s for a drain still inside
+  VideoToolbox, and the launcher's stop of the device services is bounded
+  ([GPU](../gpu/README.md#leaving-the-process)). The streams a guest has open
+  end too: at a clean stop with the service's reset, and at the ends that
+  unwind nothing through the exit drain, which closes each service's request
+  gate (`streams_exit_drain.hpp`) so that the service's own thread ends them
+  (`holdBegun()` of both devices). The wait is at most 1 s for each service.
 
 ### Encoder controls
 
@@ -96,10 +113,11 @@ published. Controls are locked while encoding unless marked dynamic in
 
 ## Testing
 
-Unit/protocol: `virtio-video-protocol`, `virtio-video-encoder-protocol`,
-`video-encoder-capabilities`, `virtio-video-suspend`,
-`vhost-user-held-requests`. Hardware (`check-gpu`, sharing
-`video-encoder-hardware`): `platform-video-decoder`,
-`platform-video-decoder-recovery`, `platform-video-encoder-recovery`.
+Unit/protocol: `virtio-video-protocol`, `virtio-video-suspend`,
+`vhost-user-held-requests`. Hardware, taking the video hardware lock
+([`tests/support/video`](../../../tests/support/video/README.md)):
+`virtio-video-encoder-protocol`, `video-encoder-capabilities`,
+`platform-video-decoder`, `platform-video-decoder-recovery`,
+`platform-video-encoder-recovery`.
 Opt-in integration: `guest-v4l2-decode` ([testing](../../../docs/testing.md)),
 `guest-video-suspend`.

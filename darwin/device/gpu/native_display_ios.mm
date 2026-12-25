@@ -2,6 +2,7 @@
 
 #include "native_display.hpp"
 
+#include "colour_capability.hpp"
 #include "edid_timing.hpp"
 #include "native_display_state.hpp"
 #include "present_pacer.hpp"
@@ -114,6 +115,8 @@ struct NativeDisplayState final :
         std::uint32_t width,
         std::uint32_t height) noexcept override;
     void resetGuestSession() noexcept override;
+    void captureDrawableSize(
+        std::function<void(std::optional<DisplaySize>)> done) noexcept override;
     void publishGuestSize(DisplaySize size) noexcept;
     void requestRedraw() noexcept;
     void shutdown() noexcept override;
@@ -784,6 +787,34 @@ void NativeDisplayState::reportLink(double now) noexcept
     grantedSum = 0.0;
 }
 
+/* The view's drawable as it shows on the main thread, which owns the view.
+ * The old snapshot's conditions: the view is in a window and not hidden, and
+ * has a drawable of at least one pixel each way. */
+void NativeDisplayState::captureDrawableSize(
+    std::function<void(std::optional<DisplaySize>)> done) noexcept
+{
+    try {
+        auto weak = weak_from_this();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            std::optional<DisplaySize> size;
+            if (auto state = weak.lock()) {
+                MTKView* shown = state->view;
+                const CGSize drawable =
+                    shown == nil ? CGSizeZero : shown.drawableSize;
+                if (shown != nil && shown.window != nil && !shown.hidden &&
+                    drawable.width >= 1.0 && drawable.height >= 1.0) {
+                    size = DisplaySize {
+                        static_cast<std::uint32_t>(drawable.width),
+                        static_cast<std::uint32_t>(drawable.height)};
+                }
+            }
+            done(size);
+        });
+    } catch (...) {
+        done(std::nullopt);
+    }
+}
+
 void NativeDisplayState::shutdown() noexcept
 {
     if (!running.exchange(false, std::memory_order_acq_rel))
@@ -844,6 +875,28 @@ std::uint32_t NativeDisplay::grantedRefreshRate(
             maximum >= static_cast<NSInteger>(highStepMinimumCeiling)
         ? 120U
         : 60U;
+}
+
+bool NativeDisplay::grantedWideColour(void* nativeView) noexcept {
+#if TARGET_OS_SIMULATOR
+    constexpr bool simulator = true;
+#else
+    constexpr bool simulator = false;
+#endif
+    if (nativeView == nullptr)
+        return false;
+    __block bool wide = false;
+    const auto read = ^{
+      UIWindowScene* scene = displaySceneFor((__bridge MTKView*)nativeView);
+      wide = wideColourGranted(
+          simulator, hostIsMacOrVision(),
+          scene != nil && scene.screen.traitCollection.displayGamut == UIDisplayGamutP3);
+    };
+    if ([NSThread isMainThread])
+        read();
+    else
+        dispatch_sync(dispatch_get_main_queue(), read);
+    return wide;
 }
 
 NativeDisplay::NativeDisplay(

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:06:59 +0900
+Subject: [PATCH] venus: end the context on structure creation without ray
+ tracing
+
+A guest that enabled VK_KHR_device_address_commands and sent
+vkCreateAccelerationStructure2KHR to a device that did not enable
+VK_KHR_acceleration_structure reached the host driver, whose runtime
+hands out the entry point for the first extension alone. A host that
+does not allow ray tracing has no structure to make, and a range no
+structure can have made the driver compute with a heap alignment it
+does not have.
+
+The command joins the table of commands that the registry defines under
+a second extension: its entry is kept only when the device enabled
+VK_KHR_acceleration_structure, and otherwise ends the guest's context as
+a missing entry does.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_device.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index d0615fcda3c4f87df99e9c82cc725bfa3417e93d..b6bb7e28035062198276c339707681b0f96c88ac 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -65,11 +65,13 @@ vkr_device_create_queues(struct vkr_context *ctx,
+  * device enabled the extension of the `require` block that defines it, and a
+  * block of the registry can depend on a second extension too: the two mesh
+  * draws that VK_KHR_device_address_commands defines need VK_EXT_mesh_shader as
+- * well. A Vulkan runtime such as Mesa's hands out an entry point for such a
+- * command whenever the first extension is enabled, and forwards it to a
+- * dispatch entry that is NULL when the driver lacks the second, so the entry
+- * is never NULL for the fill below to replace and calling it jumps to address
+- * zero. The entry is kept only when the device enabled the second extension
++ * well, and the creation of an acceleration structure it defines needs
++ * VK_KHR_acceleration_structure. A Vulkan runtime such as Mesa's hands out an
++ * entry point for such a command whenever the first extension is enabled, and
++ * forwards it to a dispatch entry that is NULL when the driver lacks the
++ * second, so the entry is never NULL for the fill below to replace and calling
++ * it jumps to address zero, or reaches a driver that never offered the
++ * command. The entry is kept only when the device enabled the second extension
+  * too; otherwise it stands for a missing one, as a NULL entry does. A command
+  * the registry defines under a second extension belongs in this table. */
+ struct vkr_device_extension_proc {
+@@ -86,6 +88,8 @@ static const struct vkr_device_extension_proc vkr_device_extension_procs[] = {
+    VKR_EXTENSION_PROC(CmdDrawMeshTasksIndirect2EXT, VK_EXT_MESH_SHADER_EXTENSION_NAME),
+    VKR_EXTENSION_PROC(CmdDrawMeshTasksIndirectCount2EXT,
+                       VK_EXT_MESH_SHADER_EXTENSION_NAME),
++   VKR_EXTENSION_PROC(CreateAccelerationStructure2KHR,
++                      VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME),
+ };
+ 
+ #undef VKR_EXTENSION_PROC

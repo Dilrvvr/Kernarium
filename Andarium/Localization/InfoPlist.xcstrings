@@ -9,6 +9,12 @@
             "value" : "Andarium"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -21,7 +27,55 @@
             "value" : "Andarium"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -49,6 +103,12 @@
             "value" : "Andarium"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -61,7 +121,55 @@
             "value" : "Andarium"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -77,46 +185,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
-          }
-        }
-      }
-    },
-    "NSBluetoothAlwaysUsageDescription" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يستخدم Andarium تقنية Bluetooth فقط عند تشغيل Bluetooth LE، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامها."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium uses Bluetooth only when you turn on Bluetooth LE, so that apps in the virtual machine can use it."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium solo usa Bluetooth cuando activas Bluetooth LE, para que las apps de la máquina virtual puedan usarlo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumは、“Bluetooth LE”をオンにしたときだけBluetoothを使用し、仮想マシン内のアプリが使えるようにします。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只有在你开启“低功耗蓝牙”时，Andarium才会使用蓝牙，以供虚拟机中的应用使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只有在你開啟「低功耗藍牙」時，Andarium才會使用藍牙，以供虛擬機器中的應用程式使用。"
           }
         }
       }
@@ -127,6 +195,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يستخدم Andarium الكاميرا فقط عند تشغيل «الكاميرا»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامها."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium verwendet die Kamera nur, wenn du „Kamera“ aktivierst, damit Apps in der virtuellen Maschine sie verwenden können."
           }
         },
         "en" : {
@@ -141,10 +215,58 @@
             "value" : "Andarium solo usa la cámara cuando activas Cámara, para que las apps de la máquina virtual puedan usarla."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium utilise la caméra uniquement lorsque vous activez Caméra, afin que les apps de la machine virtuelle puissent l’utiliser."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumは、“カメラ”をオンにしたときだけカメラを使用し、仮想マシン内のアプリが使えるようにします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 카메라를 켠 경우에만 카메라를 사용하며, 이를 통해 가상 머신의 앱이 카메라를 사용할 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium używa aparatu tylko wtedy, gdy włączysz opcję Aparat, aby aplikacje w maszynie wirtualnej mogły z niego korzystać."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium só usa a câmera quando você ativa Câmera, para que os apps na máquina virtual possam usá-la."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium использует камеру, только если включен параметр «Камера», чтобы приложения в виртуальной машине могли с ней работать."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için kamerayı yalnızca siz Kamera’yı açtığınızda kullanır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium використовує камеру, лише якщо ви ввімкнете перемикач «Камера», щоб програми у віртуальній машині могли нею користуватися."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ sử dụng camera khi bạn bật Camera, để các ứng dụng trong máy ảo có thể dùng camera."
           }
         },
         "zh-Hans" : {
@@ -161,12 +283,112 @@
         }
       }
     },
+    "NSFaceIDUsageDescription" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Andarium بصمة الوجه فقط عند تشغيل «بصمة الوجه في Android»، لتتمكن التطبيقات في الجهاز الافتراضي من التحقق من هويتك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium verwendet Face ID nur, wenn du „Face ID in Android“ aktivierst, damit Apps in der virtuellen Maschine prüfen können, ob du es bist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium uses Face ID only when you turn on Face ID in Android, so that apps in the virtual machine can check it's you."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo usa Face ID cuando activas Face ID en Android, para que las apps de la máquina virtual puedan comprobar que eres tú."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium utilise Face ID uniquement lorsque vous activez Face ID dans Android, afin que les apps de la machine virtuelle puissent vérifier qu’il s’agit bien de vous."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumは、AndroidでFace IDをオンにしたときだけFace IDを使用し、仮想マシン内のアプリが本人であることを確認できるようにします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 ‘Android에서 Face ID 사용’을 켠 경우에만 Face ID를 사용하며, 이를 통해 가상 머신의 앱이 사용자 본인인지 확인할 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium używa Face ID tylko wtedy, gdy włączysz Face ID w Androidzie, aby aplikacje w maszynie wirtualnej mogły sprawdzić, czy to Ty."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium só usa o Face ID quando você ativa o Face ID no Android, para que os apps na máquina virtual possam confirmar que é você."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium использует Face ID, только если включен параметр «Face ID в Android», чтобы приложения в виртуальной машине могли убедиться, что это Вы."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların siz olduğunuzu doğrulayabilmesi için Face ID’yi yalnızca siz Android’de Face ID’yi açtığınızda kullanır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium використовує Face ID, лише якщо ви ввімкнете «Face ID в Android», щоб програми у віртуальній машині могли перевірити, що це ви."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ sử dụng Face ID khi bạn bật Face ID trong Android, để các ứng dụng trong máy ảo có thể xác minh đó là bạn."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有当你在Android中开启面容ID时，Andarium才会使用面容ID，以供虚拟机中的应用确认是你本人。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有當你在Android中開啟Face ID時，Andarium才會使用Face ID，以供虛擬機器中的應用程式確認是你本人。"
+          }
+        }
+      }
+    },
     "NSLocalNetworkUsageDescription" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "تستخدم التطبيقات التي تعمل في Andarium هذا الإذن للاتصال بالأجهزة على شبكتك المحلية. الوصول إلى الإنترنت لا يتطلبه."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Andarium laufende Apps verbinden sich darüber mit Geräten in deinem lokalen Netzwerk. Für den Internetzugriff ist dies nicht erforderlich."
           }
         },
         "en" : {
@@ -181,10 +403,58 @@
             "value" : "Las apps que se ejecutan en Andarium usan este permiso para conectarse a dispositivos de tu red local. El acceso a Internet no lo necesita."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps exécutées dans Andarium utilisent cet accès pour se connecter aux appareils de votre réseau local. Il n’est pas nécessaire pour accéder à Internet."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium内で動作するアプリが、ローカルネットワーク上のデバイスに接続するために使用します。インターネットへのアクセスには必要ありません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium에서 실행되는 앱이 로컬 네트워크의 기기에 연결할 때 사용합니다. 인터넷 접속에는 필요하지 않습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje działające w Andarium używają tego do łączenia się z urządzeniami w Twojej sieci lokalnej. Dostęp do Internetu tego nie wymaga."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os apps em execução no Andarium usam isto para se conectar a dispositivos na sua rede local. O acesso à internet não precisa disso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения, работающие в Andarium, используют этот доступ для подключения к устройствам в Вашей локальной сети. Для доступа в интернет он не нужен."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’da çalışan uygulamalar bunu yerel ağınızdaki aygıtlara bağlanmak için kullanır. İnternet erişimi için gerekmez."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програми, що працюють в Andarium, використовують це, щоб підʼєднуватися до пристроїв у вашій локальній мережі. Для доступу до інтернету це не потрібно."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các ứng dụng chạy trong Andarium dùng quyền này để kết nối với các thiết bị trên mạng cục bộ của bạn. Truy cập internet không cần quyền này."
           }
         },
         "zh-Hans" : {
@@ -209,6 +479,12 @@
             "value" : "يشارك Andarium موقع هذا الجهاز فقط عند تشغيل «الموقع»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامه."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium teilt den Standort dieses Geräts nur, wenn du „Standort“ aktivierst, damit Apps in der virtuellen Maschine ihn verwenden können."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -221,10 +497,58 @@
             "value" : "Andarium solo comparte la ubicación de este dispositivo cuando activas Ubicación, para que las apps de la máquina virtual puedan usarla."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium partage la position de cet appareil uniquement lorsque vous activez Position, afin que les apps de la machine virtuelle puissent l’utiliser."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumは、“位置情報”をオンにしたときだけこのデバイスの位置情報を共有し、仮想マシン内のアプリが使えるようにします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 위치를 켠 경우에만 이 기기의 위치를 공유하며, 이를 통해 가상 머신의 앱이 위치를 사용할 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium udostępnia położenie tego urządzenia tylko wtedy, gdy włączysz opcję Położenie, aby aplikacje w maszynie wirtualnej mogły z niego korzystać."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium só compartilha a localização deste dispositivo quando você ativa Localização, para que os apps na máquina virtual possam usá-la."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium передает геопозицию этого устройства, только если включен параметр «Геопозиция», чтобы приложения в виртуальной машине могли ее использовать."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için bu aygıtın konumunu yalnızca siz Konum’u açtığınızda paylaşır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium надає геопозицію цього пристрою, лише якщо ви ввімкнете перемикач «Геопозиція», щоб програми у віртуальній машині могли нею користуватися."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ chia sẻ vị trí của thiết bị này khi bạn bật Vị trí, để các ứng dụng trong máy ảo có thể dùng vị trí."
           }
         },
         "zh-Hans" : {
@@ -249,6 +573,12 @@
             "value" : "يسجّل Andarium الصوت من الميكروفون فقط عند تشغيل «الميكروفون»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامه."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium nimmt nur dann mit dem Mikrofon auf, wenn du „Mikrofon“ aktivierst, damit Apps in der virtuellen Maschine es verwenden können."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -261,10 +591,58 @@
             "value" : "Andarium solo graba con el micrófono cuando activas Micrófono, para que las apps de la máquina virtual puedan usarlo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium enregistre le son du micro uniquement lorsque vous activez Micro, afin que les apps de la machine virtuelle puissent l’utiliser."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumは、“マイク”をオンにしたときだけマイクから録音し、仮想マシン内のアプリが使えるようにします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 마이크를 켠 경우에만 마이크로 녹음하며, 이를 통해 가상 머신의 앱이 마이크를 사용할 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium nagrywa dźwięk z mikrofonu tylko wtedy, gdy włączysz opcję Mikrofon, aby aplikacje w maszynie wirtualnej mogły z niego korzystać."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium só grava com o microfone quando você ativa Microfone, para que os apps na máquina virtual possam usá-lo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium записывает звук с микрофона, только если включен параметр «Микрофон», чтобы приложения в виртуальной машине могли его использовать."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için mikrofondan yalnızca siz Mikrofon’u açtığınızda kayıt yapar."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium записує звук із мікрофона, лише якщо ви ввімкнете перемикач «Мікрофон», щоб програми у віртуальній машині могли ним користуватися."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium chỉ ghi âm từ micrô khi bạn bật Micrô, để các ứng dụng trong máy ảo có thể dùng micrô."
           }
         },
         "zh-Hans" : {

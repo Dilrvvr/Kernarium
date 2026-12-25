@@ -63,6 +63,31 @@ ELF_MACHINES = {
     "i386": "Intel 80386",
 }
 DEFAULT_ARCHITECTURE = "arm64"
+# Where a guest distribution keeps its libraries: Debian's multiarch directory
+# or Arch's single usr/lib.
+LAYOUTS = ("debian", "arch")
+DEFAULT_LAYOUT = "debian"
+# An Arch amd64 root carries the second word size beside the first: its libraries in usr/lib32 and its compiler as
+# `gcc -m32`, which Meson takes from a cross file. Mesa's own meson.build adds -msse2 -mfpmath=sse -mstackrealign.
+MESON_CROSS_FILE_NAME = "meson-cross.ini"
+I386_CROSS_FILE = """\
+[binaries]
+c = ['gcc', '-m32']
+cpp = ['g++', '-m32']
+ar = 'gcc-ar'
+strip = 'strip'
+pkg-config = 'pkgconf'
+
+[properties]
+pkg_config_libdir = ['/usr/lib32/pkgconfig', '/usr/share/pkgconfig']
+
+[host_machine]
+system = 'linux'
+cpu_family = 'x86'
+cpu = 'i686'
+endian = 'little'
+"""
+OS_RELEASE = Path("/etc/os-release")
 EXPECTED_MESA_DRI_ALIASES = {
     "apple_dri.so",
     "armada-drm_dri.so",
@@ -114,16 +139,31 @@ SELECTED_MESA_DRI_ALIASES = (
 )
 
 
-def architecture_profile(debian_architecture: str) -> dict[str, Any]:
-    """Describe one Debian architecture's guest Vulkan runtime layout.
+def architecture_profile(
+    debian_architecture: str, layout: str = DEFAULT_LAYOUT
+) -> dict[str, Any]:
+    """Describe one architecture's guest Vulkan runtime layout.
 
-    Only the multiarch library directory depends on the architecture. The
-    driver inventory, build options, ICD identity, and audited runtime closure
-    are the same contract for every guest, so a second guest product reuses it
-    instead of restating it.
+    The library directory depends on the architecture and distribution: the
+    `debian` layout uses the multiarch `usr/lib/<triplet>`, the `arch` layout
+    `usr/lib`. The driver inventory, build options, ICD identity, and audited
+    runtime closure are the same contract for every guest, so a second guest
+    product reuses it instead of restating it.
+
+    `arch` i386 is the exception, because it is not a root of its own: it goes
+    beside amd64 in one image, in `usr/lib32`, built with `gcc -m32`. It builds
+    no Vulkan loader (the image takes Arch's `lib32-vulkan-icd-loader`) and
+    leaves the files under `usr/share` to the amd64 runtime, which installs
+    the same ones.
     """
+    if layout not in LAYOUTS:
+        fail(f"unknown guest library layout {layout!r}: expected one of {LAYOUTS}")
     triplet = MULTIARCH_TRIPLETS[debian_architecture]
-    libdir = f"lib/{triplet}"
+    multilib = layout == "arch" and debian_architecture == "i386"
+    if layout == "debian":
+        libdir = f"lib/{triplet}"
+    else:
+        libdir = "lib32" if multilib else "lib"
     libraries = f"usr/{libdir}"
     mesa_stage_files = {
         f"{libraries}/dri/libdril_dri.so",
@@ -146,15 +186,22 @@ def architecture_profile(debian_architecture: str) -> dict[str, Any]:
         f"{libraries}/libgbm.so.1": "libgbm.so.1.0.0",
     }
     mesa_elf_stage_files = {
-        relative for relative in mesa_stage_files if relative.startswith(libraries)
+        relative for relative in mesa_stage_files if relative.startswith(f"{libraries}/")
     }
-    return {
+    mesa_runtime_files = mesa_elf_stage_files if multilib else mesa_stage_files
+    profile = {
         "debian_architecture": debian_architecture,
+        "layout": layout,
         "triplet": triplet,
         "elf_machine": ELF_MACHINES[debian_architecture],
         "libdir": libdir,
         "guest_libraries": f"/{libraries}",
         "mesa_stage_files": mesa_stage_files,
+        # What the runtime installs, and what it expects from the amd64 runtime beside it.
+        "mesa_runtime_files": mesa_runtime_files,
+        "mesa_shared_files": mesa_stage_files - mesa_runtime_files,
+        "cross_file": I386_CROSS_FILE if multilib else None,
+        "builds_loader": not multilib,
         "mesa_stage_symlinks": {
             **{
                 f"{libraries}/dri/{alias}": "libdril_dri.so"
@@ -255,6 +302,17 @@ def architecture_profile(debian_architecture: str) -> dict[str, Any]:
             f"/{libraries}/libvulkan.so.1.4.363",
         ),
     }
+    if multilib:
+        # lib32-mesa puts lib32-spirv-tools into the builder root, and the image does not carry it.
+        profile["mesa_build_options"]["spirv-tools"] = "disabled"
+        profile["mesa_options"] += ("-Dspirv-tools=disabled",)
+        profile["loader_stage"] = set()
+        profile["loader_runtime"] = None
+        profile["loader_symlinks"] = {}
+        profile["loader_options"] = ()
+        profile["closure_consumers"] = tuple(
+            path for path in profile["closure_consumers"] if "/libvulkan.so" not in path)
+    return profile
 
 
 ARCHITECTURE = architecture_profile(DEFAULT_ARCHITECTURE)
@@ -346,8 +404,10 @@ def output(
     return run(arguments, env=env).stdout.decode("utf-8", errors="strict").strip()
 
 
-def detect_virtualization(debian_architecture: str = DEFAULT_ARCHITECTURE) -> str:
-    """Name the native Debian environment the seal ran in.
+def detect_virtualization(
+    debian_architecture: str = DEFAULT_ARCHITECTURE, layout: str = DEFAULT_LAYOUT
+) -> str:
+    """Name the native distribution environment the seal ran in.
 
     A minimal root can lack systemd entirely, which is not a reason to refuse
     an otherwise complete audit; it is reported as an unknown environment.
@@ -358,7 +418,7 @@ def detect_virtualization(debian_architecture: str = DEFAULT_ARCHITECTURE) -> st
         kind = ""
     else:
         kind = (result.stdout or b"").decode("utf-8", errors="replace").strip()
-    return f"native-{debian_architecture}-debian-{kind or 'unknown'}"
+    return f"native-{debian_architecture}-{layout}-{kind or 'unknown'}"
 
 
 def sha256(path: Path) -> str:
@@ -619,7 +679,16 @@ def verify_mesa_build_stage(
     mesa_stage: Path,
     protocol_build: Path,
     profile: dict[str, Any] = ARCHITECTURE,
+    cross_file: Path | None = None,
 ) -> list[str]:
+    cross_options: list[str] = []
+    if profile["cross_file"] is not None:
+        if cross_file is None:
+            fail("a cross build needs its Meson cross file")
+        require_file(cross_file, "Meson cross file")
+        if cross_file.read_text(encoding="utf-8") != profile["cross_file"]:
+            fail(f"Meson cross file differs from the profile's: {cross_file}")
+        cross_options = [f"--cross-file={cross_file}"]
     configuration = verify_mesa_build(mesa_tree, mesa_build_root, protocol_build, profile)
     # A topic can change at the same source path. Let the owning build system
     # synchronize that confined build before authenticating its staged bytes.
@@ -676,17 +745,43 @@ def verify_mesa_build_stage(
     wrap_mode, pkg_config_path = configuration
     pkg_config_options = [f"--pkg-config-path={','.join(pkg_config_path)}"] if pkg_config_path else []
     return ["meson", "setup", str(mesa_build_root), str(mesa_tree),
-            f"--wrap-mode={wrap_mode}", *pkg_config_options, *profile["mesa_options"],
+            f"--wrap-mode={wrap_mode}", *pkg_config_options, *cross_options, *profile["mesa_options"],
             f"-Dvenus-protocol-dir={protocol_build}"]
 
 
 class RuntimeStages(NamedTuple):
+    """The verified builds; the loader fields are None for a profile that builds no loader."""
+
     headers_build_root: Path
     headers_install: Path
-    loader_build_root: Path
-    loader_stage: Path
-    loader_library: Path
-    loader_build_id: str
+    loader_build_root: Path | None
+    loader_stage: Path | None
+    loader_library: Path | None
+    loader_build_id: str | None
+
+
+def loader_cache_missing(
+    cache: str, profile: dict[str, Any], headers_install: Path
+) -> str | None:
+    """The first Vulkan-Loader option that the CMake cache does not record."""
+    lines = set(cache.splitlines())
+    libdir = profile["libdir"]
+    for alternatives in (
+        ("BUILD_TESTS:BOOL=OFF",),
+        ("CMAKE_BUILD_TYPE:STRING=Release",),
+        # GNUInstallDirs retypes the command-line value to PATH for some
+        # directories only; an untyped -D leaves it UNINITIALIZED.
+        (
+            f"CMAKE_INSTALL_LIBDIR:PATH={libdir}",
+            f"CMAKE_INSTALL_LIBDIR:UNINITIALIZED={libdir}",
+        ),
+        ("CMAKE_INSTALL_PREFIX:PATH=/usr",),
+        ("UPDATE_DEPS:BOOL=OFF",),
+        (f"VULKAN_HEADERS_INSTALL_DIR:UNINITIALIZED={headers_install}",),
+    ):
+        if not lines.intersection(alternatives):
+            return alternatives[0]
+    return None
 
 
 def verify_runtime_stages(
@@ -724,21 +819,17 @@ def verify_runtime_stages(
     ):
         fail("installed Vulkan-Headers registry differs from its pinned source")
 
+    if not profile["builds_loader"]:
+        return RuntimeStages(headers_build_root, headers_install, None, None, None, None)
+
     loader_build_root = work_root / "build/Vulkan-Loader"
     loader_stage = work_root / "stage/vulkan-loader"
     loader_cache = (loader_build_root / "CMakeCache.txt").read_text(
         encoding="utf-8"
     )
-    for exact in (
-        "BUILD_TESTS:BOOL=OFF",
-        "CMAKE_BUILD_TYPE:STRING=Release",
-        f"CMAKE_INSTALL_LIBDIR:PATH={profile['libdir']}",
-        "CMAKE_INSTALL_PREFIX:PATH=/usr",
-        "UPDATE_DEPS:BOOL=OFF",
-        f"VULKAN_HEADERS_INSTALL_DIR:UNINITIALIZED={headers_install}",
-    ):
-        if exact not in loader_cache:
-            fail(f"Vulkan-Loader configuration cache lacks {exact}")
+    missing = loader_cache_missing(loader_cache, profile, headers_install)
+    if missing:
+        fail(f"Vulkan-Loader configuration cache lacks {missing}")
     loader_inventory = {
         path.relative_to(loader_stage).as_posix()
         for path in loader_stage.rglob("*")
@@ -948,6 +1039,75 @@ def parse_dpkg_status(root: Path, package_names: set[str]) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
+# Names and versions pacman accepts: a package name never starts with a hyphen
+# or a dot, and a version is [epoch:]pkgver-pkgrel.
+PACMAN_NAME = re.compile(r"[A-Za-z0-9@_+][A-Za-z0-9@._+-]*")
+PACMAN_VERSION = re.compile(r"(?:[0-9]+:)?[^\s/:-]+-[^\s/:-]+")
+PACMAN_LOCAL = "/var/lib/pacman/local"
+
+
+def read_pacman_sections(path: Path) -> dict[str, list[str]]:
+    """Read a pacman database file: `%NAME%` headers, each with lines up to a blank line."""
+    if path.is_symlink() or not path.is_file():
+        fail(f"pacman database file is not a regular file: {path}")
+    sections: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    for line in path.read_text(encoding="utf-8", errors="strict").split("\n"):
+        if re.fullmatch(r"%[A-Z0-9_]+%", line):
+            if line in sections:
+                fail(f"pacman database file repeats {line}: {path}")
+            current = sections[line] = []
+        elif not line:
+            current = None
+        elif current is None:
+            fail(f"pacman database file has a line outside a section: {path}")
+        else:
+            current.append(line)
+    return sections
+
+
+def pacman_local_entries(root: Path) -> dict[str, tuple[str, Path]]:
+    """Map each package an Arch root has installed to its version and database entry."""
+    database = root
+    for part in PACMAN_LOCAL.split("/")[1:]:
+        database = database / part
+        if database.is_symlink() or not database.is_dir():
+            fail(f"closure root has no pacman database: {root}")
+    packages: dict[str, tuple[str, Path]] = {}
+    for entry in sorted(database.iterdir()):
+        if entry.name == "ALPM_DB_VERSION":
+            if entry.is_symlink() or not entry.is_file():
+                fail(f"pacman database file is not a regular file: {entry}")
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            fail(f"pacman database entry is not a directory: {entry}")
+        description = read_pacman_sections(entry / "desc")
+        values = {}
+        for header in ("%NAME%", "%VERSION%"):
+            if len(description.get(header, [])) != 1:
+                fail(f"pacman database entry lacks a single {header}: {entry}")
+            values[header] = description[header][0]
+        name, version = values["%NAME%"], values["%VERSION%"]
+        if (PACMAN_NAME.fullmatch(name) is None
+                or PACMAN_VERSION.fullmatch(version) is None):
+            fail(f"pacman database entry has an invalid name or version: {entry}")
+        if entry.name != f"{name}-{version}":
+            fail(f"pacman database entry does not match its description: {entry}")
+        if name in packages:
+            fail(f"pacman database installs {name} twice")
+        packages[name] = (version, entry)
+    return packages
+
+
+def parse_pacman_local(root: Path, package_names: set[str]) -> dict[str, str]:
+    """The pacman counterpart of `parse_dpkg_status`: installed name -> version."""
+    installed = pacman_local_entries(root)
+    found = {name: installed[name][0] for name in package_names if name in installed}
+    if set(found) != package_names:
+        fail("base package inventory is incomplete")
+    return dict(sorted(found.items()))
+
+
 def tree_manifest(root: Path) -> tuple[list[dict[str, Any]], int, int]:
     top_guest = f"{INSTALL_ROOT}/vk-default.txt"
     top = guest_path(root, top_guest)
@@ -1050,12 +1210,14 @@ def filesystem_uuid(tool: str, image: Path) -> str:
     return match.group(1).lower()
 
 
-def toolchain_record(debian_architecture: str = DEFAULT_ARCHITECTURE) -> dict[str, str]:
-    os_release = Path("/etc/os-release").read_text(encoding="utf-8")
+def toolchain_record(
+    debian_architecture: str = DEFAULT_ARCHITECTURE, layout: str = DEFAULT_LAYOUT
+) -> dict[str, str]:
+    os_release = OS_RELEASE.read_text(encoding="utf-8")
     match = re.search(r'^PRETTY_NAME="?([^"\n]+)"?$', os_release, re.MULTILINE)
     return {
-        "container_or_vm": detect_virtualization(debian_architecture),
-        "os": match.group(1) if match else f"Debian {debian_architecture}",
+        "container_or_vm": detect_virtualization(debian_architecture, layout),
+        "os": match.group(1) if match else f"{layout.capitalize()} {debian_architecture}",
         "kernel": output(("uname", "-srvmo")),
         "compiler": output(("c++", "--version")).splitlines()[0],
         "meson": output(("meson", "--version")),

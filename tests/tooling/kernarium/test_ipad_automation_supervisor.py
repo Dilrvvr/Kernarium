@@ -32,6 +32,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from automation_fakes import FakeDevice, guard_device_tools  # noqa: E402
+import system_processes  # noqa: E402
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
@@ -297,14 +298,14 @@ class LostConnectionTests(unittest.TestCase):
         self.assertFalse(self.device.alive(pid))
         self.assertFalse(self.device.root.exists())
 
-    def test_census_timeout_still_ends_the_known_supervisor_and_children(self):
+    def test_a_failed_census_still_ends_the_known_supervisor_and_children(self):
         self.device.scenarios([{"kind": "serve", "child": True}])
         process, _, _ = self.supervise(named=True)
         invoked = self.device.invocations()[0]
-        timeout = subprocess.TimeoutExpired(["ps"], 5)
+        failing = OSError("no process list")
         with (
-            mock.patch.object(self.device, "live_processes", side_effect=timeout) as census,
-            self.assertRaises(subprocess.TimeoutExpired),
+            mock.patch.object(self.device, "live_processes", side_effect=failing) as census,
+            self.assertRaisesRegex(OSError, "no process list"),
         ):
             self.device.cleanup()
         census.assert_called_once()
@@ -495,7 +496,7 @@ class RecordedProcessTests(unittest.TestCase):
 
     def watch(self) -> subprocess.Popen:
         """A watch of the fixture's: it works in the fixture's state directory.
-        Returns once `ps` shows that, which a framework Python's launcher
+        Returns once the census sees that, which a framework Python's launcher
         delays until it has re-executed the interpreter."""
         watch = self.lead_a_session(
             "ipad-automation.py",
@@ -508,7 +509,7 @@ class RecordedProcessTests(unittest.TestCase):
         self.device.wait(
             lambda: watch.pid in self.device.live_processes(set(), {}),
             10,
-            "ps shows the watch's arguments",
+            "the census sees the watch's arguments",
         )
         return watch
 
@@ -522,7 +523,7 @@ class RecordedProcessTests(unittest.TestCase):
                 {"pid": other.pid, "pgid": other.pid, "nonce": NONCE, "started": time.time()}
             )
         )
-        failing = subprocess.TimeoutExpired("ps", 5)
+        failing = OSError("no process list")
         with mock.patch.object(self.device, "live_processes", side_effect=failing):
             self.device.reap()
         with self.assertRaises(subprocess.TimeoutExpired):
@@ -533,12 +534,98 @@ class RecordedProcessTests(unittest.TestCase):
         (self.directory / "watch.lock").write_text(
             json.dumps({"pid": watch.pid, "start": "", "device": self.device.udid}) + "\n"
         )
-        failing = subprocess.TimeoutExpired("ps", 5)
+        failing = OSError("no process list")
         with mock.patch.object(self.device, "live_processes", side_effect=failing):
             self.device.reap()
         self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
 
-    def test_the_census_needs_no_path_to_find_ps(self) -> None:
+    def test_a_record_of_another_layout_is_refused_and_nothing_is_signalled(self) -> None:
+        # On another layout the pids, parents and groups read are other fields,
+        # and the cleanup signals by them.
+        watch = self.watch()
+        (self.directory / "watch.lock").write_text(
+            json.dumps({"pid": watch.pid, "start": "", "device": self.device.udid}) + "\n"
+        )
+        size = system_processes._RECORD
+        other = (
+            ("_RECORD", size - 8, f"one record is {size} bytes, not {size - 8}"),
+            ("_RECORD", size + 8, f"one record is {size} bytes, not {size + 8}"),
+            ("_PID", 44, "its pid is"),
+            ("_PPID", 556, "its parent is"),
+            ("_PGID", 568, "its group is"),
+            ("_STAT", 37, "its status is"),
+            ("_STARTTIME", 8, "its start time is"),
+            ("_COMM", 244, "its name is"),
+        )
+        self.addCleanup(system_processes._check_layout.cache_clear)
+        for constant, value, named in other:
+            system_processes._check_layout.cache_clear()
+            with (
+                self.subTest(constant=constant, value=value),
+                mock.patch.object(system_processes, constant, value),
+                mock.patch("os.kill") as kill,
+                mock.patch("os.killpg") as killpg,
+            ):
+                with self.assertRaisesRegex(system_processes.LayoutError, named):
+                    self.device.cleanup()
+                # The recorded pids, after a census that failed otherwise.
+                with (
+                    mock.patch.object(self.device, "live_processes", side_effect=OSError),
+                    self.assertRaisesRegex(system_processes.LayoutError, named),
+                ):
+                    self.device.reap()
+                kill.assert_not_called()
+                killpg.assert_not_called()
+        self.assertIsNone(watch.poll())
+
+    def test_a_listing_that_ends_inside_a_record_is_refused(self) -> None:
+        watch = self.watch()  # its census has made the check of one record
+        read = system_processes._read
+
+        def short(name, buffer, size):
+            done = read(name, buffer, size)
+            if done and buffer is not None:
+                size.value -= 1
+            return done
+
+        with (
+            mock.patch.object(system_processes, "_read", short),
+            mock.patch("os.kill") as kill,
+        ):
+            with self.assertRaisesRegex(system_processes.LayoutError, "not a whole number"):
+                self.device.cleanup()
+            kill.assert_not_called()
+        self.assertIsNone(watch.poll())
+
+    def test_the_census_starts_no_program(self) -> None:
+        # A listing program that has to be started and given a bound does not
+        # come back within it on a loaded host.
+        watch = self.watch()
+        refused = AssertionError("the census started a program")
+        with mock.patch("subprocess.Popen", side_effect=refused):
+            self.assertTrue(self.device.is_a_live_process_of_the_fixture(watch.pid))
+            self.device.census_cleanup()
+        self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
+
+    def test_a_slow_listing_does_not_use_up_the_wait_for_the_killed(self) -> None:
+        # Every listing here takes a minute of the census's clock.
+        watch = self.watch()
+        listing = system_processes.live
+        now = [0.0]
+
+        def slow(only=None):
+            now[0] += 60
+            return listing(only)
+
+        clock = mock.Mock(monotonic=lambda: now[0], sleep=time.sleep)
+        with (
+            mock.patch.object(system_processes, "live", slow),
+            mock.patch("automation_fakes.time", clock),
+        ):
+            self.device.census_cleanup()
+        self.assertEqual(watch.wait(timeout=10), -signal.SIGKILL)
+
+    def test_a_reaper_with_no_path_ends_the_fixtures_processes(self) -> None:
         # The reaper's PATH is the tool guard of a test, which is gone when an
         # interrupt has unwound the test.
         watch = self.watch()

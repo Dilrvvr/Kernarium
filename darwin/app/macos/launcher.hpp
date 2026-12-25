@@ -38,6 +38,11 @@ struct LaunchConfiguration {
 	 * Android colour test launcher does; any other refuses every word that
 	 * names the property. */
 	bool states_wide_colour{};
+	/* Whether the guest orders its graphics work across contexts with
+	 * explicit fences (an Android guest's EGL native fences), so the GPU
+	 * service may set aside the commands of a busy context
+	 * (InProcessGpuOptions::parkBusyContexts). */
+	bool explicit_graphics_sync{};
 	/* Whether the selected Android ramdisk is eligible for app forwards. */
 	std::function<bool()> normal_android_boot;
 	/* The command line of the boot after the guest restarted itself, in the

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "discovery_settle.hpp"
+#include "hardware_lock.hpp"
 #include "video_encoder_test_support.hpp"
 #include "video_encoder_testing.hpp"
 
@@ -73,6 +75,8 @@ void aFragmentedImageIsBoundedBeforeAnyCopy()
 
 int main()
 {
+    const auto hardware = uml::testing::takeVideoHardwareLock();
+    const uml::testing::DiscoverySettledAtExit discoverySettled;
     if (!hasHardwareJpeg()) {
         std::puts("no hardware JPEG encoder on this host; the encodes are skipped");
         return 0;

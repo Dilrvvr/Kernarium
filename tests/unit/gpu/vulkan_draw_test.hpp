@@ -71,6 +71,7 @@ struct DrawCapabilities {
     bool pipeline_statistics;
     bool multiview_geometry_shader;
     VkPhysicalDeviceMaintenance10PropertiesKHR maintenance10;
+    VkSampleCountFlags sample_counts;
 };
 
 struct DrawExtensions {
@@ -78,6 +79,7 @@ struct DrawExtensions {
     bool maintenance8 = false;
     bool maintenance10 = false;
     bool index_type_uint8 = false;
+    bool dynamic_rendering_local_read = false;
 };
 
 struct VertexInputDraw {
@@ -87,6 +89,8 @@ struct VertexInputDraw {
     VkDeviceSize binding_offset;
     VkProvokingVertexModeEXT provoking_vertex;
     bool stipple;
+    // The vertex binding the attribute names; the one binding the draw sets.
+    uint32_t attribute_binding = 0;
 };
 
 struct RasterState {
@@ -150,6 +154,19 @@ struct DrawConfig {
     uint32_t repeat_count = 1;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     std::span<const VkSampleLocationEXT> sample_locations;
+    // Sample locations that the dynamic command gives before the draw, whatever
+    // their number and grid (the pipeline enables them with `samples` of one
+    // pixel); the command is sent as it is, to put the driver's use of it to the test.
+    std::span<const VkSampleLocationEXT> dynamic_sample_locations;
+    VkExtent2D dynamic_sample_grid{1, 1};
+    // The locations the draw sets for its colour attachments with
+    // vkCmdSetRenderingAttachmentLocationsKHR before it draws, as they are; the
+    // context needs DrawExtensions::dynamic_rendering_local_read.
+    std::span<const uint32_t> color_attachment_locations;
+    // The locations the pipeline carries for its colour attachments, in a
+    // VkRenderingAttachmentLocationInfoKHR chained to its rendering formats;
+    // the context needs DrawExtensions::dynamic_rendering_local_read.
+    std::span<const uint32_t> pipeline_attachment_locations;
     uint16_t stipple_pattern = 0x00ff;
     uint32_t stipple_factor = 1;
     std::span<const uint32_t> indices;
@@ -174,6 +191,10 @@ struct DrawConfig {
     bool device_address_commands = false;
     bool end_rendering2 = false;
     bool query_after_rendering = false;
+    // The number of viewports, and of scissors, that a draw is preceded by the
+    // count form of their command with (each a full-size rectangle); 0 for none.
+    uint32_t viewport_count_commands = 0;
+    uint32_t scissor_count_commands = 0;
 };
 
 // A stream of one-time command buffers, which is what a virtualized GL or

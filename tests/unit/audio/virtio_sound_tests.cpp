@@ -10,6 +10,7 @@
 #include "wire_bytes.hpp"
 
 #include <poll.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -24,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -47,6 +49,8 @@ public:
     {
         ++configureCount;
         configured = parameters;
+        if (onConfigure)
+            onConfigure();
         return configureResult;
     }
 
@@ -105,6 +109,8 @@ public:
     unsigned dropped {};
     bool quiet {true};
     bool configureResult {true};
+    // What the set-up takes, as the test's clock sees it.
+    std::function<void()> onConfigure;
     bool prepareResult {true};
     bool startResult {true};
     uml::audio::PlaybackEnqueueResult enqueueResult {
@@ -1710,6 +1716,68 @@ void silenceOnTheNextStreamAfterAReportSaysNothingMore()
     for (std::uint64_t index = 0; index < periodsPerMinute; ++index)
         play(fixture, periodBytes, 0);
     require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+}
+
+/* The question the application asks before it sends a volume key: whether the
+ * guest gave a running stream anything audible just now, which the time since
+ * the last such period answers. */
+void saysWhetherASoundWasHeardJustNow()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Fixture fixture(background);
+    const auto selected = parameters();
+    const std::uint32_t periodBytes = selected.periodBytes;
+    const auto heard = [&] {
+        return background->heardWithin(fixture.clock->time, 500ms);
+    };
+    require(!heard());
+    prepareStream(fixture, selected);
+    command(fixture, protocol::Request::pcmStart);
+    require(!heard());
+    // Digital silence is not heard.
+    play(fixture, periodBytes, 0);
+    require(!heard());
+    play(fixture, periodBytes, 0x01);
+    require(heard());
+    fixture.clock->time += 499ms;
+    require(heard());
+    fixture.clock->time += 1ms;
+    require(!heard());
+    // Silence after a sound does not extend it.
+    play(fixture, periodBytes, 0x01);
+    fixture.clock->time += 300ms;
+    play(fixture, periodBytes, 0);
+    fixture.clock->time += 200ms;
+    require(!heard());
+    // A stream that stops keeps the half second, and a device reset forgets
+    // it.
+    play(fixture, periodBytes, 0x01);
+    command(fixture, protocol::Request::pcmStop);
+    command(fixture, protocol::Request::pcmRelease);
+    require(heard());
+    fixture.device->reset();
+    require(!heard());
+}
+
+/* A sound handed in while the stream only prepared is heard when the stream
+ * starts, not before. */
+void hearsAPreparedSoundFromTheStart()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Fixture fixture(background);
+    const auto selected = parameters();
+    const std::uint32_t periodBytes = selected.periodBytes;
+    const auto heard = [&] {
+        return background->heardWithin(fixture.clock->time, 500ms);
+    };
+    prepareStream(fixture, selected);
+    handIn(fixture, periodBytes, 0x01);
+    require(!heard());
+    fixture.clock->time += 2s;
+    command(fixture, protocol::Request::pcmStart);
+    require(heard());
+    fixture.clock->time += 500ms;
+    require(!heard());
 }
 
 /* The pair the output published, as one value. */
@@ -3993,6 +4061,54 @@ void theSecondOutputIsMadeWhenItsStreamIsFirstSetUp()
     require(*fixture.made == 2 && fixture.second->configureCount == 3);
 }
 
+/* What `operation` writes to the standard error; a few short lines, which the
+ * pipe holds until they are read. */
+std::string standardErrorOf(const std::function<void()>& operation)
+{
+    int channel[2];
+    require(::pipe(channel) == 0);
+    std::fflush(stderr);
+    const auto saved = ::dup(STDERR_FILENO);
+    require(saved >= 0 && ::dup2(channel[1], STDERR_FILENO) == STDERR_FILENO);
+    ::close(channel[1]);
+    operation();
+    std::fflush(stderr);
+    require(::dup2(saved, STDERR_FILENO) == STDERR_FILENO);
+    ::close(saved);
+
+    std::string output;
+    char buffer[256];
+    for (;;) {
+        const auto count = ::read(channel[0], buffer, sizeof(buffer));
+        require(count >= 0);
+        if (count == 0)
+            break;
+        output.append(buffer, static_cast<std::size_t>(count));
+    }
+    ::close(channel[0]);
+    return output;
+}
+
+// The guest waits for the answer: a late one is named, from 300 ms on.
+void aControlMessageAnsweredLateIsNamed()
+{
+    Fixture fixture;
+    const auto setUp = [&](std::chrono::milliseconds taking) {
+        fixture.sink->onConfigure = [&, taking] {
+            fixture.clock->time += taking;
+        };
+        return standardErrorOf([&] {
+            require(responseStatus(control(*fixture.device,
+                        bytes(parameters()))) == protocol::Status::ok);
+        });
+    };
+    require(setUp(299ms).empty());
+    require(setUp(300ms) ==
+        "Audio: control message 0x0101 answered after 300 ms\n");
+    require(setUp(1503ms) ==
+        "Audio: control message 0x0101 answered after 1503 ms\n");
+}
+
 int main()
 {
     const char* const only = std::getenv("UML_TEST_ONLY");
@@ -4043,6 +4159,8 @@ int main()
     RUN(aSinkThatDiscardsCannotBeFloodedWithPeriods);
     RUN(periodsHandedBackBeforeTheStartWaitForIt);
     RUN(theQueryOnlyEverReadsAPairTheDevicePublished);
+    RUN(saysWhetherASoundWasHeardJustNow);
+    RUN(hearsAPreparedSoundFromTheStart);
     RUN(theBackgroundWakesTheDeviceWhileItLives);
     RUN(aDeviceWithoutABackgroundReportsAndWakesNothing);
     RUN(aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute);
@@ -4083,6 +4201,7 @@ int main()
     RUN(silentPreparedPeriodsAreNotAMinuteWhenTheOutputSoundedBeforeTheStart);
     RUN(aSilentStreamThatStartsWhileTheOutputSoundsStartsAFreshCount);
     RUN(theSecondOutputIsMadeWhenItsStreamIsFirstSetUp);
+    RUN(aControlMessageAnsweredLateIsNamed);
 #undef RUN
     return EXIT_SUCCESS;
 }

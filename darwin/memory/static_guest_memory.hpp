@@ -112,9 +112,12 @@ private:
 	 * at every fetch. The word, never a "registered" bit, is what is cached:
 	 * a publication empties it and the next fetch must register again. */
 	[[nodiscard]] std::byte *translate_execute(std::uint64_t address);
-	void register_holder(::uml::memory::code_holders::Word *word) noexcept;
+	/* `page` is the number of the guest page fetched. */
+	void register_holder(::uml::memory::code_holders::Word *word,
+		std::uint64_t page) noexcept;
 	void register_holder_slow(::uml::memory::code_holders::Word &word,
-		std::uint32_t slot, std::uint64_t held) noexcept;
+		std::uint32_t slot, std::uint64_t held,
+		std::uint64_t page) noexcept;
 	[[nodiscard]] void *code_page_handle(
 		std::uint64_t address,
 		::uml::memory::ExtendedCodePageStamp *stamp = nullptr) noexcept;

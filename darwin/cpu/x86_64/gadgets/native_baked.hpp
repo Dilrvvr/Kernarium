@@ -10,6 +10,10 @@
  * sixteen low ones, and the sixteen bases followed by "none". The index
  * helpers in native_builder.cpp are the only readers; keep them and the
  * generator in step.
+ *
+ * A fused [base + displacement] entry a 32-bit program can name has a second
+ * entry `compat32_entry_bytes` before it, which computes a 32-bit address;
+ * the tables hold the ordinary one.
  */
 namespace uml::cpu::x86_64::gadgets::baked {
 
@@ -18,6 +22,14 @@ inline constexpr unsigned byte_slots = 20;
 inline constexpr unsigned base_slots = 17;
 inline constexpr unsigned no_base_slot = 16;
 inline constexpr unsigned scale_slots = 4;
+
+/* A 32-bit program's entries: the registers it names, the bases of its
+ * `ea32` address entries followed by "none", and the distance of a fused
+ * entry's second entry before it. */
+inline constexpr unsigned compat32_gpr_slots = 8;
+inline constexpr unsigned compat32_base_slots = 9;
+inline constexpr unsigned compat32_no_base_slot = 8;
+inline constexpr std::uintptr_t compat32_entry_bytes = 16;
 
 extern "C" {
 
@@ -104,6 +116,9 @@ extern const std::uintptr_t uml_x86_64_baked_lea_64[];
 extern const std::uintptr_t uml_x86_64_baked_lea_64_x[];
 extern const std::uintptr_t uml_x86_64_baked_push_64_r[];
 extern const std::uintptr_t uml_x86_64_baked_pop_64_r[];
+extern const std::uintptr_t uml_x86_64_baked_ea32[];
+extern const std::uintptr_t uml_x86_64_baked_push_32_r[];
+extern const std::uintptr_t uml_x86_64_baked_pop_32_r[];
 /* CMP or TEST reg, imm or reg, reg with the conditional branch after it,
  * indexed by the branch's x86 condition code times gpr_slots plus the
  * destination register; a condition the pair cannot answer from the host
@@ -129,6 +144,25 @@ UML_X86_BAKED_UNRECORDED(and)
 UML_X86_BAKED_UNRECORDED(or)
 UML_X86_BAKED_UNRECORDED(xor)
 #undef UML_X86_BAKED_UNRECORDED
+/* SHL, SHR and SAR reg, imm, indexed by the destination, and IMUL reg, reg,
+ * indexed by destination times gpr_slots plus source, each with a twin that
+ * leaves the flags alone. A shift takes its masked, nonzero count. */
+#define UML_X86_BAKED_SHIFT_MULTIPLY(width) \
+	extern const std::uintptr_t uml_x86_64_baked_shl_##width##_ri[]; \
+	extern const std::uintptr_t uml_x86_64_baked_shr_##width##_ri[]; \
+	extern const std::uintptr_t uml_x86_64_baked_sar_##width##_ri[]; \
+	extern const std::uintptr_t uml_x86_64_baked_imul_##width##_rr[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_shl_##width##_ri_unrecorded[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_shr_##width##_ri_unrecorded[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_sar_##width##_ri_unrecorded[]; \
+	extern const std::uintptr_t \
+		uml_x86_64_baked_imul_##width##_rr_unrecorded[];
+UML_X86_BAKED_SHIFT_MULTIPLY(32)
+UML_X86_BAKED_SHIFT_MULTIPLY(64)
+#undef UML_X86_BAKED_SHIFT_MULTIPLY
 
 } // extern "C"
 

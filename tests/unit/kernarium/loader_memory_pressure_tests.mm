@@ -25,6 +25,10 @@
  *                                         being selected is registered with it
  *   loader_memory_pressure_tests --console restart boundaries and registration
  *                                         changes through the loader's setters
+ *   loader_memory_pressure_tests --load NO_ENTRY API_LESS
+ *                                         the step the loader names for a
+ *                                         selection that failed; the arguments
+ *                                         are the two stub runtimes
  */
 #include "KernariumMemoryPressure.hpp"
 #include "KernariumSettle.hpp"
@@ -41,6 +45,8 @@
 #include <algorithm>
 #include <mutex>
 #include <pthread.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <string>
 #include <thread>
 #include <utility>
@@ -115,30 +121,37 @@ void deliveryTests()
         check(heard == expected, "the reports did not arrive in order, once each");
         check(onMainQueue, "a report reached the handler off the main queue");
 
-        /* One queued block per report, and clearing or replacing the handler
-         * does not cancel them: while the main queue is busy (here, this
-         * block), a thousand reports queue and all reach the handler they were
-         * made for. */
+        /* While the main queue is busy (here, this block), what waits is
+         * bounded: of 999 reports and one more, the handler that is set when
+         * the queue runs hears the newest 32, the latest one last. */
         __block int oldHeard = 0;
-        __block int newHeard = 0;
+        __block std::vector<int> newHeard;
         kernarium_runtime_loader_set_memory_pressure_handler(^(int, int) { ++oldHeard; });
-        constexpr int queued = 1000;
-        publishFromRuntimeThread(queued, uml::runtime::PressureLevel::warn);
-        kernarium_runtime_loader_set_memory_pressure_handler(nil);
-        kernarium_runtime_loader_set_memory_pressure_handler(^(int, int) { ++newHeard; });
-        check(oldHeard == 0, "a queued report ran while the main queue was busy");
+        publishFromRuntimeThread(999, uml::runtime::PressureLevel::warn);
+        publishFromRuntimeThread(1, uml::runtime::PressureLevel::critical);
+        kernarium_runtime_loader_set_memory_pressure_handler(^(int level, int) { newHeard.push_back(level); });
         dispatch_async(dispatch_get_main_queue(), ^{
-            check(oldHeard == queued, "a queued report was lost or doubled by the replacement");
-            check(newHeard == 0, "a report queued for the old handler reached the new one");
+            std::vector<int> expected(31, KERNARIUM_RUNTIME_MEMORY_PRESSURE_WARNING);
+            expected.push_back(KERNARIUM_RUNTIME_MEMORY_PRESSURE_CRITICAL);
+            check(oldHeard == 0, "a replaced handler heard a report");
+            check(newHeard == expected, "the newest 32 reports did not arrive in order");
             publishFromRuntimeThread(5, uml::runtime::PressureLevel::critical);
             dispatch_async(dispatch_get_main_queue(), ^{
-                check(newHeard == 5, "a report after the replacement missed the new handler");
-                check(oldHeard == queued, "a report after the replacement reached the old handler");
+                check(newHeard.size() == 37U, "a report after a burst was lost or doubled");
                 kernarium_runtime_loader_set_memory_pressure_handler(nil);
                 receiver.publish({uml::runtime::PressureLevel::critical, uml::runtime::PressureReaction::responding});
-                std::puts("loader memory pressure: delivery ok");
-                std::fflush(stdout);
-                std::_Exit(0);
+                /* A report the runtime was already making when the handler was
+                 * cleared is not kept for the next one. */
+                forwardMemoryPressure(nullptr, KERNARIUM_RUNTIME_MEMORY_PRESSURE_CRITICAL,
+                    KERNARIUM_RUNTIME_MEMORY_RESPONSE_NONE);
+                kernarium_runtime_loader_set_memory_pressure_handler(
+                    ^(int level, int) { newHeard.push_back(level); });
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    check(newHeard.size() == 37U, "a report made with no handler reached the next one");
+                    std::puts("loader memory pressure: delivery ok");
+                    std::fflush(stdout);
+                    std::_Exit(0);
+                });
             });
         });
     });
@@ -514,6 +527,158 @@ void forwardCheckTests()
     selectedApi.store(nullptr);
 }
 
+/* The capture entry (runtime API 66) is forwarded as given, and the loader
+ * names an unloaded runtime without calling the callback. */
+void captureTests()
+{
+    struct Seen {
+        unsigned calls = 0;
+        std::uint32_t geometry = 0;
+        kernarium_runtime_capture_callback callback = nullptr;
+        void* context = nullptr;
+    };
+    static Seen seen;
+    static int token;
+    static unsigned delivered;
+    const auto delivery = [](void*, const kernarium_runtime_capture*) { ++delivered; };
+
+    kernarium_runtime_api api {};
+    api.capture_guest_frame = [](std::uint32_t geometry, kernarium_runtime_capture_callback callback, void* context) {
+        ++seen.calls;
+        seen.geometry = geometry;
+        seen.callback = callback;
+        seen.context = context;
+        return callback == nullptr ? -EINVAL : 0;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, delivery, &token) == -ENODEV,
+        "an unloaded runtime accepted a capture");
+    check(seen.calls == 0 && delivered == 0, "an unloaded runtime was asked for a capture");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, delivery, &token) == 0 &&
+            seen.calls == 1 && seen.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED && seen.callback == delivery &&
+            seen.context == &token,
+        "a capture did not reach the runtime as given");
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, delivery, nullptr) == 0 &&
+            seen.calls == 2 && seen.geometry == KERNARIUM_RUNTIME_CAPTURE_SCANOUT && seen.context == nullptr,
+        "a scanout capture did not reach the runtime as given");
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, nullptr, nullptr) == -EINVAL &&
+            seen.calls == 3 && seen.callback == nullptr,
+        "the runtime's refusal of a capture was not reported");
+    selectedApi.store(nullptr);
+}
+
+/* The loader hands the runtime the bound a termination settles in, and the
+ * runtime's answer back; with no runtime loaded it answers -1 and asks nothing. */
+void settleForTerminationTests()
+{
+    static int boundAsked;
+    static unsigned calls;
+    static int answer;
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.settle_for_termination = [](int bound) {
+        boundAsked = bound;
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_settle_for_termination(1500) == -1 && calls == 0,
+        "an unloaded runtime was asked to settle for the termination");
+    selectedApi.store(&api);
+    answer = 1;
+    check(kernarium_runtime_loader_settle_for_termination(1500) == 1 && calls == 1 && boundAsked == 1500,
+        "the settle for the termination did not reach the runtime as asked");
+    answer = 0;
+    check(kernarium_runtime_loader_settle_for_termination(250) == 0 && calls == 2 && boundAsked == 250,
+        "the runtime's answer to the termination settle was not reported");
+    selectedApi.store(nullptr);
+}
+
+/* The loader hands the runtime the service types Android finds devices by,
+ * and the runtime's answer back; with no runtime loaded it answers -ENODEV and
+ * asks nothing. */
+void localDiscoveryTests()
+{
+    static std::string given;
+    static unsigned calls;
+    static int answer;
+    calls = 0;
+    answer = 0;
+    given = "untouched";
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_local_discovery = [](const char* types) {
+        given = types != nullptr ? types : "(null)";
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_set_local_discovery("_ipp._tcp") == -ENODEV && calls == 0,
+        "an unloaded runtime was asked to find devices");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_set_local_discovery("_ipp._tcp,_smb._tcp") == 0 && calls == 1 &&
+            given == "_ipp._tcp,_smb._tcp",
+        "the service types did not reach the runtime as given");
+    check(kernarium_runtime_loader_set_local_discovery("") == 0 && calls == 2 && given.empty(),
+        "the empty list, which switches the search off, did not reach the runtime");
+    answer = -EINVAL;
+    check(kernarium_runtime_loader_set_local_discovery("_nonsense") == -EINVAL && calls == 3,
+        "the runtime's refusal of a list was not reported");
+    selectedApi.store(nullptr);
+}
+
+/* The loader asks the runtime whether something was heard just now and hands
+ * its answer back; with no runtime loaded it answers -ENODEV and asks
+ * nothing. */
+void audioHeardTests()
+{
+    static uint32_t asked;
+    static unsigned calls;
+    static int answer;
+    calls = 0;
+    answer = 1;
+    asked = 0;
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.get_audio_heard = [](uint32_t milliseconds) {
+        asked = milliseconds;
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_audio_heard(500) == -ENODEV && calls == 0,
+        "an unloaded runtime was asked what was heard");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_audio_heard(500) == 1 && calls == 1 && asked == 500,
+        "the window did not reach the runtime as given");
+    answer = 0;
+    check(kernarium_runtime_loader_audio_heard(100) == 0 && calls == 2 && asked == 100,
+        "the runtime's answer was not reported");
+}
+
+/* The loader hands the runtime the recording and the release id it is given,
+ * as they are; with no runtime loaded it answers -1 and asks nothing. */
+void prepareGraphicsProgramsTests()
+{
+    static const char* recordingAsked;
+    static const char* releaseAsked;
+    static unsigned calls;
+    static const char recording[] = "/recording.jsonl";
+    static const char release[] = "release";
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.prepare_graphics_programs = [](const char* path, const char* releaseId) {
+        recordingAsked = path;
+        releaseAsked = releaseId;
+        ++calls;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_prepare_graphics_programs(recording, release) == -1 && calls == 0,
+        "an unloaded runtime was asked to prepare graphics programs");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_prepare_graphics_programs(recording, release) == 0 && calls == 1 &&
+            recordingAsked == recording && releaseAsked == release,
+        "the request to prepare graphics programs did not reach the runtime as asked");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 and 59 are
@@ -672,9 +837,61 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without a forward check was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, capture_guest_frame);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table truncated before the capture entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.capture_guest_frame = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no capture entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a capture entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, settle_for_termination);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table truncated before the termination entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.settle_for_termination = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no termination entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a termination entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_local_discovery);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the device search was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_local_discovery = nullptr;
+    check(api.struct_size == sizeof(api),
+        "the table with no device search entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a device search entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, get_audio_heard);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the heard question was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.get_audio_heard = nullptr;
+    check(api.struct_size == sizeof(api),
+        "the table with no heard question is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without the heard question was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, prepare_graphics_programs);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the graphics programs entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.prepare_graphics_programs = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no graphics programs entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a graphics programs entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_audio_output_mix);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table truncated before the output mix entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_audio_output_mix = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no output mix entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without the output mix entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
+    settleForTerminationTests();
+    prepareGraphicsProgramsTests();
     gpuIdleHoldTests();
     displayEdgesTests();
     backgroundQosTests();
@@ -682,6 +899,9 @@ void tableTests()
     audioCushionTests();
     stylusTests();
     forwardCheckTests();
+    captureTests();
+    localDiscoveryTests();
+    audioHeardTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
@@ -765,6 +985,17 @@ int fakeSetAudioBackground(int mode)
 
 /* What the fake runtime was told about the media session. */
 int fakeMediaPaused = -1;
+
+/* What the fake runtime was told about the output's mix. */
+int fakeOutputMix = -1;
+
+int fakeSetAudioOutputMix(int mix)
+{
+    if (mix < KERNARIUM_RUNTIME_AUDIO_MIX_OFF || mix > KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW)
+        return -EINVAL;
+    fakeOutputMix = mix;
+    return 0;
+}
 
 int fakeSetAudioMediaPaused(int paused)
 {
@@ -1022,13 +1253,33 @@ void replacementStormTests()
 {
     __block int heardByLast = 0;
     const int onSound = blocksReleasedOnASoundThread.load();
+    /* Events wait only while a handler is set, whichever row ran before this one. */
+    kernarium_runtime_loader_set_audio_activity_handler(^(int, int) {});
     std::atomic<bool> replacing {true};
-    std::thread sound([&replacing] {
+    std::mutex reportedMutex;
+    std::condition_variable reportedChanged;
+    bool reported = false;
+    std::thread sound([&] {
         const SoundThreadScope scope;
         int detail = 0;
-        while (replacing.load())
+        while (replacing.load()) {
             fakeAudio.callback(fakeAudio.context, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, detail++);
+            if (detail == 1) {
+                {
+                    const std::lock_guard lock(reportedMutex);
+                    reported = true;
+                }
+                reportedChanged.notify_all();
+            }
+        }
     });
+    /* The replacements begin once the sound thread has reported: a thread that the host starts after them would leave
+     * nothing waiting for the last handler. */
+    {
+        std::unique_lock lock(reportedMutex);
+        check(reportedChanged.wait_for(lock, std::chrono::seconds(10), [&] { return reported; }),
+            "the sound thread never reported");
+    }
     int mostLive = 0;
     constexpr int replacements = 10000;
     for (int index = 0; index < replacements; ++index) {
@@ -1110,6 +1361,7 @@ void audioTests()
     table.set_audio_activity_callback = fakeSetAudioActivity;
     table.set_audio_background = fakeSetAudioBackground;
     table.set_audio_media_paused = fakeSetAudioMediaPaused;
+    table.set_audio_output_mix = fakeSetAudioOutputMix;
     table.get_audio_activity = fakeGetAudioActivity;
 
     /* No runtime: the mode has nowhere to go, the query has nothing to read
@@ -1118,6 +1370,9 @@ void audioTests()
         "a mode was accepted with no runtime");
     check(kernarium_runtime_loader_set_audio_media_paused(1) == -ENODEV && fakeMediaPaused == -1,
         "the media session's state was accepted with no runtime");
+    check(kernarium_runtime_loader_set_audio_output_mix(KERNARIUM_RUNTIME_AUDIO_MIX_ON) == -ENODEV &&
+            fakeOutputMix == -1,
+        "the output's mix was accepted with no runtime");
     int stream = -1;
     int silence = -1;
     check(kernarium_runtime_loader_audio_activity(&stream, &silence) == -ENODEV,
@@ -1185,6 +1440,17 @@ void audioTests()
     check(kernarium_runtime_loader_set_audio_background(9) == -EINVAL &&
             fakeAudio.mode == KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED,
         "a mode the runtime refuses was not reported or changed the setting");
+
+    /* The output's mix reaches the runtime as the caller gave it, and the
+     * runtime's refusal comes back. */
+    for (const int mix : {KERNARIUM_RUNTIME_AUDIO_MIX_ON, KERNARIUM_RUNTIME_AUDIO_MIX_OFF_NOW,
+             KERNARIUM_RUNTIME_AUDIO_MIX_OFF}) {
+        check(kernarium_runtime_loader_set_audio_output_mix(mix) == 0 && fakeOutputMix == mix,
+            "the output's mix did not reach the runtime");
+    }
+    check(kernarium_runtime_loader_set_audio_output_mix(3) == -EINVAL &&
+            fakeOutputMix == KERNARIUM_RUNTIME_AUDIO_MIX_OFF,
+        "a mix the runtime refuses was not reported or changed the setting");
 
     /* The media session's state reaches the runtime as the caller gave it. */
     check(kernarium_runtime_loader_set_audio_media_paused(1) == 0 && fakeMediaPaused == 1,
@@ -1580,6 +1846,89 @@ extern "C" void loaderTestAfterStaticDestruction(void)
     std::_Exit(0);
 }
 
+/* One selection in a process of its own, which the application's Frameworks
+ * directory beside the executable decides: the loader names `expected`. */
+void loadStageTest(uint32_t expected)
+{
+    check(kernarium_runtime_loader_load_failure() == KERNARIUM_RUNTIME_LOAD_OK,
+          "a failure was named before any selection");
+    check(kernarium_runtime_loader_select(KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) == -1,
+          "a runtime that cannot load was selected");
+    check(kernarium_runtime_loader_load_failure() == expected, "the wrong step was named");
+    check(kernarium_runtime_loader_select(KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) == -1,
+          "a second selection succeeded");
+    check(kernarium_runtime_loader_load_failure() == expected,
+          "a second selection renamed the step");
+}
+
+/* Every step of a selection that can fail: a selection is once per process, so
+ * the test copies itself into a directory with each layout and runs there. */
+void loadFailureTests(NSString* noEntry, NSString* noTable)
+{
+    check(kernarium_runtime_loader_select(99) == -1, "an unknown flavor was selected");
+    check(kernarium_runtime_loader_load_failure() == KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR,
+          "an unknown flavor was not named");
+
+    NSFileManager* const files = NSFileManager.defaultManager;
+    /* The test's own scratch directory, which CTest names. */
+    const char* const scratch = std::getenv("TMPDIR");
+    NSString* const root = [(scratch == nullptr ? NSTemporaryDirectory() : @(scratch))
+        stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString* const framework = @"Frameworks/KRuntime_X86_64_0_4K.framework";
+    const struct {
+        uint32_t expected;
+        NSString* directory;
+        NSString* library;
+    } layouts[] = {
+        {KERNARIUM_RUNTIME_LOAD_FRAMEWORKS_UNREADABLE, nil, nil},
+        {KERNARIUM_RUNTIME_LOAD_FRAMEWORK_COUNT, @"Frameworks", nil},
+        {KERNARIUM_RUNTIME_LOAD_NO_EXECUTABLE, framework, nil},
+        {KERNARIUM_RUNTIME_LOAD_NOT_OPENED, framework, @""},
+        {KERNARIUM_RUNTIME_LOAD_NO_ENTRY_POINT, framework, noEntry},
+        {KERNARIUM_RUNTIME_LOAD_API_REJECTED, framework, noTable},
+    };
+    for (const auto& layout : layouts) {
+        NSString* const directory = [root
+            stringByAppendingPathComponent:[NSString stringWithFormat:@"%u", layout.expected]];
+        NSString* const program = [directory stringByAppendingPathComponent:@"loader"];
+        NSString* const inner = layout.directory == nil ?
+            directory : [directory stringByAppendingPathComponent:layout.directory];
+        check([files createDirectoryAtPath:inner withIntermediateDirectories:YES
+                                attributes:nil error:nil],
+              "cannot make a layout");
+        check([files copyItemAtPath:NSBundle.mainBundle.executablePath toPath:program error:nil],
+              "cannot copy the test");
+        if (layout.library != nil) {
+            NSString* const runtime = [inner stringByAppendingPathComponent:@"Runtime"];
+            check([@{@"CFBundleExecutable" : @"Runtime"}
+                      writeToFile:[inner stringByAppendingPathComponent:@"Info.plist"]
+                       atomically:NO],
+                  "cannot describe a runtime");
+            check(layout.library.length == 0 ?
+                      [@"no program" writeToFile:runtime atomically:NO
+                                        encoding:NSUTF8StringEncoding error:nil] :
+                      [files copyItemAtPath:layout.library toPath:runtime error:nil],
+                  "cannot place a runtime");
+        }
+        const std::string path = program.fileSystemRepresentation;
+        const std::string stage = std::to_string(layout.expected);
+        char* const arguments[] = {
+            const_cast<char*>(path.c_str()), const_cast<char*>("--load-stage"),
+            const_cast<char*>(stage.c_str()), nullptr};
+        char* const environment[] = {nullptr};
+        pid_t child = 0;
+        check(posix_spawn(&child, path.c_str(), nullptr, nullptr, arguments, environment) == 0,
+              "cannot start the copy");
+        int status = 0;
+        check(waitpid(child, &status, 0) == child, "lost the copy");
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            std::fprintf(stderr, "step %s ended with status %#x\n", stage.c_str(), status);
+            fail("a step was named wrong");
+        }
+    }
+    check([files removeItemAtPath:root error:nil], "cannot remove the layouts");
+}
+
 int main(int argc, char** argv)
 {
     @autoreleasepool {
@@ -1603,6 +1952,14 @@ int main(int argc, char** argv)
         if (argc > 1 && std::strcmp(argv[1], "--console") == 0) {
             consoleTests();
             dispatch_main();
+        }
+        if (argc > 3 && std::strcmp(argv[1], "--load") == 0) {
+            loadFailureTests(@(argv[2]), @(argv[3]));
+            return 0;
+        }
+        if (argc > 2 && std::strcmp(argv[1], "--load-stage") == 0) {
+            loadStageTest(static_cast<uint32_t>(std::strtoul(argv[2], nullptr, 10)));
+            return 0;
         }
         static kernarium_runtime_api api {};
         api.set_memory_pressure_callback = fakeSet;

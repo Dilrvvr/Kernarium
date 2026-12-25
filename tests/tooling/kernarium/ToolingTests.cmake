@@ -26,10 +26,90 @@ uml_add_tooling_test(
 
 # The packaged frameworks keep a valid signature through the strip: the
 # fixture is a checkout of tiny iOS frameworks that the real script packages.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME kernarium-package-framework-signatures
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+    ARGS PackageFrameworkSignatureTests
+    COUNT 4
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+# Packaging refuses a runtime that was not linked with the selected GPU prefix,
+# from the record the runtime's build left; the same fixture, in a test of its own.
+uml_add_tooling_shards(
+    NAME kernarium-package-linked-gpu-prefix
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+    ARGS RuntimeGpuPrefixRecordPackagingTests
+    COUNT 4
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+# The runtime's build records the GPU prefix it linked, for packaging: a real
+# CMake and Ninja build of a small library with the same steps.
+uml_add_tooling_test(
+    NAME kernarium-runtime-gpu-prefix-record
     COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_runtime_gpu_prefix_record.py
+    LABELS kernarium;package
+    TIMEOUT 120
+)
+
+# A device build of Andarium or Deckarium refuses a runtime that is not what the
+# inputs of the commit it builds make: the record the packaging script writes
+# into each framework, the check that reads it back from the built application,
+# the override, the list of inputs, and Andarium's build phase run from its own
+# text. The packaging script itself runs over tiny frameworks, with the phase run
+# from the application's folder below the checkout, in tests of their own.
+set(_packaged_runtime_tests ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_packaged_runtime.py)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-record
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
+        StampTests PathDigestTests MachOTests InputListTests SourceTests OutputFolderTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-check
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} CheckTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-override
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
+        OverrideTests SystemPythonTests AndariumBuildPhaseTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_shards(
+    NAME kernarium-package-runtime-record
+    SCRIPT ${_packaged_runtime_tests}
+    ARGS PackagingRecordTests
+    COUNT 6
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+# The same script over a small real CMake and Ninja project: the checkout's own
+# incremental tree holds bytes that a fresh build of the commit would not make,
+# and the published runtime holds the commit's.
+uml_add_tooling_shards(
+    NAME kernarium-package-real-build
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_real_build.py
+    COUNT 4
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-package-runtime-nested
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} AndariumNestedPathTests
     LABELS kernarium;package
     TIMEOUT 240
 )
@@ -40,6 +120,14 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_ipad_automation_keys.py
     LABELS kernarium
     TIMEOUT 30
+)
+
+uml_add_tooling_test(
+    NAME kernarium-ipad-automation-policy
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_ipad_automation_policy.py
+    LABELS kernarium
+    TIMEOUT 300
 )
 
 uml_add_tooling_test(

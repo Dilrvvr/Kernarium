@@ -13,11 +13,6 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// "Start in safe mode" only then.
     public var safeMode: Bool
 
-    /// The release carries the guest's Bluetooth Low Energy support
-    /// (`androidboot.kernarium.bluetooth=1` starts it): the application offers
-    /// the Bluetooth switch only then.
-    public var bluetooth: Bool
-
     /// The release's framework takes the shape of the screen's edges at boot
     /// (`androidboot.kernarium.edges`, runtime API 53), so that the guest lays
     /// itself out in its final area from the first frame: the application
@@ -28,22 +23,36 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// The release can start clipboard sync with androidboot.kernarium.clipboard=1.
     public var clipboard: Bool
 
+    /// The release carries the fingerprint sensor, which runs only for the biometric SKU
+    /// (`KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC`): the application offers Face ID in Android only then, and
+    /// an image made before the sensor does not name it.
+    public var biometric: Bool
+
+    /// The release's composer takes wide colour (`androidboot.kernarium.wide_colour=1`,
+    /// `KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR`, runtime API 69) and asks for a
+    /// 10-bit client target with it: the application offers wide colour only
+    /// then, and an image made before it does not name it.
+    public var wideColour: Bool
+
     /// The names in android.boot_options.
     public static let safeModeName = "safe_mode"
-    public static let bluetoothName = "bluetooth"
     public static let edgesName = "edges"
     public static let clipboardName = "clipboard"
+    public static let biometricName = "biometric"
+    public static let wideColourName = "wide_colour"
 
     /// The most names a list holds.
     static let limit = 8
 
     public init(
-        safeMode: Bool = false, bluetooth: Bool = false, edges: Bool = false, clipboard: Bool = false
+        safeMode: Bool = false, edges: Bool = false, clipboard: Bool = false, biometric: Bool = false,
+        wideColour: Bool = false
     ) {
         self.safeMode = safeMode
-        self.bluetooth = bluetooth
         self.edges = edges
         self.clipboard = clipboard
+        self.biometric = biometric
+        self.wideColour = wideColour
     }
 
     /// The options the manifest's `android.boot_options` names. A name this
@@ -67,7 +76,8 @@ public struct ReleaseBootOptions: Equatable, Sendable {
             }
         }
         self.init(
-            safeMode: seen.contains(Self.safeModeName), bluetooth: seen.contains(Self.bluetoothName),
-            edges: seen.contains(Self.edgesName), clipboard: seen.contains(Self.clipboardName))
+            safeMode: seen.contains(Self.safeModeName),
+            edges: seen.contains(Self.edgesName), clipboard: seen.contains(Self.clipboardName),
+            biometric: seen.contains(Self.biometricName), wideColour: seen.contains(Self.wideColourName))
     }
 }

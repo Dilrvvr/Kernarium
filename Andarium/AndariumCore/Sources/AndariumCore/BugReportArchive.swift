@@ -176,7 +176,7 @@ public enum BugReportArchive {
 /// Every part is bounded: a session record to `SessionRecord.maximumBytes`, a
 /// report of the stalls to a few dozen events per session, a MetricKit report
 /// to `maximumMetricKitBytes` and the reports to `MetricKitReports`' limit, a
-/// file of the guest's to `GuestProcFiles.maximumBytes`.
+/// record of the main thread to `maximumMainThreadBytes`, a file of the guest's to `GuestProcFiles.maximumBytes`.
 public enum BugReportAttachments {
     public static let sessionRecord = "session.txt"
     public static let previousSessionRecord = "previous-session.txt"
@@ -187,6 +187,10 @@ public enum BugReportAttachments {
     /// (`StartRecord`), kept beside their records.
     public static let startRecord = "start.txt"
     public static let previousStartRecord = "previous-start.txt"
+    /// The application's record of a main thread that stopped answering, and
+    /// the last one of an earlier process that holds a freeze.
+    public static let mainThreadRecord = "main-thread.txt"
+    public static let previousMainThreadRecord = "previous-main-thread.txt"
     public static let metricKitDirectory = "metrickit"
     public static let stallReport = "andarium/stalls.txt"
     public static let networkReport = "andarium/network.txt"
@@ -194,6 +198,8 @@ public enum BugReportAttachments {
     public static let graphicsReport = "andarium/graphics.txt"
     /// The most of one MetricKit report that is kept, copied or read.
     public static let maximumMetricKitBytes = 1 << 20
+    /// The most of one record of the main thread that is copied.
+    public static let maximumMainThreadBytes = 256 * 1024
 
     /// `includingEarlierRun` is the caller's word that `earlier-run.txt` is
     /// this process's own: a launch drops or files an older process's
@@ -234,7 +240,12 @@ public enum BugReportAttachments {
         ] {
             if let record = StartRecord.read(at: diagnostics.appendingPathComponent(file)) {
                 let matched = session.map(record.belongs(to:)) ?? false
-                entries.append(.init(name: name + (matched ? ".txt" : "-unmatched.txt"), data: Data(record.text.utf8)))
+                // An uncaught exception's reason may quote a path of the
+                // container, as the session record's lines may.
+                entries.append(
+                    .init(
+                        name: name + (matched ? ".txt" : "-unmatched.txt"),
+                        data: Data(DiagnosticRedaction.redact(record.text, containers: containers).utf8)))
             }
         }
         if let report = stalls(previous: previous, current: latest) {
@@ -248,6 +259,18 @@ public enum BugReportAttachments {
         }
         if let report = cameraStills(previous: previous, current: latest) {
             entries.append(.init(name: cameraReport, data: Data(DiagnosticRedaction.redact(report, containers: containers).utf8)))
+        }
+        for (file, name) in [
+            (previousMainThreadRecord, "andarium/main-thread-previous.txt"),
+            (mainThreadRecord, "andarium/main-thread.txt"),
+        ] {
+            guard let text = BoundedFile.text(diagnostics.appendingPathComponent(file), limit: maximumMainThreadBytes)
+            else { continue }
+            entries.append(
+                .init(
+                    name: name,
+                    data: BoundedFile.capped(
+                        DiagnosticRedaction.redact(text, containers: containers), to: maximumMainThreadBytes)))
         }
         entries.append(contentsOf: guest)
         let metrics = (metricKit ?? diagnostics).appendingPathComponent(metricKitDirectory)
@@ -324,9 +347,14 @@ public enum BugReportAttachments {
             "completion (a fence) it has not delivered. It is written down at 3 s, at 15 s and when it ends: what",
             "the service's thread was doing and for how long, the queue, the fences and the host's state. A slow",
             "call is one service call of 1 s or longer. The counts say how many there were; the first stall, the",
-            "newest later ones and the newest slow calls are written out. A stack names the service thread's",
-            "functions, innermost first, as they were at one moment of the call: a shader or pipeline compile can",
-            "show there as calls into Apple's Metal compiler, and can also be missed.",
+            "newest later ones and the newest slow calls are written out. A stack names a thread's functions,",
+            "innermost first, as they were at one moment of the call: a shader or pipeline compile can show there",
+            "as calls into Apple's Metal compiler, and can also be missed. Where the service thread waits on a",
+            "queue of the graphics driver's, the stacks of the driver's threads then at a job follow its own.",
+            "A Vulkan app's commands do not pass through that service: the renderer runs each context's on a",
+            "thread of its own, a ring thread. One that has used no CPU time for 1 s while it waits inside a",
+            "command, as for a pipeline compile, is written down with its stack. Not written down: a command",
+            "that keeps running, one that works between waits under 1 s, and many short ones, however long.",
             "Numbers, fixed words and library and function names only: nothing names a file, an app or a person.",
             "andarium/session-previous.txt, andarium/session-earlier-run.txt and andarium/session-current.txt hold the raw records.",
         ]

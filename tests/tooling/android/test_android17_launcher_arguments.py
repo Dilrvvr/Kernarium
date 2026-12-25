@@ -68,6 +68,9 @@ class LauncherArgumentTests(unittest.TestCase):
             "androidboot.serialno=TESTONLY123",
             "quiet androidboot.serialno=TESTONLY123",
             "quiet\tandroidboot.serialno=TESTONLY123",
+            "quiet\randroidboot.serialno=TESTONLY123",
+            "quiet\vandroidboot.serialno=TESTONLY123",
+            "quiet\fandroidboot.serialno=TESTONLY123",
             '"androidboot.serialno=TESTONLY123"',
             "'androidboot.serialno=TESTONLY123'",
             'androidboot.serialno="TESTONLY123"',
@@ -92,6 +95,11 @@ class LauncherArgumentTests(unittest.TestCase):
             ("quiet androidboot.kernarium.edges", "screen shape"),
             ("androidboot.kernarium.safe_mode", "safe start"),
             ("androidboot.serialno", "serial number"),
+            ("androidboot.kernarium.language=ja", "language follows"),
+            ('"androidboot.kernarium.language=zh-Hans-CN"', "language follows"),
+            ("quiet androidboot.kernarium.language=ja", "language follows"),
+            ("androidboot.kernarium.language", "language follows"),
+            ('"androidboot.kernarium.language"', "language follows"),
         ):
             with self.subTest(argument):
                 self.refused(argument, reason)
@@ -111,6 +119,19 @@ class LauncherArgumentTests(unittest.TestCase):
             ('"androidboot.kernarium.wide_colour=1"', "wide-colour mode"),
             ("androidboot.kernarium.wide_colour", "wide-colour mode"),
             ("quiet androidboot.kernarium.wide_colour", "wide-colour mode"),
+            # Quotes inside the key and every ASCII white space between words, at the start
+            # of a word and not.
+            ('androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            ("x=androidboot.kernarium.'wide_colour'=1", "wide-colour mode"),
+            ('x=androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            *(
+                (f"quiet{separator}androidboot.kernarium.wide_colour=1", "wide-colour mode")
+                for separator in "\t\n\r\v\f"
+            ),
+            *(
+                (f'quiet{separator}androidboot."kernarium".wide_colour', "wide-colour mode")
+                for separator in "\t\n\r\v\f"
+            ),
         ):
             with self.subTest(argument):
                 self.refused(argument, reason)
@@ -138,6 +159,9 @@ class LauncherArgumentTests(unittest.TestCase):
             ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
             ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
             ("androidboot.kernarium.wide_colour", "wide-colour mode"),
+            ('androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            ('x=androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            ("quiet\randroidboot.kernarium.wide_colour=1", "wide-colour mode"),
         ):
             with self.subTest(argument):
                 result = launcher(argument, executable=COLOUR_TEST_EMULATOR)
@@ -190,6 +214,32 @@ class LauncherArgumentTests(unittest.TestCase):
                 result = launcher(f"--android-display-edges={bad}")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(f"is not a screen shape ({reason})", result.stdout)
+
+    def test_the_language_option_takes_one_tag_of_the_boot_form(self) -> None:
+        for tag in ("ja", "en-US", "zh-Hans-CN", "es-419", "pa-Arab"):
+            with self.subTest(tag):
+                result = launcher(f"--android-language={tag}")
+                self.assertEqual(result.returncode, 0, result.stdout)
+        result = launcher("--android-language=ja", "--android-language=ja")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only once", result.stdout)
+        # Not a tag of the form, or too long: a launch that states it wants it, so it is refused.
+        for bad in (
+            "",
+            "EN-US",
+            "en_US",
+            "en-us",
+            "english",
+            "e",
+            "en-US,ja-JP",
+            "en-US x",
+            "$(id)",
+            "a" * 13,
+        ):
+            with self.subTest(bad):
+                result = launcher(f"--android-language={bad}")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("is not a language tag", result.stdout)
 
     def test_the_identity_options_are_checked(self) -> None:
         for arguments, reason in (

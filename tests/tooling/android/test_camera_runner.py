@@ -4183,6 +4183,8 @@ class VideoLostTests(unittest.TestCase):
             super().__init__(plan, **kwargs)
             self.control_lines: list[str] = []
             self.ends_on_loss = True
+            # The stop that the loss causes saves no clip (the application stops the recording and logs it, MediaStore gets nothing).
+            self.saves_clip = True
             self.in_front = True
             self.log = VideoLostTests.END
             # The video viewfinder, no recording: whether the host ends the camera for it, whether the application opens
@@ -4210,13 +4212,16 @@ class VideoLostTests(unittest.TestCase):
             # {("interrupt background", 2)} is the loss of the video viewfinder, {("resume", 3)} the return of the photo one.
             self.leaks_at: set[tuple[str, int]] = set()
             # The application's log as `logcat -v epoch` prints it, on a clock that every `date` advances by ten seconds, and its
-            # crash buffer. After the loss the application (route p0031) logs the stop at once and its Finalize 1.1 s later, and
-            # logs each press of the pause and resume button that it ignores: `ignored_inside` of the pressed ones land before
-            # the Finalize, `ignored_after` after it. An application without the topic crashes on the first press.
+            # crash buffer. After the loss the application (route p0031) logs the stop at once (`logs_stop`) and its Finalize
+            # 1.1 s later, and logs each press of the pause and resume button that it ignores: `ignored_inside` of the pressed
+            # ones land before the Finalize, `ignored_after` after it. An application whose presses are not guarded
+            # (`has_guard` off) crashes on the first press.
             self.now = 1_000_000.0
             self.app_log = ""
             self.crash_log = ""
+            self.logs_stop = True
             self.has_guard = True
+            self.presses_sent = 0
             self.ignored_inside = 3
             self.ignored_after = 0
             self.pause_button = True
@@ -4288,13 +4293,14 @@ class VideoLostTests(unittest.TestCase):
             elif line == "interrupt background" and self.recording:
                 if self.ends_on_loss:
                     self.recording = False
-                    self.rows["2"] = {
-                        "_id": "2",
-                        "_data": "/sdcard/lost.mp4",
-                        "_display_name": "lost.mp4",
-                    }
+                    if self.saves_clip:
+                        self.rows["2"] = {
+                            "_id": "2",
+                            "_data": "/sdcard/lost.mp4",
+                            "_display_name": "lost.mp4",
+                        }
                     self.note(0.015, "CameraActivity", "Error: code: 3, type: RECOVERABLE", "E")
-                    if self.has_guard:
+                    if self.logs_stop:
                         self.note(0.016, "CameraViewModel", "The video recording is stopped")
                     self.note(
                         1.15,
@@ -4386,8 +4392,16 @@ class VideoLostTests(unittest.TestCase):
                     'class="android.widget.ImageButton" checked="false" bounds="[616,1039][659,1082]" />'
                 )
                 return f'<hierarchy rotation="0">{node if self.pause_button else ""}</hierarchy>'
-            if command.startswith("input tap ") and command.endswith(" wait"):
+            if "until logcat" in command and "input tap " in command:
                 self.commands.append(command)
+                # The guest's script: it presses once the application's log, from the time it was given, holds the stop line.
+                since = float(re.search(r"-T (\d+\.\d+)", command)[1])
+                if not any(
+                    runner.APP_STOPPED_LINE in line and float(line.split()[0]) >= since
+                    for line in self.app_log.splitlines()
+                ):
+                    return runner.LOST_STOP_NEVER + "\n"
+                self.presses_sent += 1
                 if self.has_guard:
                     for number in range(self.ignored_inside):
                         self.note(
@@ -4416,7 +4430,7 @@ class VideoLostTests(unittest.TestCase):
                         f"{when:.3f}  2179  2179 E AndroidRuntime: java.lang.IllegalStateException: "
                         "The recording has been stopped.\n"
                     )
-                return ""
+                return runner.LOST_STOP_SEEN + "\n"
             if command.startswith("logcat -d -v epoch -b all CameraViewModel:D"):
                 self.commands.append(command)
                 return self.app_log
@@ -4544,13 +4558,22 @@ class VideoLostTests(unittest.TestCase):
         )
 
     def test_a_recording_that_does_not_end_fails(self) -> None:
+        # No stop line, so no press, and the row says that the recording did not end (it waited for a clip before).
         guest = self.Guest(self.plan())
         guest.ends_on_loss = False
+        with self.assertRaisesRegex(runner.Failure, "logged no stop of the recording"):
+            self.run_check(guest)
+        self.assertEqual(guest.presses_sent, 0)
+
+    def test_a_stop_that_saves_no_clip_fails_at_the_wait_for_it(self) -> None:
+        guest = self.Guest(self.plan())
+        guest.saves_clip = False
         with (
             self.assertRaisesRegex(runner.Failure, "a movie in MediaStore"),
             mock.patch.object(runner, "LOST_WAIT_SECONDS", 0),
         ):
             self.run_check(guest)
+        self.assertEqual(guest.presses_sent, 1)
 
     def test_a_clip_with_a_video_track_and_no_samples_fails(self) -> None:
         # A header with the track marker and an empty sample table is not a recording (it was accepted before).
@@ -4638,26 +4661,58 @@ class VideoLostTests(unittest.TestCase):
         with self.assertRaisesRegex(runner.Failure, "with encoded video samples"):
             self.run_check(guest)
 
-    # The pause and resume button, pressed at once after the loss: the stopped recording is closed (pause, resume and mute throw
-    # on it) and the screen shows it until its Finalize.
-    def test_the_button_is_read_before_the_loss_and_pressed_at_once_after_it(self) -> None:
+    # The pause and resume button, pressed at once after the application's stop line: the stopped recording is closed (pause,
+    # resume and mute throw on it) and the screen shows it until its Finalize.
+    def test_the_button_is_read_before_the_loss_and_pressed_once_the_application_stopped(
+        self,
+    ) -> None:
         guest = self.Guest(self.plan())
         text = self.run_check(guest)
-        taps = f"input tap 637 1060 & input tap 637 1060 & input tap 637 1060 & wait"
-        self.assertEqual(guest.commands.count(taps), 1)
-        index = guest.commands.index(taps)
+        taps = [command for command in guest.commands if "until logcat" in command]
+        self.assertEqual(len(taps), 1)
+        index = guest.commands.index(taps[0])
         self.assertEqual(
             guest.commands[index - 1],
             "<control interrupt background>",
             "nothing between the loss and the presses",
         )
+        self.assertEqual(
+            guest.commands[index - 2],
+            "date +%s.%N",
+            "the guest's clock is read just before the loss: the presses wait for a stop line after it",
+        )
         self.assertTrue(any("uiautomator dump" in command for command in guest.commands[:index]))
+        self.assertEqual(guest.presses_sent, 1)
         self.assertIn(
-            "the pause and resume button was pressed 3 times at once after the loss: 3 presses landed while the "
-            "recording ended and were ignored, 0 more were ignored after its Finalize line but before the state was "
-            "reset, 0 found no recording (the application's log)",
+            "the pause and resume button was pressed 3 times at once after the application's stop line: 3 presses landed "
+            "while the recording ended and were ignored, 0 more were ignored after its Finalize line but before the state "
+            "was reset, 0 found no recording (the application's log)",
             text,
         )
+        self.assertIn(
+            "the ignored presses came 0.28 to 0.48 s after the application's stop line, its Finalize line 1.13 s after it",
+            text,
+        )
+
+    def test_an_application_that_logs_no_stop_gets_no_press_and_fails(self) -> None:
+        # No stop line, so the guest's script presses nothing: the row says why instead of waiting for a clip that never comes.
+        guest = self.Guest(self.plan())
+        guest.logs_stop = False
+        with self.assertRaisesRegex(
+            runner.Failure,
+            r"the application logged no stop of the recording \('The video recording is stopped'\) in the "
+            r"20 s after the loss, so no press of the pause and resume button was sent",
+        ):
+            self.run_check(guest)
+        self.assertEqual(guest.presses_sent, 0)
+
+    def test_a_stop_line_from_before_the_loss_is_not_the_stop(self) -> None:
+        # The application stopped a recording earlier in the session: the script is given the clock of the loss and looks from it.
+        guest = self.Guest(self.plan())
+        guest.ends_on_loss = False
+        guest.note(-30.0, "CameraViewModel", "The video recording is stopped")
+        with self.assertRaisesRegex(runner.Failure, "logged no stop of the recording"):
+            self.run_check(guest)
 
     def test_the_presses_are_counted_inside_the_window_and_after_it(self) -> None:
         guest = self.Guest(self.plan())
@@ -5671,6 +5726,84 @@ class VideoLostTests(unittest.TestCase):
                 self.assertEqual(os.read(reader, 100), b"interrupt background\n")
             finally:
                 os.close(reader)
+
+
+class PressScriptTests(unittest.TestCase):
+    """The script the video-lost row runs in the guest: it presses the pause and resume button once the application has logged
+    the stop of its recording. It runs here in a real shell over stand-ins for `logcat` and `input` (the guest's own shell
+    is another one, and the script keeps to what both share)."""
+
+    def run_script(
+        self, appears_at_look: int | None, wait_seconds: int = 20
+    ) -> tuple[str, list[str], list[str]]:
+        """What the script says, the arguments of every `logcat` and of every `input` it started. The stand-in `logcat` prints
+        the stop line from its `appears_at_look`th call on, and never when that is None. The stand-in `date` moves on a
+        second with each of those calls, so the script's bound is a number of looks however long one takes here."""
+        with tempfile.TemporaryDirectory(prefix="press-script-") as work:
+            bin_dir = Path(work) / "bin"
+            bin_dir.mkdir()
+            looks, presses = Path(work) / "looks", Path(work) / "presses"
+            counter = Path(work) / "count"
+            counter.write_text("0")
+            (bin_dir / "logcat").write_text(
+                "#!/bin/sh\n"
+                f'echo "$@" >> {looks}\n'
+                f"n=$(($(cat {counter}) + 1)); echo $n > {counter}\n"
+                f'echo "1000000.000  1  1 D CameraViewModel: something else"\n'
+                + (
+                    f'[ $n -ge {appears_at_look} ] && echo "1000000.500  1  2 D CameraViewModel: {runner.APP_STOPPED_LINE}"\n'
+                    if appears_at_look is not None
+                    else ""
+                )
+                + "exit 0\n"
+            )
+            (bin_dir / "input").write_text(f'#!/bin/sh\necho "$@" >> {presses}\n')
+            (bin_dir / "date").write_text(
+                f'#!/bin/sh\n[ "$*" = +%s ] || exit 2\necho $((1000000 + $(cat {counter})))\n'
+            )
+            for name in ("logcat", "input", "date"):
+                (bin_dir / name).chmod(0o755)
+            with mock.patch.object(runner, "LOST_STOP_WAIT_SECONDS", wait_seconds):
+                script = runner.press_script((637, 1060), 1000000.123)
+            done = subprocess.run(
+                ["/bin/sh", "-c", script],
+                env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            read = lambda path: path.read_text().splitlines() if path.exists() else []  # noqa: E731
+            return done.stdout.strip(), read(looks), read(presses)
+
+    def test_it_presses_three_times_once_the_stop_line_is_there(self) -> None:
+        said, looks, presses = self.run_script(appears_at_look=3)
+        self.assertEqual(said, runner.LOST_STOP_SEEN)
+        self.assertEqual(len(looks), 3, "it looks again until the line is there, and then no more")
+        self.assertEqual(presses, ["tap 637 1060"] * runner.LOST_TAPS)
+
+    def test_it_looks_only_from_the_clock_it_was_given(self) -> None:
+        _, looks, _ = self.run_script(appears_at_look=1)
+        self.assertEqual(looks, ["-d -v epoch -b main -T 1000000.123 CameraViewModel:D *:S"])
+
+    def test_the_first_look_may_find_the_line(self) -> None:
+        said, looks, presses = self.run_script(appears_at_look=1)
+        self.assertEqual((said, len(looks), len(presses)), (runner.LOST_STOP_SEEN, 1, 3))
+
+    def test_it_presses_nothing_when_the_line_never_comes(self) -> None:
+        said, looks, presses = self.run_script(appears_at_look=None, wait_seconds=2)
+        self.assertEqual(said, runner.LOST_STOP_NEVER)
+        self.assertEqual(len(looks), 2, "it kept looking until its bound, and no longer")
+        self.assertEqual(presses, [])
+
+    def test_the_runner_reads_the_word_not_the_status(self) -> None:
+        guest = FakeGuest(runner.make_plan("front", "laptop", "video-lost"))
+        guest.shell = lambda command, timeout=0: runner.LOST_STOP_NEVER + "\n"
+        with self.assertRaisesRegex(runner.Failure, "logged no stop of the recording"):
+            runner.tap_the_recording_controls(guest, (1, 2), 5.0)
+        guest.shell = lambda command, timeout=0: runner.LOST_STOP_SEEN + "\n"
+        self.assertEqual(runner.tap_the_recording_controls(guest, (1, 2), 5.0), runner.LOST_TAPS)
 
 
 class VideoLeaveTests(unittest.TestCase):

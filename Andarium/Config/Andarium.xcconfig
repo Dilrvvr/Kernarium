@@ -34,13 +34,14 @@ FEEDBACK_ADDRESS = $(FEEDBACK_RECEIVER)
 FEEDBACK_ARRANGED_ = NO_FEEDBACK_MAIL
 FEEDBACK_CONDITION = $(FEEDBACK_ARRANGED_$(FEEDBACK_ADDRESS:identifier):default=FEEDBACK_MAIL)
 
-// Bluetooth for the guest is compiled into every configuration: ANDARIUM_BLUETOOTH gates Core Bluetooth, the session
-// and the host feature, and the application target's usage text (project.xcproj) goes with it. An archive that lacks
-// either, or that carries a Bluetooth key or mode the feature does not use, is refused
-// (scripts/check-release-archive.py).
-BLUETOOTH_CONDITION = ANDARIUM_BLUETOOTH
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(FEEDBACK_CONDITION) $(FOLLOW_X_CONDITION) $(MAIN_THREAD_WATCH_CONDITION) $(DISTRIBUTION_CONDITIONS)
 
-SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(FEEDBACK_CONDITION) $(FOLLOW_X_CONDITION) $(BLUETOOTH_CONDITION) $(DISTRIBUTION_CONDITIONS)
+// The record of a main thread that stops answering (Live/MainThreadWatch.h),
+// which a bug report carries. MAIN_THREAD_WATCH builds it in and starts it,
+// empty leaves it out, in Swift and Objective-C++; Release.xcconfig has the
+// value of the builds that are installed.
+MAIN_THREAD_WATCH_CONDITION =
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited) $(MAIN_THREAD_WATCH_CONDITION)
 
 // What a distribution (AltStore.xcconfig) sets and every other configuration
 // leaves empty: its compilation conditions, the Info.plist definition and the
@@ -51,6 +52,10 @@ BUNDLE_IDENTIFIER_SUFFIX =
 DISTRIBUTION_CONDITIONS =
 DISTRIBUTION_PLIST_DEFINITION =
 DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES =
+
+// The application's build number (the target's CURRENT_PROJECT_VERSION), above
+// every earlier archive's. AltStore (AltStore.xcconfig) has its own.
+APP_BUILD_NUMBER = 27
 
 // The app icon a build compiles (the target's ASSETCATALOG_COMPILER_APPICON_NAME),
 // and the document of the other icon, which the build leaves out. Only the

@@ -32,6 +32,7 @@ struct ContentView: View {
                 GuestDisplayView(
                     keyboardVisible: $framebufferKeyboardVisible,
                     scale: EmulatorLauncher.shared.displayScale,
+                    hardwareFocus: guestKeys.guestHasKeys,
                     stylus: EmulatorLauncher.shared.stylus
                 ) { view, geometry in
                     EmulatorLauncher.shared.start(view: view, geometry: geometry)
@@ -121,6 +122,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $settingsPresented) {
             EmulatorSettingsView()
+        }
+        .onChange(of: settingsPresented) { _, presented in
+            // The sheet takes the keys, the on-screen keyboard's among them.
+            if presented { framebufferKeyboardVisible = false }
         }
         .onAppear {
             serialConsole.startObserving()
@@ -220,6 +225,16 @@ struct ContentView: View {
         ) {
             settingsPresented = true
         }
+    }
+
+    /// What decides whether the guest has the hardware keyboard.
+    private var guestKeys: GuestKeyFocus {
+        GuestKeyFocus(
+            guestRuns: launcher.phase == .running,
+            displayInFront: guestViewMode == .framebuffer,
+            settingsOpen: settingsPresented,
+            pausedForSpace: spacePause.pause != nil
+        )
     }
 
     /// Whether the view on screen holds the keyboard.
@@ -339,6 +354,19 @@ enum GuestViewMode {
     static let defaultMode: Self = .framebuffer
 }
 
+/// Whether the guest has the hardware keyboard: while it runs, its display is
+/// in front and nothing of the application's own is over it. The settings
+/// sheet, the serial console and the screen of a guest paused for space take
+/// the keys while they are up, and the display takes them back when they go.
+struct GuestKeyFocus: Equatable {
+    var guestRuns: Bool
+    var displayInFront: Bool
+    var settingsOpen: Bool
+    var pausedForSpace: Bool
+
+    var guestHasKeys: Bool { guestRuns && displayInFront && !settingsOpen && !pausedForSpace }
+}
+
 /// How this launch's guest run ended, as the application reports it.
 struct GuestRunEnd: Equatable {
     let result: Int32
@@ -373,8 +401,33 @@ struct GuestRunEnd: Equatable {
         result == Int32(KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED) && !requested
     }
 
+    /// What the start met and what to do, for a result that names it: no guest
+    /// was started. A stop the application asked for is not a failure.
+    private var namedStartFailure: String? {
+        guard !requested else { return nil }
+        let relaunch = "Relaunch Kernarium to try again."
+        switch result {
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE):
+            return "This device has no room for its data disk. Free up storage, then relaunch Kernarium."
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE):
+            return "Its data disk couldn\u{2019}t be prepared. " + relaunch
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY):
+            let cause = "The cameras would take all of the GPU memory. "
+            return canLowerMemory
+                ? cause + "Choose a smaller size in Emulator settings, then relaunch Kernarium."
+                : cause + relaunch
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE):
+            return "Root was asked for, and its root boot image can\u{2019}t be booted. " + relaunch
+        case Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED):
+            return "Its system is missing or damaged. Copy the bundle again or reinstall Kernarium, "
+                + "then relaunch it."
+        default:
+            return nil
+        }
+    }
+
     var title: String {
-        if hostRefusedMemory { return "The virtual machine can\u{2019}t start" }
+        if hostRefusedMemory || namedStartFailure != nil { return "The virtual machine can\u{2019}t start" }
         if restartedInALoop { return "Guest kept restarting" }
         return shutDown ? "Guest shut down" : "Guest stopped with an error"
     }
@@ -390,6 +443,7 @@ struct GuestRunEnd: Equatable {
         if restartedInALoop {
             return "Kernarium stopped booting it. Relaunch Kernarium to try " + "again."
         }
+        if let namedStartFailure { return namedStartFailure }
         return shutDown
             ? relaunch
             : "The runtime returned \(result). \(relaunch)"
@@ -1302,7 +1356,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
             ThermalStateReport.line(
                 phase: phase,
                 state: ProcessInfo.processInfo.thermalState,
-                uptime: ProcessInfo.processInfo.systemUptime
+                uptime: MonotonicClock.suspendingSeconds()
             )
         )
     }

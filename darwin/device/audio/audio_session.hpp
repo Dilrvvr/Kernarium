@@ -22,8 +22,16 @@ enum class Client : std::uint8_t {
  * leaves. Only while the microphone is captured may a Bluetooth headset be the
  * input (audio_session_category.hpp has the options and what they cost the
  * headset's output). The category is set only when the plan or the session's
- * reported settings changed. The session is deactivated when no client is
- * left.
+ * reported settings changed, and in the playback category the movie-playback
+ * mode of the host's picture-in-picture window is no change. The session is
+ * deactivated when no client is left, and one still in play-and-record then
+ * returns to playback, mixing with other audio. A category changed on an
+ * active session can stop another app's sound, so a microphone that takes the
+ * session alone deactivates it before it changes the category too. A category
+ * change that gives the session back is best effort: one the system refuses,
+ * as while a call holds the audio, is tried again when an interruption ends or
+ * the route changes, with no activation and only if nothing else set a
+ * category since.
  *
  * acquire() reports whether the session was activated, refused by the system
  * (the client then is not counted), or superseded: the caller's guard said
@@ -31,11 +39,15 @@ enum class Client : std::uint8_t {
 
 /* What a caller asks again, just before each system call an acquire makes: the
  * category change, the preferred IO cycle and the activation. A false answer
- * makes no further call, takes back the client's need and returns
- * `superseded`. It runs under the session's lock, so it must be quick, never
- * call back into this layer, and read live values only. A null `check` always
- * says yes. The call itself, once begun, and the window between the last
- * answer and it, are not covered. */
+ * makes no further call for the client, takes back the client's need and
+ * returns `superseded`. A client that is not given the session, superseded or
+ * refused, may have had the category changed for it by then (play-and-record
+ * for the microphone), and the clients that remain get the category they need
+ * again, with no activation; with none left the session returns from
+ * play-and-record to playback. The guard runs under the session's lock, so it
+ * must be quick, never call back into this layer, and read live values only. A
+ * null `check` always says yes. The call itself, once begun, and the window
+ * between the last answer and it, are not covered. */
 struct Guard final {
     bool (*check)(const void* context) noexcept {nullptr};
     const void* context {nullptr};
@@ -60,9 +72,20 @@ enum class Acquired : std::uint8_t {
     return acquire(client, {}) == Acquired::activated;
 }
 
+/* Whether the playback category mixes with other audio, for the process's one
+ * session, false at the start (audio_session_category.hpp has the plan; a
+ * recording mixes either way). A session that a client holds is set at once,
+ * with no activation, when `mixes` begins; its end waits for the next
+ * acquire() unless `atOnce`. A change the system refuses is made again at the
+ * next acquire(). It waits for no other thread: false where another's call
+ * holds the session, and the caller asks again; every plan made meanwhile has
+ * the level. Does nothing on macOS. */
+[[nodiscard]] bool mixPlayback(bool mixes, bool atOnce) noexcept;
+
 /* Takes back the client's need. The session is deactivated only when no client
- * is left; while the other client still needs it, release sets the category
- * that client needs and sends its cycle, and never activates the session. */
+ * is left, and then leaves the recording category if it is in it; while the
+ * other client still needs it, release sets the category that client needs and
+ * sends its cycle, and never activates the session. */
 void release(Client client) noexcept;
 
 /* The IO cycle, in seconds, that `client` asks for while it holds the session

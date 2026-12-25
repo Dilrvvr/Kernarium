@@ -1,0 +1,411 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:45:52 +0900
+Subject: [PATCH] zink: submit a texture's pending work before exporting it
+
+The export hands the image to a consumer that samples it outside the
+driver. It cannot count on a context switch to have submitted the other
+contexts' work first, so it waits for the flush that ended the last
+context's epoch to have been handed to the driver. The export looks for
+the image only after that wait: another context's first image bind of
+the texture replaces the image until then.
+
+That wait can last as long as another context's shader compile, while
+the export holds the share group's mutex. A caller that cannot wait
+sets ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING in the flags the
+structure now has where it had a reserved word. The export then
+returns the structure with ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY and no
+texture while that flush is still queued or the last write is still
+running on the GPU, and the caller asks again later. A caller that sets
+no flag waits as before.
+
+A flush the driver thread has made is not submitted until the screen's
+flush queue has handed its batch to the driver, and a consumer that orders
+itself after what the driver has committed would show what the batch was to
+replace. A write whose batch is still in that queue counts as unfinished: the
+export that may not wait answers busy, and the other waits for the queue.
+
+A caller that can wait for about one frame sets
+ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED. The export then waits for the
+screen's flush queue and for the GPU to finish the last write, which a
+consumer that samples the image on a queue of its own has to see, and
+answers busy when that takes longer. It never waits for work that has
+not left a driver thread, which a shader compile can hold for as long as
+it takes. A caller that sets no flag waits for the GPU write too.
+
+The submissions of the write's batch, whether it is flushed and its id
+are read together under the batch state's mutex, as the fence waits read
+them, and the count of submissions changes atomically. A write that is
+still on the GPU is not taken for a finished one, and the wait is never
+for the batch that reused the state. A caller that may not wait does not
+wait on the flush queue at all.
+
+The id of the last finished batch, which the wait and the thread that
+resets a submitted state both update, is read and updated atomically.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_batch.c         |   8 +-
+ src/gallium/drivers/zink/zink_batch.h         |  27 ++++-
+ .../drivers/zink/zink_interop_public.h        |  17 ++-
+ src/gallium/drivers/zink/zink_resource.c      | 114 +++++++++++++++++-
+ src/gallium/drivers/zink/zink_resource.h      |  21 ++++
+ src/gallium/drivers/zink/zink_screen.h        |  40 ++++--
+ 6 files changed, 205 insertions(+), 22 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index 6c6fafd9818d88cf79eee625300f875a14c7734d..e739abecd8660dd46bafa5d3d5cf27c335e64e99 100644
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -151,7 +151,7 @@ reset_batch_state_internal(struct zink_screen *screen, struct zink_batch_state *
+    mtx_lock(&bs->usage.mtx);
+    /* only increment batch generation if previously in-use to avoid false detection of batch completion */
+    if (bs->fence.submitted)
+-      bs->usage.submit_count++;
++      p_atomic_inc(&bs->usage.submit_count);
+    /* only reset submitted here so that tc fence desync can pick up the 'completed' flag
+     * before the state is reused
+     */
+@@ -718,9 +718,9 @@ post_submit(struct zink_batch_state *bs, struct zink_screen *screen)
+    } else if (bs->ctx->batch_states_count > 5000) {
+       /* throttle in case something crazy is happening */
+       zink_screen_timeline_wait(screen, bs->fence.batch_id - 2500, OS_TIMEOUT_INFINITE);
+-   } else if (screen->curr_batch - screen->last_finished > 5) {
++   } else if (p_atomic_read(&screen->curr_batch) - p_atomic_read(&screen->last_finished) > 5) {
+       /* try to avoid ooming by regularly checking for batch completion */
+-      zink_screen_timeline_wait(screen, screen->last_finished + 1, 0);
++      zink_screen_timeline_wait(screen, p_atomic_read(&screen->last_finished) + 1, 0);
+    }
+ }
+ 
+@@ -956,7 +956,7 @@ end:
+     */
+    mtx_lock(&bs->usage.mtx);
+    if (count_submit)
+-      bs->usage.submit_count++;
++      p_atomic_inc(&bs->usage.submit_count);
+    p_atomic_set(&bs->fence.submitted, true);
+    u_cnd_monotonic_broadcast(&bs->usage.flush);
+    mtx_unlock(&bs->usage.mtx);
+diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
+index 286dd055ccbf075d97ba5b431e1c8e431edf717d..5fad0a3526df027e83777de1b978d26f94f7d0b0 100644
+--- a/src/gallium/drivers/zink/zink_batch.h
++++ b/src/gallium/drivers/zink/zink_batch.h
+@@ -93,7 +93,32 @@ debug_describe_zink_batch_state(char *buf, const struct zink_batch_state *ptr);
+ static ALWAYS_INLINE bool
+ zink_batch_usage_is_unflushed(const struct zink_batch_usage *u)
+ {
+-   return u && u->unflushed;
++   return u && p_atomic_read(&u->unflushed);
++}
++
++/* The batch behind a usage has ended, but its submission has not finished:
++ * it waits in the screen's flush queue or the queue's thread is handing it to
++ * the driver. Until then a consumer outside the driver, which orders itself
++ * only after the work the driver has committed, would sample what the batch
++ * was to replace.
++ */
++static ALWAYS_INLINE struct util_queue_fence *
++zink_batch_usage_flush_fence(const struct zink_batch_usage *u)
++{
++   return &container_of(u, struct zink_batch_state, usage)->flush_completed;
++}
++
++static ALWAYS_INLINE bool
++zink_batch_usage_is_queued(const struct zink_batch_usage *u)
++{
++   return u && !util_queue_fence_is_signalled(zink_batch_usage_flush_fence(u));
++}
++
++static ALWAYS_INLINE void
++zink_batch_usage_wait_queued(const struct zink_batch_usage *u)
++{
++   if (u)
++      util_queue_fence_wait(zink_batch_usage_flush_fence(u));
+ }
+ 
+ static ALWAYS_INLINE void
+diff --git a/src/gallium/drivers/zink/zink_interop_public.h b/src/gallium/drivers/zink/zink_interop_public.h
+index 6eb378dd54a748d0a773b193641072ecc4de3272..0b2baf822b444aafd36dee1fe54bcd6d357dfb62 100644
+--- a/src/gallium/drivers/zink/zink_interop_public.h
++++ b/src/gallium/drivers/zink/zink_interop_public.h
+@@ -24,10 +24,25 @@ extern "C" {
+  * not retained for the caller: it stays valid while the GL object keeps its
+  * current storage, so a caller that holds it longer retains it itself and
+  * asks again after anything that may have given the object new storage.
++ *
++ * flags is zero when the caller offers the structure, and the export then
++ * waits until the work other contexts queued on the object has been
++ * submitted and the last write to it has finished on the GPU. With
++ * ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING it never waits: while that work
++ * is still queued, or the last write is still running on the GPU, the export
++ * returns the structure with ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY set and no
++ * texture, and the caller asks again later. With
++ * ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED it waits for the GPU as the plain
++ * export does, for about one frame at most, and never for work that has not
++ * left a driver thread: either way the answer is BUSY when it is not done.
+  */
++#define ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING (1u << 0)
++#define ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY (1u << 1)
++#define ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED (1u << 2)
++
+ struct zink_interop_metal_texture {
+    uint32_t version;
+-   uint32_t reserved;
++   uint32_t flags;
+    void *texture;
+ };
+ 
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..072dbfb15248490756b73860651ef94fc404748e 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -49,6 +49,7 @@
+ #include "util/u_memory.h"
+ #include "util/u_upload_mgr.h"
+ #include "util/os_file.h"
++#include "util/os_time.h"
+ #include "frontend/winsys_handle.h"
+ 
+ #if !defined(__APPLE__)
+@@ -4022,6 +4023,79 @@ static const struct u_transfer_vtbl transfer_vtbl = {
+ };
+ 
+ #ifdef VK_EXT_metal_objects
++/* How long a bounded export waits for the GPU to finish the last write of an
++ * image: about one frame.
++ */
++#define ZINK_INTEROP_BOUNDED_WAIT_NS 16000000ull
++
++/* What the batch state of a write's usage says about the write, taken
++ * together. The submit count, the flush state and the id of the batch change
++ * in turn on other threads, the submit thread's and the one that resets the
++ * state, under the state's mutex; read one by one they can come from
++ * different submissions, which would let a write that is still on the GPU
++ * look finished, or wait for the batch that came after it.
++ */
++struct zink_interop_write {
++   /* Submissions of the batch state since the write was recorded: none while
++    * the batch is unflushed or queued, one for the write's own, and more once
++    * the state was reset for another batch.
++    */
++   unsigned submits;
++   bool unflushed;
++   uint64_t id;
++};
++
++static void
++zink_interop_write_look(struct zink_batch_usage *u, uint32_t recorded,
++                        struct zink_interop_write *w)
++{
++   mtx_lock(&u->mtx);
++   w->submits = zink_batch_submit_count_diff(p_atomic_read(&u->submit_count), recorded);
++   w->unflushed = p_atomic_read(&u->unflushed);
++   w->id = p_atomic_read(&u->usage);
++   mtx_unlock(&u->mtx);
++}
++
++/* Waits until `until` (os_time_get_nano() time, or OS_TIMEOUT_INFINITE) for
++ * the screen's flush queue to have handed the image's last write to the
++ * driver, and for the GPU to have finished it, which a consumer that samples
++ * the image on a queue of its own has to see. False when the time ran out
++ * first; a time that is over is a poll, which waits for nothing. A write that
++ * is not flushed yet has no batch on the queue, and the image still holds the
++ * whole picture before it.
++ */
++static bool
++zink_interop_wait_write(struct zink_screen *screen, struct zink_resource *res,
++                        int64_t until)
++{
++   const struct zink_bo *bo = res->obj->bo;
++   struct zink_batch_usage *u = p_atomic_read(&bo->writes.u);
++   if (!u)
++      return true;
++   const uint32_t recorded = bo->writes.submit_count;
++   const bool poll = until != (int64_t)OS_TIMEOUT_INFINITE &&
++                     until <= (int64_t)os_time_get_nano();
++   struct zink_interop_write w;
++
++   zink_interop_write_look(u, recorded, &w);
++   if (w.submits == 0 && zink_batch_usage_is_queued(u)) {
++      if (poll || !util_queue_fence_wait_timeout(zink_batch_usage_flush_fence(u), until))
++         return false;
++      zink_interop_write_look(u, recorded, &w);
++   }
++   /* Not on the GPU yet, or the state was reset for another batch, which only
++    * a batch that has finished allows.
++    */
++   if (w.unflushed || w.submits > 1 || !w.id)
++      return true;
++   uint64_t timeout = OS_TIMEOUT_INFINITE;
++   if (until != (int64_t)OS_TIMEOUT_INFINITE) {
++      const int64_t now = (int64_t)os_time_get_nano();
++      timeout = until > now ? (uint64_t)(until - now) : 0;
++   }
++   return zink_screen_timeline_wait(screen, w.id, timeout);
++}
++
+ /* A GL texture's storage on an Apple host is a Metal texture, and a process
+  * that presents it with Metal needs that object rather than a copy of its
+  * pixels. MESA_GLINTEROP carries it as driver data (the d3d12 driver hands
+@@ -4041,10 +4115,44 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+    struct zink_resource *res = zink_resource(pres);
+    struct zink_interop_metal_texture *info = data;
+ 
++   if (!info || in_data_size < sizeof(*info) || pres->target == PIPE_BUFFER ||
++       util_format_get_num_planes(pres->format) != 1)
++      return 0;
++
++   /* The consumer samples the image outside this driver: the work another
++    * context queued on it must have been submitted first, as the flush on
++    * every context switch used to guarantee, and the last write must have
++    * finished. A flush the driver thread has made is not submitted until the
++    * screen's flush queue has handed its batch to the driver, and a batch the
++    * driver has been handed is not finished until the GPU has run it.
++    */
++   if (info->flags & (ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING |
++                      ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED)) {
++      /* A caller that cannot wait for ever is told so instead: a context
++       * compiling a shader holds its queue, and the work that writes this
++       * image can be behind the compile for as long as that takes. Work that
++       * has not left a driver thread is never waited for. A bounded caller
++       * waits for the screen's flush queue and the GPU, for about one frame.
++       */
++      const int64_t until = (info->flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING) ?
++         (int64_t)os_time_get_nano() :
++         os_time_get_absolute_timeout(ZINK_INTEROP_BOUNDED_WAIT_NS);
++      if (!threaded_context_resource_is_submitted(pres) ||
++          !zink_interop_wait_write(screen, res, until)) {
++         info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;
++         info->flags = ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY;
++         info->texture = NULL;
++         *need_export_dmabuf = false;
++         return sizeof(*info);
++      }
++   } else {
++      threaded_context_resource_wait_submitted(pres);
++      (void)zink_interop_wait_write(screen, res, OS_TIMEOUT_INFINITE);
++   }
++
+    /* A display target has no image until it acquires one, and an auxiliary
+     * plane never has its own. */
+-   if (!info || in_data_size < sizeof(*info) || pres->target == PIPE_BUFFER ||
+-       !res->obj->image || util_format_get_num_planes(pres->format) != 1)
++   if (!res->obj->image)
+       return 0;
+ 
+    VkExportMetalTextureInfoEXT texture = {
+@@ -4061,7 +4169,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+       return 0;
+ 
+    info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;
+-   info->reserved = 0;
++   info->flags = 0;
+    info->texture = (void *)texture.mtlTexture;
+    *need_export_dmabuf = false;
+    return sizeof(*info);
+diff --git a/src/gallium/drivers/zink/zink_resource.h b/src/gallium/drivers/zink/zink_resource.h
+index e3ac6d8dbf23d3e56edc74ee2340db223bb09897..c0a74e72fa84d3c105c766594bcb1695b079b0ff 100644
+--- a/src/gallium/drivers/zink/zink_resource.h
++++ b/src/gallium/drivers/zink/zink_resource.h
+@@ -126,6 +126,27 @@ zink_resource_usage_is_unflushed_write(const struct zink_resource *res)
+    return zink_batch_usage_is_unflushed(res->obj->bo->writes.u);
+ }
+ 
++/* The usage of the last write, if it is still the usage of the batch it
++ * names: the batch state is reused once its submission has completed. */
++static ALWAYS_INLINE const struct zink_batch_usage *
++zink_resource_last_write_usage(const struct zink_resource *res)
++{
++   const struct zink_bo *bo = res->obj->bo;
++   const struct zink_batch_usage *u = p_atomic_read(&bo->writes.u);
++   return u && zink_batch_submit_count_diff(p_atomic_read(&u->submit_count), bo->writes.submit_count) == 0 ? u : NULL;
++}
++
++static ALWAYS_INLINE bool
++zink_resource_usage_is_queued_write(const struct zink_resource *res)
++{
++   return zink_batch_usage_is_queued(zink_resource_last_write_usage(res));
++}
++
++static ALWAYS_INLINE void
++zink_resource_usage_wait_queued_write(const struct zink_resource *res)
++{
++   zink_batch_usage_wait_queued(zink_resource_last_write_usage(res));
++}
+ 
+ static ALWAYS_INLINE bool
+ zink_resource_usage_matches(const struct zink_resource *res, const struct zink_batch_state *bs)
+diff --git a/src/gallium/drivers/zink/zink_screen.h b/src/gallium/drivers/zink/zink_screen.h
+index 9173930bbfce5100b45b68147ca278355aa84094..98031583ba6687636af702973f0ebffd0fc92830 100644
+--- a/src/gallium/drivers/zink/zink_screen.h
++++ b/src/gallium/drivers/zink/zink_screen.h
+@@ -37,23 +37,36 @@ void
+ zink_init_screen_pipeline_libs(struct zink_screen *screen);
+ 
+ 
+-/* update last_finished to account for batch_id wrapping */
++/* update last_finished to account for batch_id wrapping; the thread that
++ * resets a submitted batch and any thread that waits for a batch both do it
++ */
+ static inline void
+ zink_screen_update_last_finished(struct zink_screen *screen, uint64_t batch_id)
+ {
+    const uint32_t check_id = (uint32_t)batch_id;
+-   /* last_finished may have wrapped */
+-   if (screen->last_finished < UINT_MAX / 2) {
+-      /* last_finished has wrapped, batch_id has not */
+-      if (check_id > UINT_MAX / 2)
++   uint32_t last = p_atomic_read(&screen->last_finished);
++   for (;;) {
++      uint32_t next;
++      /* last_finished may have wrapped */
++      if (last < UINT_MAX / 2) {
++         /* last_finished has wrapped, batch_id has not */
++         if (check_id > UINT_MAX / 2)
++            return;
++         next = MAX2(check_id, last);
++      } else if (check_id < UINT_MAX / 2) {
++         /* batch_id has wrapped, last_finished has not */
++         next = check_id;
++      } else {
++         /* neither have wrapped */
++         next = MAX2(check_id, last);
++      }
++      if (next == last)
+          return;
+-   } else if (check_id < UINT_MAX / 2) {
+-      /* batch_id has wrapped, last_finished has not */
+-      screen->last_finished = check_id;
+-      return;
++      const uint32_t seen = p_atomic_cmpxchg(&screen->last_finished, last, next);
++      if (seen == last)
++         return;
++      last = seen;
+    }
+-   /* neither have wrapped */
+-   screen->last_finished = MAX2(check_id, screen->last_finished);
+ }
+ 
+ /* check a batch_id against last_finished while accounting for wrapping */
+@@ -64,8 +77,9 @@ zink_screen_check_last_finished(struct zink_screen *screen, uint32_t batch_id)
+    /* 0 means an in-flight batch */
+    if (check_id == 0)
+       return false;
++   const uint32_t last = p_atomic_read(&screen->last_finished);
+    /* last_finished may have wrapped */
+-   if (screen->last_finished < UINT_MAX / 2) {
++   if (last < UINT_MAX / 2) {
+       /* last_finished has wrapped, batch_id has not */
+       if (check_id > UINT_MAX / 2)
+          return true;
+@@ -73,7 +87,7 @@ zink_screen_check_last_finished(struct zink_screen *screen, uint32_t batch_id)
+       /* batch_id has wrapped, last_finished has not */
+       return false;
+    }
+-   return screen->last_finished >= check_id;
++   return last >= check_id;
+ }
+ 
+ bool

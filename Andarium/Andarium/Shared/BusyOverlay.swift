@@ -20,15 +20,17 @@ struct BusyOverlay: View {
             // The card is as tall as its text. Where the text does not fit the screen (a long text in another
             // language) the text scrolls between the title and the button, so that the button stays on the
             // screen and the card can be closed.
-            ViewThatFits(in: .vertical) {
-                content(scrolls: false)
-                content(scrolls: true)
+            TurnedLayer(alignment: .center) {
+                ViewThatFits(in: .vertical) {
+                    content(scrolls: false)
+                    content(scrolls: true)
+                }
+                .padding(20)
+                .frame(maxWidth: sizeClass == .regular ? 520 : 360)
+                .noticeBacking(.rect(cornerRadius: 26))
+                .padding(24)
+                .onCardHalf()
             }
-            .padding(20)
-            .frame(maxWidth: sizeClass == .regular ? 520 : 360)
-            .noticeBacking(.rect(cornerRadius: 26))
-            .padding(24)
-            .onCardHalf()
         }
         .transition(.opacity)
         .animation(.easeInOut(duration: 0.2), value: state.cancel != nil)

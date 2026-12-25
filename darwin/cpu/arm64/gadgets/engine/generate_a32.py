@@ -148,7 +148,7 @@ FAMILIES = (
         "bkpt",
         "udf",
         "hint",  # NOP and the hints that execute as one
-        "barrier",  # DMB DSB ISB
+        "barrier",  # DMB DSB ISB; sub 3 is SSBB and PSSBB, a DSB SY
         "clrex",
         "mrs",
         "msr",
@@ -324,6 +324,15 @@ def library_mnemonics() -> list[str]:
 def plan_of(row: FormRow) -> tuple[str, int, int]:
     """(family, sub, aux) for a form of the base or simd level, or
     ("none", 0, 0)."""
+    if row.mnemonic == "SETEND" and row.level == "base":
+        # The profile leaves SETEND out, but the decoder runs SETEND LE as a
+        # NOP (the endianness is little already); SETEND BE never decodes.
+        return ("hint", 0, 0)
+    if row.name in ("LDM_u_A1_AS", "STM_u_A1_AS"):
+        # The decoder runs a user-register transfer as the plain one, and with
+        # an empty list as a NOP, which is all that reaches the engine under
+        # these names.
+        return ("hint", 0, 0)
     if row.availability != "implemented":
         return ("none", 0, 0)
     if row.level == "simd":
@@ -470,8 +479,6 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
         "ESB",
         "TSB",
         "CLRBHB",
-        "SSBB",
-        "PSSBB",
         "PLD",
         "PLDW",
         "PLI",
@@ -482,6 +489,9 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
         return ("hint", 0, 1 if mnemonic in ("YIELD", "WFE", "WFI") else 0)
     if mnemonic in ("DMB", "DSB", "ISB"):
         return ("barrier", {"DMB": 0, "DSB": 1, "ISB": 2}[mnemonic], 0)
+    if mnemonic in ("SSBB", "PSSBB"):
+        # A core without the speculation barriers runs both as DSB SY.
+        return ("barrier", 3, 0)
     if mnemonic == "CLREX":
         return ("clrex", 0, 0)
     if mnemonic == "MRS":
@@ -1565,8 +1575,7 @@ def build_assembly(asm: Assembly) -> None:
     emit_select(asm)
     a32_structure.emit_fused(asm)
     a32_structure.emit_hinted(asm)
-    a32_simd.emit_compare_apsr(asm)
-    a32_simd.emit_move_select(asm)
+    a32_simd.emit_bank_tail(asm)
 
 
 def write_assembly(path: Path, asm: Assembly, hand: list[str]) -> None:

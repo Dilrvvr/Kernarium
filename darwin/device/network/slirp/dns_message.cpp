@@ -158,6 +158,10 @@ Parsed parse_query(std::span<const std::uint8_t> message)
 		result.rcode = rcode_notimp;
 		return result;
 	}
+	if (link_service_name(query.name)) {
+		result.rcode = rcode_nxdomain;
+		return result;
+	}
 	result.disposition = Disposition::resolve;
 	result.rcode = rcode_noerror;
 	return result;
@@ -334,6 +338,27 @@ bool same_name(std::span<const std::uint8_t> left,
 	return true;
 }
 
+bool link_service_name(std::span<const std::uint8_t> wire) noexcept
+{
+	constexpr std::array<std::uint8_t, 5> local{'l', 'o', 'c', 'a', 'l'};
+	bool underscore = false;
+	std::size_t offset = 0;
+	while (offset < wire.size() && wire[offset] != 0) {
+		const std::size_t length = wire[offset];
+		const std::size_t next = offset + 1 + length;
+		if (next >= wire.size())
+			return false;
+		const auto label = wire.subspan(offset + 1, length);
+		if (wire[next] == 0)
+			return underscore &&
+				std::ranges::equal(label, local, {},
+						   ascii_lower);
+		underscore = underscore || label.front() == '_';
+		offset = next;
+	}
+	return false;
+}
+
 std::optional<std::vector<std::uint8_t>> cname_target(
 	std::span<const std::uint8_t> data)
 {
@@ -342,6 +367,20 @@ std::optional<std::vector<std::uint8_t>> cname_target(
 	if (!end || *end != data.size())
 		return std::nullopt;
 	return name;
+}
+
+std::uint16_t sibling_query_type(const Query &query, unsigned int aliases,
+				 std::uint16_t rcode) noexcept
+{
+	/* A name of one byte, the terminating label alone, is the root. */
+	if (aliases != 0 || rcode != rcode_noerror || query.klass != class_in ||
+	    query.name.size() == 1)
+		return 0;
+	if (query.type == type_a)
+		return type_aaaa;
+	if (query.type == type_aaaa)
+		return type_a;
+	return 0;
 }
 
 } // namespace uml::network::dns

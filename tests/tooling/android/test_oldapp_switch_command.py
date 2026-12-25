@@ -7,7 +7,7 @@ adb shell user. Its rule (which applications are eligible), listing format, writ
 exit statuses do not touch the platform: OldAppCommandTest.java drives them against a fake platform. The
 sources of the tool compile here without the Android glue (AndroidPlatform and Main, which need the
 framework); the Android calls are compiled by the build host's request and exercised by the runner on an
-image. Skipped (status 77) where the host has no JDK.
+image. It fails where the host has no JDK it can run on (jdk_requirement).
 """
 
 from __future__ import annotations
@@ -15,41 +15,22 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
+
+import jdk_requirement  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 SOURCES = REPOSITORY / "android" / "lineage-24" / "overlay" / "oldapp_switch" / "src"
 TEST = HERE / "oldapp_switch" / "com" / "kernarium" / "oldapp" / "OldAppCommandTest.java"
 ANDROID_GLUE = ("AndroidPlatform.java", "Main.java")
-SKIP = 77
-
-
-def jdk_tool(name: str) -> str | None:
-    """A working javac or java: the macOS /usr/bin stubs exist without a JDK, so ask it."""
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run(
-        [path, "-version"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return path if probe.returncode == 0 else None
 
 
 def main() -> int:
-    javac, java = jdk_tool("javac"), jdk_tool("java")
-    if javac is None or java is None:
-        print("SKIP: no JDK (javac and java) on PATH")
-        return SKIP
+    tools = jdk_requirement.require_jdk("old app switch command")
+    javac, java = tools["javac"], tools["java"]
     sources = sorted(path for path in SOURCES.rglob("*.java") if path.name not in ANDROID_GLUE)
     expected = {
         "Candidate.java",

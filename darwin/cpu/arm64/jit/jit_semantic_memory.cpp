@@ -12,6 +12,7 @@
 #include "cpu/arm64/detail/single_copy_alignment.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/memory_transfer.hpp"
+#include "memory/guest_copy.hpp"
 
 #include <algorithm>
 #include <array>
@@ -86,7 +87,7 @@ extern "C" void *uml_arm64_jit_tlb_translate(Tlb *tlb, std::uint64_t address,
     const auto count = std::min(
         bytes.size(),
         static_cast<std::size_t>(page_size - (address & (page_size - 1U))));
-    std::memcpy(bytes.data(), source, count);
+    ::uml::memory::load_from_guest(bytes.data(), source, count);
     address += count;
     bytes = bytes.subspan(count);
   }
@@ -126,7 +127,8 @@ extern "C" void *uml_arm64_jit_tlb_translate(Tlb *tlb, std::uint64_t address,
   completed = 0;
   std::array<JitStoreRange, 2> stored{};
   for (std::size_t page = 0; page < pages; ++page) {
-    std::memcpy(destinations[page], bytes.data() + completed, lengths[page]);
+    ::uml::memory::store_to_guest(destinations[page], bytes.data() + completed,
+                                  lengths[page]);
     completed += lengths[page];
     stored[page] = {reinterpret_cast<std::uintptr_t>(destinations[page]),
                     lengths[page]};

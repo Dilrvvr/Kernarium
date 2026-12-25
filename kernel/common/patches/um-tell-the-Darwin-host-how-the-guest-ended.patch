@@ -41,7 +41,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  5 files changed, 88 insertions(+), 4 deletions(-)
 
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index bb6fb24d7d7721ccee69c209073b498b2a1e85aa..baa005982001744d04629b405948124d2e100a95 100644
+index 3e79c96a0c0b6cfbd756b6f32ce6cb85dbc4a270..9e03f42746b58a8be6e23c9dec8ce840975e5d44 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -354,6 +354,16 @@ extern void initial_thread_cb_skas(void (*proc)(void *),

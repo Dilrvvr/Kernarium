@@ -27,10 +27,10 @@ command's markers; a poller stamps each line as it arrives.
   line must show the guest's MemTotal in whole MiB and its MemTotal less
   MemAvailable within 16 MiB, as the launcher's reply parser read them.
   A kernel without the request is a failure here; for the launcher, which
-  must show no memory part for such a kernel, a console of the test's own
-  that refuses every request stands where the guest's was: the launcher must
-  send only the datagram `mem`, in the console's request layout, and show no
-  memory part. macOS only.
+  must show no memory part for such a kernel, a second guest keeps its console
+  elsewhere and a console of the test's own that refuses every request stands
+  where the launcher looks: the launcher must send only the datagram `mem`, in
+  the console's request layout, and show no memory part. macOS only.
 """
 
 from __future__ import annotations
@@ -58,6 +58,7 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest  # noqa: E402
+from guest_console import console_argument  # noqa: E402
 from run_guest_thread_names import (  # noqa: E402
     PROC_PIDLISTTHREADS,
     PROC_PIDTHREADINFO,
@@ -249,14 +250,13 @@ def mean(values: list[float]) -> float:
 
 
 class FakeConsole:
-    """A management console of the test's own, bound where the guest's was.
+    """A management console of the test's own, bound where the launcher looks.
 
     It refuses every request the way a kernel without the `mem` request
     does, with the error flag and "Unknown command", and keeps the requests
     it received, decoded from the console's layout."""
 
     def __init__(self, path: pathlib.Path) -> None:
-        path.unlink()  # the guest's own socket; its binding is left behind
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self._socket.bind(str(path))
         self._socket.settimeout(0.05)
@@ -283,13 +283,6 @@ class FakeConsole:
             )
             reply = struct.pack("<III", 1, 0, len(text)) + text.ljust(MCONSOLE_DATA, b"\0")
             self._socket.sendto(reply, client)
-
-
-def run_directory(process_id: int, private: pathlib.Path) -> pathlib.Path:
-    directory = private / f"uml-kern{process_id}"
-    if not (directory / "mconsole").is_socket():
-        raise RuntimeError(f"the guest's management console is not {directory}/mconsole")
-    return directory
 
 
 def check_idle(log: StatsLog, guest: Guest) -> None:
@@ -436,8 +429,10 @@ def check_real_memory(log: StatsLog, guest: Guest) -> None:
 def check_old_kernel_console(log: StatsLog, guest: Guest, private: pathlib.Path) -> None:
     """Where the console refuses `mem`, as a kernel without it does, the
     launcher sends the one datagram in the console's layout and shows no
-    memory part."""
-    directory = run_directory(guest.process_id, private)
+    memory part. The guest's own console is elsewhere (console_argument), so
+    the launcher is the test console's only client."""
+    directory = private / f"uml-kern{guest.process_id}"
+    directory.mkdir(mode=0o700, exist_ok=True)
     console = FakeConsole(directory / "mconsole")
     try:
         # The launcher reads the memory with every second sample, so the
@@ -497,9 +492,9 @@ def main() -> int:
             UML_STATS_EMULATOR=str(arguments.emulator.resolve()),
             UML_STATS_LOG=str(log_path),
         )
-        with (
-            StatsLog(log_path) as log,
-            Guest(
+
+        def stats_guest(*kernel_arguments: str) -> Guest:
+            return Guest(
                 wrapper,
                 arguments.rootfs.resolve(),
                 "1G",
@@ -509,21 +504,33 @@ def main() -> int:
                     f"--stats={INTERVAL_MS}",
                     "--gpu",
                     "--gpu-display=offscreen",
+                    *kernel_arguments,
                 ),
                 init_shell=True,
                 engine=arguments.engine,
                 environment=environment,
-            ) as guest,
-        ):
+            )
+
+        def ready(guest: Guest, log: StatsLog) -> None:
             guest.boot_to_shell(180)
             log.wait_for(lambda line: line.vcpus == VCPUS, LINE_WAIT_SECONDS, f"with {VCPUS} vCPUs")
-            check_idle(log, guest)
-            check_animated(log, guest)
-            check_busy(log, guest)
-            check_real_memory(log, guest)
-            check_old_kernel_console(log, guest, private)
+
+        def power_off(guest: Guest) -> None:
             if not guest.shutdown(60):
                 raise RuntimeError("the guest did not power off within 60 s")
+
+        with StatsLog(log_path) as log:
+            with stats_guest() as guest:
+                ready(guest, log)
+                check_idle(log, guest)
+                check_animated(log, guest)
+                check_busy(log, guest)
+                check_real_memory(log, guest)
+                power_off(guest)
+            with stats_guest(console_argument(private)) as guest:
+                ready(guest, log)
+                check_old_kernel_console(log, guest, private)
+                power_off(guest)
         print("the host-side statistics agree with the guest")
         return 0
     finally:

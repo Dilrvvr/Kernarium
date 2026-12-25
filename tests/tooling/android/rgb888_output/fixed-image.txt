@@ -47,11 +47,31 @@ PASS lock-refused-240x320
   usage 0x102: isSupported=0 allocate=-2147483648
   usage 0x220: isSupported=0 allocate=-2147483648
   usage 0x903: isSupported=0 allocate=-2147483648
+  usage 0x10000: isSupported=0 allocate=-2147483648
 PASS gpu-cpu-refused
-  usage 0x33: isSupported=0 allocate=-2147483648
-  usage 0x2: isSupported=0 allocate=-2147483648
-  usage 0x20: isSupported=0 allocate=-2147483648
-PASS cpu-only-unsupported
+  usage 0x100000033: isSupported=0 allocate=-2147483648
+  usage 0x100000000: isSupported=0 allocate=-2147483648
+  usage 0x10000033: isSupported=0 allocate=-2147483648
+PASS front-buffer-refused
+  usage 0x33 240x400: isSupported=1 allocate=0 stride 240
+  usage 0x33 241x400: isSupported=1 allocate=0 stride 256
+  usage 0x33 240x320: isSupported=1 allocate=0 stride 240
+  usage 0x2: isSupported=1 allocate=0 lock=0
+  usage 0x20: isSupported=1 allocate=0 lock=0
+PASS cpu-only-lockable
+  usage 0x33 240x400: isSupported=1 allocate=0 stride 240
+  usage 0x33 241x400: isSupported=1 allocate=0 stride 256
+  usage 0x33 240x320: isSupported=1 allocate=0 stride 240
+PASS cpu-reaches-host
+  usage 0x33 241x400: isSupported=1 allocate=0 stride 256
+  lockPlanes 241x400 -> 0: 1 plane, pixel stride 3, row stride 768
+PASS cpu-planes
+  largest texture 16384: widest CPU-only buffer 5456
+  usage 0x33 5456x16: isSupported=1 allocate=0 stride 5456
+  usage 0x33 5456x16: isSupported=1 allocate=0 stride 5456
+  usage 0x33 5457x16: isSupported=0 allocate=-2147483648
+  usage 0x33 6000x16: isSupported=0 allocate=-2147483648
+PASS cpu-width-limit
   overlay: isSupported=1 allocate=0
 PASS overlay-allocates
   query R8G8B8_UNORM over a hardware buffer, usage 0x4, after R8G8B8A8_UNORM VK_SUCCESS (max width 16384): VK_ERROR_FORMAT_NOT_SUPPORTED, output zero
@@ -84,5 +104,5 @@ PASS vulkan-controls-accepted
   matrix B8G8R8A8      combinations 236: buffer-supported 112, renderer-supported too 112, buffer-only   0, renderer-only 124 | 64x64 buffer: VK_SUCCESS format 44 features 0x3dd83
 PASS vulkan-query-subset
 PASS vulkan-properties-sampled
-PASS: 45 checks, 0 failed
+PASS: 49 checks, 0 failed
 kernarium-exit=0

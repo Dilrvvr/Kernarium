@@ -1,0 +1,874 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:56:47 +0900
+Subject: [PATCH] keymint: serve the private fingerprint token calls on
+ biometric boots
+
+The non-secure KeyMint process registers
+kernarium.fingerprint.IFingerprintTokens/default after the stock HALs
+and before it joins the thread pool, only when the property
+ro.boot.product.hardware.sku is biometric or haptics_biometric. Other
+boots log nothing new. A failed registration is logged once and only
+turns scans off; KeyMint keeps running.
+
+Both calls need the HMAC key that the TA agreed through ISharedSecret,
+so they run on the thread that runs the TA. LocalTa's channel carries a
+TaRequest: the serialized KeyMint message, or one of two private
+requests that bring their own one-shot reply. A call reaches the thread
+through a clone of the channel's sender, not through the channel's
+mutex. There is no host I/O, no callback and no change to kmr_wire.
+
+Each method first requires the caller to be AID_SYSTEM and answers
+EX_SECURITY otherwise. One private call is admitted at a time; another
+gets ERROR_BUSY, and the slot is freed when the TA's thread finishes the
+call, not when the caller gives up. A missing shared-secret agreement, a
+zero clock or a failing TA thread gives ERROR_UNAVAILABLE.
+
+verifyPasswordToken accepts a PASSWORD token with the exact expected
+challenge, a nonzero secure user ID, a valid MAC and an age from zero to
+ten minutes on CLOCK_BOOTTIME, and returns the secure user ID. The MAC
+is checked in constant time over the KeyMint token encoding. Any other
+token gives ERROR_INVALID_TOKEN.
+
+mintFingerprintToken issues a FINGERPRINT token for a nonzero secure
+user ID and authenticator ID (else ERROR_INVALID_ARGUMENT), with the
+operation ID as its challenge, zero included, the current boot time as
+its timestamp and an HMAC-SHA256 MAC.
+
+Unit tests cover a known-answer MAC, the token checks, the failure
+codes, the caller check, the SKU gate and the admission of one call at a
+time. The keymint_service_nonsecure_test target runs them.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ security/keymint/aidl/default/Android.bp      |  32 +
+ .../aidl/default/fingerprint_tokens.rs        | 667 ++++++++++++++++++
+ security/keymint/aidl/default/main.rs         |  45 +-
+ 3 files changed, 738 insertions(+), 6 deletions(-)
+ create mode 100644 security/keymint/aidl/default/fingerprint_tokens.rs
+
+diff --git a/security/keymint/aidl/default/Android.bp b/security/keymint/aidl/default/Android.bp
+index 8252da02f0e2440892bb03e7bb8bee51c72b30db..64af42847dee5e1ca83a323307dcf3ddc9a85b84 100644
+--- a/security/keymint/aidl/default/Android.bp
++++ b/security/keymint/aidl/default/Android.bp
+@@ -95,12 +95,17 @@ rust_binary {
+     ],
+     prefer_rlib: true,
+     rustlibs: [
++        "kernarium.fingerprint.tokens-rust",
+         "libandroid_logger",
+         "libbinder_rs",
+         "liblog_rust",
++        "libkmr_common",
++        "libkmr_crypto_boring",
+         "libkmr_hal",
+         "libkmr_hal_nonsecure",
++        "libkmr_ta",
+         "libkmr_ta_nonsecure",
++        "libkmr_wire",
+     ],
+     vintf_fragment_modules: [
+         "android.hardware.security.keymint-service.xml",
+@@ -109,6 +114,33 @@ rust_binary {
+     ],
+ }
+ 
++// The following target runs the unit tests of the private fingerprint token
++// calls that the service above serves on biometric boots.
++rust_test {
++    name: "keymint_service_nonsecure_test",
++    defaults: [
++        "keymint_use_latest_hal_aidl_rust",
++    ],
++    srcs: [
++        "main.rs",
++    ],
++    prefer_rlib: true,
++    rustlibs: [
++        "kernarium.fingerprint.tokens-rust",
++        "libandroid_logger",
++        "libbinder_rs",
++        "liblog_rust",
++        "libkmr_common",
++        "libkmr_crypto_boring",
++        "libkmr_hal",
++        "libkmr_hal_nonsecure",
++        "libkmr_ta",
++        "libkmr_ta_nonsecure",
++        "libkmr_wire",
++    ],
++    test_suites: ["general-tests"],
++}
++
+ // The following target declares the latest version of KeyMint.
+ prebuilt_etc {
+     name: "android.hardware.hardware_keystore.xml",
+diff --git a/security/keymint/aidl/default/fingerprint_tokens.rs b/security/keymint/aidl/default/fingerprint_tokens.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..281605c846b47b52bda4d7490c2ddd52d05d748c
+--- /dev/null
++++ b/security/keymint/aidl/default/fingerprint_tokens.rs
+@@ -0,0 +1,667 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++//! The private fingerprint-token calls of a product whose fingerprint approval comes from the host.
++//!
++//! On a biometric boot this process also serves `kernarium.fingerprint.IFingerprintTokens/default`
++//! to the fingerprint sensor. Both calls need the HMAC key that the TA agreed through
++//! `ISharedSecret`, so they run on the thread that runs the TA, as two more kinds of message beside
++//! the serialized KeyMint requests (`TaRequest`). A call reaches that thread through a clone of the
++//! channel's sender, not through the channel's mutex, and is answered on a one-shot channel of its
++//! own. There is no host I/O, no callback and no change to the KeyMint wire protocol; the key never
++//! leaves the TA's thread.
++
++use crate::TaRequest;
++use kernarium_fingerprint_tokens::aidl::kernarium::fingerprint::IFingerprintTokens;
++use kmr_common::crypto::{hmac, ConstTimeEq, Hmac, MonotonicClock};
++use kmr_crypto_boring::{eq::BoringEq, hmac::BoringHmac};
++use kmr_hal::hal::keymint::HardwareAuthToken::HardwareAuthToken as HalToken;
++use kmr_hal::hal::{Innto, TryInnto};
++use kmr_ta_nonsecure::clock::StdClock;
++use kmr_wire::keymint::{Digest, HardwareAuthToken, HardwareAuthenticatorType};
++use kmr_wire::secureclock::Timestamp;
++use log::{error, info, warn};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{mpsc, Arc};
++
++/// Name under which the service is registered.
++const SERVICE_NAME: &str = "kernarium.fingerprint.IFingerprintTokens/default";
++
++/// Property that holds the product SKU; the sensor exists on the SKUs that `sku_enables_scans`
++/// names.
++const SKU_PROPERTY: &str = "ro.boot.product.hardware.sku";
++
++/// The only caller of the service is the fingerprint sensor, which runs as AID_SYSTEM.
++const AID_SYSTEM: u32 = 1000;
++
++/// Oldest accepted password token, in milliseconds of `CLOCK_BOOTTIME`.
++const MAX_PASSWORD_TOKEN_AGE_MS: i64 = 600_000;
++
++/// Why a private call failed. Each value is one of the service-specific error codes of the
++/// interface.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Failure {
++    /// No shared-secret agreement yet, a clock that reads zero, or a failing TA thread.
++    Unavailable,
++    /// Another private call is still being served.
++    Busy,
++    /// The password token is not acceptable.
++    InvalidToken,
++    /// The secure user ID or the authenticator ID to mint for is zero.
++    InvalidArgument,
++}
++
++impl Failure {
++    fn code(self) -> i32 {
++        match self {
++            Self::Unavailable => IFingerprintTokens::ERROR_UNAVAILABLE,
++            Self::Busy => IFingerprintTokens::ERROR_BUSY,
++            Self::InvalidToken => IFingerprintTokens::ERROR_INVALID_TOKEN,
++            Self::InvalidArgument => IFingerprintTokens::ERROR_INVALID_ARGUMENT,
++        }
++    }
++
++    fn description(self) -> &'static str {
++        match self {
++            Self::Unavailable => "token service unavailable",
++            Self::Busy => "another token call is being served",
++            Self::InvalidToken => "token not accepted",
++            Self::InvalidArgument => "invalid argument",
++        }
++    }
++}
++
++impl From<Failure> for binder::Status {
++    fn from(failure: Failure) -> Self {
++        binder::Status::new_service_specific_error_str(failure.code(), Some(failure.description()))
++    }
++}
++
++/// Admission of one private call at a time. The slot travels inside the request to the TA's
++/// thread and is freed there when the call is done, so a caller that stops waiting does not free
++/// it.
++struct Slot(Arc<AtomicBool>);
++
++impl Slot {
++    fn take(busy: &Arc<AtomicBool>) -> Option<Self> {
++        busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
++            .ok()
++            .map(|_| Self(busy.clone()))
++    }
++}
++
++impl Drop for Slot {
++    fn drop(&mut self) {
++        self.0.store(false, Ordering::Release);
++    }
++}
++
++/// A `verifyPasswordToken` call on its way to the TA's thread.
++pub struct VerifyRequest {
++    token: HardwareAuthToken,
++    expected_challenge: i64,
++    slot: Slot,
++    reply: mpsc::Sender<Result<i64, Failure>>,
++}
++
++impl VerifyRequest {
++    /// Serves the call on the TA's thread, with the HMAC key the TA agreed (`None` before the
++    /// agreement).
++    pub fn complete(self, key: Option<hmac::Key>) {
++        let Self { token, expected_challenge, slot, reply } = self;
++        let result = verify_password_token(
++            &token,
++            expected_challenge,
++            key,
++            now_ms(),
++            &BoringHmac,
++            &BoringEq,
++        );
++        // The slot goes before the reply, so that the caller's next call is not turned away.
++        drop(slot);
++        // A caller that stopped waiting dropped its end of the channel: nobody reads the reply.
++        let _ = reply.send(result);
++    }
++}
++
++/// A `mintFingerprintToken` call on its way to the TA's thread.
++pub struct MintRequest {
++    secure_user_id: i64,
++    authenticator_id: i64,
++    operation_id: i64,
++    slot: Slot,
++    reply: mpsc::Sender<Result<HardwareAuthToken, Failure>>,
++}
++
++impl MintRequest {
++    /// Serves the call on the TA's thread, with the HMAC key the TA agreed (`None` before the
++    /// agreement).
++    pub fn complete(self, key: Option<hmac::Key>) {
++        let Self { secure_user_id, authenticator_id, operation_id, slot, reply } = self;
++        let result = mint_fingerprint_token(
++            secure_user_id,
++            authenticator_id,
++            operation_id,
++            key,
++            now_ms(),
++            &BoringHmac,
++        );
++        drop(slot);
++        let _ = reply.send(result);
++    }
++}
++
++/// Milliseconds of `CLOCK_BOOTTIME`, the clock of every token timestamp; zero if it cannot be read.
++fn now_ms() -> i64 {
++    StdClock::new().now().0
++}
++
++/// The MAC of a token (its own `mac` field is not an input), as Gatekeeper and the fingerprint HAL
++/// compute it.
++fn mac_over(
++    key: hmac::Key,
++    token: &HardwareAuthToken,
++    mac_impl: &dyn Hmac,
++) -> Result<Vec<u8>, Failure> {
++    let input = kmr_ta::hardware_auth_token_mac_input(token).map_err(internal)?;
++    let mut op = mac_impl.begin(key.into(), Digest::Sha256).map_err(internal)?;
++    op.update(&input).map_err(internal)?;
++    op.finish().map_err(internal)
++}
++
++fn internal(err: kmr_common::Error) -> Failure {
++    warn!("Fingerprint token MAC failed: {err:?}");
++    Failure::Unavailable
++}
++
++/// Checks a password token: PASSWORD type, the exact expected challenge, a nonzero secure user ID,
++/// a valid MAC and an age from zero to ten minutes. Returns the secure user ID.
++fn verify_password_token(
++    token: &HardwareAuthToken,
++    expected_challenge: i64,
++    key: Option<hmac::Key>,
++    now_ms: i64,
++    mac_impl: &dyn Hmac,
++    compare: &dyn ConstTimeEq,
++) -> Result<i64, Failure> {
++    if token.authenticator_type != HardwareAuthenticatorType::Password
++        || token.challenge != expected_challenge
++        || token.user_id == 0
++    {
++        return Err(Failure::InvalidToken);
++    }
++    // Without the agreed key or a clock nothing can be decided: fail closed.
++    let key = key.ok_or(Failure::Unavailable)?;
++    if now_ms <= 0 {
++        return Err(Failure::Unavailable);
++    }
++    let expected_mac = mac_over(key, token, mac_impl)?;
++    if !compare.eq(&token.mac, &expected_mac) {
++        return Err(Failure::InvalidToken);
++    }
++    match now_ms.checked_sub(token.timestamp.milliseconds) {
++        Some(age) if (0..=MAX_PASSWORD_TOKEN_AGE_MS).contains(&age) => Ok(token.user_id),
++        _ => Err(Failure::InvalidToken),
++    }
++}
++
++/// Issues a FINGERPRINT token for the record's secure user ID and authenticator ID, carrying the
++/// operation ID as its challenge (zero included) and the current boot time as its timestamp.
++fn mint_fingerprint_token(
++    secure_user_id: i64,
++    authenticator_id: i64,
++    operation_id: i64,
++    key: Option<hmac::Key>,
++    now_ms: i64,
++    mac_impl: &dyn Hmac,
++) -> Result<HardwareAuthToken, Failure> {
++    if secure_user_id == 0 || authenticator_id == 0 {
++        return Err(Failure::InvalidArgument);
++    }
++    let key = key.ok_or(Failure::Unavailable)?;
++    if now_ms <= 0 {
++        return Err(Failure::Unavailable);
++    }
++    let mut token = HardwareAuthToken {
++        challenge: operation_id,
++        user_id: secure_user_id,
++        authenticator_id,
++        authenticator_type: HardwareAuthenticatorType::Fingerprint,
++        timestamp: Timestamp { milliseconds: now_ms },
++        mac: Vec::new(),
++    };
++    token.mac = mac_over(key, &token, mac_impl)?;
++    Ok(token)
++}
++
++/// Whether a caller may use the service: only the fingerprint sensor, which runs as AID_SYSTEM.
++fn is_permitted_caller(uid: u32) -> bool {
++    uid == AID_SYSTEM
++}
++
++/// The check at the entry of every method.
++fn check_caller() -> binder::Result<()> {
++    if is_permitted_caller(binder::ThreadState::get_calling_uid()) {
++        Ok(())
++    } else {
++        Err(binder::Status::new_exception_str(
++            binder::ExceptionCode::SECURITY,
++            Some("caller is not permitted"),
++        ))
++    }
++}
++
++/// The Binder object behind the service. It holds a clone of the TA channel's sender and the
++/// admission flag; everything else happens on the TA's thread.
++pub struct FingerprintTokens {
++    requests: mpsc::Sender<TaRequest>,
++    busy: Arc<AtomicBool>,
++}
++
++impl FingerprintTokens {
++    pub fn new(requests: mpsc::Sender<TaRequest>) -> Self {
++        Self { requests, busy: Arc::new(AtomicBool::new(false)) }
++    }
++
++    fn verify(&self, token: &HalToken, expected_challenge: i64) -> Result<i64, Failure> {
++        let slot = Slot::take(&self.busy).ok_or(Failure::Busy)?;
++        let token: HardwareAuthToken =
++            token.clone().try_innto().map_err(|_| Failure::InvalidToken)?;
++        let (reply, answer) = mpsc::channel();
++        self.send(TaRequest::VerifyPasswordToken(VerifyRequest {
++            token,
++            expected_challenge,
++            slot,
++            reply,
++        }))?;
++        // No answer means the TA's thread dropped the call without serving it.
++        answer.recv().unwrap_or(Err(Failure::Unavailable))
++    }
++
++    fn mint(
++        &self,
++        secure_user_id: i64,
++        authenticator_id: i64,
++        operation_id: i64,
++    ) -> Result<HardwareAuthToken, Failure> {
++        let slot = Slot::take(&self.busy).ok_or(Failure::Busy)?;
++        let (reply, answer) = mpsc::channel();
++        self.send(TaRequest::MintFingerprintToken(MintRequest {
++            secure_user_id,
++            authenticator_id,
++            operation_id,
++            slot,
++            reply,
++        }))?;
++        answer.recv().unwrap_or(Err(Failure::Unavailable))
++    }
++
++    /// A request that cannot be sent comes back inside the error and is dropped with its slot.
++    fn send(&self, request: TaRequest) -> Result<(), Failure> {
++        self.requests.send(request).map_err(|_| Failure::Unavailable)
++    }
++}
++
++impl binder::Interface for FingerprintTokens {}
++
++#[allow(non_snake_case)]
++impl IFingerprintTokens::IFingerprintTokens for FingerprintTokens {
++    fn verifyPasswordToken(
++        &self,
++        token: &HalToken,
++        expected_challenge: i64,
++    ) -> binder::Result<i64> {
++        check_caller()?;
++        Ok(self.verify(token, expected_challenge)?)
++    }
++
++    fn mintFingerprintToken(
++        &self,
++        secure_user_id: i64,
++        authenticator_id: i64,
++        operation_id: i64,
++    ) -> binder::Result<HalToken> {
++        check_caller()?;
++        let token = self.mint(secure_user_id, authenticator_id, operation_id)?;
++        Ok(token.innto())
++    }
++}
++
++/// Whether this boot's product SKU has the fingerprint sensor: only `biometric` and
++/// `haptics_biometric` do.
++fn sku_enables_scans(sku: Option<&str>) -> bool {
++    matches!(sku, Some("biometric" | "haptics_biometric"))
++}
++
++/// Whether to serve the private service on this boot.
++pub fn scans_enabled() -> bool {
++    sku_enables_scans(kmr_hal::env::get_property(SKU_PROPERTY).ok().as_deref())
++}
++
++/// Registers the service. A failure only keeps the fingerprint sensor from scanning: it is
++/// logged once, and KeyMint goes on.
++pub fn register(requests: mpsc::Sender<TaRequest>) {
++    let service = IFingerprintTokens::BnFingerprintTokens::new_binder(
++        FingerprintTokens::new(requests),
++        binder::BinderFeatures::default(),
++    );
++    match binder::add_service(SERVICE_NAME, service.as_binder()) {
++        Ok(()) => info!("Successfully registered {SERVICE_NAME}"),
++        Err(e) => error!("Failed to register {SERVICE_NAME}, fingerprint scans stay off: {e:?}"),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use kmr_hal::hal::keymint::HardwareAuthenticatorType::HardwareAuthenticatorType as HalType;
++    use std::sync::mpsc::channel;
++    use std::thread;
++
++    const NOW: i64 = 1_000_000;
++
++    /// HMAC-SHA256 of the token of `known_answer`, computed apart from this code with the HAL's
++    /// rule: 0 || challenge || user ID || authenticator ID (host order), authenticator type
++    /// || timestamp (big endian), under a key of 32 bytes 0x42.
++    const KNOWN_MAC: [u8; 32] = [
++        0x15, 0xfb, 0x74, 0x04, 0xb0, 0xd5, 0x4c, 0x93, 0x47, 0xb2, 0x37, 0x45, 0x52, 0x8d, 0x31,
++        0x89, 0xc1, 0xd5, 0x73, 0xce, 0xc4, 0x99, 0xb3, 0x5c, 0x49, 0x3b, 0x00, 0x41, 0xbc, 0xd9,
++        0xe7, 0x05,
++    ];
++
++    fn key() -> hmac::Key {
++        hmac::Key::new(vec![0x42; 32])
++    }
++
++    fn signed(mut token: HardwareAuthToken) -> HardwareAuthToken {
++        token.mac = mac_over(key(), &token, &BoringHmac).unwrap();
++        token
++    }
++
++    fn token_of(
++        authenticator_type: HardwareAuthenticatorType,
++        challenge: i64,
++        user_id: i64,
++        timestamp: i64,
++    ) -> HardwareAuthToken {
++        signed(HardwareAuthToken {
++            challenge,
++            user_id,
++            authenticator_id: 0,
++            authenticator_type,
++            timestamp: Timestamp { milliseconds: timestamp },
++            mac: Vec::new(),
++        })
++    }
++
++    fn password_token(challenge: i64, user_id: i64, timestamp: i64) -> HardwareAuthToken {
++        token_of(HardwareAuthenticatorType::Password, challenge, user_id, timestamp)
++    }
++
++    fn verify_at(token: &HardwareAuthToken, challenge: i64, now: i64) -> Result<i64, Failure> {
++        verify_password_token(token, challenge, Some(key()), now, &BoringHmac, &BoringEq)
++    }
++
++    fn mint_at(
++        user: i64,
++        authenticator: i64,
++        operation: i64,
++        now: i64,
++    ) -> Result<HardwareAuthToken, Failure> {
++        mint_fingerprint_token(user, authenticator, operation, Some(key()), now, &BoringHmac)
++    }
++
++    #[test]
++    fn known_answer() {
++        let token = mint_at(7, 9, 0x0102_0304_0506_0708, 123_456_789).unwrap();
++        assert_eq!(token.mac, KNOWN_MAC);
++        assert_eq!(token.authenticator_type, HardwareAuthenticatorType::Fingerprint);
++        assert_eq!(token.challenge, 0x0102_0304_0506_0708);
++        assert_eq!((token.user_id, token.authenticator_id), (7, 9));
++        assert_eq!(token.timestamp.milliseconds, 123_456_789);
++    }
++
++    #[test]
++    fn mint_keeps_an_operation_id_of_zero() {
++        let token = mint_at(7, 9, 0, NOW).unwrap();
++        assert_eq!(token.challenge, 0);
++        assert_eq!(token.timestamp.milliseconds, NOW);
++    }
++
++    #[test]
++    fn mint_refuses_a_zero_secure_user_id_or_authenticator_id() {
++        assert_eq!(mint_at(0, 9, 1, NOW), Err(Failure::InvalidArgument));
++        assert_eq!(mint_at(7, 0, 1, NOW), Err(Failure::InvalidArgument));
++    }
++
++    #[test]
++    fn mint_fails_closed_without_the_key_or_the_clock() {
++        assert_eq!(
++            mint_fingerprint_token(7, 9, 1, None, NOW, &BoringHmac),
++            Err(Failure::Unavailable)
++        );
++        assert_eq!(mint_at(7, 9, 1, 0), Err(Failure::Unavailable));
++    }
++
++    #[test]
++    fn verify_accepts_a_good_password_token() {
++        assert_eq!(verify_at(&password_token(0, 7, NOW - 1000), 0, NOW), Ok(7));
++        assert_eq!(verify_at(&password_token(-5, 7, NOW - 1000), -5, NOW), Ok(7));
++    }
++
++    #[test]
++    fn verify_accepts_an_age_of_zero_to_ten_minutes_only() {
++        assert_eq!(verify_at(&password_token(0, 7, NOW), 0, NOW), Ok(7));
++        assert_eq!(verify_at(&password_token(0, 7, NOW - 600_000), 0, NOW), Ok(7));
++        for timestamp in [NOW - 600_001, NOW + 1, i64::MIN, i64::MAX] {
++            assert_eq!(
++                verify_at(&password_token(0, 7, timestamp), 0, NOW),
++                Err(Failure::InvalidToken),
++                "timestamp {timestamp}"
++            );
++        }
++    }
++
++    #[test]
++    fn verify_rejects_an_altered_mac() {
++        let good = password_token(0, 7, NOW);
++        let mut flipped = good.clone();
++        flipped.mac[31] ^= 1;
++        let mut short = good.clone();
++        short.mac.pop();
++        let mut long = good.clone();
++        long.mac.push(0);
++        let mut empty = good;
++        empty.mac.clear();
++        for token in [flipped, short, long, empty] {
++            assert_eq!(verify_at(&token, 0, NOW), Err(Failure::InvalidToken));
++        }
++    }
++
++    #[test]
++    fn verify_rejects_a_field_changed_after_signing() {
++        let good = password_token(0, 7, NOW - 1000);
++        let mut other_user = good.clone();
++        other_user.user_id = 8;
++        let mut other_authenticator = good.clone();
++        other_authenticator.authenticator_id = 1;
++        let mut other_time = good;
++        other_time.timestamp.milliseconds += 1;
++        for token in [other_user, other_authenticator, other_time] {
++            assert_eq!(verify_at(&token, 0, NOW), Err(Failure::InvalidToken));
++        }
++    }
++
++    #[test]
++    fn verify_rejects_a_token_that_is_not_a_password_token() {
++        for authenticator_type in [
++            HardwareAuthenticatorType::None,
++            HardwareAuthenticatorType::Fingerprint,
++            HardwareAuthenticatorType::Any,
++        ] {
++            let token = token_of(authenticator_type, 0, 7, NOW);
++            assert_eq!(verify_at(&token, 0, NOW), Err(Failure::InvalidToken));
++        }
++    }
++
++    #[test]
++    fn verify_rejects_a_token_that_this_service_minted() {
++        let token = mint_at(7, 9, 0, NOW).unwrap();
++        assert_eq!(verify_at(&token, 0, NOW), Err(Failure::InvalidToken));
++    }
++
++    #[test]
++    fn verify_rejects_another_challenge() {
++        assert_eq!(verify_at(&password_token(1, 7, NOW), 0, NOW), Err(Failure::InvalidToken));
++        assert_eq!(verify_at(&password_token(0, 7, NOW), 1, NOW), Err(Failure::InvalidToken));
++    }
++
++    #[test]
++    fn verify_rejects_a_zero_secure_user_id() {
++        assert_eq!(verify_at(&password_token(0, 0, NOW), 0, NOW), Err(Failure::InvalidToken));
++    }
++
++    #[test]
++    fn verify_fails_closed_without_the_key_or_the_clock() {
++        let token = password_token(0, 7, NOW);
++        assert_eq!(
++            verify_password_token(&token, 0, None, NOW, &BoringHmac, &BoringEq),
++            Err(Failure::Unavailable)
++        );
++        assert_eq!(verify_at(&token, 0, 0), Err(Failure::Unavailable));
++    }
++
++    #[test]
++    fn only_the_system_uid_may_call() {
++        assert!(is_permitted_caller(1000));
++        for uid in [0, 1, 999, 1001, 2000, 10_000, u32::MAX] {
++            assert!(!is_permitted_caller(uid), "uid {uid}");
++        }
++    }
++
++    #[test]
++    fn only_biometric_skus_serve_the_service() {
++        assert!(sku_enables_scans(Some("biometric")));
++        assert!(sku_enables_scans(Some("haptics_biometric")));
++        for sku in
++            [None, Some(""), Some("none"), Some("haptics"), Some("Biometric"), Some("biometric ")]
++        {
++            assert!(!sku_enables_scans(sku), "sku {sku:?}");
++        }
++    }
++
++    #[test]
++    fn failures_carry_the_codes_of_the_interface() {
++        assert_eq!(Failure::Unavailable.code(), 1);
++        assert_eq!(Failure::Busy.code(), 2);
++        assert_eq!(Failure::InvalidToken.code(), 3);
++        assert_eq!(Failure::InvalidArgument.code(), 4);
++    }
++
++    /// A TA thread that serves the private calls with `key`, as the real one does.
++    fn serve(key: Option<hmac::Key>) -> mpsc::Sender<TaRequest> {
++        let (requests, inbox) = channel();
++        thread::spawn(move || {
++            while let Ok(request) = inbox.recv() {
++                match request {
++                    TaRequest::Wire(_) => {}
++                    TaRequest::VerifyPasswordToken(request) => request.complete(key.clone()),
++                    TaRequest::MintFingerprintToken(request) => request.complete(key.clone()),
++                }
++            }
++        });
++        requests
++    }
++
++    #[test]
++    fn the_service_serves_both_calls_after_the_agreement() {
++        let service = FingerprintTokens::new(serve(Some(key())));
++        let token: HalToken = password_token(0, 7, now_ms() - 10).innto();
++        assert_eq!(service.verify(&token, 0), Ok(7));
++        let minted = service.mint(7, 9, 0).unwrap();
++        assert_eq!(minted.authenticator_type, HardwareAuthenticatorType::Fingerprint);
++        assert_eq!((minted.challenge, minted.user_id, minted.authenticator_id), (0, 7, 9));
++        // The slot was free again for the second call, which came right after the first.
++        assert_eq!(service.verify(&token, 0), Ok(7));
++    }
++
++    #[test]
++    fn the_service_is_unavailable_before_the_agreement() {
++        let service = FingerprintTokens::new(serve(None));
++        let token: HalToken = password_token(0, 7, now_ms()).innto();
++        assert_eq!(service.verify(&token, 0), Err(Failure::Unavailable));
++        assert_eq!(service.mint(7, 9, 0), Err(Failure::Unavailable));
++    }
++
++    #[test]
++    fn the_service_refuses_a_token_of_an_unknown_type() {
++        let service = FingerprintTokens::new(serve(Some(key())));
++        let mut token: HalToken = password_token(0, 7, now_ms()).innto();
++        token.authenticatorType = HalType(7);
++        assert_eq!(service.verify(&token, 0), Err(Failure::InvalidToken));
++        assert!(!service.busy.load(Ordering::SeqCst));
++    }
++
++    #[test]
++    fn a_dead_ta_thread_fails_the_call_and_frees_the_slot() {
++        let (requests, inbox) = channel();
++        drop(inbox);
++        let service = FingerprintTokens::new(requests);
++        for _ in 0..2 {
++            assert_eq!(service.mint(7, 9, 0), Err(Failure::Unavailable));
++            assert!(!service.busy.load(Ordering::SeqCst));
++        }
++    }
++
++    #[test]
++    fn a_ta_thread_that_drops_a_call_fails_it_and_frees_the_slot() {
++        let (requests, inbox) = channel::<TaRequest>();
++        thread::spawn(move || while inbox.recv().is_ok() {});
++        let service = FingerprintTokens::new(requests);
++        assert_eq!(service.mint(7, 9, 0), Err(Failure::Unavailable));
++        assert!(!service.busy.load(Ordering::SeqCst));
++    }
++
++    #[test]
++    fn one_call_is_admitted_until_the_ta_thread_has_finished_it() {
++        let (requests, inbox) = channel::<TaRequest>();
++        let (started_tx, started) = channel();
++        let (go, gate) = channel::<()>();
++        thread::spawn(move || {
++            while let Ok(request) = inbox.recv() {
++                if let TaRequest::MintFingerprintToken(request) = request {
++                    started_tx.send(()).unwrap();
++                    gate.recv().unwrap();
++                    request.complete(Some(key()));
++                }
++            }
++        });
++        let service = Arc::new(FingerprintTokens::new(requests));
++        let first = {
++            let service = service.clone();
++            thread::spawn(move || service.mint(7, 9, 0))
++        };
++        started.recv().unwrap();
++        assert_eq!(service.mint(7, 9, 1), Err(Failure::Busy));
++        let token: HalToken = password_token(0, 7, now_ms()).innto();
++        assert_eq!(service.verify(&token, 0), Err(Failure::Busy));
++        go.send(()).unwrap();
++        assert!(first.join().unwrap().is_ok());
++        // The slot is free as soon as the reply is there.
++        go.send(()).unwrap();
++        assert!(service.mint(7, 9, 2).is_ok());
++    }
++}
+diff --git a/security/keymint/aidl/default/main.rs b/security/keymint/aidl/default/main.rs
+index bd39b62fede624318550ae7c112494b1c9ed0f3d..3811e6f8633fe131b62b5fc3006c957ec78974cb 100644
+--- a/security/keymint/aidl/default/main.rs
++++ b/security/keymint/aidl/default/main.rs
+@@ -28,6 +28,8 @@ use log::{error, info, warn};
+ use std::ops::DerefMut;
+ use std::sync::{mpsc, Arc, Mutex};
+ 
++mod fingerprint_tokens;
++
+ /// Name of KeyMint binder device instance.
+ static SERVICE_INSTANCE: &str = "default";
+ 
+@@ -56,7 +58,11 @@ fn inner_main() -> Result<(), HalServiceError> {
+     binder::ProcessState::start_thread_pool();
+ 
+     // Create a TA in-process, which acts as a local channel for communication.
+-    let channel = Arc::new(Mutex::new(LocalTa::new()));
++    let local_ta = LocalTa::new();
++    // The private fingerprint calls reach the TA's thread through a clone of its sender, not
++    // through the channel's mutex.
++    let private_requests = local_ta.requests();
++    let channel = Arc::new(Mutex::new(local_ta));
+ 
+     kmr_hal_nonsecure::send_boot_info_and_attestation_id_info(&channel)?;
+ 
+@@ -67,16 +73,31 @@ fn inner_main() -> Result<(), HalServiceError> {
+ 
+     register_binder_services(&channel, ALL_HALS, SERVICE_INSTANCE)?;
+ 
++    // Only a product with a fingerprint sensor serves the private fingerprint token calls.
++    if fingerprint_tokens::scans_enabled() {
++        fingerprint_tokens::register(private_requests);
++    }
++
+     binder::ProcessState::join_thread_pool();
+     info!("KeyMint HAL service is terminating."); // should not reach here
+     Ok(())
+ }
+ 
++/// A message for the thread that runs the TA.
++pub enum TaRequest {
++    /// A serialized KeyMint request. Its response comes back on [`LocalTa`]'s response channel.
++    Wire(Vec<u8>),
++    /// The private call that checks a password token. It carries its own one-shot reply.
++    VerifyPasswordToken(fingerprint_tokens::VerifyRequest),
++    /// The private call that issues a fingerprint token. It carries its own one-shot reply.
++    MintFingerprintToken(fingerprint_tokens::MintRequest),
++}
++
+ /// Implementation of the KeyMint TA that runs locally in-process (and which is therefore
+ /// insecure).
+ #[derive(Debug)]
+ pub struct LocalTa {
+-    in_tx: mpsc::Sender<Vec<u8>>,
++    in_tx: mpsc::Sender<TaRequest>,
+     out_rx: mpsc::Receiver<Vec<u8>>,
+ }
+ 
+@@ -91,20 +112,32 @@ impl LocalTa {
+         std::thread::spawn(move || {
+             let mut ta = kmr_ta_nonsecure::build_ta();
+             loop {
+-                let req_data: Vec<u8> = in_rx.recv().expect("failed to receive next req");
+-                let rsp_data = ta.process(&req_data);
+-                out_tx.send(rsp_data).expect("failed to send out rsp");
++                match in_rx.recv().expect("failed to receive next req") {
++                    TaRequest::Wire(req_data) => {
++                        let rsp_data = ta.process(&req_data);
++                        out_tx.send(rsp_data).expect("failed to send out rsp");
++                    }
++                    // The private calls answer on their own channels, with the HMAC key that the
++                    // shared-secret agreement gave the TA (none before it).
++                    TaRequest::VerifyPasswordToken(request) => request.complete(ta.get_hmac_key()),
++                    TaRequest::MintFingerprintToken(request) => request.complete(ta.get_hmac_key()),
++                }
+             }
+         });
+         Self { in_tx, out_rx }
+     }
++
++    /// A sender for the TA's thread that does not go through this channel's mutex.
++    pub fn requests(&self) -> mpsc::Sender<TaRequest> {
++        self.in_tx.clone()
++    }
+ }
+ 
+ impl SerializedChannel for LocalTa {
+     const MAX_SIZE: usize = 4000;
+ 
+     fn execute(&mut self, req_data: &[u8]) -> binder::Result<Vec<u8>> {
+-        self.in_tx.send(req_data.to_vec()).expect("failed to send in request");
++        self.in_tx.send(TaRequest::Wire(req_data.to_vec())).expect("failed to send in request");
+         Ok(self.out_rx.recv().expect("failed to receive response"))
+     }
+ }

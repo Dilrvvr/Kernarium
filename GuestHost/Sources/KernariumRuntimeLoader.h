@@ -65,6 +65,22 @@ extern "C" {
  * guest pages. */
 int kernarium_runtime_loader_select(uint32_t guest_flavor);
 
+/* The step at which a selection above last failed, for an application that
+ * records it without the message the loader prints, which carries paths and
+ * system text. KERNARIUM_RUNTIME_LOAD_OK when none has. */
+enum {
+    KERNARIUM_RUNTIME_LOAD_OK = 0,
+    KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR = 1,
+    KERNARIUM_RUNTIME_LOAD_FRAMEWORKS_UNREADABLE = 2,
+    /* Not exactly one embedded runtime of the flavour. */
+    KERNARIUM_RUNTIME_LOAD_FRAMEWORK_COUNT = 3,
+    KERNARIUM_RUNTIME_LOAD_NO_EXECUTABLE = 4,
+    KERNARIUM_RUNTIME_LOAD_NOT_OPENED = 5,
+    KERNARIUM_RUNTIME_LOAD_NO_ENTRY_POINT = 6,
+    KERNARIUM_RUNTIME_LOAD_API_REJECTED = 7,
+};
+uint32_t kernarium_runtime_loader_load_failure(void);
+
 /* Forwards the selected framework's kernarium_runtime_run_function result. */
 int kernarium_runtime_loader_run(
     MTKView* view,
@@ -98,6 +114,16 @@ void kernarium_runtime_loader_resume(void);
  * kernarium_runtime_set_gpu_hold_function. Returns the runtime's answer, or -1
  * when no runtime is loaded. */
 int kernarium_runtime_loader_set_gpu_hold(int held);
+/* Settles the host's GPU and video work for the process's termination; see
+ * kernarium_runtime_settle_for_termination_function. Returns the runtime's
+ * answer, or -1 when no runtime is loaded. */
+int kernarium_runtime_loader_settle_for_termination(int bound_ms);
+/* Prepares the system's graphics programs; see
+ * kernarium_runtime_prepare_graphics_programs_function. Returns zero when the
+ * runtime was asked, or -1 when no runtime is loaded. */
+int kernarium_runtime_loader_prepare_graphics_programs(
+    const char* recording_path,
+    const char* release_id);
 /* Holds the guest's GPU requests once they have been quiet for `quiet_ms`, or
  * `limit_ms` after the call, whichever comes first; see
  * kernarium_runtime_hold_gpu_when_idle_function. `report` (nullable) says which
@@ -408,6 +434,18 @@ int kernarium_runtime_loader_enable_port_forwarding(int enabled);
 int kernarium_runtime_loader_port_forward_states(
     kernarium_runtime_port_forward_state* _Nullable states, size_t capacity);
 int kernarium_runtime_loader_check_port_forwards(void);
+/* Names the service types Android finds devices on the local network by, as
+ * kernarium_runtime_set_local_discovery_function does (runtime API 73); an
+ * empty or no list switches the search off. Returns -ENODEV when no runtime is
+ * loaded. */
+int kernarium_runtime_loader_set_local_discovery(const char* _Nullable types);
+/* Starts a capture of the guest's display, as
+ * kernarium_runtime_capture_guest_frame_function does (runtime API 66), and
+ * returns -ENODEV, without calling the callback, when no runtime is loaded. */
+int kernarium_runtime_loader_capture_guest_frame(
+    uint32_t geometry,
+    kernarium_runtime_capture_callback _Nullable callback,
+    void* _Nullable context);
 void kernarium_runtime_loader_send_key(uint16_t code, int pressed);
 /* Legacy, lossless delivery: one main-queue block per chunk. Already queued
  * calls may still reach the old handler after a clear or replacement. Call
@@ -492,11 +530,11 @@ void kernarium_runtime_loader_set_camera_state_handler(
 int kernarium_runtime_loader_set_camera_rotation(uint32_t degrees);
 /* Receives the levels of the system's memory pressure and the host's response
  * (see kernarium_runtime_set_memory_pressure_callback_function), or none for a
- * nil handler. It may be set before a runtime is selected. Each report is
- * queued to the main queue as one block that holds the handler of its time, so
- * the number of reports waiting is not bounded while the main queue is busy, and
- * setting or clearing the handler does not cancel the ones already queued: they
- * reach the handler they were queued for. */
+ * nil handler. It may be set before a runtime is selected. Each report reaches
+ * the handler set when the main queue delivers it, so a handler hears reports
+ * that were made before it was set and were still waiting. At most 32 wait:
+ * when more arrive the oldest are dropped, so the handler hears them in order
+ * and the last one it hears is the latest. */
 void kernarium_runtime_loader_set_memory_pressure_handler(
     KernariumMemoryPressureHandler _Nullable handler);
 /* Receives what the guest's sound did (see
@@ -523,6 +561,10 @@ void kernarium_runtime_loader_set_audio_activity_handler(
 int kernarium_runtime_loader_audio_activity(
     int* _Nullable stream,
     int* _Nullable silence);
+/* Whether the guest gave its sound output something audible within the last
+ * `milliseconds` (see kernarium_runtime_get_audio_heard_function, runtime API
+ * 74): 1 or 0, or -ENODEV when no runtime is loaded. */
+int kernarium_runtime_loader_audio_heard(uint32_t milliseconds);
 /* Sets how the guest's sound behaves while the application is not in front (a
  * KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value; see
  * kernarium_runtime_set_audio_background_function). Returns 0, or a negated
@@ -539,6 +581,14 @@ int kernarium_runtime_loader_set_audio_background(int mode);
  * later, but a call made before a runtime is selected is not kept: the caller
  * repeats it after the selection. */
 int kernarium_runtime_loader_set_audio_media_paused(int paused);
+/* Says how the guest's sound shares the audio session with other audio, a
+ * KERNARIUM_RUNTIME_AUDIO_MIX_ value (runtime API 76; see
+ * kernarium_runtime_set_audio_output_mix_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for another value. The
+ * runtime keeps it for a guest that starts later, but a call made before a
+ * runtime is selected is not kept: the caller repeats it after the
+ * selection. */
+int kernarium_runtime_loader_set_audio_output_mix(int mix);
 /* Sets how much sound the output may hold for the guest's media behind the
  * screen, in milliseconds, 0 for none (runtime API 57; see
  * kernarium_runtime_set_audio_cushion_function). Returns 0, or a negated

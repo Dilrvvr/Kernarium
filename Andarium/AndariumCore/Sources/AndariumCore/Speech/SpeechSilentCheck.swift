@@ -6,6 +6,11 @@ public enum SpeechSilentCheck {
     public static let duration: TimeInterval = 10
     public static let sampleCount = 20
     public static let maxTries = 3
+    /// Limits, in seconds, for the median and the 90th percentile of the first sound
+    /// of a render that starts right after another was stopped. The 90th-percentile
+    /// limit stays below the guest's 303 ms wait for such a start.
+    public static let medianLimit: TimeInterval = 0.130
+    public static let p90Limit: TimeInterval = 0.240
     public static let key = "andarium.speechSilentCheck"
 
     public struct Version: Codable, Hashable, Sendable {
@@ -44,7 +49,7 @@ public enum SpeechSilentCheck {
         let median = complete ? (sorted[9] + sorted[10]) / 2 : nil
         let p90 = complete ? sorted[17] : nil
         let passed = voicesAvailable && stopsEffective && !failed && elapsed <= duration
-            && median.map { $0 <= 0.100 } == true && p90.map { $0 <= 0.200 } == true
+            && median.map { $0 <= medianLimit } == true && p90.map { $0 <= p90Limit } == true
         let tries = previous?.version == version ? previous?.tries ?? 0 : 0
         return Result(passed: passed, median: median, p90: p90, tries: tries + 1, version: version)
     }

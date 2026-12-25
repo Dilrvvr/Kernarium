@@ -16,6 +16,13 @@ struct HomeSection<Content: View, Footer: View>: View {
         self.footer = footer()
     }
 
+    /// A heading that comes from a table of its own.
+    init(heading: Text, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+        self.title = heading
+        self.content = content()
+        self.footer = footer()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title.homeSectionHeading()
@@ -95,24 +102,21 @@ struct SectionNote: View {
 /// carries the title as its label, preceded by the line under it: "note, title".
 struct OptionRow<Control: View>: View {
     let title: String
-    /// The tile's glyph: an SF Symbol, unless `asset` names an image.
-    var symbol: String?
+    /// The tile's glyph: an SF Symbol.
+    let symbol: String
     var detail: String?
     /// What the line under the title does when it is touched; the line then
     /// reads as a button. None leaves it plain text.
     var detailAction: (() -> Void)?
     /// The capability is off and unreachable: the tile and the words dim.
     var dimmed = false
-    /// A template image of the asset catalog drawn in place of a symbol, at
-    /// `assetHeight` points (`IconTile(asset:glyphSize:)`).
-    var asset: String?
-    var assetHeight: CGFloat = 16
+    /// The line under the title asks the person to do something: orange, as
+    /// Home's other calls to act are.
+    var detailAsks = false
     @ViewBuilder var control: Control
 
     private var tile: IconTile {
-        let color: Color = dimmed ? .gray : .accentColor
-        if let asset { return IconTile(asset: asset, glyphSize: assetHeight, color: color) }
-        return IconTile(symbol: symbol ?? "", color: color)
+        IconTile(symbol: symbol, color: dimmed ? .gray : .accentColor)
     }
 
     var body: some View {
@@ -144,7 +148,7 @@ struct OptionRow<Control: View>: View {
                         // translation or a narrow window gives it.
                         Text(detail)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(detailAsks ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -240,9 +244,11 @@ struct SystemSection: View {
         }
     }
 
-    /// "6 vCPUs · 2.5 GiB".
+    /// "6 vCPUs · 2.5 GiB". Where no size of memory fits, the guest has none and the row says the processors
+    /// alone: a start then says why on the failure screen.
     static func summary(of guest: Guest) -> String {
-        MixedDirectionText.line([CountWords.vcpus(guest.cores), Formats.size(mib: guest.memoryMiB)])
+        MixedDirectionText.line(
+            [CountWords.vcpus(guest.cores)] + (guest.memoryMiB > 0 ? [Formats.size(mib: guest.memoryMiB)] : []))
     }
 }
 
@@ -500,30 +506,27 @@ struct ProfilesRow: View {
 // MARK: Capabilities
 
 /// What the guest may use of this device: the location, the microphone, the
-/// camera and, in a build that has it and for a release that names it,
-/// Bluetooth, which iOS asks about when they are turned on, and the haptics on
-/// a device that has them. The motion sensors are always the guest's where the
-/// device has them, so there is no row for them.
+/// camera, the devices on the local network and the haptics on a device that
+/// has them. The motion sensors are
+/// always the guest's where the device has them, so there is no row for them.
 struct CapabilitiesSection: View {
     @Environment(AppModel.self) private var model
 
     /// The rows, top to bottom; VoiceOver reads them in this order.
     enum Row: CaseIterable {
-        case location, microphone, camera, bluetooth, clipboard, haptics
+        case location, microphone, camera, clipboard, localDiscovery, haptics
     }
 
     /// The rows a device shows: Haptics only where there is a Taptic Engine
     /// to switch (an iPad, a Mac and the Simulator have none, and a switch
-    /// that could do nothing is not shown), and Bluetooth only where it is
-    /// offered (`AppModel.bluetoothOffered`), and Clipboard only where the
+    /// that could do nothing is not shown), and Clipboard only where the
     /// version and the release offer it (`AppModel.clipboardRowShown`).
-    static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool, clipboardOffered: Bool = false) -> [Row] {
+    static func rows(hapticsAvailable: Bool, clipboardOffered: Bool = false) -> [Row] {
         Row.allCases.filter { row in
             switch row {
             case .haptics: hapticsAvailable
-            case .bluetooth: bluetoothOffered
             case .clipboard: clipboardOffered
-            case .location, .microphone, .camera: true
+            case .location, .microphone, .camera, .localDiscovery: true
             }
         }
     }
@@ -532,21 +535,21 @@ struct CapabilitiesSection: View {
         if model.guest != nil {
             HomeSection(title: "Capabilities") {
                 let rows = Self.rows(
-                    hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered,
-                    clipboardOffered: model.clipboardRowShown)
+                    hapticsAvailable: model.hapticsAvailable, clipboardOffered: model.clipboardRowShown)
                 ForEach(Array(rows.enumerated()), id: \.element) { index, row in
                     if index > 0 { RowDivider() }
                     switch row {
                     case .location: LocationRow()
                     case .microphone: MicrophoneRow()
                     case .camera: CameraRow()
-                    case .bluetooth: BluetoothRow()
                     case .clipboard: ClipboardRow()
+                    case .localDiscovery: LocalDiscoveryRow()
                     case .haptics: HapticsRow()
                     }
                 }
             } footer: {
                 ForEach(CameraWords.notes(access: model.cameraAccess), id: \.self) { SectionNote($0) }
+                if model.clipboardRowShown { SectionNote(ClipboardWords.rowNote) }
             }
             .id("capabilities")
         }
@@ -601,40 +604,6 @@ struct CameraRow: View {
     }
 }
 
-/// What the guest's Bluetooth Low Energy apps see: this device's radio, from
-/// the next start, for devices that need no pairing. The switch is read when
-/// the guest starts and never during a run, so it is on Home, which shows only
-/// while no guest runs. The Simulator has no radio: the switch is disabled with
-/// a note.
-struct BluetoothRow: View {
-    @Environment(AppModel.self) private var model
-
-    /// The Bluetooth mark, drawn from its geometry as a template image of the
-    /// asset catalog (`BluetoothMark.imageset`): SF Symbols has no public
-    /// glyph for it. It is 18 points tall in the tile, which is the size and
-    /// weight of the neighbouring symbols.
-    static let iconAsset = "BluetoothMark"
-    static let iconHeight: CGFloat = 18
-
-    var body: some View {
-        let access = model.bluetoothAccess
-        OptionRow(
-            title: BluetoothWords.title,
-            detail: BluetoothWords.detail(for: access), dimmed: access.refuses,
-            asset: Self.iconAsset, assetHeight: Self.iconHeight
-        ) {
-            Toggle(BluetoothWords.title, isOn: Binding(
-                get: { model.bluetoothShownOn },
-                set: { model.setBluetooth($0) }
-            ))
-            .labelsHidden()
-            .disabled(!access.offered)
-            .accessibilityIdentifier("home-bluetooth-switch")
-        }
-        .accessibilityHint(BluetoothWords.hint(for: access))
-    }
-}
-
 /// Text copied in Android and on this device, from the next start. The switch
 /// is read when the guest starts and never during a run, so it is on Home,
 /// which shows only while no guest runs. Drawn only where automatic sync is
@@ -643,7 +612,13 @@ struct ClipboardRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard") {
+        let refused = model.clipboardStopped
+        let asks = model.clipboardAsksEachTime
+        OptionRow(
+            title: ClipboardWords.title, symbol: "doc.on.clipboard",
+            detail: refused ? ClipboardWords.refused : asks ? ClipboardWords.asksEachTime : nil,
+            detailAction: asks ? { model.showClipboardSettingsStep() } : nil, dimmed: refused
+        ) {
             Toggle(ClipboardWords.title, isOn: Binding(
                 get: { model.clipboardShownOn },
                 set: { model.setClipboard($0) }
@@ -651,6 +626,33 @@ struct ClipboardRow: View {
             .labelsHidden()
             .accessibilityIdentifier("home-clipboard-switch")
         }
+        .accessibilityHint(model.clipboardDenialSeen ? ClipboardWords.refusedHint : "")
+    }
+}
+
+/// Android's apps finding devices on the Wi-Fi, printers and speakers for
+/// instance. Turning it on is where iOS asks for the local network, and iOS
+/// tells whether it refuses only to a search, so the row looks while it shows.
+/// It is on Home, which shows only while no guest runs.
+struct LocalDiscoveryRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let refused = model.session.localNetworkRefused
+        OptionRow(
+            title: LocalDiscoveryWords.title, symbol: "dot.radiowaves.left.and.right",
+            detail: refused ? LocationWords.denied : LocalDiscoveryWords.about, dimmed: refused
+        ) {
+            Toggle(LocalDiscoveryWords.title, isOn: Binding(
+                get: { model.localDiscoveryShownOn },
+                set: { model.setLocalDiscovery($0) }
+            ))
+            .labelsHidden()
+            .accessibilityIdentifier("home-local-discovery-switch")
+        }
+        .accessibilityHint(refused ? String(localized: "Andarium is not allowed to use the local network. Turning this on offers to open Settings.") : "")
+        .onAppear { model.localDiscoveryRowAppeared() }
+        .onDisappear { model.localDiscoveryRowDisappeared() }
     }
 }
 
@@ -725,6 +727,31 @@ extension View {
     func microphoneAccessAlert() -> some View { modifier(MicrophoneAccessAlert()) }
 }
 
+/// When iOS refuses the local network there is nothing to ask again: say so,
+/// and offer Andarium's page in Settings.
+struct LocalNetworkAccessAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content.alert(
+            LocalDiscoveryWords.title, isPresented: Binding(
+                get: { model.permissionPrompt == .localNetwork },
+                set: { if !$0, model.permissionPrompt == .localNetwork { model.permissionPrompt = nil } }
+            )
+        ) {
+            Button("Open Settings") { model.openSettings() }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(LocationWords.denied)
+        }
+    }
+}
+
+extension View {
+    func localNetworkAccessAlert() -> some View { modifier(LocalNetworkAccessAlert()) }
+}
+
 /// When iOS refuses the location, or gives only an approximate one, there is
 /// nothing to ask: say why, and offer Andarium's page in Settings where it has
 /// the way out.
@@ -785,37 +812,6 @@ struct CameraAccessAlert: ViewModifier {
 
 extension View {
     func cameraAccessAlert() -> some View { modifier(CameraAccessAlert()) }
-}
-
-/// When iOS refuses Bluetooth, or the device's settings restrict it, there is
-/// nothing to ask: say why, and offer Andarium's page in Settings where it has
-/// the way out.
-struct BluetoothAccessAlert: ViewModifier {
-    @Environment(AppModel.self) private var model
-
-    func body(content: Content) -> some View {
-        @Bindable var model = model
-        let words = BluetoothWords.alert(for: model.bluetoothAccess)
-        content.alert(
-            words?.title ?? "", isPresented: Binding(
-                get: { model.permissionPrompt == .bluetooth && words != nil },
-                set: { if !$0, model.permissionPrompt == .bluetooth { model.permissionPrompt = nil } }
-            )
-        ) {
-            if words?.offersSettings == true {
-                Button("Open Settings") { model.openBluetoothSettings() }
-                Button("Not now", role: .cancel) {}
-            } else {
-                Button("OK", role: .cancel) {}
-            }
-        } message: {
-            Text((words?.message ?? "").keepingTogether)
-        }
-    }
-}
-
-extension View {
-    func bluetoothAccessAlert() -> some View { modifier(BluetoothAccessAlert()) }
 }
 
 // MARK: Performance

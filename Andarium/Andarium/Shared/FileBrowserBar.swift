@@ -525,7 +525,7 @@ struct ConflictCard: View {
                 Button(role: .destructive) { browser.resolveConflict(.replace) } label: { choice(String(localized: "Replace")) }
                     .buttonStyle(.bordered)
                     .tint(.red)
-                Button { browser.resolveConflict(.keepBoth) } label: { choice("Keep Both") }
+                Button { browser.resolveConflict(.keepBoth) } label: { choice(String(localized: "Keep Both")) }
                     .buttonStyle(.borderedProminent)
             }
             .buttonBorderShape(.capsule)

@@ -9,6 +9,7 @@
 #include "uml/emulator.h"
 #include "emulator_test_support.hpp"
 #include "guest_console.hpp"
+#include "guest_console_pair_support.hpp"
 #include "guest_console_test_support.hpp"
 #include "guest_files.hpp"
 #include "guest_hibernation.hpp"
@@ -88,7 +89,7 @@ public:
 	bool silentToggles {false};
 	/* A guest whose suspend is held, as by a freezer that cannot finish: it
 	 * never replies to "suspend", answers the wake that aborts it, and then,
-	 * for `lateFailure`, gives the suspend up on the request's own socket. */
+	 * for `lateFailure`, gives the suspend up where the request came from. */
 	enum class Hold { none, silent, lateFailure };
 	Hold holdSuspend {Hold::none};
 	/* How the guest answers "sync": with the reply of a guest that has the
@@ -107,11 +108,11 @@ public:
 	int syncsAnsweredBeforeSilence {-1};
 	/* A kernel whose SysRq mask is off refuses SysRq 's'. */
 	bool sysrqDisabled {false};
+	/* A guest that answers "sync" this long after it hears it. */
+	std::chrono::milliseconds syncDelay {0};
 	/* How the guest answers "mem": with its figures, as a kernel that lacks
-	 * the command does, with a line that is not the figures, not at all, or
-	 * (deferred) with the figures just before it answers its next request,
-	 * so that the next request is heard while "mem" still waits. */
-	enum class Memory { figures, unknown, malformed, silent, deferred };
+	 * the command does, with a line that is not the figures, or not at all. */
+	enum class Memory { figures, unknown, malformed, silent };
 	Memory memory {Memory::figures};
 	static constexpr std::string_view memoryFigures {
 		"total=2147483648 available=1073741824 free=104857600"};
@@ -232,6 +233,7 @@ private:
 		    syncsHeard_++ >= syncsAnsweredBeforeSilence)
 			return command;
 		if (command == "sync") {
+			std::this_thread::sleep_for(syncDelay);
 			switch (sync) {
 			case Sync::synced:
 				text = "synced in 1 ms";
@@ -257,16 +259,7 @@ private:
 				break;
 			case Memory::silent:
 				return command;
-			case Memory::deferred:
-				memoryClient_ = client;
-				memoryClientLength_ = clientLength;
-				return command;
 			}
-		} else if (memoryClientLength_ != 0) {
-			require(sendReply(descriptor_, memoryClient_,
-				memoryClientLength_, 0U, memoryFigures),
-				"the waiting memory request is still open");
-			memoryClientLength_ = 0;
 		}
 		if (command == "wake" && wake == Wake::silent)
 			return command;
@@ -302,15 +295,17 @@ private:
 			       "released 0 KiB in 1 ms";
 		else if (command.starts_with("trim "))
 			text = std::string_view {command}.substr(5);
-		/* A request that does not wait for its answer has closed its socket. */
+		/* The host replaces a socket that a reply did not reach in its time,
+		 * and only a trim toggle it did not wait for can be that late. */
 		const bool replied =
 			sendReply(descriptor_, client, clientLength, error, text);
 		require(replied || command == "trim on" || command == "trim off",
 			"the request's socket is still open");
-		if (command == "wake" && holdSuspend == Hold::lateFailure)
+		if (command == "wake" && holdSuspend == Hold::lateFailure) {
 			require(sendReply(descriptor_, suspendClient_,
 				suspendClientLength_, 1U, "Suspend failed: -16"),
 				"the aborted suspend's socket is still open");
+		}
 		return command;
 	}
 
@@ -320,8 +315,6 @@ private:
 	mutable int syncsHeard_ {0};
 	mutable sockaddr_un suspendClient_ {};
 	mutable socklen_t suspendClientLength_ {};
-	mutable sockaddr_un memoryClient_ {};
-	mutable socklen_t memoryClientLength_ {};
 };
 
 using Requests = std::vector<std::string>;
@@ -569,8 +562,10 @@ void aResumeThatCouldNotReplayTheTrimmerLeavesItOwed()
 }
 
 /* The pressure response's trimmer request is not waited for, so a console that
- * never answers cannot hold the lifecycle mutex; the application's request
- * keeps its synchronous contract, and what it sent stands as asked. */
+ * never answers cannot hold the lifecycle mutex; on a kernel without the
+ * socket pair the next one is sent only once the first one's time has passed.
+ * The application's request keeps its synchronous contract, and what it sent
+ * stands as asked. */
 void aSilentConsoleHoldsNeitherThePressureTrimmerNorTheApplicationsRecord()
 {
 	using ::uml::runtime::TrimKind;
@@ -589,7 +584,17 @@ void aSilentConsoleHoldsNeitherThePressureTrimmerNorTheApplicationsRecord()
 		std::chrono::milliseconds {1000}, "the pressure trimmer waited");
 	require(console.requests(1U, [&] {
 		require(trim_for_memory_pressure(emulator.get(), TrimKind::gradual_off) ==
-			TrimOutcome::sent);
+			TrimOutcome::busy, "a request was sent beside an unanswered one");
+		const auto until = std::chrono::steady_clock::now() +
+			std::chrono::seconds {10};
+		auto outcome = TrimOutcome::busy;
+		while (outcome == TrimOutcome::busy &&
+		       std::chrono::steady_clock::now() < until) {
+			std::this_thread::sleep_for(std::chrono::milliseconds {50});
+			outcome = trim_for_memory_pressure(emulator.get(),
+				TrimKind::gradual_off);
+		}
+		require(outcome == TrimOutcome::sent);
 	}) == Requests {"trim off"});
 
 	/* The application's request waits for its answer, and gets none. */
@@ -2996,25 +3001,52 @@ void aQuiesceWithNothingAheadWaitsTheWholeTrimWait()
 	require(took < std::chrono::seconds {8});
 }
 
+/* On a kernel without the socket pair a quiesce that follows a trim change the
+ * guest never answered waits out that request's time and then sends its sync on
+ * a replaced socket, with nothing left of its own wait. The guest answers the
+ * sync a moment later, as one that was only slow does: the sync is confirmed,
+ * and the quiesce still trims before it suspends. */
+void aQuiesceBehindAnExpiredTrimChangeStillTrims()
+{
+	using ::uml::runtime::TrimKind;
+	using ::uml::runtime::TrimOutcome;
+	using uml::emulator::testing::trim_for_memory_pressure;
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	console.silentToggles = true;
+	console.syncDelay = std::chrono::milliseconds {100};
+	require(console.requests(4U, [&] {
+		require(trim_for_memory_pressure(emulator.get(), TrimKind::gradual_on) ==
+			TrimOutcome::sent);
+		require(uml_emulator_quiesce(emulator.get(), nullptr) == 0);
+	}) == Requests {"trim on", "sync", "trim once", "suspend"});
+	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
+		== Requests {"wake"});
+}
+
 /* The wait for the reply is outside the lifecycle mutex, so a quiesce that
- * starts after the request was sent is heard while it waits. A request that
- * held the mutex would time out before the quiesce was heard. */
-void aQuiesceDoesNotWaitForAMemoryRequest()
+ * starts after the request was sent is not held up by it for longer than the
+ * reply takes. A kernel without the socket pair takes one request at a time,
+ * so the quiesce's own requests follow the reply. */
+void aQuiesceBesideAMemoryRequestWaitsForItsReply()
 {
 	const auto emulator = makeEmulator();
 	FakeGuestConsole console;
 	(void)installSteps(emulator.get());
 	(void)hibernationLog.take();
-	console.memory = FakeGuestConsole::Memory::deferred;
 	std::mutex mutex;
 	std::condition_variable changed;
 	bool asked {false};
 	console.onRequest = [&](const std::string &command) {
 		if (command != "mem")
 			return;
-		const std::lock_guard lock {mutex};
-		asked = true;
+		{
+			const std::lock_guard lock {mutex};
+			asked = true;
+		}
 		changed.notify_all();
+		/* Within the half second the request's reply is waited for. */
+		std::this_thread::sleep_for(std::chrono::milliseconds {150});
 	};
 	auto memory = askedMemory();
 	const auto heard = console.requests(4U, [&] {
@@ -3029,13 +3061,65 @@ void aQuiesceDoesNotWaitForAMemoryRequest()
 			uml_emulator_get_guest_memory(emulator.get(), &memory);
 		quiescing.join();
 		require(result == UML_EMULATOR_OK,
-			"the request was not answered while the quiesce was heard");
+			"the request was not answered beside the quiesce");
 	});
 	require(heard == Requests {"mem", "sync", "trim once", "suspend"});
 	require(memory.total_bytes == 2147483648ULL &&
 		memory.available_bytes == 1073741824ULL);
 	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
 		== Requests {"wake"});
+	(void)hibernationLog.take();
+}
+
+/* On the socket pair the requests are not serialized: a quiesce is heard while
+ * the "mem" waits, and the wait for the reply is outside the lifecycle mutex. A
+ * request that held the mutex would time out before the quiesce was heard. */
+void aQuiesceDoesNotWaitForAMemoryRequestOnThePair(
+	const uml::testing::PairGuest &guest)
+{
+	const auto emulator = makeEmulator();
+	(void)installSteps(emulator.get());
+	(void)hibernationLog.take();
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool asked {false};
+	std::thread console {[&] {
+		const auto mem = guest.expect("mem");
+		{
+			const std::lock_guard lock {mutex};
+			asked = true;
+		}
+		changed.notify_all();
+		const auto sync = guest.expect("sync");
+		/* Only now: the quiesce was heard while "mem" waited. */
+		require(guest.reply(mem.id, 0U,
+			std::string {FakeGuestConsole::memoryFigures}));
+		require(guest.reply(sync.id, 0U, "synced in 1 ms"));
+		const auto trim = guest.expect("trim once");
+		require(guest.reply(trim.id, 0U,
+			"trimmed 0 KiB in 0 ms, compacted in 40 ms, "
+			"released 0 KiB in 1 ms"));
+		const auto suspend = guest.expect("suspend");
+		require(guest.reply(suspend.id, 0U, "suspended"));
+		const auto wake = guest.expect("wake");
+		require(guest.reply(wake.id, 0U, "running"));
+	}};
+	auto memory = askedMemory();
+	std::thread quiescing {[&] {
+		std::unique_lock lock {mutex};
+		require(changed.wait_for(lock, std::chrono::seconds {10},
+			[&] { return asked; }), "the request never arrived");
+		lock.unlock();
+		require(uml_emulator_quiesce(emulator.get(), nullptr) == 0);
+	}};
+	const int result =
+		uml_emulator_get_guest_memory(emulator.get(), &memory);
+	quiescing.join();
+	require(result == UML_EMULATOR_OK,
+		"the request was not answered while the quiesce was heard");
+	require(memory.total_bytes == 2147483648ULL);
+	uml_emulator_resume(emulator.get());
+	console.join();
 	(void)hibernationLog.take();
 }
 
@@ -3072,6 +3156,13 @@ int main(int argc, char **argv)
 		aSuspendThatNeverAnsweredIsWokenAtTheResume();
 		return EXIT_SUCCESS;
 	}
+	/* Its own process: a run whose guest took the pair speaks to it alone. */
+	if (selected == "pair-memory") {
+		const uml::testing::PairGuest guest {run};
+		guest.greet();
+		aQuiesceDoesNotWaitForAMemoryRequestOnThePair(guest);
+		return EXIT_SUCCESS;
+	}
 	if (selected == "unheld-guest") {
 		aGuestThatCannotBeHeldKeepsItsLocks();
 		return EXIT_SUCCESS;
@@ -3091,6 +3182,10 @@ int main(int argc, char **argv)
 		aQuiesceWhoseSyncGetsNoReplySkipsTheTrim();
 		aFinalWritebackWithoutAReplyIsUnconfirmed();
 		aSyncBesideALongLifecycleCallIsUnconfirmed();
+		return EXIT_SUCCESS;
+	}
+	if (selected == "quiesce-expired-toggle") {
+		aQuiesceBehindAnExpiredTrimChangeStillTrims();
 		return EXIT_SUCCESS;
 	}
 	if (selected == "quiesce-spent-wait") {
@@ -3153,7 +3248,8 @@ int main(int argc, char **argv)
 	aPressureEndMetByALongLifecycleCallIsReplayedAtTheResume();
 	aPressureEndMetByAQuiesceThatLeavesTheGuestRunningIsSentWhenItEnds();
 	aPressureTrimBesideATrimChangeIsBusyThenSent();
-	aQuiesceDoesNotWaitForAMemoryRequest();
+	aQuiesceBesideAMemoryRequestWaitsForItsReply();
+	aQuiesceBehindAnExpiredTrimChangeStillTrims();
 	aResetLeftOnTheConsoleIsNoRequest();
 	aQuiesceBesideAPressureTrimThatSpentTheWaitSendsNoSecondTrim();
 	aQuiesceBesideAPressureTrimWaitsForWhatIsLeft();

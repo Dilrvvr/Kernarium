@@ -80,6 +80,20 @@ constexpr std::uint64_t unitsPerFrame = 1'000'000'000;
 // shorter than this is served in batches rather than woken for each one.
 constexpr auto minimumWake = std::chrono::microseconds(250);
 
+/* A guest waits for the answer to a control message, and one that comes late
+ * can cost it the stream: say which one it was. */
+void reportSlowAnswer(
+    std::span<const std::uint8_t> request, ClockTime::duration taken) noexcept
+{
+    constexpr auto slow = std::chrono::milliseconds {300};
+    if (taken < slow || request.size() < sizeof(protocol::Header))
+        return;
+    std::fprintf(stderr, "Audio: control message 0x%04x answered after %lld ms\n",
+        fromBytes<protocol::Header>(request).code,
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(taken).count()));
+}
+
 } // namespace
 
 VirtioSoundDevice::VirtioSoundDevice(
@@ -742,6 +756,9 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             // start counted for nothing.
             if (background_) {
                 const auto now = clock_->now();
+                // What was handed in while it only prepared sounds now.
+                if (prepared.audible)
+                    background_->noteHeard(now);
                 const auto period = playbackPeriod(stream);
                 const auto limit =
                     static_cast<std::int64_t>(outstandingLimit(stream));
@@ -905,10 +922,13 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
         stream.cushion.arrived(requestId);
     if (background_) {
         const bool silent = digitalSilence(pcm);
-        if (stream.state == StreamState::running)
+        if (stream.state == StreamState::running) {
+            if (!silent)
+                background_->noteHeard(clock_->now());
             countGiven(stream, silent);
-        else
+        } else {
             countPrepared(stream, silent);
+        }
     }
     if (enqueueResult == PlaybackEnqueueResult::discarded)
         pace(stream, requestId);
@@ -928,8 +948,12 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processQueue(
     settleIdle(clock_->now());
     syncCushion(clock_->now());
     switch (index) {
-    case protocol::controlQueue:
-        return processControl(request, responseCapacity);
+    case protocol::controlQueue: {
+        const auto asked = clock_->now();
+        auto answer = processControl(request, responseCapacity);
+        reportSlowAnswer(request, clock_->now() - asked);
+        return answer;
+    }
     case protocol::eventQueue:
         return {};
     case protocol::transmitQueue:
@@ -957,6 +981,7 @@ void VirtioSoundDevice::reset() noexcept
         streamActivity_ = ActivityEvent::released;
         silenceActivity_ = ActivityEvent::sound;
         background_->publishActivity({streamActivity_, silenceActivity_});
+        background_->forgetHeard();
         if (running)
             background_->report(ActivityEvent::stopped, 0);
         if (live)

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The Plasma desktop session. Nothing enables it: it runs only after someone asks for it
+# (kernarium-session-switch@desktop.service, started by steamos-session-select), and it never
+# runs together with the gaming session, which owns the same seat and screen. However it ends,
+# Steam's session is started (a logout through Plasma ends it successfully; a failure goes through
+# the one failure handler), so the screen is never left black.
+[Unit]
+Description=Plasma desktop session
+After=systemd-user-sessions.service network.target
+Wants=network.target
+RequiresMountsFor=/home /var
+Conflicts=getty@tty1.service steam-gaming.service
+OnSuccess=kernarium-session-switch@gaming.service
+OnFailure=kernarium-session-recover.service
+
+[Service]
+User=deck
+PAMName=login
+# pam_systemd hands a local session CAP_WAKE_ALARM as an ambient capability, and bubblewrap
+# (Flatpak's sandbox) refuses to start from a process that holds a capability without being setuid.
+# Without that one capability in the bounding set no process of the session holds any, and the
+# setuid helpers (FUSE for AppImage files, sudo) keep the rest.
+CapabilityBoundingSet=~CAP_WAKE_ALARM
+# The image keeps no crash dumps: a crash of Steam's helpers left a file of tens of megabytes on the data
+# disk each time. Soft and hard limit are both zero, so no program of the session can raise it.
+LimitCORE=0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+WorkingDirectory=~
+TTYPath=/dev/tty1
+StandardInput=tty
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+# A session another one left on the seat is ended first, and waited for.
+ExecStartPre=+/usr/local/libexec/kernarium-session clear-seat
+ExecStart=/usr/local/bin/kernarium-desktop-session
+# The session script answers the stop request it forwards with 128 + SIGTERM.
+SuccessExitStatus=143
+TimeoutStartSec=150
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal

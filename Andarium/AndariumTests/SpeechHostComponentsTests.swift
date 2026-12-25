@@ -22,6 +22,7 @@ struct SpeechHostComponentsTests {
             case .attemptFailed: Issue.record("unexpected failed connection")
             case .opened(let epoch): opened.append(epoch)
             case .closed(let epoch): closed.append(epoch)
+            case .lost: Issue.record("the app closed the connection, the guest did not")
             case .frame(let epoch, let data): frames.append((epoch, data))
             }
         }
@@ -252,6 +253,215 @@ struct SpeechHostComponentsTests {
         #expect(renderer.prepare(voice: a, token: 7, prewarm: false) == .afterStop)
     }
 
+    @Test func aPrewarmWarmsTheVoiceOnBothSynthesizersSoAStopFindsTheOtherWarm() async throws {
+        let voice = try installedVoices(count: 1)[0]
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(makeSynthesizer: {
+            let synth = ControlledSpeechSynthesizer()
+            synths.append(synth)
+            return synth
+        })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64) {
+            renderer.render(
+                "1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+        }
+        func complete(slot: Int, write: Int, count: Int) async throws {
+            try #require(synths.indices.contains(slot) && synths[slot].writes.indices.contains(write))
+            try synths[slot].emit(write: write, frames: 64)
+            try synths[slot].emit(write: write, frames: 0)
+            try await until { finished == count }
+        }
+
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: true) == .cold)
+        render(1)
+        try await complete(slot: 0, write: 0, count: 1)
+        // The second pre-warm goes to the synthesizer the voice is cold on.
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: true) == .cold)
+        render(2)
+        try await complete(slot: 1, write: 0, count: 2)
+        #expect(synths.count == 2)
+        // Both are warm now, and repeated requests alternate.
+        #expect(renderer.prepare(voice: voice, token: 3, prewarm: true) == .warm)
+        render(3)
+        try await complete(slot: 0, write: 1, count: 3)
+        #expect(renderer.prepare(voice: voice, token: 4, prewarm: true) == .warm)
+        render(4)
+        try await complete(slot: 1, write: 1, count: 4)
+        // A pre-warm leaves speech on its own synthesizer, and a stop finds the other one warm.
+        #expect(renderer.prepare(voice: voice, token: 5, prewarm: false) == .warm)
+        render(5)
+        renderer.stop(token: 5)
+        #expect(renderer.prepare(voice: voice, token: 6, prewarm: false) == .afterStop)
+    }
+
+    @Test func aVoiceIsWarmOnlyForAWhileAfterTheSynthesizerRenderedIt() async throws {
+        let voice = try installedVoices(count: 1)[0]
+        let clock = Mutex<TimeInterval>(0)
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(
+            now: { clock.withLock { $0 } },
+            makeSynthesizer: {
+                let synth = ControlledSpeechSynthesizer()
+                synths.append(synth)
+                return synth
+            })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64, write: Int) async throws {
+            renderer.render(
+                "Test.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+            try synths[0].emit(write: write, frames: 64)
+            try synths[0].emit(write: write, frames: 0)
+            try await until { finished == Int(token) }
+        }
+
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: false) == .cold)
+        try await render(1, write: 0)
+        clock.withLock { $0 = SpeechWarmth.lifetime }
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: false) == .warm)
+        try await render(2, write: 1)
+        // A render renews the warmth, and one more second than its lifetime after the last render it is gone.
+        clock.withLock { $0 = 2 * SpeechWarmth.lifetime + 1 }
+        #expect(renderer.prepare(voice: voice, token: 3, prewarm: false) == .cold)
+    }
+
+    @Test func eachSynthesizerAgesAVoiceOnItsOwnAndAPrewarmRenewsTheOneThatIsDue() async throws {
+        let voices = try installedVoices(count: 2)
+        let voice = voices[0]
+        let clock = Mutex<TimeInterval>(0)
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(
+            now: { clock.withLock { $0 } },
+            makeSynthesizer: {
+                let synth = ControlledSpeechSynthesizer()
+                synths.append(synth)
+                return synth
+            })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64, text: String = "1.") {
+            renderer.render(
+                text, rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+        }
+        func complete(slot: Int, write: Int, count: Int) async throws {
+            try #require(synths.indices.contains(slot) && synths[slot].writes.indices.contains(write))
+            try synths[slot].emit(write: write, frames: 64)
+            try synths[slot].emit(write: write, frames: 0)
+            try await until { finished == count }
+        }
+        func at(_ time: TimeInterval) { clock.withLock { $0 = time } }
+
+        #expect(renderer.keepWarmDue(for: voice) == [])
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: true) == .cold)
+        render(1)
+        try await complete(slot: 0, write: 0, count: 1)
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: true) == .cold)
+        render(2)
+        try await complete(slot: 1, write: 0, count: 2)
+        #expect(renderer.keepWarmDue(for: voice) == [SpeechWarmth.refresh, SpeechWarmth.refresh])
+
+        // Nothing is due at 100 s, so the pre-warm alternates and renews the synthesizer it did not use last.
+        at(100)
+        #expect(renderer.prepare(voice: voice, token: 3, prewarm: true) == .warm)
+        render(3)
+        try await complete(slot: 0, write: 1, count: 3)
+        #expect(renderer.keepWarmDue(for: voice) == [100 + SpeechWarmth.refresh, SpeechWarmth.refresh])
+
+        // At 125 s only the other synthesizer is due, and the pre-warm goes to it.
+        at(125)
+        #expect(renderer.prepare(voice: voice, token: 4, prewarm: true) == .warm)
+        render(4)
+        try await complete(slot: 1, write: 1, count: 4)
+        #expect(renderer.keepWarmDue(for: voice) == [100 + SpeechWarmth.refresh, 125 + SpeechWarmth.refresh])
+
+        // At 300 s the first synthesizer last rendered the voice 200 s ago, and the second 175 s ago.
+        at(300)
+        #expect(renderer.prepare(voice: voice, token: 5, prewarm: false) == .cold)
+        render(5, text: "Test.")
+        renderer.stop(token: 5)
+        #expect(renderer.prepare(voice: voice, token: 6, prewarm: false) == .afterStop)
+        renderer.stop(token: 6)
+        at(306)
+        #expect(renderer.prepare(voice: voice, token: 7, prewarm: false) == .coldAfterStop)
+
+        // A voice the renderer no longer retains keeps no time, and a voice it never rendered has none.
+        #expect(renderer.keepWarmDue(for: voices[1]) == [])
+        renderer.retainVoices([])
+        #expect(renderer.keepWarmDue(for: voice) == [])
+    }
+
+    @Test func aSynthesizerThatSpeechReplacedIsDueToRepairAtAFixedTimeHoweverOftenTheOtherOneSpeaks() async throws {
+        let voice = try installedVoices(count: 1)[0]
+        let clock = Mutex<TimeInterval>(0)
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(
+            now: { clock.withLock { $0 } },
+            makeSynthesizer: {
+                let synth = ControlledSpeechSynthesizer()
+                synths.append(synth)
+                return synth
+            })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64, text: String) {
+            renderer.render(
+                text, rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+        }
+        func complete(slot: Int, write: Int, count: Int) async throws {
+            try #require(synths.indices.contains(slot) && synths[slot].writes.indices.contains(write))
+            try synths[slot].emit(write: write, frames: 64)
+            try synths[slot].emit(write: write, frames: 0)
+            try await until { finished == count }
+        }
+
+        // A pre-warm renders the voice on the first synthesizer. The next one starts on the second, and speech
+        // preempts it, which replaces that synthesizer.
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: true) == .cold)
+        render(1, text: "1.")
+        try await complete(slot: 0, write: 0, count: 1)
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: true) == .cold)
+        render(2, text: "1.")
+        renderer.cancelPrewarm(token: 2)
+        #expect(renderer.keepWarmDue(for: voice) == [SpeechWarmth.refresh, SpeechWarmth.refresh])
+
+        // The synthesizer that is left speaks every minute, and the other one stays due where it was.
+        for minute in 1...5 {
+            let time = TimeInterval(60 * minute)
+            clock.withLock { $0 = time }
+            let token = UInt64(2 + minute)
+            #expect(renderer.prepare(voice: voice, token: token, prewarm: false) == .warm)
+            render(token, text: "Test.")
+            try await complete(slot: 0, write: minute, count: 1 + minute)
+            #expect(
+                renderer.keepWarmDue(for: voice) == [time + SpeechWarmth.refresh, SpeechWarmth.refresh], "\(minute)")
+        }
+
+        // The repair is a pre-warm on the replaced synthesizer, which then ages on its own.
+        clock.withLock { $0 = 305 }
+        #expect(renderer.prepare(voice: voice, token: 8, prewarm: true) == .cold)
+        render(8, text: "1.")
+        try await complete(slot: 2, write: 0, count: 7)
+        #expect(renderer.keepWarmDue(for: voice) == [300 + SpeechWarmth.refresh, 305 + SpeechWarmth.refresh])
+    }
+
     private func installedVoices(count: Int) throws -> [SpeechVoice] {
         var seen = Set<String>()
         var voices: [SpeechVoice] = []
@@ -275,6 +485,13 @@ struct SpeechHostComponentsTests {
             let listed = inventory.first { $0.identifier == voice.identifier }
             #expect(listed?.tag == voice.language)
             #expect(listed?.eligible == eligible)
+            // The system's own choice for the language is the flagged voice, and only one per tag is.
+            #expect(
+                listed?.systemChoice
+                    == (AVSpeechSynthesisVoice(language: voice.language)?.identifier == voice.identifier))
+        }
+        for tag in Set(inventory.map(\.tag)) {
+            #expect(inventory.filter { $0.tag == tag && $0.systemChoice }.count <= 1, "\(tag)")
         }
     }
 
@@ -450,30 +667,6 @@ struct SpeechHostComponentsTests {
         #expect(SpeechSilentCheck.result(for: next, defaults: defaults) == nil)
     }
 
-    @Test func defaultWriteRequiresUnsetAndKeepsInstanceMarker() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let writer = SpeechDefaultWriter()
-        var commands: [String] = []
-        var setting = "other.engine\n"
-        func shell(_ command: String, _: Duration) -> ShellResult {
-            commands.append(command)
-            return ShellResult(stdout: Data(setting.utf8), exitCode: 0)
-        }
-        await writer.apply(in: directory, offered: true, passed: true, canAskGuest: { true }, shell: shell)
-        #expect(commands.isEmpty)
-        await writer.apply(in: directory, offered: true, passed: true, enabled: true, canAskGuest: { true }, shell: shell)
-        #expect(commands == [SpeechDefaultWrite.read])
-        setting = "null\n"
-        await writer.apply(in: directory, offered: true, passed: true, enabled: true, canAskGuest: { true }, shell: shell)
-        let expected = [SpeechDefaultWrite.read, SpeechDefaultWrite.read, SpeechDefaultWrite.write]
-        #expect(commands == expected)
-        await SpeechDefaultWriter().apply(in: directory, offered: true, passed: true, enabled: true,
-                                          canAskGuest: { true }, shell: shell)
-        #expect(commands == expected)
-    }
-
     @Test func selectedVoiceIsNamedAndMacLeavesTheAudioSessionPropertyAlone() throws {
         var assigned: [Bool] = []
         SpeechRenderer.configureAudioSession(onMac: true) { assigned.append($0) }
@@ -486,6 +679,48 @@ struct SpeechHostComponentsTests {
         let utterance = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 100, pitch: 100))
         #expect(utterance.voice?.identifier == voice.identifier)
         #expect(!utterance.prefersAssistiveTechnologySettings)
+        #expect(utterance.rate == 0.5)
+    }
+
+    @Test func theSystemsChoiceSpeaksAsTheLanguageVoiceWithAssistiveSettingsAndNeverTheDefaultRate() throws {
+        let voice = try #require(AVSpeechSynthesisVoice(language: "en-US"))
+        let utterance = SpeechRenderer.utterance(
+            "Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 100, pitch: 100),
+            languageTag: "en-US")
+        #expect(utterance.voice?.identifier == voice.identifier)
+        #expect(utterance.prefersAssistiveTechnologySettings)
+        #expect(utterance.rate != AVSpeechUtteranceDefaultSpeechRate)
+        #expect(abs(utterance.rate - AVSpeechUtteranceDefaultSpeechRate) < 1e-6)
+        let fast = SpeechRenderer.utterance(
+            "Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 185, pitch: 100),
+            languageTag: "en-US")
+        #expect(abs(fast.rate - 0.65) < 1e-5)
+        let slow = SpeechRenderer.utterance(
+            "Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 10, pitch: 100),
+            languageTag: "en-US")
+        #expect(slow.rate == AVSpeechUtteranceMinimumSpeechRate)
+    }
+
+    @Test func onlyTheSystemsChoiceRendersWithAssistiveSettings() async throws {
+        let inventory = SpeechRenderer.availableVoices().filter(\.eligible)
+        let choice = try #require(inventory.first { $0.tag == "en-US" && $0.systemChoice })
+        let other = try #require(inventory.first { $0.tag == "en-US" && !$0.systemChoice })
+        let synth = ControlledSpeechSynthesizer()
+        let renderer = SpeechRenderer(makeSynthesizer: { synth })
+        defer { renderer.release() }
+        let rate = SpeechRate(rate: 100, pitch: 100)
+        for (token, voice) in [(UInt64(1), choice), (2, other), (3, choice)] {
+            try #require(renderer.prepare(voice: voice, token: token, prewarm: token == 3) != nil)
+            renderer.render("Test.", rate: rate, token: token, room: nil, submitted: {}) { _, _ in }
+            renderer.stop(token: token)
+        }
+        try #require(synth.utterances.count == 3)
+        #expect(synth.utterances.map(\.prefersAssistiveTechnologySettings) == [true, false, true])
+        #expect(synth.utterances[0].voice?.identifier == choice.identifier)
+        #expect(synth.utterances[1].voice?.identifier == other.identifier)
+        #expect(synth.utterances[2].voice?.identifier == choice.identifier)
+        // The pre-warm render, which warms the voice that speaks, builds the same utterance.
+        #expect(synth.utterances.map { $0.rate == AVSpeechUtteranceDefaultSpeechRate } == [false, true, false])
     }
 
     private func until(_ condition: () -> Bool) async throws {
@@ -538,11 +773,13 @@ private nonisolated struct SmallSendBuffer: GuestStreamOpener {
 @MainActor
 final class ControlledSpeechSynthesizer: SpeechSynthesizing {
     private(set) var writes: [@Sendable (AVAudioBuffer) -> Void] = []
+    private(set) var utterances: [AVSpeechUtterance] = []
     private var markerCallbacks: [@Sendable ([AVSpeechSynthesisMarker]) -> Void] = []
     private(set) var stops = 0
 
     func write(_ utterance: AVSpeechUtterance, buffer: @escaping @Sendable (AVAudioBuffer) -> Void,
                markers: @escaping @Sendable ([AVSpeechSynthesisMarker]) -> Void) {
+        utterances.append(utterance)
         writes.append(buffer)
         markerCallbacks.append(markers)
     }

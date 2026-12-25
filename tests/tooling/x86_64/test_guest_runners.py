@@ -67,13 +67,16 @@ def options(*lines: str) -> str:
 
 
 # Each runner: the options argparse lists, its positivity message, and the
-# probes it compiles (source, then each binary with its target flags).
+# probes it compiles: a source with each binary and its target flags, or a
+# tuple of those when it compiles several sources.
 RUNNERS = {
     "smoke": (options(TIMEOUT), "timeout must be positive", None),
     "fenv": (
-        options(TIMEOUT).replace(ROOTFS, f"{ROOTFS}       x86-64 image with g++ and glibc"),
+        options(compiler(BOTH), TIMEOUT).replace(
+            ROOTFS, f"{ROOTFS}       x86-64 image with g++ and glibc"
+        ),
         "timeout must be positive",
-        None,
+        ("fp_env_probe.cpp", (("fp-env-probe", X86_64), ("fp-env-probe32", I386))),
     ),
     "code_change": (
         options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
@@ -95,31 +98,76 @@ RUNNERS = {
         "timeout must be positive",
         ("guest_fork_flush.cpp", (("fork-flush-probe", X86_64),)),
     ),
-    "page_cache_flush": (
-        options(compiler(ONE), f"{TIMEOUT}     boot timeout"),
+    "i386_abi": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("page_cache_flush_probe.cpp", (("page-cache-flush-probe", X86_64),)),
+        ("i386_abi_probe.cpp", (("i386-abi-probe", I386),)),
+    ),
+    "smc": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
+        "timeout must be positive",
+        ("smc_probe.cpp", (("smc-probe", X86_64), ("smc-probe32", I386))),
+    ),
+    "page_cache_flush": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
+        "timeout must be positive",
+        (
+            "page_cache_flush_probe.cpp",
+            (("page-cache-flush-probe", X86_64), ("page-cache-flush-probe32", I386)),
+        ),
     ),
     "pinned_code_write": (
-        options(compiler(ONE), f"{TIMEOUT}     boot timeout"),
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("pinned_code_write_probe.cpp", (("pinned-code-write-probe", X86_64),)),
+        (
+            "pinned_code_write_probe.cpp",
+            (("pinned-code-write-probe", X86_64), ("pinned-code-write-probe32", I386)),
+        ),
+    ),
+    "int80": (
+        options(compiler(BOTH), TIMEOUT),
+        "timeout must be positive",
+        ("int80_probe.cpp", (("int80-probe", X86_64), ("int80-probe32", I386))),
     ),
     "rflags": (
         options(compiler(BOTH), TIMEOUT),
         "timeout must be positive",
         ("rflags_probe.cpp", (("rflags-probe", X86_64), ("rflags-probe32", I386))),
     ),
-    "mm_shared": (
-        options(compiler(ONE), TIMEOUT),
+    "segments": (
+        options(compiler(BOTH), TIMEOUT),
         "timeout must be positive",
-        # No -mno-red-zone: the probe has always been built without it.
-        ("mm_shared_probe.cpp", (("mm-shared-probe", X86_64[:1]),)),
+        (
+            ("segment_base_probe.cpp", (("segment-base-probe", X86_64),)),
+            ("segment_thread_probe.cpp", (("segment-thread-probe", X86_64),)),
+            ("i386_selector_probe.cpp", (("i386-selector-probe", I386),)),
+        ),
+    ),
+    "mm_shared": (
+        options(compiler(BOTH), TIMEOUT),
+        "timeout must be positive",
+        # No -mno-red-zone: the x86-64 probe has always been built without it.
+        ("mm_shared_probe.cpp", (("mm-shared-probe", X86_64[:1]), ("mm-shared-probe32", I386))),
     ),
     "vnni": (
         options(compiler(ONE), TIMEOUT),
         "timeout must be positive",
         ("vnni_probe.cpp", (("vnni-probe", X86_64),)),
+    ),
+    "vaes": (
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
+        ("vaes_probe.cpp", (("vaes-probe", X86_64),)),
+    ),
+    "vpclmulqdq": (
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
+        ("vpclmulqdq_probe.cpp", (("vpclmulqdq-probe", X86_64),)),
+    ),
+    "rdtscp": (
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
+        ("rdtscp_probe.cpp", (("rdtscp-probe", X86_64),)),
     ),
     "tso_litmus": (
         options(
@@ -237,7 +285,8 @@ def check_runner(
 
     if probes is None:
         return
-    source, binaries = probes
+    builds = [probes] if isinstance(probes[0], str) else probes
+    compiled = [(source, *binary) for source, binaries in builds for binary in binaries]
     log = scratch / "compiler.log"
     log.write_text("")
     fake = scratch / "fake-clang"
@@ -255,7 +304,7 @@ def check_runner(
             "--timeout",
             "1",
         ],
-        {**environment, "FAKE_COMPILER_LOG": str(log), "FAKE_COMPILER_FAIL_AT": str(len(binaries))},
+        {**environment, "FAKE_COMPILER_LOG": str(log), "FAKE_COMPILER_FAIL_AT": str(len(compiled))},
     )
     failures.check(
         result.returncode != 0 and "CalledProcessError" in result.stderr,
@@ -263,7 +312,9 @@ def check_runner(
         f"{result.returncode} {result.stderr[-300:]!r}",
     )
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    expected = [[*target, *COMMON_FLAGS, source, "-o", binary] for binary, target in binaries]
+    expected = [
+        [*target, *COMMON_FLAGS, source, "-o", binary] for source, binary, target in compiled
+    ]
     # The source and the output sit in the repository and a temporary
     # directory; their names are what a probe's bytes and its guest path pin.
     calls = [

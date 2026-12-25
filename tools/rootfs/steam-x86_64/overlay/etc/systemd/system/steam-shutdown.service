@@ -12,6 +12,8 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/true
 ExecStop=/usr/local/libexec/steam-shutdown
+# The helper runs the Steam client, which leaves no core file, as the session's units say.
+LimitCORE=0
 TimeoutStopSec=55
 
 [Install]

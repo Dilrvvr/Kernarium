@@ -169,6 +169,21 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// Android's screen is polled this often while the edge waits for it.
     private static let displayPoll: TimeInterval = 0.02
 
+    #if NO_BACKGROUND_MODES
+    // No sound plays behind the screen in this build, so the vCPUs are never
+    // raised for one and the output is told no cushion: what it plays in front
+    // is what it always played.
+    nonisolated static var launchRaisesQoS: Bool { false }
+    nonisolated static var launchCushionMilliseconds: Int { 0 }
+    #else
+    nonisolated static var launchRaisesQoS: Bool {
+        BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment)
+    }
+    nonisolated static var launchCushionMilliseconds: Int {
+        AudioCushionLaunch.milliseconds(in: ProcessInfo.processInfo.environment)
+    }
+    #endif
+
     private let queue: DispatchQueue
     private let bound: GuestGPUHoldBound
     /// The runtime's hold that waits for the guest's GPU requests to be quiet,
@@ -202,6 +217,7 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// Closes the microphone (true) or gives it back as the person's switch
     /// says (false).
     private let microphone: @MainActor (Bool) -> Void
+    #if !NO_BACKGROUND_MODES
     /// Sends a command through the media channel, which is made after the
     /// controller this serves.
     var dispatch: @MainActor (AndroidMediaOp, String) -> Void = { _, _ in }
@@ -214,13 +230,14 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// The run's freezer, made at its first hold that keeps the guest running
     /// and dropped when the run ends.
     private var freezing: HeldGPUFreezeSession?
+    #endif
 
     init(
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
         trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
         raising: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_background_qos($0 ? 1 : 0) },
-        raisesQoS: Bool = BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment),
-        cushionMilliseconds: Int = AudioCushionLaunch.milliseconds(in: ProcessInfo.processInfo.environment),
+        raisesQoS: Bool = LiveMediaEffects.launchRaisesQoS,
+        cushionMilliseconds: Int = LiveMediaEffects.launchCushionMilliseconds,
         settingCushion: @escaping @Sendable (UInt32) -> Int32 = { kernarium_runtime_loader_set_audio_cushion($0) },
         commandingCushion: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_audio_cushion_command($0) },
         gpuHoldWhenIdle: @escaping @Sendable (UInt32, UInt32) -> GuestGPUIdleHold = {
@@ -246,6 +263,14 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         self.microphone = microphone
     }
 
+    #if NO_BACKGROUND_MODES
+    // No guest runs behind the screen in this build: the policy never keeps
+    // one (`NO_BACKGROUND_MODES`), and the holds that serve a kept guest have
+    // nothing to do.
+    func armGuestGPUHold(after seconds: TimeInterval) {}
+
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) {}
+    #else
     func armGuestGPUHold(after seconds: TimeInterval) {
         bound.arm(after: seconds, now: now())
     }
@@ -274,6 +299,7 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     private static func milliseconds(_ seconds: TimeInterval) -> UInt32 {
         UInt32(min(max((seconds * 1000).rounded(), 0), Double(UInt32.max)))
     }
+    #endif
 
     var guestDisplayActive: Bool? {
         let answer = kernarium_runtime_loader_guest_display_active()
@@ -365,6 +391,13 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         if result != 0 { print("Andarium: guest sound could not be told the media session is \(paused ? "paused" : "playing") (\(result))") }
     }
 
+    #if NO_BACKGROUND_MODES
+    // No window, no media channel and no kept guest to freeze waiters of: the
+    // freezing the policy's defaults leave out.
+    func stopPictureInPicture() {}
+
+    func dispatchMedia(_ op: AndroidMediaOp, package: String) {}
+    #else
     func stopPictureInPicture() {
         stopWindow()
     }
@@ -413,8 +446,10 @@ final class LiveMediaEffects: MediaBackgroundEffects {
             }
         }
     }
+    #endif
 }
 
+#if !NO_BACKGROUND_MODES
 /// The guest's sound, as the runtime reports it, for the policy. The runtime's
 /// events are hints and its state is one query away: each hint, and each edge
 /// the policy decides at, reads the state and gives the policy what changed
@@ -437,18 +472,13 @@ final class AudioActivityBridge {
         self.tell = tell
     }
 
-    static func runtimeState() -> (stream: Int32, silence: Int32)? {
-        var stream: Int32 = 0
-        var silence: Int32 = 0
-        guard kernarium_runtime_loader_audio_activity(&stream, &silence) == 0 else { return nil }
-        return (stream, silence)
-    }
+    static func runtimeState() -> (stream: Int32, silence: Int32)? { LiveMedia.runtimeAudioState() }
 
     /// Receives the runtime's events, which the loader delivers on the main
     /// queue in the order they happened.
     func install() {
-        kernarium_runtime_loader_set_audio_activity_handler { @Sendable [weak self] _, _ in
-            MainActor.assumeIsolated { self?.sync() }
+        kernarium_runtime_loader_set_audio_activity_handler { @Sendable [weak self] event, _ in
+            MainActor.assumeIsolated { self?.sync(hint: event) }
         }
         sync()
     }
@@ -469,18 +499,27 @@ final class AudioActivityBridge {
     /// the host looked is told as both: the stop alone, which the policy
     /// ignores from a stream it never saw run, would lose the sound window
     /// that follows every sound, and the host's own time of telling is the time
-    /// of the stop (the runtime's state has none).
-    func sync() {
+    /// of the stop (the runtime's state has none). `hint` is the event this
+    /// look was asked for, if one was: after a stop or a release the policy
+    /// heard, a sound that ended before the look leaves the state as it was,
+    /// and only its start's hint says that there was one. A sound that an
+    /// earlier look already told may then be told again, which keeps its
+    /// window a little longer: better than losing the next sound.
+    func sync(hint: Int32? = nil) {
         guard let state = query() else { return }
-        if state.stream != stream {
-            let wasRunning = stream == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED)
+        let started = Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED)
+        let wasRunning = stream == started
+        let endedUnseen = hint == started && !wasRunning && state.stream != started
+        if state.stream != stream || endedUnseen {
             stream = state.stream
             switch state.stream {
-            case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED): tell(.outputStarted)
+            case started: tell(.outputStarted)
             case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED):
                 if !wasRunning { tell(.outputStarted) }
                 tell(.outputStopped)
-            default: tell(.outputReleased)
+            default:
+                if endedUnseen { tell(.outputStarted) }
+                tell(.outputReleased)
             }
         }
         if state.silence != silence {
@@ -563,3 +602,5 @@ final class AudioSessionObserver {
         }
     }
 }
+
+#endif

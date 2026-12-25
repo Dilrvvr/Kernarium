@@ -53,6 +53,11 @@ Privacy permissions use code-signing identifier `uml-darwin` (attributed to the
 launching app/terminal) unless re-signed with `codesign` to bind the bundle
 identifier.
 
+To time first shader compiles, give a test launcher (`uml-darwin-input-test`
+and its like) `--cold-metal-cache`: the launch compiles into an empty Metal
+shader cache of its own and removes it as it ends, leaving the launchers'
+shared cache as it is. Product launchers refuse the option.
+
 The emulator library chooses no guest init or network. Linux products embed the
 boot base archive and build a per-run initramfs unless `init=` or `initrd=` is
 passed ([boot ramdisk contract](../tools/rootfs/boot-ramdisk/README.md)). The
@@ -123,12 +128,27 @@ leaves the guest's `eth0` without carrier or a default route.
 - **DNS and path changes:** the provider answers guest DNS via the host system
   resolver with SLiRP's DNS proxy off (avoiding Local Network prompts for
   router queries; negative lookups return `SERVFAIL` while the host has no
-  network path). Guest TCP connections bound to lost host interface addresses
-  are reset after a stability hold (`slirp/address_reset.hpp`).
+  network path; a missing name is `NXDOMAIN` when it has neither an A nor an
+  AAAA record and `NOERROR` with no answer otherwise, because the system
+  resolver reports both as "no such record"; for the root name that report is
+  always `NOERROR`). A service name under `.local` (one with a label that
+  begins with `_`) is `NXDOMAIN` with no look up, so that only local discovery
+  asks the local network; a host name under `.local` is looked up. Guest TCP connections bound to lost host interface
+  addresses are reset after a stability hold (`slirp/address_reset.hpp`).
 - **Counters and multicast:** DNS, DHCP and TCP outcomes are counted as numbers
   only—never addresses, ports or names—for the session record
-  (`slirp/network_counters.hpp`). Guest IPv4 multicast is dropped; Local
-  Network permission is triggered only when the guest reaches the local network.
+  (`slirp/network_counters.hpp`). Guest IPv4 multicast never leaves the virtual
+  link; Local Network permission is triggered only when the guest reaches the
+  local network.
+- **Local discovery:** off until the host names DNS service types
+  (`uml_slirp_net_set_discovery`, also while the guest runs). The guest's
+  multicast DNS questions about those types are then answered from the system's
+  DNS service discovery (`slirp/mdns_bridge.hpp`); its announcements and its
+  questions about other types are dropped. The host asks the system only after
+  the guest does, and stops some time after the guest's last question. It looks
+  up only names of the local domain, over the local link, and takes back what it
+  told the guest about a type that leaves the list. An iOS application declares
+  the same types under `NSBonjourServices`.
 - **Host isolation:** the guest cannot reach the host machine
   (`disable_host_loopback` plus refusal of TCP, UDP and ICMP to any host
   interface address, broadcast or `127.0.0.1`, failing closed if the host

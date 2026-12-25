@@ -21,8 +21,8 @@ extension ClipboardHost {
     /// press. Lifts the keys Android holds (K9) and forgets the physical ones.
     public func hardwareKeysReleased() {
         turn {
-            invalidate() // P-invalidate, so no queued key is delivered after the lift
-            liftKeys() // K9
+            invalidate()  // P-invalidate, so no queued key is delivered after the lift
+            liftKeys()  // K9
             // UIKit cancelled the presses, so no V release will come to pass up.
             vTaken = false
         }
@@ -126,23 +126,30 @@ extension ClipboardHost {
                 send(metaEvent(false))
                 metaDown = false
             }
-            // Only other processes' pasteboard changes may occur between c1, the read and c2.
-            let c1 = count()
+            guard queue.count < Limits.queue else {
+                failed()
+                return
+            }
+            // What the person types while the read is under way waits behind it.
+            chordNumber += 1
+            let number = chordNumber
+            queue.append(.reading(number, pressTime: env.now, tag))
+            env.readChord { [weak self] found in self?.chordRead(number, found) }
+        }
+    }
+
+    /// The read of the Cmd-V `number` ended. One that the machine gave up on is not there any more.
+    private func chordRead(_ number: Int, _ found: ClipboardChordRead) {
+        turn {
+            guard
+                let index = queue.firstIndex(where: { entry in
+                    if case .reading(number, _, _) = entry { true } else { false }
+                }), case .reading(_, let pressTime, let entryTag) = queue[index]
+            else { return }
             var text = Snapshot.Text.none
-            if env.pasteboardHasStrings, let body = env.readPasteboardText() {
-                text = body.withinCap ? .text(body) : .tooLarge
-            }
-            let c2 = count()
-            let snapshot = Snapshot(text: text, readCount: c1 == c2 ? c1 : nil)
-            if queueActive || set != nil || phase != .live {
-                if queue.count >= Limits.queue {
-                    failed()
-                } else {
-                    queue.append(.gesture(snapshot, pressTime: env.now, tag))
-                }
-            } else {
-                startPaste(snapshot, pressTime: env.now)
-            }
+            if let body = found.body { text = body.withinCap ? .text(body) : .tooLarge }
+            queue[index] = .gesture(Snapshot(text: text, readCount: found.count), pressTime: pressTime, entryTag)
+            flush()
         }
     }
 
@@ -169,18 +176,51 @@ extension ClipboardHost {
         }
     }
 
-    /// Whether a copy on this device is to be offered to the person now (O1): the Paste control is available, the
-    /// pasteboard's count is not the run's baseline (H0a), not the count last offered and not the one the host
-    /// itself wrote, and the pasteboard holds text. Only the count and `hasStrings` are read, never the content.
-    /// A true answer marks the count as offered; the application asks on activation, when the link opens and while
-    /// it is in front.
-    public func pasteOfferDue() -> Bool {
+    /// The counts whose text a look does not ask for: the run's baseline, the one last offered and the one the host
+    /// itself wrote; while copies go by themselves, also the one read already, unless it is read now or its text waits
+    /// to go. Nil until the run's first look is over, which is for the count alone.
+    public var settledCounts: Set<Int>? {
+        guard firstLookOver || Self.offersACopyFromBeforeTheRun else { return nil }
+        var counts = Set([offerBaseline, lastOffered, ownWriteCount].compactMap(\.self))
+        if automatic, readStop == nil {
+            // A copy is read whether or not it was offered, and one that could not go is offered.
+            if let lastOffered, lastOffered != cardFor { counts.remove(lastOffered) }
+            if let lastRead { counts.insert(lastRead) }
+            if let cardFor, cardFor != lastOffered { counts.remove(cardFor) }
+        } else if automatic, let lastDelivered {
+            counts.insert(lastDelivered)
+        }
+        // While a read is out or its text waits to go, a look says whether there is text there still.
+        if let count = automaticText?.count ?? automaticRead?.count { counts.remove(count) }
+        return counts
+    }
+
+    /// The application looked at the pasteboard. The `count` that the run's first look found is the offer's baseline.
+    /// Nil says that it cannot be one, because a copy may have been made while the look waited: the text that is there
+    /// is offered then, also when it is older than the run, since a copy that is never offered is the worse mistake.
+    public func lookedAtPasteboard(count: Int?) {
         turn {
-            guard controlAvailable else { return false }
-            let c = count()
-            guard c != offerBaseline, c != lastOffered, c != ownWriteCount, env.pasteboardHasStrings else {
+            if startCountOwed {
+                takeBaseCount()
+                startCountOwed = baseCount.count == nil
+            }
+            guard capability, !firstLookOver, !Self.offersACopyFromBeforeTheRun else { return }
+            firstLookOver = true
+            offerBaseline = count
+        }
+    }
+
+    /// Whether a copy on this device is to be offered to the person now (O1), by what a look at the pasteboard
+    /// found: the Paste control is available, `count` is not settled and the pasteboard holds text. The look is the
+    /// application's, because it may take as long as the system's pasteboard service does; it reads the count and
+    /// `hasStrings`, never the content. A true answer marks the count as offered.
+    public func pasteOfferDue(count c: Int, hasStrings: Bool) -> Bool {
+        turn {
+            guard controlAvailable, hasStrings, operation == nil, settledCounts?.contains(c) == false else {
                 return false
             }
+            // While copies go by themselves the control is for one that could not.
+            if automatic, readStop == nil || c == lastDelivered, c != cardFor { return false }
             lastOffered = c
             trace("O1", Int64(c))
             return true

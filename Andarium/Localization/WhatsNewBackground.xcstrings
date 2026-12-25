@@ -1,0 +1,362 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Keep media playing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استمرار تشغيل الوسائط"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Medienwiedergabe fortsetzen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantener la reproducción"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poursuivre la lecture"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メディアの再生を続ける"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미디어 계속 재생"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odtwarzaj dalej multimedia"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manter reprodução de mídia"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не прерывать воспроизведение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ortam oynatmayı sürdür"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не зупиняти медіа"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiếp tục phát phương tiện"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续播放媒体"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持續播放媒體"
+          }
+        }
+      }
+    },
+    "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in the Dynamic Island. It is the default choice under Background on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تستمر الموسيقى والبودكاست الآن في التشغيل بعد مغادرة Andarium، مع عناصر تحكم في شاشة القفل وفي Dynamic Island. وهذا هو الخيار الافتراضي ضمن «الخلفية» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musik und Podcasts laufen jetzt weiter, nachdem du Andarium verlassen hast, mit Steuerelementen auf dem Sperrbildschirm und in der Dynamic Island. Dies ist die Standardauswahl auf der Startseite unter „Hintergrund“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La música y los podcasts siguen reproduciéndose al salir de Andarium, con controles en la pantalla bloqueada y en la Dynamic Island. Es la opción predeterminada en Inicio › Segundo plano."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La lecture de la musique et des podcasts se poursuit désormais quand vous quittez Andarium, avec des commandes sur l’écran verrouillé et dans la Dynamic Island. C’est le choix par défaut sous Arrière-plan dans Accueil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumから離れたあとも音楽とポッドキャストの再生が続き、ロック画面とDynamic Islandで操作できるようになりました。初期状態では、“ホーム”の“バックグラウンド”でこの設定が選ばれています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 Andarium에서 나간 후에도 음악과 팟캐스트가 계속 재생되며, 잠금 화면과 Dynamic Island에 제어 항목이 표시됩니다. 홈의 백그라운드에서 기본으로 선택되어 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Po wyjściu z Andarium muzyka i podcasty grają teraz dalej, a sterowanie jest na ekranie blokady i w Dynamic Island. To domyślny wybór na ekranie startowym w sekcji Działanie w tle."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Músicas e podcasts agora continuam tocando depois que você sai do Andarium, com controles na Tela Bloqueada e na Dynamic Island. É a opção padrão em Início › Segundo plano."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Музыка и подкасты теперь продолжают играть после выхода из Andarium, а управлять ими можно на экране блокировки и в Dynamic Island. Этот вариант выбран по умолчанию в разделе «Фоновый режим» на главном экране Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’dan ayrıldıktan sonra müzik ve podcast’ler artık çalmayı sürdürüyor; denetimler Kilitli Ekran’da ve Dynamic Island’da görünüyor. Bu, Ana Sayfa’daki Arka Plan bölümünde saptanmış seçimdir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Музика й подкасти тепер відтворюються далі, коли ви виходите з Andarium, а керувати ними можна на замкненому екрані та в Dynamic Island. Це типовий вибір у розділі «Фоновий режим» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhạc và podcast giờ vẫn phát sau khi bạn rời Andarium, với các nút điều khiển trên Màn hình khóa và trong Dynamic Island. Đây là lựa chọn mặc định trong mục Chạy trong nền trên Trang chủ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开Andarium后，音乐和播客现在会继续播放，并可在锁定屏幕和灵动岛操作。这是“主页”的“后台”中的默认选项。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開Andarium後，音樂和Podcast現在會繼續播放，並可在鎖定畫面和動態島操作。這是「首頁」的「背景」中的預設選項。"
+          }
+        }
+      }
+    },
+    "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "على iPhone وiPad، يمكن الآن أن يستمر Android في العمل داخل نافذة صغيرة أثناء استخدام تطبيقات أخرى. يمكن اختيار «صورة داخل الصورة» ضمن «الخلفية» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf iPhone und iPad kann Android jetzt in einem kleinen Fenster weiterlaufen, während du andere Apps verwendest. Wähle auf der Startseite unter „Hintergrund“ die Option „Bild-in-Bild“ aus."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En iPhone y iPad, Android puede seguir ejecutándose en una ventana pequeña mientras usas otras apps. En Inicio › Segundo plano, elige Imagen dentro de imagen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur iPhone et iPad, Android peut désormais continuer de fonctionner dans une petite fenêtre pendant que vous utilisez d’autres apps. Choisissez Image dans l’image sous Arrière-plan dans Accueil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneとiPadでは、ほかのアプリを使っている間もAndroidが小さなウインドウで動作し続けられるようになりました。“ホーム”の“バックグラウンド”で“ピクチャ・イン・ピクチャ”を選んでください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 iPhone 및 iPad에서 다른 앱을 사용하는 동안 Android를 작은 윈도우에서 계속 실행할 수 있습니다. 홈의 백그라운드에서 ‘화면 속 화면’을 선택하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na iPhonie i iPadzie Android może teraz działać dalej w małym oknie, gdy używasz innych aplikacji. Wybierz Obraz w obrazie na ekranie startowym w sekcji Działanie w tle."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No iPhone e iPad, o Android agora pode continuar em execução em uma janela pequena enquanto você usa outros apps. Escolha PIP em Início › Segundo plano."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone и iPad Android теперь может работать в небольшом окне, пока Вы пользуетесь другими приложениями. Выберите «Картинка в картинке» в разделе «Фоновый режим» на главном экране Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone ve iPad’de Android artık siz diğer uygulamaları kullanırken küçük bir pencerede çalışmayı sürdürebiliyor. Ana Sayfa’daki Arka Plan bölümünde Resim İçinde Resim’i seçin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone та iPad Android тепер може працювати далі в маленькому вікні, поки ви користуєтеся іншими програмами. Виберіть «Кадр у кадрі» в розділі «Фоновий режим» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPhone và iPad, Android giờ có thể tiếp tục chạy trong một cửa sổ nhỏ khi bạn dùng ứng dụng khác. Chọn Hình trong hình ở mục Chạy trong nền trên Trang chủ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone和iPad上，使用其他应用时，Android现在可以在小窗口中继续运行。请在“主页”的“后台”中选择“画中画”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone和iPad上，使用其他應用程式時，Android現在可以在小視窗中繼續執行。請在「首頁」的「背景」中選擇「子母畫面」。"
+          }
+        }
+      }
+    },
+    "Picture in Picture" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "صورة داخل الصورة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild-in-Bild"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imagen dentro de imagen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image dans l’image"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면 속 화면"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obraz w obrazie"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PIP"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Картинка в картинке"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resim İçinde Resim"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кадр у кадрі"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hình trong hình"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画中画"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子母畫面"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

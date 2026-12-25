@@ -20,30 +20,32 @@ struct LowSpaceOverlay: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.32).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.title3)
-                        .foregroundStyle(Color.orange)
-                        .accessibilityHidden(true)
-                    Text(SpacePauseWords.title(pause).keepingTogether)
-                        .font(.title3.weight(.bold))
-                        .accessibilityAddTraits(.isHeader)
+            TurnedLayer(alignment: .center) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.orange)
+                            .accessibilityHidden(true)
+                        Text(SpacePauseWords.title(pause).keepingTogether)
+                            .font(.title3.weight(.bold))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    Text(SpacePauseWords.detail(pause).keepingTogether)
+                        .font(.subheadline)
+                        .noticeLineColor()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("space-pause-detail")
+                    buttons
                 }
-                Text(SpacePauseWords.detail(pause).keepingTogether)
-                    .font(.subheadline)
-                    .noticeLineColor()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("space-pause-detail")
-                buttons
+                .padding(20)
+                .frame(maxWidth: sizeClass == .regular ? 520 : 380)
+                // The card over the session, on the notices' opaque backing: glass
+                // would show whatever Android draws behind it.
+                .noticeBacking(.rect(cornerRadius: 26))
+                .padding(24)
+                .onCardHalf()
             }
-            .padding(20)
-            .frame(maxWidth: sizeClass == .regular ? 520 : 380)
-            // The card over the session, on the notices' opaque backing: glass
-            // would show whatever Android draws behind it.
-            .noticeBacking(.rect(cornerRadius: 26))
-            .padding(24)
-            .onCardHalf()
         }
         .transition(.opacity)
         .accessibilityElement(children: .contain)
@@ -67,8 +69,7 @@ struct LowSpaceOverlay: View {
             case .pausing:
                 progress(SpacePauseWords.pausing)
             case .paused:
-                HStack(spacing: 10) {
-                    Spacer()
+                ways {
                     Button(action: shutDown) { Text("Shut down").noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("space-pause-shutdown")
@@ -77,8 +78,7 @@ struct LowSpaceOverlay: View {
                         .accessibilityIdentifier("space-pause-resume")
                 }
             case .notPaused:
-                HStack(spacing: 10) {
-                    Spacer()
+                ways {
                     Button(action: checkAgain) { Text("Check again").noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("space-pause-check-again")
@@ -87,6 +87,23 @@ struct LowSpaceOverlay: View {
                         .accessibilityIdentifier("space-pause-shutdown")
                 }
             }
+        }
+    }
+
+    /// The card's buttons, at its end in one line, and under one another where
+    /// the line cannot hold their words: a longer language's words are not cut
+    /// off.
+    private func ways(@ViewBuilder _ buttons: () -> some View) -> some View {
+        let buttons = buttons()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                Spacer()
+                buttons
+            }
+            VStack(alignment: .trailing, spacing: 10) {
+                buttons
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 

@@ -60,6 +60,24 @@ namespace uml::gpu {
  * server's connection empty it. It is bounded (`maximumWaiters`), so a guest
  * that makes many requesters cannot grow it.
  *
+ * A device that asks to be told of a closing (noticeHolds()) settles what it
+ * has in flight on the server's thread before the hold is done: hold() and
+ * holdWhenQuiet() return `drained` only once the server has reported that it
+ * did (noticeDone()), within the same budget as the wait for a running call.
+ * So a device that has handed work to threads of its own, which no call of it
+ * is running, is not taken for quiet.
+ *
+ * What a closing's answer rests on, by where the server is:
+ *   not serving      no notice is owed: the answer is quiet at once;
+ *   serving          the device's notice, within the budget;
+ *   tearing down     the end of the teardown, whose reset settles the device
+ *                    (the same wait, ended by serving(false) after it);
+ *   a notice that begins after the budget ended runs nothing: the hold has
+ *                    already said false (the device reads noticeDeadline()).
+ * release() ends a wait that nothing is left to settle; discard() does not,
+ * since the guest's requests are completed on the server's thread, which the
+ * notice precedes.
+ *
  * The server runs one thread; hold(), release(), discard(),
  * returnToHold() and waiters() are for any other. */
 class RequestGate final {
@@ -118,13 +136,14 @@ public:
         std::unique_lock lock(mutex_);
         if (state_.load(std::memory_order_relaxed) == State::open) {
             state_.store(State::held, std::memory_order_release);
-            announceHold();
+            announceHold(Clock::now() + budget);
             /* A holdWhenQuiet() that waits meanwhile has nothing left to
              * wait for. */
             if (quietWaiters_ != 0)
                 idle_.notify_all();
         }
-        return idle_.wait_for(lock, budget, [this] { return active_ == 0; });
+        return idle_.wait_for(lock, budget, [this] { return settled(); }) &&
+            noticeDrained_;
     }
 
     /* Closes the gate once the guest's requests have been quiet: no device
@@ -158,7 +177,7 @@ public:
         QuietHold result;
         const auto closed = [&](Quiet outcome) {
             state_.store(State::held, std::memory_order_release);
-            announceHold();
+            announceHold(Clock::now() + drain);
             if (quietWaiters_ > 1)
                 idle_.notify_all();
             result.outcome = outcome;
@@ -171,19 +190,23 @@ public:
             if (state_.load(std::memory_order_relaxed) != State::open) {
                 result = {Quiet::alreadyHeld,
                           std::chrono::duration_cast<std::chrono::milliseconds>(now - began),
-                          now, active_ == 0};
+                          now, settled() && noticeDrained_};
                 break;
             }
             const bool still = active_ == 0 && owed_ == 0;
             const auto quietAt = lastEvent_ + quiet;
             if (still && quietAt <= now && quietAt <= deadline) {
                 closed(Quiet::idle);
+                result.drained = idle_.wait_for(
+                                     lock, drain, [this] { return settled(); }) &&
+                    noticeDrained_;
                 break;
             }
             if (now >= deadline) {
                 closed(Quiet::limit);
-                result.drained =
-                    idle_.wait_for(lock, drain, [this] { return active_ == 0; });
+                result.drained = idle_.wait_for(
+                                     lock, drain, [this] { return settled(); }) &&
+                    noticeDrained_;
                 break;
             }
             /* Nothing to wait for but time when the guest is still: the quiet
@@ -206,11 +229,15 @@ public:
         {
             std::lock_guard lock(mutex_);
             waiterCount_ = 0;
+            /* A closing that was never settled is over with the gate. */
+            noticePending_ = false;
+            noticeDrained_ = true;
             if (state_.exchange(State::open, std::memory_order_acq_rel) ==
                 State::open) {
                 return;
             }
         }
+        idle_.notify_all();
         (void)wake_.notify();
     }
 
@@ -403,6 +430,56 @@ public:
         noticeHolds_.store(wanted, std::memory_order_release);
     }
 
+    /* For the server: whether a connection is being served, which is what
+     * reads the gate and tells the device of a closing. A closing waits for
+     * the device's notice only while one is, and for as long as one is: the
+     * server ends it after its teardown, whose reset settles what the device
+     * had, so a closing that lands during the teardown is not answered before
+     * the reset has ended. When it begins, this returns how many closings
+     * there have been: those found no connection to tell and were answered,
+     * and the server notices only the closings after them. */
+    std::uint64_t serving(bool on) noexcept
+    {
+        std::uint64_t closings = 0;
+        {
+            std::lock_guard lock(mutex_);
+            served_ = on;
+            if (!on) {
+                noticePending_ = false;
+                noticeDrained_ = true;
+            }
+            closings = holds_.load(std::memory_order_relaxed);
+        }
+        idle_.notify_all();
+        return closings;
+    }
+
+    /* For the server: the device has settled what it had in flight for the
+     * closing it was told of (VhostUserDevice::holdBegun(); `holds` is the
+     * count that closing had, holds()), or could not within the time it had
+     * (`drained` false). The hold that waits for it returns. */
+    void noticeDone(std::uint64_t holds, bool drained) noexcept
+    {
+        {
+            std::lock_guard lock(mutex_);
+            /* A notice of an earlier closing that ends after the gate
+             * opened and closed again settles nothing of the new one. */
+            if (!noticePending_ || holds != holds_.load(std::memory_order_relaxed))
+                return;
+            noticePending_ = false;
+            noticeDrained_ = drained;
+        }
+        idle_.notify_all();
+    }
+
+    /* For the server: when the hold that closed the gate stops waiting for
+     * the device's notice. */
+    [[nodiscard]] Clock::time_point noticeDeadline() const noexcept
+    {
+        std::lock_guard lock(mutex_);
+        return noticeDeadline_;
+    }
+
     /* How many times the gate has closed from open, which only grows: a server
      * that has told its device of a closing sees a later one by the count,
      * whatever the gate did between. */
@@ -422,12 +499,23 @@ public:
     void acknowledgeWake() const noexcept { (void)wake_.drain(); }
 
 private:
-    /* The gate has just closed from open, under the lock. */
-    void announceHold() noexcept
+    /* The gate has just closed from open, under the lock. A device that asked
+     * for the notice has until `deadline` to settle what it has in flight. */
+    void announceHold(Clock::time_point deadline) noexcept
     {
         holds_.fetch_add(1, std::memory_order_acq_rel);
-        if (noticeHolds_.load(std::memory_order_acquire))
+        if (noticeHolds_.load(std::memory_order_acquire)) {
+            noticePending_ = served_;
+            noticeDrained_ = true;
+            noticeDeadline_ = deadline;
             (void)wake_.notify();
+        }
+    }
+
+    /* No device call is running and the device has settled its notice. */
+    [[nodiscard]] bool settled() const noexcept
+    {
+        return active_ == 0 && !noticePending_;
     }
 
     void leave(Activity activity) noexcept
@@ -448,6 +536,14 @@ private:
     std::atomic<std::uint64_t> holds_ {};
     std::atomic<bool> noticeHolds_ {false};
     unsigned active_ {};
+    /* The closing was announced to a device that asked for the notice, which
+     * has not settled yet; what it reported; and when the hold stops
+     * waiting. */
+    bool noticePending_ {};
+    bool noticeDrained_ {true};
+    /* A connection is being served (serving()). */
+    bool served_ {};
+    Clock::time_point noticeDeadline_ {};
     /* Requests the device deferred and has not completed (setOwed). */
     std::size_t owed_ {};
     /* When a request last began or ended, or the owed count last changed. The

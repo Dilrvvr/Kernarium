@@ -38,6 +38,9 @@ private final class PauseFake: PauseEffects {
         log.lift.append("quiesce")
         quiesceDeadlines.append(deadline)
     }
+    func settleHostForTermination(until deadline: DispatchTime?) {
+        log.calls.append("settle-host(\(deadline == nil ? "nowait" : "wait"))")
+    }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         log.calls.append("resume")
         pendingResume = finished
@@ -234,6 +237,8 @@ private struct Rig {
                 effects: media, timers: timers, mode: { settings.mode }, run: { settings.run },
                 now: { timers.now }))
         controller.guestDidStart()
+        // The start says its level (`MediaModelTests`): a flow is read from here.
+        log.calls.removeAll()
         let controller = controller
         timers.reader = {
             guard controller.guestCanBeAsked, controller.mediaState.output.stream == .running,
@@ -2180,6 +2185,32 @@ struct PauseMediaLifecycleTests {
         rig.controller.willTerminate()
         #expect(rig.calls == ["trim(false)", "quiesce(terminating,wait)"])
         #expect(!rig.markerArmed)
+    }
+
+    @Test func terminationWhilePausedForSpaceBehindTheEdgeSettlesTheHostAndWritesNothing() async throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        #expect(rig.controller.beginSpacePause())
+        _ = await rig.controller.settleSpacePause()
+        rig.clearCalls()
+        rig.controller.willTerminate()
+        // The RAM is not written to a device short of space; the host's GPU
+        // and video work is settled within the edge's wait.
+        #expect(rig.calls.contains("settle-host(wait)"))
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    @Test func terminationWhileTheGuestWasQuiescedBehindTheEdgeSettlesTheHost() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        rig.clearCalls()
+        rig.controller.willTerminate()
+        #expect(rig.calls.contains("settle-host(wait)"))
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
     }
 
     @Test func theRunEndingBehindTheEdgeCancelsEverythingAndForgetsTheMedia() throws {

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What the build-only root of the image's own packages asks for beside each
+# recipe's dependencies (package_stage.py adds those): Arch's build group and
+# the choice of one provider where a dependency has several. Nothing of this
+# root is part of the image.
+base-devel
+acl
+cairo
+glib2
+icu
+jack2
+libxcrypt
+ncurses
+onnxruntime-cpu
+opus
+qt6-multimedia-ffmpeg
+systemd-libs
+ttf-dejavu
+zlib

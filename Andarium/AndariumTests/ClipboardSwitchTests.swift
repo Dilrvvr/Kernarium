@@ -63,10 +63,18 @@ struct ClipboardSwitchTests {
         let (model, _) = model(offered: false)
         #expect(model.guest?.clipboard == false)
         #expect(!model.clipboardShownOn)
-        #expect(CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: model.clipboardOffered)
-            == [.location, .microphone, .camera])
-        #expect(CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: true)
-            == [.location, .microphone, .camera, .clipboard])
+        #expect(CapabilitiesSection.rows(hapticsAvailable: false, clipboardOffered: model.clipboardOffered)
+            == [.location, .microphone, .camera, .localDiscovery])
+        #expect(CapabilitiesSection.rows(hapticsAvailable: false, clipboardOffered: true)
+            == [.location, .microphone, .camera, .clipboard, .localDiscovery])
+    }
+
+    /// What's New shows an entry about the switch only where Home draws it (`WhatsNewFeature.clipboard`).
+    @Test func theNoteAboutClipboardFollowsTheSwitch() {
+        for (offered, syncOffered) in [(false, true), (true, false), (true, true)] {
+            let (model, _) = model(offered: offered, syncOffered: syncOffered)
+            #expect(model.whatsNew.showsFeature(.clipboard) == (offered && syncOffered))
+        }
     }
 
     @Test func theSwitchIsTheGuestsChoiceAndIsStored() {
@@ -75,7 +83,7 @@ struct ClipboardSwitchTests {
         #expect(model.guest?.clipboard == true && model.clipboardShownOn)
         #expect(driver.savedGuest?.clipboard == true)
         // Only the clipboard's own choice changed.
-        #expect(model.guest?.bluetooth == false && model.guest?.camera == false && model.guest?.haptics == true)
+        #expect(model.guest?.camera == false && model.guest?.haptics == true)
         model.setClipboard(false)
         #expect(model.guest?.clipboard == false && !model.clipboardShownOn)
         #expect(driver.savedGuest?.clipboard == false)
@@ -98,8 +106,8 @@ struct ClipboardSwitchTests {
         defer { lease.give() }
         let (offered, driver) = model(offered: true)
         offered.hapticsAvailable = true
-        let controller = try await show(offered, count: 5, in: lease)
-        // Location, Microphone, Camera, Clipboard, then Haptics.
+        let controller = try await show(offered, count: 6, in: lease)
+        // Location, Microphone, Camera, Clipboard, Wi-Fi devices, then Haptics.
         let all = switches(in: controller.view)
         let clipboard = all[3]
         #expect(!clipboard.isOn)
@@ -107,11 +115,11 @@ struct ClipboardSwitchTests {
         clipboard.sendActions(for: .valueChanged)
         #expect(await eventually { offered.guest?.clipboard == true })
         #expect(driver.savedGuest?.clipboard == true)
-        #expect(switches(in: controller.view).map(\.isOn) == [false, false, false, true, true])
+        #expect(switches(in: controller.view).map(\.isOn) == [false, false, false, true, false, true])
         let (absent, _) = model(offered: false)
         absent.hapticsAvailable = true
-        let other = try await show(absent, count: 4, in: lease)
-        #expect(switches(in: other.view).count == 4)
+        let other = try await show(absent, count: 5, in: lease)
+        #expect(switches(in: other.view).count == 5)
     }
 
     @Test func aVersionWithoutAutomaticSyncHasNoRowAndLeavesTheStoredChoiceAlone() async throws {
@@ -122,26 +130,27 @@ struct ClipboardSwitchTests {
         model.hapticsAvailable = true
         #expect(!model.clipboardRowShown && !model.clipboardShownOn)
         #expect(
-            CapabilitiesSection.rows(
-                hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: model.clipboardRowShown)
-                == [.location, .microphone, .camera])
+            CapabilitiesSection.rows(hapticsAvailable: false, clipboardOffered: model.clipboardRowShown)
+                == [.location, .microphone, .camera, .localDiscovery])
         model.setClipboard(false)
         #expect(model.guest?.clipboard == true && driver.savedGuest == nil)
         let lease = try await HostWindow.take()
         defer { lease.give() }
-        _ = try await show(model, count: 4, in: lease)
+        _ = try await show(model, count: 5, in: lease)
     }
 
-    @Test func thisVersionDrawsNoRowAndTakesNothingFromAndroid() {
+    @Test func thisVersionDrawsTheRowWhereTheReleaseNamesTheClipboard() {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
             system: SystemInfo(
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1
         )
-        model.clipboardOffered = true
         #expect(!model.clipboardRowShown)
-        #expect(!model.clipboardReceivesAndroidCopies(switchOn: true))
+        model.clipboardOffered = true
+        #expect(model.clipboardRowShown && !model.clipboardShownOn, "off until the person turns it on")
+        #expect(model.clipboardReceivesAndroidCopies(switchOn: true))
+        #expect(!model.clipboardReceivesAndroidCopies(switchOn: false))
     }
 
     @Test func theStartReadsTheChoiceOnlyWhereSyncIsOffered() {
@@ -157,16 +166,21 @@ struct ClipboardSwitchTests {
         }
     }
 
-    @Test func theSwitchHasNoNoteUnderItsTitleInAnyLanguage() throws {
+    /// The switch and its title alone: the sentence about copying stands on the setup sheet's last screen, not in the
+    /// row.
+    @Test func theSwitchHasNoNoteUnderItsTitle() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (offered, _) = model(offered: true)
+        offered.hapticsAvailable = true
+        let controller = try await show(offered, count: 6, in: lease)
         #expect(ClipboardWords.title == "Clipboard")
-        // The sentence that stood under the title is in no language's table.
-        let gone = "\u{0}missing"
-        for language in ["en", "es", "ja", "zh-Hans", "zh-Hant", "ar"] {
-            let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
-            let bundle = try #require(Bundle(path: path))
-            let value = bundle.localizedString(
-                forKey: "Copy and paste text between Android and this device.", value: gone, table: nil)
-            #expect(value == gone, "\(language): \(value)")
+        var labels: [String] = []
+        let drawn = await eventually {
+            labels = ScreenTree.labels(in: controller.view)
+            return labels.contains { $0.contains(ClipboardWords.title) }
         }
+        #expect(drawn, "\(labels)")
+        #expect(!labels.contains { $0.contains(ClipboardWords.setupWorks) }, "\(labels)")
     }
 }

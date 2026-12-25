@@ -1,0 +1,367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:10:10 +0900
+Subject: [PATCH] vrend: retire each context's fences without waiting for the
+ others
+
+The fences were retired from one list in the order they were created,
+and a busy fence stopped the walk, so a context that was busy held every
+fence of every other context behind it. Contexts that run their commands
+on their own threads have no such order. A context's fences still retire
+in order, and a busy one holds back only that context's later fences.
+
+The blitter draws in a GL context of its own, behind a wait that the
+guest context's later commands carry. A context that queues nothing
+after a blit has nothing for that wait to hold up, so its next fence
+signalled without the draw. The fence now carries a sync object of the
+blitter's context and signals after both.
+
+Every fence is still flushed after it is made. The threaded context
+queues nothing for a flush that has nothing to submit, so the flush costs
+no batch slot where the driver submits the fence by itself.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/vrend/vrend_blitter.h  |   2 +-
+ src/vrend/vrend_renderer.c | 171 +++++++++++++++++++++++++++++++------
+ 2 files changed, 148 insertions(+), 25 deletions(-)
+
+diff --git a/src/vrend/vrend_blitter.h b/src/vrend/vrend_blitter.h
+index 67939c7dd35b8410ec418045e248e56bdbfb3ff3..3a7fe6b41e26b8fd6360ed0e89f2b108bdabfcc8 100644
+--- a/src/vrend/vrend_blitter.h
++++ b/src/vrend/vrend_blitter.h
+@@ -202,7 +202,7 @@ enum vrend_yuv_extract {
+ /* Redraw rows [first_row, end_row) of the plane texture dst from the R8 image
+  * src, in the blitter's own context. Returns false, having drawn nothing,
+  * when the host cannot, and true when the caller must make its own context
+- * current again with vrend_sync_make_current(). */
++ * current again, behind a fence on the blitter's. */
+ bool vrend_blitter_extract_yuv_plane(struct vrend_resource *src,
+                                      struct vrend_resource *dst,
+                                      enum vrend_yuv_extract mode,
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index ba7e7278d1214e4f7cd508e09b4b32219226636e..752f20bb3dca610bb9210649612f0da475737728 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -103,6 +103,14 @@ static const uint32_t fake_occlusion_query_samples_passed_default = 1024;
+ 
+ const struct vrend_if_cbs *vrend_clicbs;
+ 
++/* A sync object in the blitter's GL context, behind the draws it made for one
++ * guest context. The context holds the one made by its latest blit until a
++ * fence takes it, and the fence holds it until it retires, so it is counted. */
++struct vrend_blit_sync {
++   atomic_uint refcount;
++   GLsync sync;
++};
++
+ struct vrend_fence {
+    /* When the sync thread is waiting on the fence and the main thread
+     * destroys the context, ctx is set to NULL.  Otherwise, ctx is always
+@@ -118,6 +126,9 @@ struct vrend_fence {
+       EGLSyncKHR eglsyncobj;
+ #endif
+    };
++   /* What the blitter drew for the context before the fence, or NULL: the
++    * fence signals only after that has completed too. */
++   struct vrend_blit_sync *blit_sync;
+    struct list_head fences;
+ };
+ 
+@@ -376,6 +387,9 @@ struct global_renderer_state {
+    struct list_head fence_list;
+    struct list_head fence_wait_list;
+    struct vrend_fence *fence_waiting;
++   /* The number of the latest look at fence_list; see vrend_context's
++    * fence_busy_scan. */
++   uint64_t fence_scan;
+ 
+    int gl_major_ver;
+    int gl_minor_ver;
+@@ -969,6 +983,14 @@ struct vrend_context {
+ 
+    vrend_context_fence_retire fence_retire;
+    void *fence_retire_data;
++   /* The look at fence_list in which one of this context's fences was found
++    * busy: its later fences retire after it, so they are not asked. */
++   uint64_t fence_busy_scan;
++   /* The scan whose retiring fences include this context's. */
++   uint64_t fence_retire_scan;
++
++   /* The blitter's draws for this context that no fence has covered yet. */
++   struct vrend_blit_sync *blit_sync;
+ 
+ #ifdef ENABLE_TRACING
+    struct hash_table *active_markers;
+@@ -983,6 +1005,8 @@ static void vrend_update_viewport_state(struct vrend_sub_context *sub_ctx);
+ static void vrend_update_scissor_state(struct vrend_sub_context *sub_ctx);
+ static void vrend_destroy_query_object(void *obj_ptr);
+ static void vrend_finish_context_switch(struct vrend_context *ctx);
++static struct vrend_blit_sync *vrend_blit_sync_new(GLsync sync);
++static void vrend_blit_sync_unref(struct vrend_blit_sync *blit);
+ static void vrend_patch_blend_state(struct vrend_sub_context *sub_ctx);
+ static void vrend_update_frontface_state(struct vrend_sub_context *ctx);
+ static void vrend_destroy_program(struct vrend_linked_shader_program *ent);
+@@ -2467,6 +2491,35 @@ void vrend_sync_make_current(virgl_gl_context gl_cxt) {
+    glDeleteSync(sync);
+ }
+ 
++/* Back in the context's own GL context after a draw in the blitter's. What
++ * the context queues next waits for the draw on the context's own driver
++ * thread. Its next fence has to wait too: a context that queues nothing
++ * after the blit has nothing for the wait to hold up, and its fence is the
++ * batch it already had, which signals without the draw. The sync object the
++ * draw leaves behind is kept for that fence. */
++static void vrend_sync_return_from_blitter(struct vrend_context *ctx)
++{
++   GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++   glFlush();
++   vrend_clicbs->make_current(ctx->sub->gl_context);
++   if (!sync)
++      return;
++   glWaitSync(sync, 0, GL_TIMEOUT_IGNORED);
++
++   struct vrend_blit_sync *blit = vrend_blit_sync_new(sync);
++   if (!blit) {
++      /* Nothing can carry the sync object to the fence: wait for the draw
++       * here, which every fence of this context then follows. */
++      glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000);
++      glDeleteSync(sync);
++      return;
++   }
++   /* A later draw's sync object covers this one: the blitter's context runs
++    * its commands in order. */
++   vrend_blit_sync_unref(ctx->blit_sync);
++   ctx->blit_sync = blit;
++}
++
+ int vrend_create_surface(struct vrend_context *ctx,
+                          uint32_t handle, struct vrend_resource *res,
+                          enum virgl_formats format, uint32_t level,
+@@ -7553,6 +7606,27 @@ static void vrend_free_sync_thread(void)
+    mtx_destroy(&vrend_state.poll_mutex);
+ }
+ 
++static struct vrend_blit_sync *vrend_blit_sync_new(GLsync sync)
++{
++   struct vrend_blit_sync *blit = calloc(1, sizeof(*blit));
++   if (!blit)
++      return NULL;
++   atomic_init(&blit->refcount, 1);
++   blit->sync = sync;
++   return blit;
++}
++
++/* The sync object goes with the last reference, on whichever thread drops it:
++ * sync objects are shared by every GL context of the renderer. */
++static void vrend_blit_sync_unref(struct vrend_blit_sync *blit)
++{
++   if (!blit ||
++       atomic_fetch_sub_explicit(&blit->refcount, 1, memory_order_acq_rel) != 1)
++      return;
++   glDeleteSync(blit->sync);
++   free(blit);
++}
++
+ static void free_fence_locked(struct vrend_fence *fence)
+ {
+    list_del(&fence->fences);
+@@ -7564,6 +7638,7 @@ static void free_fence_locked(struct vrend_fence *fence)
+    {
+       glDeleteSync(fence->glsyncobj);
+    }
++   vrend_blit_sync_unref(fence->blit_sync);
+    free(fence);
+ }
+ 
+@@ -7603,19 +7678,14 @@ static void vrend_free_fences_for_context(struct vrend_context *ctx)
+    }
+ }
+ 
+-static bool do_wait(struct vrend_fence *fence, bool can_block)
++static bool wait_gl_sync(GLsync sync, bool can_block)
+ {
+-#ifdef HAVE_EPOXY_EGL_H
+-   if (vrend_state.use_egl_fence)
+-      return virgl_egl_client_wait_fence(egl, fence->eglsyncobj, can_block);
+-#endif
+-
+    bool done = false;
+    int timeout = can_block ? 1000000000 : 0;
+    do {
+-      GLenum glret = glClientWaitSync(fence->glsyncobj, 0, timeout);
++      GLenum glret = glClientWaitSync(sync, 0, timeout);
+       if (glret == GL_WAIT_FAILED) {
+-         virgl_warn("Wait sync failed: illegal fence object %p\n", (void*) fence->glsyncobj);
++         virgl_warn("Wait sync failed: illegal fence object %p\n", (void*) sync);
+       }
+       done = glret != GL_TIMEOUT_EXPIRED;
+    } while (!done && can_block);
+@@ -7623,6 +7693,23 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
+    return done;
+ }
+ 
++static bool do_wait(struct vrend_fence *fence, bool can_block)
++{
++   bool done;
++
++#ifdef HAVE_EPOXY_EGL_H
++   if (vrend_state.use_egl_fence)
++      done = virgl_egl_client_wait_fence(egl, fence->eglsyncobj, can_block);
++   else
++#endif
++      done = wait_gl_sync(fence->glsyncobj, can_block);
++
++   if (done && fence->blit_sync)
++      done = wait_gl_sync(fence->blit_sync->sync, can_block);
++   return done;
++}
++
++static void vrend_renderer_check_queries_scan(uint64_t scan);
+ static void vrend_renderer_check_queries(void);
+ 
+ void vrend_renderer_poll(void) {
+@@ -8699,6 +8786,8 @@ void vrend_destroy_context(struct vrend_context *ctx)
+       vrend_renderer_force_ctx_0();
+ 
+    vrend_free_fences_for_context(ctx);
++   vrend_blit_sync_unref(ctx->blit_sync);
++   ctx->blit_sync = NULL;
+ 
+ #ifdef ENABLE_VIDEO
+    vrend_video_destroy_context(ctx->video);
+@@ -10222,7 +10311,7 @@ static void vrend_packed_yuv_refresh(struct vrend_context *ctx,
+    }
+ 
+    if (drawn)
+-      vrend_sync_make_current(ctx->sub->gl_context);
++      vrend_sync_return_from_blitter(ctx);
+ }
+ 
+ /* The texture a view of plane `plane` of a packed YUV image reads, made along
+@@ -13215,7 +13304,7 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
+ 
+       VREND_DEBUG(dbg_blit, ctx, "BLIT_INT: use GL fallback\n");
+       vrend_renderer_blit_gl(ctx, src_res, dst_res, &blit_info);
+-      vrend_sync_make_current(ctx->sub->gl_context);
++      vrend_sync_return_from_blitter(ctx);
+    }
+ 
+    if (blit_info.src_view != src_res->gl_id)
+@@ -13419,11 +13508,19 @@ int vrend_renderer_create_fence(struct vrend_context *ctx,
+    {
+       fence->glsyncobj = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    }
++   /* The fence is submitted by this flush on any driver; a driver that
++    * submits it by itself finds nothing left to flush, which the threaded
++    * context sees without queueing anything. */
+    glFlush();
+ 
+    if (fence->glsyncobj == NULL)
+       goto fail;
+ 
++   /* What the blitter drew for this context since its last fence completes
++    * before the fence signals. */
++   fence->blit_sync = ctx->blit_sync;
++   ctx->blit_sync = NULL;
++
+ #ifdef HAVE_EPOXY_EGL_H
+    if (vrend_state.use_egl_fence) {
+       int fence_fd = -1;
+@@ -13504,13 +13601,22 @@ void vrend_renderer_check_fences(void)
+    } else {
+       vrend_renderer_force_ctx_0();
+ 
++      /* A context's fences retire in the order they were created, but one
++       * context's busy fence does not hold the fences of the others: each
++       * context runs its commands on its own thread, so a context that is
++       * busy compiling a shader says nothing about another one's.
++       */
++      const uint64_t scan = ++vrend_state.fence_scan;
+       list_for_each_entry_safe(struct vrend_fence, fence, &vrend_state.fence_list, fences) {
++         struct vrend_context *fence_ctx = fence->ctx;
++         /* don't bother checking the subsequent ones of a busy context */
++         if (fence_ctx->fence_busy_scan == scan)
++            continue;
+          if (do_wait(fence, /* can_block */ false)) {
+             list_del(&fence->fences);
+             list_addtail(&fence->fences, &retired_fences);
+          } else {
+-            /* don't bother checking any subsequent ones */
+-            break;
++            fence_ctx->fence_busy_scan = scan;
+          }
+       }
+ 
+@@ -13520,18 +13626,23 @@ void vrend_renderer_check_fences(void)
+       }
+    }
+ 
+-   /* Queries must be checked before fences are retired, and on every pass
+-    * rather than only when a fence retired. A guest waiting for a query
+-    * result spins on the buffer the host writes into and issues no further
+-    * commands, so no later fence exists to trigger the check; and a host
+-    * driver may answer "not available yet" to the first few non-blocking
+-    * checks even once the work is done.
+-    */
+-   if (atomic_load(&vrend_state.has_waiting_queries))
+-      vrend_renderer_check_queries();
++   const uint64_t retire_scan = ++vrend_state.fence_scan;
++   list_for_each_entry(struct vrend_fence, fence, &retired_fences, fences)
++      fence->ctx->fence_retire_scan = retire_scan;
+ 
+-   if (list_is_empty(&retired_fences))
+-      return;
++   /* A context's queries must be checked before its fences are retired, and
++    * on every pass rather than only when a fence retired. A guest waiting for
++    * a query result spins on the buffer the host writes into and issues no
++    * further commands, so no later fence exists to trigger the check; and a
++    * host driver may answer "not available yet" to the first few non-blocking
++    * checks even once the work is done. A query the driver has not yet
++    * reached makes the check wait for the context's queue, so the queries of
++    * a context that has nothing to retire are checked after the others'
++    * fences: a context compiling a shader does not hold them back.
++    */
++   const bool queries = atomic_load(&vrend_state.has_waiting_queries);
++   if (queries)
++      vrend_renderer_check_queries_scan(retire_scan);
+ 
+    list_for_each_entry_safe(struct vrend_fence, fence, &retired_fences, fences) {
+       struct vrend_context *ctx = fence->ctx;
+@@ -13539,6 +13650,9 @@ void vrend_renderer_check_fences(void)
+ 
+       free_fence_locked(fence);
+    }
++
++   if (queries)
++      vrend_renderer_check_queries();
+ }
+ 
+ static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
+@@ -13654,9 +13768,13 @@ static bool vrend_hw_switch_context_with_sub(struct vrend_context *ctx, int sub_
+    return true;
+ }
+ 
+-static void vrend_renderer_check_queries(void)
++/* Checks the waiting queries of the contexts that retire fences in `scan`, or
++ * all of them when `scan` is 0. */
++static void vrend_renderer_check_queries_scan(uint64_t scan)
+ {
+    list_for_each_entry_safe(struct vrend_query, query, &vrend_state.waiting_query_list, waiting_queries) {
++      if (scan && query->ctx->fence_retire_scan != scan)
++         continue;
+       if (!vrend_hw_switch_context_with_sub(query->ctx, query->sub_ctx_id)) {
+          virgl_warn("Failed to switch to context (%d) with sub (%d) for query %u\n",
+                       query->ctx->ctx_id, query->sub_ctx_id, query->id);
+@@ -13672,6 +13790,11 @@ static void vrend_renderer_check_queries(void)
+                 !list_is_empty(&vrend_state.waiting_query_list));
+ }
+ 
++static void vrend_renderer_check_queries(void)
++{
++   vrend_renderer_check_queries_scan(0);
++}
++
+ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
+ {
+    if (!ctx)

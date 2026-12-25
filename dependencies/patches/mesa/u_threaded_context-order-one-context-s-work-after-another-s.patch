@@ -1,0 +1,1427 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:35:23 +0900
+Subject: [PATCH] u_threaded_context: order one context's work after another's
+
+Contexts that share resources queue their work on their own driver
+threads, so a draw in one context could run before the flush of another
+context that wrote what it reads. A context's work between two flushes is
+an epoch. A resource remembers the epoch that last touched it, and a
+context that touches it from another, ended epoch has its driver thread
+wait for that flush to have been handed to the driver.
+
+A resource's storage, views, bind counts and batch usage belong to the
+driver thread of the context that touched it last, so the wait comes
+before the first call of the batch the use is in, not before the call
+that names the resource. A batch may name, bind, replace and unbind it in
+any order, and a render pass that ends in a merged resolve uses the
+target earlier in the batch than the call that names it. Every call that
+names a resource, binds one or takes a binding away touches it, and what
+stays bound is touched again when a batch is handed over after any
+context ended an epoch, because nearly every call may have the driver
+look at a binding. A resolve is not merged into a render pass whose
+target would have to be waited for. A context that cannot allocate its
+first epoch is not created.
+
+The call that ends an epoch is the last of its batch, and a batch waits
+only for epochs that had ended before its own does, so the waits never
+form a cycle. The walk over a batch's render pass records skips that
+call: it follows a flush, and the record it would be compared with can
+lie past the end of the batch's array.
+
+A resource that its own context touches again in a later epoch keeps the
+earlier ended epoch in its wait until it is submitted, so a third context
+that touches it still waits for that flush; the context that ended it
+does not wait, as its driver thread runs its own calls in order.
+
+The driver thread stores the number of the batch it has run with release
+and the calling thread reads it once with acquire: an unsynchronized
+upload is decided by it, and looks at what that batch wrote.
+
+A map, an upload or an invalidate that the calling thread runs itself
+does not stand behind its own driver thread's queue, so it waits for the
+other context's flush on the calling thread, before it looks at what the
+buffer or the texture is busy with.
+
+A caller that must not wait can ask whether that wait would return at
+once: threaded_context_resource_is_submitted looks at the same two fences
+without waiting for either.
+
+A caller that works on a resource itself waits for the flush of the other
+context's epoch that its own context's driver thread waits for, and for no
+work of its own context: where an epoch of the context takes the
+resource's wait over, the other context's epoch it stands behind stays on
+the resource. A compile in the caller's own epochs is not waited for, and
+a resource that no other context has had waits for nothing. A resource
+that another context's epoch has had, or that another context has bound,
+is always busy for an unsynchronized upload: the generation it holds is
+the one of whichever context wrote it last, and neither context can tell
+by it that its own queued work has run.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../auxiliary/util/u_threaded_context.c       | 739 +++++++++++++++++-
+ .../auxiliary/util/u_threaded_context.h       |  80 ++
+ .../auxiliary/util/u_threaded_context_calls.h |   2 +
+ 3 files changed, 807 insertions(+), 14 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index a512a1ded4371c1aae0d502dd97191ce00e2c837..44473d1adf85fba5d0efa33dd0b5388f665829d1 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -94,6 +94,12 @@ struct tc_buffer_unmap {
+ static void
+ tc_batch_execute(void *job, UNUSED void *gdata, int thread_index);
+ 
++static void
++tc_batch_wait_epochs(struct tc_batch *batch);
++
++static void
++tc_epoch_check(struct threaded_context *tc);
++
+ static void
+ tc_buffer_subdata(struct pipe_context *_pipe,
+                   struct pipe_resource *resource,
+@@ -428,9 +434,18 @@ to_call_check(void *ptr, unsigned num_slots)
+ ALWAYS_INLINE static void
+ tc_set_resource_batch_usage(struct threaded_context *tc, struct pipe_resource *pres)
+ {
++   struct threaded_resource *tres = threaded_resource(pres);
++
++   /* Binding replaces the generation of whoever used it before, in every
++    * context: another context's work on it is then no longer to be seen in
++    * the generation. A context that only binds it has not touched it.
++    */
++   const uint32_t owner = p_atomic_read_relaxed(&tres->last_owner);
++   if (owner && owner != tc->epoch_owner)
++      p_atomic_set(&tres->multi_context, true);
+    /* ignore batch usage when persistent */
+-   if (threaded_resource(pres)->last_batch_usage != INT8_MAX)
+-      threaded_resource(pres)->last_batch_usage = tc->batch_generation;
++   if (p_atomic_read_relaxed(&tres->last_batch_usage) != INT8_MAX)
++      p_atomic_set(&tres->last_batch_usage, tc->batch_generation);
+ }
+ 
+ ALWAYS_INLINE static void
+@@ -439,7 +454,7 @@ tc_set_resource_batch_usage_persistent(struct threaded_context *tc, struct pipe_
+    if (!pres)
+       return;
+    /* mark with special value to block any unsynchronized access */
+-   threaded_resource(pres)->last_batch_usage = enable ? INT8_MAX : tc->batch_generation;
++   p_atomic_set(&threaded_resource(pres)->last_batch_usage, enable ? INT8_MAX : tc->batch_generation);
+ }
+ 
+ /* this can ONLY be used to check against the currently recording batch */
+@@ -451,24 +466,28 @@ tc_resource_batch_usage_test_busy(const struct threaded_context *tc, const struc
+    if (!tc->options.unsynchronized_texture_subdata)
+       return true;
+ 
+-   /* resource has persistent access: assume always busy */
+-   if (tbuf->last_batch_usage == INT8_MAX)
++   /* resource has persistent access, or another context's work on it: its
++    * usage is not this context's generation, so assume always busy */
++   const int8_t usage = p_atomic_read_relaxed(&tbuf->last_batch_usage);
++   if (p_atomic_read_relaxed(&tbuf->multi_context) || usage == INT8_MAX)
+       return true;
+ 
+    /* resource has never been seen */
+-   if (tbuf->last_batch_usage == -1)
++   if (usage == -1)
+       return false;
+ 
+-   /* resource has been seen but no batches have executed */
+-   if (tc->last_completed == -1)
++   /* resource has been seen but no batches have executed; the driver thread
++    * stores this after a batch's writes, which the caller may then look at */
++   const int8_t last_completed = p_atomic_read(&tc->last_completed);
++   if (last_completed == -1)
+       return true;
+ 
+    int diff;
+-   if (tbuf->last_batch_usage < tc->last_completed)
++   if (usage < last_completed)
+       /* account for wrapping: un-wrap the resource's usage */
+-      diff = (tbuf->last_batch_usage + INT8_MAX) - tc->last_completed;
++      diff = (usage + INT8_MAX) - last_completed;
+    else
+-      diff = tbuf->last_batch_usage - tc->last_completed;
++      diff = usage - last_completed;
+ 
+    /* if diff is positive, then batch usage has not completed: resource is busy */
+    return diff > 0;
+@@ -581,8 +600,9 @@ tc_update_batch_generation(struct threaded_context *tc, struct tc_batch *next)
+    assert(next->batch_idx >= 0 && next->batch_idx < INT8_MAX);
+ }
+ 
++/* For a batch of an open epoch, tc_batch_flush() is the one to call. */
+ static void
+-tc_batch_flush(struct threaded_context *tc, bool full_copy)
++tc_batch_hand_over(struct threaded_context *tc, bool full_copy)
+ {
+    struct tc_batch *next = &tc->batch_slots[tc->next];
+    unsigned next_id = (tc->next + 1) % TC_MAX_BATCHES;
+@@ -629,6 +649,13 @@ tc_batch_flush(struct threaded_context *tc, bool full_copy)
+ 
+ }
+ 
++static void
++tc_batch_flush(struct threaded_context *tc, bool full_copy)
++{
++   tc_epoch_check(tc);
++   tc_batch_hand_over(tc, full_copy);
++}
++
+ /* This is the function that adds variable-sized calls into the current
+  * batch. It also flushes the batch if there is not enough space there.
+  * All other higher-level "add" functions use it.
+@@ -778,6 +805,7 @@ _tc_sync(struct threaded_context *tc, UNUSED const char *info, UNUSED const char
+       tc_sanitize_renderpass_info(tc);
+    }
+    tc_signal_renderpass_info_ready(tc);
++   tc_epoch_check(tc);
+ 
+    /* Only wait for queued calls... */
+    if (!util_queue_fence_is_signalled(&last->fence)) {
+@@ -802,6 +830,9 @@ _tc_sync(struct threaded_context *tc, UNUSED const char *info, UNUSED const char
+       tc_batch_execute(next, NULL, 0);
+       tc_begin_next_buffer_list(tc);
+       synced = true;
++   } else {
++      /* the caller goes on to use the driver itself */
++      tc_batch_wait_epochs(next);
+    }
+ 
+    if (synced) {
+@@ -1164,6 +1195,524 @@ tc_is_buffer_busy(struct threaded_context *tc, struct threaded_resource *tbuf,
+    return true;
+ }
+ 
++/********************************************************************
++ * cross-context ordering
++ *
++ * Contexts that share resources queue their work on their own driver
++ * threads, so nothing orders one context's work on a resource before
++ * another's. The work a context queues between two flushes is an epoch. Every
++ * resource remembers the epoch that last touched it.
++ *
++ * A resource's storage, its views, its bind counts and its batch usage belong
++ * to the driver thread of the context whose epoch touched it last. Another
++ * context's driver thread may use them once that epoch, which has ended in a
++ * flush, was handed to the driver, and it waits for that before the first
++ * call of the batch the use is in. So a batch may name, bind, replace and
++ * unbind a resource in any order, and the driver may use one earlier in the
++ * batch than the call that names it, as a render pass does that ends in a
++ * merged resolve. The driver keeps nothing else from one flush to the next
++ * than what is bound. The thread that calls the context never reads what the
++ * driver threads own: where it works on a resource itself, to map it, it
++ * waits first.
++ *
++ * Work that has not been flushed is not waited for: that is the application's
++ * own order, and the wait could not end. An epoch ends only after everything
++ * in it, and the call that signals it, were queued. That call is the last one
++ * of its batch, and a batch waits only for epochs that had ended before its
++ * own epoch does, so the waits never form a cycle.
++ *
++ * Every call that names a resource, binds one or takes a binding away touches
++ * it. What stays bound is touched again when a batch is handed over and any
++ * context ended an epoch since, because a bound resource can have been written
++ * by another context after it was bound, and nearly every call may have the
++ * driver look at a binding: a draw does, and so do a blit, a clear, a sampler
++ * state and a query.
++ */
++
++struct tc_epoch {
++   int ref;
++   uint32_t owner;
++   /* Set once the call that signals the epoch is queued. */
++   bool closed;
++   /* Whether any resource was stamped with it; used by the owner only. */
++   bool touched;
++   /* Signalled when the flush that ended the epoch was handed to the driver. */
++   struct util_queue_fence submitted;
++};
++
++struct tc_epoch_call {
++   struct tc_call_base base;
++   struct tc_epoch *epoch;
++};
++
++static simple_mtx_t tc_epoch_lock = SIMPLE_MTX_INITIALIZER;
++/* Changes whenever an epoch that stamped a resource ends. */
++static uint32_t tc_epoch_gen;
++static uint32_t tc_epoch_owners;
++
++static struct tc_epoch *
++tc_epoch_create(uint32_t owner)
++{
++   struct tc_epoch *e = CALLOC_STRUCT(tc_epoch);
++
++   if (!e)
++      return NULL;
++
++   e->ref = 1;
++   e->owner = owner;
++   util_queue_fence_init(&e->submitted);
++   util_queue_fence_reset(&e->submitted);
++   return e;
++}
++
++static void
++tc_epoch_unref(struct tc_epoch *e)
++{
++   if (e && p_atomic_dec_zero(&e->ref)) {
++      /* Nobody can wait for it any more; an epoch whose flush never ran must
++       * not leave its fence unsignalled.
++       */
++      if (!util_queue_fence_is_signalled(&e->submitted))
++         util_queue_fence_signal(&e->submitted);
++      util_queue_fence_destroy(&e->submitted);
++      FREE(e);
++   }
++}
++
++static uint16_t ALWAYS_INLINE
++tc_call_signal_epoch(struct pipe_context *pipe, void *call, struct tc_batch *batch)
++{
++   struct tc_epoch_call *p = to_call(call, tc_epoch_call);
++
++   util_queue_fence_signal(&p->epoch->submitted);
++   tc_epoch_unref(p->epoch);
++   return call_size(tc_epoch_call);
++}
++
++/* Ends the open epoch with the flush that was just queued or run. An epoch
++ * that stamped nothing stays open.
++ */
++static void
++tc_epoch_close(struct threaded_context *tc, bool flush_queued)
++{
++   struct tc_epoch *e = tc->epoch;
++
++   if (flush_queued)
++      tc_epoch_check(tc);
++
++   if (!e || !e->touched)
++      return;
++
++   struct tc_epoch *next = tc_epoch_create(tc->epoch_owner);
++   if (!next)
++      return;
++
++   if (flush_queued) {
++      /* The queued call owns this reference; e is ended once it is queued.
++       * The caller hands the batch over with nothing else in it: a wait added
++       * from here on could be for an epoch that waits for this one.
++       */
++      p_atomic_inc(&e->ref);
++      struct tc_epoch_call *p = tc_add_call(tc, TC_CALL_signal_epoch, tc_epoch_call);
++      p->epoch = e;
++   } else {
++      util_queue_fence_signal(&e->submitted);
++   }
++   tc->epoch = next;
++   p_atomic_set(&e->closed, true);
++   p_atomic_inc(&tc_epoch_gen);
++   tc_epoch_unref(e);
++}
++
++/* Has the batch that is being recorded wait for the epoch before its first
++ * call; takes over the caller's reference to it.
++ */
++static void
++tc_epoch_order_after(struct threaded_context *tc, struct tc_epoch *e)
++{
++   struct util_dynarray *waits = &tc->batch_slots[tc->next].epoch_waits;
++
++   util_dynarray_foreach(waits, struct tc_epoch *, it) {
++      if (*it == e) {
++         tc_epoch_unref(e);
++         return;
++      }
++   }
++
++   struct tc_epoch **slot = util_dynarray_grow(waits, struct tc_epoch *, 1);
++   if (slot) {
++      *slot = e;
++   } else {
++      util_queue_fence_wait(&e->submitted);
++      tc_epoch_unref(e);
++   }
++}
++
++static void
++tc_batch_wait_epochs(struct tc_batch *batch)
++{
++   util_dynarray_foreach(&batch->epoch_waits, struct tc_epoch *, it) {
++      util_queue_fence_wait(&(*it)->submitted);
++      tc_epoch_unref(*it);
++   }
++   util_dynarray_clear(&batch->epoch_waits);
++}
++
++/* The epoch a caller of this context that works on the resource itself waits
++ * for, besides what the touch itself waits for: the epoch of another context
++ * that wait_epoch is, or, when wait_epoch is this context's own, the epoch of
++ * another context that it stands behind. The own epoch is not waited for: its
++ * order is its driver thread's, and what a compile in it takes is not owed to
++ * the caller.
++ */
++static struct tc_epoch *
++tc_epoch_caller_wait(const struct tc_epoch *cur, struct tc_epoch *pending,
++                     struct tc_epoch *foreign)
++{
++   if (!pending)
++      return foreign;
++   return pending->owner != cur->owner ? pending : foreign;
++}
++
++/* Stamps the resource with this context's epoch. If another context's epoch
++ * had it and has ended, waits for that one to have been submitted: this
++ * context's driver thread at the head of the batch, or here when wait_here is
++ * set.
++ *
++ * The queued wait orders this context's driver thread, not the caller. A
++ * caller that works on the resource itself, or another context that skips an
++ * epoch which has not ended, must still wait for what this context's driver
++ * thread is waiting for, so the epoch waited for stays in wait_epoch for as
++ * long as it has not been submitted. Stamping the resource with the epoch of
++ * the context that waited cannot hide it: that epoch ends only after the wait
++ * was queued, and one context's driver thread runs its calls in order, so the
++ * ended epoch implies the wait, which is why only an epoch that has not ended
++ * needs wait_epoch beside it.
++ *
++ * Where the epoch of a context takes the place of wait_epoch, the epoch of
++ * another context that wait_epoch was moves to foreign_wait: the caller of
++ * that context waits for it and not for the epoch that stands in front of it,
++ * which has the context's own work, a compile in it, as well. A resource that
++ * no other context has had never has one.
++ *
++ * A foreign epoch that has not ended is never waited for: that is the
++ * application's own order. The service thread that drives the contexts one at
++ * a time ends the epoch of the context it leaves, so it never meets one.
++ */
++static void
++tc_touch_slow(struct threaded_context *tc, struct threaded_resource *tres,
++              bool wait_here)
++{
++   struct tc_epoch *cur = tc->epoch;
++   struct tc_epoch *old, *pending, *foreign, *stays = NULL;
++   struct tc_epoch *wait = NULL, *also = NULL;
++   struct tc_epoch *drop = NULL, *drop2 = NULL, *drop3 = NULL, *drop4 = NULL;
++
++   if (!cur)
++      return;
++
++   simple_mtx_lock(&tc_epoch_lock);
++   old = tres->last_epoch;
++   pending = tres->wait_epoch;
++   foreign = tres->foreign_wait;
++   if (pending && util_queue_fence_is_signalled(&pending->submitted)) {
++      drop = pending;
++      p_atomic_set(&tres->wait_epoch, NULL);
++      pending = NULL;
++   }
++   if (foreign && util_queue_fence_is_signalled(&foreign->submitted)) {
++      drop3 = foreign;
++      tres->foreign_wait = NULL;
++      foreign = NULL;
++   }
++   /* A wait of this context's own is not waited for by this context: its
++    * driver thread runs its calls in order. A later context waits for it.
++    */
++   const bool foreign_pending = pending && pending->owner != cur->owner;
++   struct tc_epoch *const caller = tc_epoch_caller_wait(cur, pending, foreign);
++
++   /* Another context's work has been on it from here on. */
++   if (old && old->owner != cur->owner)
++      p_atomic_set(&tres->multi_context, true);
++
++   if (old == cur) {
++      /* queued already; a caller that works on the resource itself is not
++       * ordered by the call
++       */
++      if (wait_here && caller) {
++         p_atomic_inc(&caller->ref);
++         also = caller;
++      }
++      simple_mtx_unlock(&tc_epoch_lock);
++      tc_epoch_unref(drop);
++      tc_epoch_unref(drop3);
++      if (also) {
++         util_queue_fence_wait(&also->submitted);
++         tc_epoch_unref(also);
++      }
++      return;
++   }
++
++   if (old && old->owner != cur->owner) {
++      if (p_atomic_read(&old->closed) &&
++          !util_queue_fence_is_signalled(&old->submitted)) {
++         /* the resource's reference moves to the wait, wait_epoch takes one;
++          * the ended epoch implies what the old one waited for
++          */
++         wait = old;
++         old = NULL;
++         p_atomic_inc(&wait->ref);
++         stays = wait;
++      } else if (foreign_pending) {
++         /* a foreign epoch that has not ended is not waited for, but what its
++          * context waited for still is
++          */
++         p_atomic_inc(&pending->ref);
++         wait = pending;
++      } else if (wait_here && caller) {
++         p_atomic_inc(&caller->ref);
++         also = caller;
++      }
++   } else if (old && p_atomic_read(&old->closed) &&
++              !util_queue_fence_is_signalled(&old->submitted)) {
++      /* This context's own earlier epoch ended and is not submitted yet. Its
++       * order is its driver thread's own, so nothing is queued, but a context
++       * that touches the resource later must still wait for it: it stays in
++       * wait_epoch, where it implies what it waited for.
++       */
++      if (wait_here && caller) {
++         p_atomic_inc(&caller->ref);
++         also = caller;
++      }
++      stays = old;
++      old = NULL;
++   } else if (wait_here && caller) {
++      p_atomic_inc(&caller->ref);
++      also = caller;
++   }
++   if (stays) {
++      /* The epoch that takes wait_epoch over stands behind what its context
++       * waited for: another context's epoch that wait_epoch was, or that it
++       * stood behind.
++       */
++      if (pending && pending->owner != stays->owner) {
++         drop4 = tres->foreign_wait;
++         tres->foreign_wait = pending;
++      } else {
++         drop2 = pending;
++      }
++      p_atomic_set(&tres->wait_epoch, stays);
++   }
++   p_atomic_inc(&cur->ref);
++   p_atomic_set(&tres->last_epoch, cur);
++   p_atomic_set(&tres->last_owner, cur->owner);
++   cur->touched = true;
++   simple_mtx_unlock(&tc_epoch_lock);
++
++   tc_epoch_unref(old);
++   tc_epoch_unref(drop);
++   tc_epoch_unref(drop2);
++   tc_epoch_unref(drop3);
++   tc_epoch_unref(drop4);
++   if (wait) {
++      if (wait_here) {
++         util_queue_fence_wait(&wait->submitted);
++         tc_epoch_unref(wait);
++      } else {
++         tc_epoch_order_after(tc, wait);
++      }
++   }
++   if (also) {
++      util_queue_fence_wait(&also->submitted);
++      tc_epoch_unref(also);
++   }
++}
++
++/* The part of tc_touch() for a resource this epoch has not touched yet. */
++void
++threaded_context_order_resource(struct threaded_context *tc, struct pipe_resource *res)
++{
++   tc_touch_slow(tc, threaded_resource(res), false);
++}
++
++/* For work the calling thread does itself, such as a map. */
++static inline void
++tc_touch_sync(struct threaded_context *tc, struct pipe_resource *res)
++{
++   if (res &&
++       (p_atomic_read_relaxed(&threaded_resource(res)->last_epoch) != tc->epoch ||
++        p_atomic_read_relaxed(&threaded_resource(res)->wait_epoch)))
++      tc_touch_slow(tc, threaded_resource(res), true);
++}
++
++/* Whether tc_touch_sync() would wait for another context's work on the
++ * resource: an epoch that has ended and has not been submitted, or one that
++ * this context's driver thread is itself waiting for. This context's own
++ * work, and a compile in it, is not waited for.
++ */
++static bool
++tc_touch_would_wait(struct threaded_context *tc, struct pipe_resource *res)
++{
++   struct threaded_resource *tres = threaded_resource(res);
++   bool wait = false;
++
++   if (!tc->epoch)
++      return false;
++
++   simple_mtx_lock(&tc_epoch_lock);
++   struct tc_epoch *old = tres->last_epoch;
++   struct tc_epoch *caller = tc_epoch_caller_wait(tc->epoch, tres->wait_epoch,
++                                                  tres->foreign_wait);
++   if (caller && !util_queue_fence_is_signalled(&caller->submitted))
++      wait = true;
++   else if (old && old != tc->epoch && old->owner != tc->epoch->owner &&
++            p_atomic_read(&old->closed) &&
++            !util_queue_fence_is_signalled(&old->submitted))
++      wait = true;
++   simple_mtx_unlock(&tc_epoch_lock);
++   return wait;
++}
++
++static ALWAYS_INLINE void
++tc_for_each_attachment(struct threaded_context *tc,
++                       void (*fn)(struct threaded_context *, struct pipe_resource *))
++{
++   for (unsigned i = 0; i < tc->nr_cbufs; i++)
++      fn(tc, tc->fb_resources[i]);
++   fn(tc, tc->fb_resources[PIPE_MAX_COLOR_BUFS]);
++   fn(tc, tc->fb_resolve);
++}
++
++static ALWAYS_INLINE void
++tc_for_each_bound(struct threaded_context *tc,
++                  void (*fn)(struct threaded_context *, struct pipe_resource *))
++{
++   tc_for_each_attachment(tc, fn);
++   for (unsigned i = 0; i < tc->num_vertex_buffers; i++)
++      fn(tc, tc->bound_vertex_buffers[i]);
++   for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++)
++      fn(tc, tc->bound_streamout[i]);
++
++   for (unsigned stage = 0; stage < MESA_SHADER_MESH_STAGES; stage++) {
++      for (unsigned i = 0; i < tc->bound_const_high[stage]; i++)
++         fn(tc, tc->bound_const[stage][i]);
++      for (unsigned i = 0; i < tc->bound_ssbo_high[stage]; i++)
++         fn(tc, tc->bound_ssbo[stage][i]);
++      for (unsigned i = 0; i < tc->bound_image_high[stage]; i++)
++         fn(tc, tc->bound_image[stage][i]);
++      for (unsigned i = 0; i < tc->bound_sampler_high[stage]; i++)
++         fn(tc, tc->bound_sampler[stage][i]);
++   }
++}
++
++static void
++tc_epoch_rescan(struct threaded_context *tc)
++{
++   tc->epoch_checked_gen = p_atomic_read(&tc_epoch_gen);
++   tc_for_each_bound(tc, tc_touch);
++}
++
++/* Call for a batch that is about to be handed over, while the epoch its calls
++ * belong to is open: any of them may have the driver look at what is bound.
++ */
++static void
++tc_epoch_check(struct threaded_context *tc)
++{
++   if (unlikely(tc->epoch_checked_gen != p_atomic_read(&tc_epoch_gen)))
++      tc_epoch_rescan(tc);
++}
++
++static inline void
++tc_bound_set(struct threaded_context *tc, struct pipe_resource **slot,
++             struct pipe_resource *res)
++{
++   /* the driver takes the old one away and has the new one looked at, also
++    * when they are the same
++    */
++   tc_touch(tc, *slot);
++   tc_touch(tc, res);
++   pipe_resource_reference(slot, res);
++}
++
++static inline void
++tc_bound_clear(struct threaded_context *tc, struct pipe_resource **slots,
++               unsigned num_slots, unsigned start, unsigned count)
++{
++   for (unsigned i = start; i < MIN2(start + count, num_slots); i++)
++      tc_bound_set(tc, &slots[i], NULL);
++}
++
++static inline void
++tc_bound_high(uint8_t *high, unsigned end)
++{
++   if (*high < end)
++      *high = end;
++}
++
++static void
++tc_touch_draw_operands(struct threaded_context *tc,
++                       const struct pipe_draw_info *info,
++                       const struct pipe_draw_indirect_info *indirect)
++{
++   if (info->index_size && !info->has_user_indices)
++      tc_touch(tc, info->index.resource);
++   if (indirect) {
++      tc_touch(tc, indirect->buffer);
++      tc_touch(tc, indirect->indirect_draw_count);
++      if (indirect->count_from_stream_output)
++         tc_touch(tc, indirect->count_from_stream_output->buffer);
++   }
++}
++
++void
++threaded_context_resource_wait_submitted(struct pipe_resource *res)
++{
++   struct tc_epoch *e, *w;
++
++   simple_mtx_lock(&tc_epoch_lock);
++   e = threaded_resource(res)->last_epoch;
++   if (e)
++      p_atomic_inc(&e->ref);
++   w = threaded_resource(res)->wait_epoch;
++   if (w)
++      p_atomic_inc(&w->ref);
++   simple_mtx_unlock(&tc_epoch_lock);
++
++   if (e) {
++      if (p_atomic_read(&e->closed))
++         util_queue_fence_wait(&e->submitted);
++      tc_epoch_unref(e);
++   }
++   /* what the epoch's context waited for, which an epoch that has not ended
++    * does not show
++    */
++   if (w) {
++      util_queue_fence_wait(&w->submitted);
++      tc_epoch_unref(w);
++   }
++}
++
++bool
++threaded_context_resource_is_submitted(struct pipe_resource *res)
++{
++   struct threaded_resource *tres = threaded_resource(res);
++   bool submitted = true;
++
++   /* The lock keeps both epochs alive: a resource's reference to one is
++    * dropped only after the resource stops pointing at it, under the lock.
++    */
++   simple_mtx_lock(&tc_epoch_lock);
++   if (tres->last_epoch && p_atomic_read(&tres->last_epoch->closed) &&
++       !util_queue_fence_is_signalled(&tres->last_epoch->submitted))
++      submitted = false;
++   if (tres->wait_epoch &&
++       !util_queue_fence_is_signalled(&tres->wait_epoch->submitted))
++      submitted = false;
++   simple_mtx_unlock(&tc_epoch_lock);
++
++   return submitted;
++}
++
+ /**
+  * allow_cpu_storage should be false for user memory and imported buffers.
+  */
+@@ -1174,6 +1723,11 @@ threaded_resource_init(struct pipe_resource *res, bool allow_cpu_storage)
+ 
+    tres->latest = &tres->b;
+    tres->cpu_storage = NULL;
++   tres->last_epoch = NULL;
++   tres->wait_epoch = NULL;
++   tres->foreign_wait = NULL;
++   tres->last_owner = 0;
++   tres->multi_context = false;
+    util_range_init(&tres->valid_buffer_range);
+    tres->is_shared = false;
+    tres->is_user_ptr = false;
+@@ -1207,6 +1761,12 @@ threaded_resource_deinit(struct pipe_resource *res)
+ 
+    if (tres->latest != &tres->b)
+            pipe_resource_reference(&tres->latest, NULL);
++   tc_epoch_unref(tres->last_epoch);
++   tres->last_epoch = NULL;
++   tc_epoch_unref(tres->wait_epoch);
++   tres->wait_epoch = NULL;
++   tc_epoch_unref(tres->foreign_wait);
++   tres->foreign_wait = NULL;
+    util_range_destroy(&tres->valid_buffer_range);
+    util_range_destroy(&tres->pending_staging_uploads_range);
+ 
+@@ -1450,6 +2010,7 @@ tc_get_query_result_resource(struct pipe_context *_pipe,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_touch(tc, resource);
+    tc_buffer_disable_cpu_storage(resource);
+ 
+    struct tc_query_result_resource *p =
+@@ -1655,6 +2216,7 @@ tc_set_framebuffer_state(struct pipe_context *_pipe,
+    p->state = *fb;
+ 
+    /* when unbinding, mark attachments as used for the current batch */
++   tc_for_each_attachment(tc, tc_touch);
+    for (unsigned i = 0; i < tc->nr_cbufs; i++) {
+       tc_set_resource_batch_usage_persistent(tc, tc->fb_resources[i], false);
+       pipe_resource_reference(&tc->fb_resources[i], NULL);
+@@ -1718,6 +2280,7 @@ tc_set_framebuffer_state(struct pipe_context *_pipe,
+    tc_set_resource_batch_usage_persistent(tc, tc->fb_resources[PIPE_MAX_COLOR_BUFS], true);
+    tc_set_resource_batch_usage_persistent(tc, tc->fb_resolve, true);
+    tc->in_renderpass = false;
++   tc_for_each_attachment(tc, tc_touch);
+ }
+ 
+ struct tc_sample_coverage {
+@@ -1834,6 +2397,7 @@ tc_set_constant_buffer(struct pipe_context *_pipe,
+       p->index = index;
+       p->is_null = true;
+       tc_unbind_buffer(&tc->const_buffers[shader][index]);
++      tc_bound_clear(tc, tc->bound_const[shader], PIPE_MAX_CONSTANT_BUFFERS, index, 1);
+       return;
+    }
+ 
+@@ -1863,6 +2427,8 @@ tc_set_constant_buffer(struct pipe_context *_pipe,
+    } else {
+       tc_unbind_buffer(&tc->const_buffers[shader][index]);
+    }
++   tc_bound_set(tc, &tc->bound_const[shader][index], buffer);
++   tc_bound_high(&tc->bound_const_high[shader], index + 1);
+ }
+ 
+ struct tc_inlinable_constants {
+@@ -2065,10 +2631,15 @@ tc_set_sampler_views(struct pipe_context *_pipe,
+          } else {
+             tc_unbind_buffer(&tc->sampler_buffers[shader][start + i]);
+          }
++         tc_bound_set(tc, &tc->bound_sampler[shader][start + i],
++                      views[i] ? views[i]->texture : NULL);
+       }
++      tc_bound_high(&tc->bound_sampler_high[shader], start + count);
+ 
+       tc_unbind_buffers(&tc->sampler_buffers[shader][start + count],
+                         unbind_num_trailing_slots);
++      tc_bound_clear(tc, tc->bound_sampler[shader], PIPE_MAX_SHADER_SAMPLER_VIEWS,
++                     start + count, unbind_num_trailing_slots);
+       tc->seen_sampler_buffers[shader] = true;
+    } else {
+       p->count = 0;
+@@ -2076,6 +2647,8 @@ tc_set_sampler_views(struct pipe_context *_pipe,
+ 
+       tc_unbind_buffers(&tc->sampler_buffers[shader][start],
+                         count + unbind_num_trailing_slots);
++      tc_bound_clear(tc, tc->bound_sampler[shader], PIPE_MAX_SHADER_SAMPLER_VIEWS,
++                     start, count + unbind_num_trailing_slots);
+    }
+ }
+ 
+@@ -2104,6 +2677,7 @@ tc_sampler_view_release(struct pipe_context *_pipe, struct pipe_sampler_view *vi
+       tc_add_call(tc, TC_CALL_sampler_view_release, tc_sampler_view_release);
+ 
+    p->view = view;
++   tc_touch(tc, view->texture);
+ }
+ 
+ struct tc_resource_release {
+@@ -2131,6 +2705,7 @@ tc_resource_release(struct pipe_context *_pipe, struct pipe_resource *resource)
+       tc_add_call(tc, TC_CALL_resource_release, tc_resource_release);
+ 
+    p->resource = resource;
++   tc_touch(tc, resource);
+ }
+ 
+ struct tc_shader_images {
+@@ -2210,11 +2785,15 @@ tc_set_shader_images(struct pipe_context *_pipe,
+          } else {
+             tc_unbind_buffer(&tc->image_buffers[shader][start + i]);
+          }
++         tc_bound_set(tc, &tc->bound_image[shader][start + i], resource);
+       }
++      tc_bound_high(&tc->bound_image_high[shader], start + count);
+       memcpy(p->slot, images, count * sizeof(images[0]));
+ 
+       tc_unbind_buffers(&tc->image_buffers[shader][start + count],
+                         unbind_num_trailing_slots);
++      tc_bound_clear(tc, tc->bound_image[shader], PIPE_MAX_SHADER_IMAGES,
++                     start + count, unbind_num_trailing_slots);
+       tc->seen_image_buffers[shader] = true;
+    } else {
+       p->count = 0;
+@@ -2222,6 +2801,8 @@ tc_set_shader_images(struct pipe_context *_pipe,
+ 
+       tc_unbind_buffers(&tc->image_buffers[shader][start],
+                         count + unbind_num_trailing_slots);
++      tc_bound_clear(tc, tc->bound_image[shader], PIPE_MAX_SHADER_IMAGES,
++                     start, count + unbind_num_trailing_slots);
+    }
+ 
+    tc->image_buffers_writeable_mask[shader] &= ~BITFIELD64_RANGE(start, count);
+@@ -2296,10 +2877,13 @@ tc_set_shader_buffers(struct pipe_context *_pipe,
+          } else {
+             tc_unbind_buffer(&tc->shader_buffers[shader][start + i]);
+          }
++         tc_bound_set(tc, &tc->bound_ssbo[shader][start + i], src->buffer);
+       }
++      tc_bound_high(&tc->bound_ssbo_high[shader], start + count);
+       tc->seen_shader_buffers[shader] = true;
+    } else {
+       tc_unbind_buffers(&tc->shader_buffers[shader][start], count);
++      tc_bound_clear(tc, tc->bound_ssbo[shader], PIPE_MAX_SHADER_BUFFERS, start, count);
+    }
+ 
+    tc->shader_buffers_writeable_mask[shader] &= ~BITFIELD_RANGE(start, count);
+@@ -2347,6 +2931,7 @@ tc_set_vertex_buffers(struct pipe_context *_pipe, unsigned count,
+          } else {
+             tc_unbind_buffer(&tc->vertex_buffers[i]);
+          }
++         tc_bound_set(tc, &tc->bound_vertex_buffers[i], buf);
+       }
+    }
+    tc_update_pending_vbs(tc, p);
+@@ -2354,6 +2939,9 @@ tc_set_vertex_buffers(struct pipe_context *_pipe, unsigned count,
+    /* We don't need to unbind trailing buffers because we never touch bindings
+     * after num_vertex_buffers.
+     */
++   if (count < tc->num_vertex_buffers)
++      tc_bound_clear(tc, tc->bound_vertex_buffers, PIPE_MAX_ATTRIBS, count,
++                     tc->num_vertex_buffers - count);
+    tc->num_vertex_buffers = count;
+ }
+ 
+@@ -2365,6 +2953,9 @@ tc_add_set_vertex_buffers_call(struct pipe_context *_pipe, unsigned count)
+    /* We don't need to unbind trailing buffers because we never touch bindings
+     * after num_vertex_buffers.
+     */
++   if (count < tc->num_vertex_buffers)
++      tc_bound_clear(tc, tc->bound_vertex_buffers, PIPE_MAX_ATTRIBS, count,
++                     tc->num_vertex_buffers - count);
+    tc->num_vertex_buffers = count;
+ 
+ 
+@@ -2421,6 +3012,9 @@ tc_add_set_vertex_elements_and_buffers_call(struct pipe_context *_pipe,
+    /* We don't need to unbind trailing buffers because we never touch bindings
+     * after num_vertex_buffers.
+     */
++   if (count < tc->num_vertex_buffers)
++      tc_bound_clear(tc, tc->bound_vertex_buffers, PIPE_MAX_ATTRIBS, count,
++                     tc->num_vertex_buffers - count);
+    tc->num_vertex_buffers = count;
+ 
+    if (account_for_unmaps) {
+@@ -2491,7 +3085,10 @@ tc_set_stream_output_targets(struct pipe_context *_pipe,
+       } else {
+          tc_unbind_buffer(&tc->streamout_buffers[i]);
+       }
++      tc_bound_set(tc, &tc->bound_streamout[i], tgs[i] ? tgs[i]->buffer : NULL);
+    }
++   tc_bound_clear(tc, tc->bound_streamout, PIPE_MAX_SO_BUFFERS, count,
++                  PIPE_MAX_SO_BUFFERS - count);
+    p->count = count;
+    p->output_prim = output_prim;
+    memcpy(p->offsets, offsets, count * sizeof(unsigned));
+@@ -2509,6 +3106,10 @@ tc_set_global_binding(struct pipe_context *_pipe, unsigned first,
+    struct threaded_context *tc = threaded_context(_pipe);
+    struct pipe_context *pipe = tc->pipe;
+ 
++   if (resources) {
++      for (unsigned i = 0; i < count; i++)
++         tc_touch_sync(tc, resources[i]);
++   }
+    tc_sync(tc);
+    pipe->set_global_binding(pipe, first, count, resources, handles);
+ }
+@@ -2892,6 +3493,12 @@ tc_buffer_map(struct pipe_context *_pipe,
+    struct tc_clientptr_heap *clientptr_heap = (struct tc_clientptr_heap *)tres->b.clientptr_heap;
+    struct pipe_context *pipe = tc->pipe;
+ 
++   /* The map runs on this thread: another context's work on the buffer has to
++    * have been submitted first, whatever the caller promised about the GPU,
++    * because it is that work the buffer's busy state does not yet show.
++    */
++   tc_touch_sync(tc, resource);
++
+    /* PIPE_MAP_THREAD_SAFE is for glthread, which shouldn't use the CPU storage and
+     * this shouldn't normally be necessary because glthread only uses large buffers.
+     *
+@@ -3084,6 +3691,8 @@ tc_texture_map(struct pipe_context *_pipe,
+    bool is_internal_unsynchronized = usage & PIPE_MAP_UNSYNCHRONIZED &&
+                                      resource->flags & PIPE_RESOURCE_FLAG_MAP_UNSYNCHRONIZED;
+ 
++   tc_touch_sync(tc, resource);
++
+    /* an unsynchronized map enqueues no call that could be the end_call */
+    if (tc->options.parse_renderpass_info && !is_internal_unsynchronized &&
+        TC_RENDERPASS_INFO_HAS_WORK(tc->renderpass_info_recording->data32[0]))
+@@ -3200,6 +3809,9 @@ tc_transfer_flush_region(struct pipe_context *_pipe,
+          return;
+    }
+ 
++   /* the driver call flushes the range of the resource itself */
++   tc_touch(tc, transfer->resource);
++
+    struct tc_transfer_flush_region *p =
+       tc_add_call(tc, TC_CALL_transfer_flush_region, tc_transfer_flush_region);
+    p->transfer = transfer;
+@@ -3233,6 +3845,13 @@ tc_buffer_unmap(struct pipe_context *_pipe, struct pipe_transfer *transfer)
+    struct threaded_transfer *ttrans = threaded_transfer(transfer);
+    struct threaded_resource *tres = threaded_resource(transfer->resource);
+ 
++   /* An unsynchronized map promises no conflict with this context's work, not
++    * with another context's, and the unmap is queued all the same. Only the
++    * thread-safe unmap bypasses the queue.
++    */
++   if (!(transfer->usage & PIPE_MAP_THREAD_SAFE))
++      tc_touch(tc, transfer->resource);
++
+    if (ttrans->cpu_storage_mapped &&
+        tres->b.clientptr_heap &&
+        !(ttrans->b.usage & PIPE_MAP_CLIENT_POINTER)) { /* subdata path */
+@@ -3342,6 +3961,9 @@ tc_texture_unmap(struct pipe_context *_pipe, struct pipe_transfer *transfer)
+    struct threaded_context *tc = threaded_context(_pipe);
+    struct threaded_transfer *ttrans = threaded_transfer(transfer);
+ 
++   /* queued even when unsynchronized, so ordered after another context's work */
++   tc_touch(tc, transfer->resource);
++
+    /* enable subdata again once resource is no longer mapped */
+    tc_set_resource_batch_usage_persistent(tc, transfer->resource, false);
+ 
+@@ -3645,6 +4267,11 @@ tc_buffer_subdata(struct pipe_context *_pipe,
+    if (!size)
+       return;
+ 
++   /* A large or unsynchronized upload maps the buffer on this thread, and the
++    * flags that choose it follow from what the buffer is busy with, so the
++    * work of other contexts has to be submitted before they are chosen.
++    */
++   tc_touch_sync(tc, resource);
+    usage |= PIPE_MAP_WRITE | PIPE_MAP_SHORT_LIVED;
+ 
+    /* PIPE_MAP_DIRECTLY supresses implicit DISCARD_RANGE. */
+@@ -3769,6 +4396,11 @@ tc_texture_subdata(struct pipe_context *_pipe,
+    uint64_t size;
+    uint32_t last_row_stride;
+ 
++   /* A large upload that finds the texture idle runs on this thread, and the
++    * queued wait of tc_touch would come after it.
++    */
++   tc_touch_sync(tc, resource);
++
+    assert(box->height >= 1);
+    assert(box->depth >= 1);
+ 
+@@ -4230,9 +4862,11 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+       p->flags = flags | TC_FLUSH_ASYNC;
+ 
+       if (!deferred) {
++         /* the epoch ends with this flush, in the same batch */
++         tc_epoch_close(tc, true);
+          /* non-deferred async flushes indicate completion of existing renderpass info */
+          tc_signal_renderpass_info_ready(tc);
+-         tc_batch_flush(tc, false);
++         tc_batch_hand_over(tc, false);
+          tc->seen_fb_state = false;
+       }
+ 
+@@ -4254,6 +4888,8 @@ out_of_memory:
+    pipe->flush(pipe, fence, flags);
+    tc_clear_driver_thread(tc);
+    tc->flushing = false;
++   if (!deferred)
++      tc_epoch_close(tc, false);
+ }
+ 
+ ALWAYS_INLINE static void
+@@ -4784,6 +5420,8 @@ tc_draw_vbo(struct pipe_context *_pipe, const struct pipe_draw_info *info,
+                  sizeof(intptr_t) == offsetof(struct pipe_draw_info, min_index));
+ 
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch_draw_operands(tc, info, indirect);
+    if (tc->options.parse_renderpass_info)
+       tc_parse_draw(tc);
+    
+@@ -4806,6 +5444,7 @@ tc_add_draw_single_call(struct pipe_context *_pipe,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_touch(tc, index_bo);
+    if (tc->options.parse_renderpass_info)
+       tc_parse_draw(tc);
+ 
+@@ -4916,6 +5555,9 @@ tc_draw_vertex_state(struct pipe_context *_pipe,
+                      unsigned num_draws)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, state->input.vbuffer.buffer.resource);
++   tc_touch(tc, state->input.indexbuf);
+    if (tc->options.parse_renderpass_info)
+       tc_parse_draw(tc);
+ 
+@@ -5009,6 +5651,8 @@ tc_launch_grid(struct pipe_context *_pipe,
+                const struct pipe_grid_info *info)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, info->indirect);
+    struct tc_launch_grid_call *p = tc_add_call(tc, TC_CALL_launch_grid,
+                                                tc_launch_grid_call);
+ 
+@@ -5056,6 +5700,9 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
+                      const struct pipe_box *box)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, dst);
++   tc_touch(tc, src);
+    struct threaded_resource *tbuf = dst->target == PIPE_BUFFER ? threaded_resource(dst) : threaded_resource(src);
+    struct threaded_resource *timg = dst->target == PIPE_BUFFER ? threaded_resource(src) : threaded_resource(dst);
+    struct tc_image_copy_buffer *p =
+@@ -5110,6 +5757,9 @@ tc_resource_copy_region(struct pipe_context *_pipe,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+    struct threaded_resource *tdst = threaded_resource(dst);
++
++   tc_touch(tc, dst);
++   tc_touch(tc, src);
+    struct tc_resource_copy_region *p =
+       tc_add_call(tc, TC_CALL_resource_copy_region,
+                   tc_resource_copy_region);
+@@ -5184,6 +5834,9 @@ tc_blit(struct pipe_context *_pipe, const struct pipe_blit_info *info)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
++   tc_touch(tc, info->src.resource);
++   tc_touch(tc, info->dst.resource);
++
+    /* filter out untracked non-resolves */
+    if (!tc->options.parse_renderpass_info ||
+        info->src.resource->nr_samples <= 1 ||
+@@ -5235,6 +5888,8 @@ tc_blit(struct pipe_context *_pipe, const struct pipe_blit_info *info)
+       tc->renderpass_info_recording->ended = true;
+       is_resolve = true;
+    } else if (src == info->src.resource && (is_depth || !tc->fb_resolve) &&
++              /* the render pass may have begun in a batch that does not wait */
++              !tc_touch_would_wait(tc, info->dst.resource) &&
+               (!tc->renderpass_info_recording->resolve[is_depth] ||
+                tc->renderpass_info_recording->resolve[is_depth] == info->dst.resource)) {
+ #if TC_DEBUG >= 3
+@@ -5313,6 +5968,8 @@ tc_generate_mipmap(struct pipe_context *_pipe,
+    struct pipe_screen *screen = pipe->screen;
+    unsigned bind = PIPE_BIND_SAMPLER_VIEW;
+ 
++   tc_touch(tc, res);
++
+    if (util_format_is_depth_or_stencil(format))
+       bind = PIPE_BIND_DEPTH_STENCIL;
+    else
+@@ -5355,6 +6012,8 @@ static void
+ tc_flush_resource(struct pipe_context *_pipe, struct pipe_resource *resource)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, resource);
+    struct tc_resource_call *call = tc_add_call(tc, TC_CALL_flush_resource,
+                                                tc_resource_call);
+ 
+@@ -5379,10 +6038,13 @@ tc_invalidate_resource(struct pipe_context *_pipe,
+    struct threaded_context *tc = threaded_context(_pipe);
+ 
+    if (resource->target == PIPE_BUFFER) {
++      /* the storage is replaced on this thread */
++      tc_touch_sync(tc, resource);
+       tc_invalidate_buffer(tc, threaded_resource(resource));
+       return;
+    }
+ 
++   tc_touch(tc, resource);
+    struct tc_resource_call *call = tc_add_call(tc, TC_CALL_invalidate_resource,
+                                                tc_resource_call);
+    tc_set_resource_batch_usage(tc, resource);
+@@ -5433,6 +6095,7 @@ tc_clear(struct pipe_context *_pipe, unsigned buffers,
+          unsigned stencil)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
+    struct tc_clear *p = tc_add_call(tc, TC_CALL_clear, tc_clear);
+ 
+    p->buffers = buffers;
+@@ -5506,6 +6169,8 @@ tc_clear_render_target(struct pipe_context *_pipe,
+                        bool render_condition_enabled)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, dst->texture);
+    struct tc_clear_render_target *p = tc_add_call(tc, TC_CALL_clear_render_target, tc_clear_render_target);
+    p->dst.texture = NULL;
+    pipe_resource_reference(&p->dst.texture, dst->texture);
+@@ -5553,6 +6218,8 @@ tc_clear_depth_stencil(struct pipe_context *_pipe,
+                        bool render_condition_enabled)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, dst->texture);
+    struct tc_clear_depth_stencil *p = tc_add_call(tc, TC_CALL_clear_depth_stencil, tc_clear_depth_stencil);
+    p->dst.texture = NULL;
+    pipe_resource_reference(&p->dst.texture, dst->texture);
+@@ -5593,6 +6260,8 @@ tc_clear_buffer(struct pipe_context *_pipe, struct pipe_resource *res,
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
+    struct threaded_resource *tres = threaded_resource(res);
++
++   tc_touch(tc, res);
+    struct tc_clear_buffer *p =
+       tc_add_call(tc, TC_CALL_clear_buffer, tc_clear_buffer);
+ 
+@@ -5631,6 +6300,8 @@ tc_clear_texture(struct pipe_context *_pipe, struct pipe_resource *res,
+                  unsigned level, const struct pipe_box *box, const void *data)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, res);
+    struct tc_clear_texture *p =
+       tc_add_call(tc, TC_CALL_clear_texture, tc_clear_texture);
+ 
+@@ -5665,6 +6336,8 @@ tc_resource_commit(struct pipe_context *_pipe, struct pipe_resource *res,
+                    unsigned level, struct pipe_box *box, bool commit)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, res);
+    struct tc_resource_commit *p =
+       tc_add_call(tc, TC_CALL_resource_commit, tc_resource_commit);
+ 
+@@ -5825,6 +6498,9 @@ tc_draw_mesh_tasks(struct pipe_context *_pipe,
+                    const struct pipe_grid_info *info)
+ {
+    struct threaded_context *tc = threaded_context(_pipe);
++
++   tc_touch(tc, info->indirect);
++   tc_touch(tc, info->indirect_draw_count);
+    if (tc->options.parse_renderpass_info)
+       tc_parse_draw(tc);
+ 
+@@ -5939,6 +6615,10 @@ batch_execute(struct tc_batch *batch, struct pipe_context *pipe, bool parsing)
+             /* only ever keep base rp info if set_framebuffer_state is the literal first call in a batch */
+             increment_rp_info_on_fb = true;
+             increment_rp_info_on_draw_clear = false;
++         } else if (call->call_id == TC_CALL_signal_epoch) {
++            /* It follows a flush, which has moved on to an info that nothing
++             * recorded and that can lie past the end of the batch's array.
++             */
+          } else if (call == tc_batch_rp_info(batch->tc->renderpass_info)->end_call) {
+             increment_rp_info_on_draw_clear = true;
+          }
+@@ -5960,6 +6640,8 @@ tc_batch_execute(void *job, UNUSED void *gdata, int thread_index)
+ #endif
+    assert(!batch->token);
+ 
++   tc_batch_wait_epochs(batch);
++
+    /* setup renderpass info */
+    batch->tc->renderpass_info = batch->renderpass_infos.data;
+ 
+@@ -6005,7 +6687,7 @@ tc_batch_execute(void *job, UNUSED void *gdata, int thread_index)
+    batch->last_mergeable_call = NULL;
+    batch->increment_rp_info_on_fb = true;
+    batch->max_renderpass_info_idx = 0;
+-   batch->tc->last_completed = batch->batch_idx;
++   p_atomic_set(&batch->tc->last_completed, (int8_t)batch->batch_idx);
+ #if !defined(NDEBUG)
+    batch->closed = false;
+ #endif
+@@ -6039,6 +6721,7 @@ tc_destroy(struct pipe_context *_pipe)
+       for (unsigned i = 0; i < TC_MAX_BATCHES; i++) {
+          util_queue_fence_destroy(&tc->batch_slots[i].fence);
+          util_dynarray_fini(&tc->batch_slots[i].renderpass_infos);
++         util_dynarray_fini(&tc->batch_slots[i].epoch_waits);
+          assert(!tc->batch_slots[i].token);
+       }
+    }
+@@ -6057,6 +6740,29 @@ tc_destroy(struct pipe_context *_pipe)
+       pipe_resource_reference(&tc->fb_resources[i], NULL);
+    pipe_resource_reference(&tc->fb_resolve, NULL);
+ 
++   /* Nothing is queued any more and the driver context has flushed what it
++    * recorded: whoever waits for the open epoch is released.
++    */
++   if (tc->epoch) {
++      util_queue_fence_signal(&tc->epoch->submitted);
++      p_atomic_set(&tc->epoch->closed, true);
++      tc_epoch_unref(tc->epoch);
++   }
++   for (unsigned i = 0; i < ARRAY_SIZE(tc->bound_vertex_buffers); i++)
++      pipe_resource_reference(&tc->bound_vertex_buffers[i], NULL);
++   for (unsigned i = 0; i < ARRAY_SIZE(tc->bound_streamout); i++)
++      pipe_resource_reference(&tc->bound_streamout[i], NULL);
++   for (unsigned stage = 0; stage < MESA_SHADER_MESH_STAGES; stage++) {
++      for (unsigned i = 0; i < ARRAY_SIZE(tc->bound_const[stage]); i++)
++         pipe_resource_reference(&tc->bound_const[stage][i], NULL);
++      for (unsigned i = 0; i < ARRAY_SIZE(tc->bound_ssbo[stage]); i++)
++         pipe_resource_reference(&tc->bound_ssbo[stage][i], NULL);
++      for (unsigned i = 0; i < ARRAY_SIZE(tc->bound_image[stage]); i++)
++         pipe_resource_reference(&tc->bound_image[stage][i], NULL);
++      for (unsigned i = 0; i < ARRAY_SIZE(tc->bound_sampler[stage]); i++)
++         pipe_resource_reference(&tc->bound_sampler[stage][i], NULL);
++   }
++
+    FREE_CL(tc);
+ }
+ 
+@@ -6148,6 +6854,10 @@ threaded_context_create(struct pipe_context *pipe,
+    tc->base.screen = pipe->screen;
+    tc->base.destroy = tc_destroy;
+    tc->base.callback = tc_callback;
++   tc->epoch_owner = p_atomic_inc_return(&tc_epoch_owners);
++   tc->epoch = tc_epoch_create(tc->epoch_owner);
++   if (!tc->epoch)
++      goto fail;
+ 
+    tc->base.stream_uploader = u_upload_clone(&tc->base, pipe->stream_uploader);
+    if (pipe->stream_uploader == pipe->const_uploader)
+@@ -6181,6 +6891,7 @@ threaded_context_create(struct pipe_context *pipe,
+       tc->batch_slots[i].tc = tc;
+       util_queue_fence_init(&tc->batch_slots[i].fence);
+       tc->batch_slots[i].renderpass_info_idx = -1;
++      tc->batch_slots[i].epoch_waits = UTIL_DYNARRAY_INIT;
+       if (tc->options.parse_renderpass_info) {
+          tc->batch_slots[i].renderpass_infos = UTIL_DYNARRAY_INIT;
+          tc_batch_renderpass_infos_resize(tc, &tc->batch_slots[i]);
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 8490851ce0db6ce673fa33af3f10a7007effe4c3..9c26615552cabdeda3c0486f070c1651f0088bb0 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -215,6 +215,7 @@ extern "C" {
+ 
+ struct threaded_context;
+ struct tc_unflushed_batch_token;
++struct tc_epoch;
+ 
+ /* 0 = disabled, 1 = assertions, 2 = printfs, 3 = logging */
+ #define TC_DEBUG 0
+@@ -408,6 +409,36 @@ struct threaded_resource {
+ 
+    /* Entry for cpu_storage_resources */
+    struct list_head clientptr_heap_link;
++
++   /* The epoch of the context that last touched this resource, which another
++    * context waits on before touching it (see tc_epoch). Replaced under a
++    * process-wide lock; compared without it.
++    */
++   struct tc_epoch *last_epoch;
++
++   /* The epoch of another context that this context's driver thread waits
++    * for before the work last_epoch stamped; the same lock guards it. Kept
++    * until it has been submitted, for callers that cannot rely on that wait.
++    */
++   struct tc_epoch *wait_epoch;
++
++   /* The epoch of another context that wait_epoch stands behind when it is
++    * one of the epochs of a context: what that context's driver thread waits
++    * for before the work wait_epoch stamped, not submitted yet. A caller of
++    * that context waits for it instead of wait_epoch, which has the
++    * context's own work as well. The same lock guards it.
++    */
++   struct tc_epoch *foreign_wait;
++
++   /* The context of last_epoch, 0 for none; read without the lock. */
++   uint32_t last_owner;
++
++   /* Another context's epoch has had this resource. Its last_batch_usage is
++    * then a generation of whichever context wrote it last, and no context
++    * can tell by it that its own queued work has run: it is treated as busy
++    * for good. The same lock guards it.
++    */
++   bool multi_context;
+ };
+ 
+ struct threaded_transfer {
+@@ -575,6 +606,10 @@ struct tc_batch {
+    bool increment_rp_info_on_fb;
+    int8_t batch_idx;
+    struct tc_unflushed_batch_token *token;
++   /* The ended epochs of other contexts that have to be submitted before the
++    * driver runs any call of this batch, each with a reference (see tc_epoch).
++    */
++   struct util_dynarray epoch_waits;
+    uint64_t slots[TC_SLOTS_PER_BATCH];
+    struct util_dynarray renderpass_infos;
+ #if !defined(NDEBUG)
+@@ -750,6 +785,26 @@ struct threaded_context {
+    /* the current framebuffer attachments; [PIPE_MAX_COLOR_BUFS] is the zsbuf */
+    struct pipe_resource *fb_resources[PIPE_MAX_COLOR_BUFS + 1];
+    struct pipe_resource *fb_resolve;
++
++   /* Cross-context ordering: the open epoch (the work since the last flush),
++    * the id that tells it from other contexts', and the resources the binders
++    * left bound so that a draw can order itself after a resource another
++    * context wrote since they were bound. All used by the main thread only.
++    */
++   struct tc_epoch *epoch;
++   uint32_t epoch_owner;
++   uint32_t epoch_checked_gen;
++   struct pipe_resource *bound_vertex_buffers[PIPE_MAX_ATTRIBS];
++   struct pipe_resource *bound_streamout[PIPE_MAX_SO_BUFFERS];
++   struct pipe_resource *bound_const[MESA_SHADER_MESH_STAGES][PIPE_MAX_CONSTANT_BUFFERS];
++   struct pipe_resource *bound_ssbo[MESA_SHADER_MESH_STAGES][PIPE_MAX_SHADER_BUFFERS];
++   struct pipe_resource *bound_image[MESA_SHADER_MESH_STAGES][PIPE_MAX_SHADER_IMAGES];
++   struct pipe_resource *bound_sampler[MESA_SHADER_MESH_STAGES][PIPE_MAX_SHADER_SAMPLER_VIEWS];
++   /* one past the highest slot that was ever bound, per category and stage */
++   uint8_t bound_const_high[MESA_SHADER_MESH_STAGES];
++   uint8_t bound_ssbo_high[MESA_SHADER_MESH_STAGES];
++   uint8_t bound_image_high[MESA_SHADER_MESH_STAGES];
++   uint8_t bound_sampler_high[MESA_SHADER_MESH_STAGES];
+    /* accessed by main thread; preserves info across batches */
+    struct tc_renderpass_info *renderpass_info_recording;
+    /* internal-only: if dsa/fs are bound between render passes */
+@@ -763,6 +818,15 @@ struct threaded_context {
+ 
+ void threaded_resource_init(struct pipe_resource *res, bool allow_cpu_storage);
+ void threaded_resource_deinit(struct pipe_resource *res);
++/* Waits until the work another context queued on this resource, up to its last
++ * flush, has been handed to the driver. Unflushed work is not waited for.
++ */
++void threaded_context_resource_wait_submitted(struct pipe_resource *res);
++/* Whether threaded_context_resource_wait_submitted would return at once. It
++ * never waits: for a caller that must not stall behind another context's
++ * queue.
++ */
++bool threaded_context_resource_is_submitted(struct pipe_resource *res);
+ struct pipe_context *threaded_context_unwrap_sync(struct pipe_context *pipe);
+ 
+ /* Like threaded_context_unwrap_sync, without draining the queue: for a caller
+@@ -944,6 +1008,19 @@ tc_unbind_buffer(uint32_t *binding)
+    *binding = 0;
+ }
+ 
++void
++threaded_context_order_resource(struct threaded_context *tc, struct pipe_resource *res);
++
++/* Call for a resource that work is queued with, before or after the call is
++ * added: the wait it may need is at the head of the batch either way.
++ */
++static inline void
++tc_touch(struct threaded_context *tc, struct pipe_resource *res)
++{
++   if (res && p_atomic_read_relaxed(&threaded_resource(res)->last_epoch) != tc->epoch)
++      threaded_context_order_resource(tc, res);
++}
++
+ static inline void
+ tc_track_vertex_buffer(struct pipe_context *_pipe, unsigned index,
+                          struct pipe_resource *buf,
+@@ -956,6 +1033,9 @@ tc_track_vertex_buffer(struct pipe_context *_pipe, unsigned index,
+    } else {
+       tc_unbind_buffer(&tc->vertex_buffers[index]);
+    }
++   tc_touch(tc, tc->bound_vertex_buffers[index]);
++   tc_touch(tc, buf);
++   pipe_resource_reference(&tc->bound_vertex_buffers[index], buf);
+ }
+ 
+ /**
+diff --git a/src/gallium/auxiliary/util/u_threaded_context_calls.h b/src/gallium/auxiliary/util/u_threaded_context_calls.h
+index 0be4e92959bad6341fc08e72b67d5799ce76e936..9b2d12fe378215b2d05067a333da152288b63062 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context_calls.h
++++ b/src/gallium/auxiliary/util/u_threaded_context_calls.h
+@@ -114,3 +114,5 @@ CALL(bind_ts_state)
+ CALL(bind_ms_state)
+ CALL(delete_ts_state)
+ CALL(delete_ms_state)
++
++CALL(signal_epoch)

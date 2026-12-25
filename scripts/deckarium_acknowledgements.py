@@ -20,8 +20,10 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Andarium/scripts"))
 sys.path.insert(0, str(ROOT / "tools/rootfs/steam-x86_64"))
+sys.path.insert(0, str(ROOT / "tools/rootfs/boot-ramdisk"))
 import acknowledgements as ack  # noqa: E402
 import image_release  # noqa: E402
+import verify_base  # noqa: E402
 
 RESOURCE = "Deckarium/Deckarium/Shared/Acknowledgements.json"
 PROJECT = "Deckarium/Deckarium.xcodeproj/project.xcproj"
@@ -40,17 +42,40 @@ PROVENANCE = "inventory/provenance.json"
 COPYRIGHTS = "inventory/copyrights.tar.gz"
 PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
-IMAGE_PROGRAMS = ("kernarium-screen", "uml-va-v4l2", "kernarium-gamepad")
+IMAGE_PROGRAMS = ("uml-va-v4l2", "kernarium-gamepad")
+# A program an earlier image carried: its row is accepted when the inventory has it, and wanted only then.
+LEGACY_IMAGE_PROGRAMS = ("kernarium-screen",)
 INSTALLER_ROW = "steam-client-installer"
 CLIENT_DOWNLOAD_NOTICE = "Steam is downloaded from Valve at first start under Valve’s terms."
 LICENCE_NAMES = "scripts/deckarium-image-licence-names.tsv"
 HOST_DIGEST = "scripts/deckarium-acknowledgements-host.sha256"
 BOOT_BASE_DESCRIPTOR = "tools/rootfs/boot-ramdisk/accepted-x86_64.env"
 BOOT_BASE_DIGEST = "boot_base_descriptor_sha256"
+BOOT_BASE_LICENCES = "tools/rootfs/boot-ramdisk/licences-x86_64"
+BOOT_BASE_INVENTORY = BOOT_BASE_LICENCES + "/inventory.tsv"
 BOOT_BASE_PENDING = (
     "the accepted x86-64 boot ramdisk has no licence inventory or texts "
-    "bound to its descriptor (BusyBox, e2fsprogs and musl)"
+    "bound to its descriptor (BusyBox, e2fsprogs, util-linux and musl)"
 )
+# The packages whose code the accepted x86-64 boot ramdisk carries, with what schema 1 displays beside
+# their notices: name, holders, terms and group. The SPDX expression comes from the inventory's row.
+BOOT_BASE_PROJECTS = {
+    "busybox": ("BusyBox", "BusyBox contributors", "GNU GPL v2", "system"),
+    "e2fsprogs": (
+        "e2fsprogs",
+        "Theodore Ts'o and other e2fsprogs contributors",
+        "GNU GPL v2 and LGPL v2",
+        "system",
+    ),
+    "musl": ("musl", "2005-2020 Rich Felker, et al.", "MIT License", "libraries"),
+    "util-linux": (
+        "util-linux",
+        "util-linux contributors",
+        "GNU LGPL v2.1 or later and BSD licences",
+        "libraries",
+    ),
+}
+BOOT_BASE_IDS = frozenset(f"ramdisk-{package}" for package in BOOT_BASE_PROJECTS)
 INSTALLED = ".build/deckarium/releases"
 IMAGE_PROJECT = "steam-system-image"
 IMAGE_DIGEST = "image_licences_sha256"
@@ -63,9 +88,10 @@ SOFTFLOAT = "include/SoftFloat-3e/softfloat.h"
 FEX = NOTICE_DIR + "fex/LICENSE"
 CEPHES = NOTICE_DIR + "fex/cephes-LICENSE"
 
-# These are the row identifiers for the non-dpkg outputs of build.sh. The
-# Deckarium files row covers the overlay and Deckarium's own built programs.
-# The Vulkan importer installs its own Mesa and Vulkan Loader outside dpkg.
+# These are the row identifiers for the outputs of build.sh that no package
+# database lists. The Deckarium files row covers the overlay and Deckarium's own
+# built programs. The Vulkan importer installs its own Mesa and Vulkan Loader
+# beside the distribution's packages of the same names.
 GRAPHICS_ROWS = {"mesa": "mesa", "vulkan-loader": "vulkan_loader"}
 MAIL_TRANSPORT_FIELDS = frozenset(
     {
@@ -282,7 +308,7 @@ def named_licence(expression: str, licences: set[str], exceptions: set[tuple[str
 
 
 def package_name(value: str) -> str:
-    if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", value):
+    if not image_release.PACKAGE_NAME_RE.fullmatch(value):
         raise ack.Problem(f"invalid x86-64 package name {value!r}")
     return value
 
@@ -311,7 +337,7 @@ def installed_packages(data: bytes, schema4: bool) -> dict[tuple[str, str], str]
         arch = fields[2] if schema4 else ""
         # Legacy dpkg-query binary:Package can append :amd64 for Multi-Arch.
         name = package_name(package if schema4 else package.removesuffix(":amd64"))
-        if schema4 and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", arch):
+        if schema4 and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", arch):
             raise ack.Problem(f"{PACKAGES}: invalid installed architecture {arch!r}")
         key = name, arch
         if key in packages:
@@ -341,13 +367,13 @@ def image_graphics(manifest: dict, location: Path) -> dict:
 
 
 def image_component_versions(
-    manifest: dict, graphics: dict, has_notice_archive: bool
+    manifest: dict, graphics: dict, has_notice_archive: bool, legacy: frozenset[str] = frozenset()
 ) -> dict[str, str | None]:
     versions = {"deckarium-image-files": "-"}
-    if manifest["schema_version"] < image_release.SCHEMA_VERSION:
+    if manifest["schema_version"] < image_release.NO_INSTALLER_SCHEMA:
         versions[INSTALLER_ROW] = manifest["installer"]["manifest_version"]
     if has_notice_archive:
-        versions.update(dict.fromkeys(IMAGE_PROGRAMS, "-"))
+        versions.update(dict.fromkeys((*IMAGE_PROGRAMS, *sorted(legacy)), "-"))
     for name, key in GRAPHICS_ROWS.items():
         version = graphics.get(key, {}).get("release")
         if version is not None and (not isinstance(version, str) or not version.strip()):
@@ -366,10 +392,12 @@ def pending_installer(row: list[str]) -> bool:
 def copyright_notices(manifest: dict, location: Path, rows: list[list[str]]) -> dict[str, bytes]:
     data, _ = authenticated_payload(manifest, location, COPYRIGHTS)
     pending = []
-    if manifest["schema_version"] == image_release.LICENCE_ARCHIVE_SCHEMA:
+    if manifest["schema_version"] >= image_release.ARCH_SCHEMA:
+        pending = image_release.licences.pending_names(rows)
+    elif manifest["schema_version"] == image_release.LICENCE_ARCHIVE_SCHEMA:
         pending = [row[0] for row in rows if pending_installer(row)]
     if manifest.get("pending_licences", []) != pending:
-        raise ack.Problem(f"{INVENTORY}: pending installer row differs from the manifest")
+        raise ack.Problem(f"{INVENTORY}: the pending licences differ from the manifest's")
     remaining = {row[4] for row in rows if not (pending and pending_installer(row))}
     if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in remaining):
         raise ack.Problem(f"{INVENTORY}: invalid notice SHA-256")
@@ -404,6 +432,11 @@ def graphics_notice_problem(name: str, graphics: dict, terms: str, checksum: str
     return None
 
 
+def legacy_programs(rows: list[list[str]]) -> frozenset[str]:
+    """The earlier image's programs this inventory still lists: the only ones it is held to."""
+    return frozenset(row[0] for row in rows if row[0] in LEGACY_IMAGE_PROGRAMS)
+
+
 def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory:
     schema = manifest["schema_version"]
     if schema not in image_release.SUPPORTED_SCHEMAS:
@@ -415,7 +448,6 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         authenticated_payload(manifest, location, PACKAGES)[0], has_notice_archive
     )
     graphics = image_graphics(manifest, location)
-    versions = image_component_versions(manifest, graphics, has_notice_archive)
     licences, exceptions = licence_names(repo, schema4=has_notice_archive)
     rows = tsv_rows(
         contents,
@@ -423,8 +455,11 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         5 if has_notice_archive else 3,
         LICENCE_HEADER if has_notice_archive else "package\tversion\tlicences",
     )
+    versions = image_component_versions(
+        manifest, graphics, has_notice_archive, legacy_programs(rows)
+    )
 
-    if schema == image_release.SCHEMA_VERSION and any(row[0] == INSTALLER_ROW for row in rows):
+    if schema >= image_release.NO_INSTALLER_SCHEMA and any(row[0] == INSTALLER_ROW for row in rows):
         raise ack.Problem(f"{INVENTORY}: current image carries an installer licence row")
     copyrights = copyright_notices(manifest, location, rows) if has_notice_archive else {}
     missing_packages = packages.copy()
@@ -519,7 +554,7 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
     # An image inventory has individual package holders and terms. The
     # aggregate project has no single holder.
     texts = sorted(notices, key=lambda notice: notice["title"])
-    if schema == image_release.SCHEMA_VERSION:
+    if schema >= image_release.NO_INSTALLER_SCHEMA:
         texts.insert(0, {"text": CLIENT_DOWNLOAD_NOTICE})
     project = ack.project_entry(
         id=IMAGE_PROJECT,
@@ -543,11 +578,74 @@ def accepted_inventory(repo: Path, directory: Path | None) -> ImageInventory:
     return read_inventory(repo, manifest, directory)
 
 
+def boot_base_inventory(repo: Path) -> tuple[list[dict], str | None]:
+    """The boot ramdisk's entries, or why no inventory is bound to the accepted base."""
+    inventory = repo / BOOT_BASE_INVENTORY
+    if not inventory.is_file():
+        return [], BOOT_BASE_PENDING
+    lines = [
+        line
+        for line in inventory.read_text(encoding="utf-8").splitlines()
+        if not line.startswith("#")
+    ]
+    try:
+        accepted = verify_base.read_descriptor(repo / BOOT_BASE_DESCRIPTOR)["SHA256"]
+    except verify_base.VerificationError as error:
+        raise ack.Problem(str(error)) from error
+    # A new base needs its own inventory, so one that names another base covers nothing.
+    if not lines or lines[0] != f"boot-base-sha256\t{accepted}":
+        return [], BOOT_BASE_PENDING
+    table = tsv_rows("\n".join(lines[1:]).encode("utf-8"), BOOT_BASE_INVENTORY, 5, LICENCE_HEADER)
+    rows = {row[0]: row[1:] for row in table}
+    if len(rows) != len(table) or rows.keys() != BOOT_BASE_PROJECTS.keys():
+        raise ack.Problem(
+            f"{BOOT_BASE_INVENTORY}: expected one row for each of {', '.join(BOOT_BASE_PROJECTS)}"
+        )
+    directory = repo / BOOT_BASE_LICENCES
+    if {path.name for path in directory.glob("*.txt")} != {f"{name}.txt" for name in rows}:
+        raise ack.Problem(
+            f"{BOOT_BASE_LICENCES}: the notice files differ from the inventory's rows"
+        )
+    licences, exceptions = licence_names(repo, schema4=True)
+    projects = []
+    for package, (name, holders, terms, group) in BOOT_BASE_PROJECTS.items():
+        version, architecture, named, checksum = rows[package]
+        tokens = [token.strip() for token in named.split(";")]
+        if architecture != "x86_64":
+            raise ack.Problem(f"{BOOT_BASE_INVENTORY}: {package} is not an x86_64 row")
+        if not all(named_licence(token, licences, exceptions) for token in tokens):
+            raise ack.Problem(f"{BOOT_BASE_INVENTORY}: {package}: unnamed licence in {named!r}")
+        data = (directory / f"{package}.txt").read_bytes()
+        if hashlib.sha256(data).hexdigest() != checksum:
+            raise ack.Problem(
+                f"{BOOT_BASE_LICENCES}/{package}.txt differs from its inventory digest"
+            )
+        projects.append(
+            ack.project_entry(
+                id=f"ramdisk-{package}",
+                group=group,
+                name=name,
+                copyright=holders,
+                license=terms,
+                spdx=" AND ".join(token for token in tokens if token != "public-domain"),
+                texts=[
+                    {
+                        "title": f"{name} {version} · {'; '.join(tokens)}",
+                        "text": data.decode("utf-8"),
+                    }
+                ],
+            )
+        )
+    return projects, None
+
+
 def host_notice_digest(document: dict) -> str:
     """Identity of the rendered host entries, including their visibility and shared texts."""
     payload = {key: document[key] for key in ("schema", "groups", "licenses")}
     payload["projects"] = [
-        project for project in document["projects"] if project["id"] != IMAGE_PROJECT
+        project
+        for project in document["projects"]
+        if project["id"] != IMAGE_PROJECT and project["id"] not in BOOT_BASE_IDS
     ]
     payload[ack.GENERATED_FROM] = {
         key: value for key, value in document[ack.GENERATED_FROM].items() if key != IMAGE_DIGEST
@@ -608,6 +706,10 @@ def check_document(repo: Path, document: dict, image: dict, digest: str) -> list
         problems.append(
             f"{IMAGE_PROJECT}: expected exactly the notices from the accepted {INVENTORY}"
         )
+    if [p for p in projects if p["id"] in BOOT_BASE_IDS] != boot_base_inventory(repo)[0]:
+        problems.append(
+            f"the boot ramdisk: expected exactly the notices from {BOOT_BASE_INVENTORY}"
+        )
     if document.get(ack.GENERATED_FROM) != generated_from(repo, digest):
         problems.append(
             "the acknowledgements were generated from different image or runtime inputs"
@@ -638,6 +740,7 @@ def generate(
     table = [
         ack.linux_project(kernels[0]),
         image,
+        *boot_base_inventory(repo)[0],
         *host,
         llvm,
         *x86_projects(provenance[RUNTIME_DIGESTS], prefixes),
@@ -706,9 +809,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.print_host_digest:
             print(host_notice_digest(document))
             return 0
-        print(f"deckarium_acknowledgements.py: {BOOT_BASE_PENDING}", file=sys.stderr)
+        boot_pending = boot_base_inventory(ROOT)[1]
+        if boot_pending:
+            print(f"deckarium_acknowledgements.py: {boot_pending}", file=sys.stderr)
         problems = check_document(ROOT, document, image.project, image.digest)
-        release_blocked = bool(incomplete or BOOT_BASE_PENDING)
+        release_blocked = bool(incomplete or boot_pending)
         for line in problems:
             print(f"deckarium_acknowledgements.py: {line}", file=sys.stderr)
         if problems:

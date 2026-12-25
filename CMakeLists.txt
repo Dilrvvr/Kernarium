@@ -226,6 +226,11 @@ if(UML_BUILD_X86_64_JIT AND NOT _uml_x86_64_jit_scope)
         "${UML_MAINLINE_KERNEL_SLICE} kernel slice cannot build it"
     )
 endif()
+option(
+    UML_X86_JIT_MACOS_REGION
+    "The macOS x86-64 product writes its JIT memory through a region it prepares itself, as an iOS device does, not through its MAP_JIT window"
+    OFF
+)
 # The device runtime of the x86_64 slice carries the JIT, and its packaging
 # requires it. A tree configured before the runtime built it caches the option
 # off, which a rebuild keeps, so that tree stops here and not at packaging.
@@ -358,7 +363,19 @@ option(
     "Include the x86 translated-code reference compiler in a host test build"
     OFF
 )
+option(UML_X86_CODE_POOL_CHECK "Test the x86 JIT with a FEXCore that checks its code pool" OFF)
 set(UML_X86_TEST_FEX_ARCHIVE "" CACHE FILEPATH "Private instrumented FEXCore archive")
+if(
+    UML_X86_CODE_POOL_CHECK
+    AND (
+        NOT UML_BUILD_X86_64_JIT
+        OR NOT UML_TARGET_MACOS
+        OR UML_X86_TRANSLATED_CODE_MEASUREMENT
+        OR NOT UML_X86_TEST_FEX_ARCHIVE
+    )
+)
+    message(FATAL_ERROR "The code pool check needs a Mac JIT test build and its FEX archive")
+endif()
 if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
     if(
         NOT UML_BUILD_X86_64_JIT
@@ -381,7 +398,10 @@ if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
         message(FATAL_ERROR "The translated-code reference compiler is host test-only")
     endif()
     add_subdirectory(tests/support/x86_64)
-elseif(UML_X86_TEST_FEX_ARCHIVE OR UML_X86_TRANSLATED_CODE_REFERENCE)
+elseif(
+    (UML_X86_TEST_FEX_ARCHIVE AND NOT UML_X86_CODE_POOL_CHECK)
+    OR UML_X86_TRANSLATED_CODE_REFERENCE
+)
     message(FATAL_ERROR "Instrumented FEX may only be linked in a translated-code test build")
 endif()
 

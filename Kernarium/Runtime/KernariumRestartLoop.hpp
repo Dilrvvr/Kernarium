@@ -182,6 +182,12 @@ public:
      * reported, when construction fails. */
     [[nodiscard]] virtual bool startBoot(unsigned restarts, bool retry) = 0;
 
+    /* The result of the run when the last startBoot returned false. */
+    [[nodiscard]] virtual int startBootFailure() noexcept
+    {
+        return -UML_EMULATOR_RUNTIME_ERROR;
+    }
+
     /* Brackets each entry, including retries with a fresh boot. */
     virtual void setRunAttemptActive(bool) {}
 
@@ -221,6 +227,12 @@ public:
 
     /* Says something once, on the log. */
     virtual void say(const std::string& message) noexcept = 0;
+
+    /* The guard stopped a guest that kept restarting early: the guest's last
+     * run ended as a restart, and `message` is why it is not booted again. The
+     * record of the session, which says the guest restarted, says this
+     * instead. */
+    virtual void restartLoopStopped(const std::string& /*message*/) noexcept {}
 
     /* The restart event KERNARIUM_RUNTIME_RESTART_BEGAN: the guest asked to
      * restart, and its services are stopped. */
@@ -354,7 +366,7 @@ private:
             if (restarts != 0 && !detail::waitForRelease(machine, timing))
                 return 0;
             if (!machine.startBoot(restarts, attempt != 0))
-                return -UML_EMULATOR_RUNTIME_ERROR;
+                return machine.startBootFailure();
             /* A hold or stop can arrive during construction. */
             if ((restarts != 0 && !detail::waitForRelease(machine, timing)) ||
                 machine.stopRequested()) {
@@ -402,10 +414,15 @@ private:
          * link. */
         machine.stopBoot();
         machine.resetLink();
+        /* A quit that came while the services stopped is the user's, not the
+         * loop's: the session record must not say the loop ended it. */
+        if (machine.stopRequested())
+            return 0;
         if (!guard.may_restart(machine.now(), end.completion)) {
-            machine.say(
-                "the guest " + guard.end_message() +
-                "; not booting it again");
+            const std::string stopped =
+                "the guest " + guard.end_message() + "; not booting it again";
+            machine.say(stopped);
+            machine.restartLoopStopped(stopped);
             return KERNARIUM_RUNTIME_RESULT_RESTART_LOOP;
         }
         ++restarts;

@@ -103,6 +103,11 @@ void NativeDisplay::resetGuestSession() noexcept
     state_->resetGuestSession();
 }
 
+bool NativeDisplay::settleFrames(std::chrono::milliseconds timeout) noexcept
+{
+    return state_->presentation.settle(timeout);
+}
+
 bool NativeDisplay::claimResizeNotification() noexcept
 {
     state_->resizeLifecycleMutex.lock();
@@ -122,8 +127,11 @@ void NativeDisplay::releaseResizeNotification() noexcept
 
 void NativeDisplay::clear() noexcept
 {
-    state_->presentation.framebuffer().clear();
-    state_->presentation.publishCpuFrame();
+    (void)state_->presentation.updateCpuFrame(
+        FrameDescription {}, [](ScanoutFramebuffer& framebuffer) {
+            framebuffer.clear();
+            return true;
+        });
 }
 
 void NativeDisplay::update(
@@ -138,36 +146,70 @@ void NativeDisplay::update(
     std::uint32_t destinationY,
     std::uint32_t width,
     std::uint32_t height,
-    const FrameDescription&)
+    const FrameDescription& description)
 {
-    const auto rectangle = state_->presentation.framebuffer().update(
-        source,
-        sourceWidth,
-        sourceHeight,
-        sourceRowBytes,
-        sourceFormat,
-        sourceX,
-        sourceY,
-        destinationX,
-        destinationY,
-        width,
-        height);
-    if (rectangle.width != 0 && rectangle.height != 0) {
+    /* The pixels and the description are one frame: neither is visible to a
+     * draw, a mirror frame or a capture without the other. An empty
+     * rectangle changes neither. */
+    const bool published = state_->presentation.updateCpuFrame(
+        description, [&](ScanoutFramebuffer& framebuffer) {
+            const auto rectangle = framebuffer.update(
+                source,
+                sourceWidth,
+                sourceHeight,
+                sourceRowBytes,
+                sourceFormat,
+                sourceX,
+                sourceY,
+                destinationX,
+                destinationY,
+                width,
+                height);
+            return rectangle.width != 0 && rectangle.height != 0;
+        });
+    if (published)
         state_->presentation.recordGuestUpdate();
-        state_->presentation.publishCpuFrame();
-    }
 }
 
 void NativeDisplay::fillSelfTestPattern()
 {
-    state_->presentation.framebuffer().fillSelfTestPattern();
-    state_->presentation.publishCpuFrame();
+    /* A self-test pattern is an sRGB picture, whatever the last guest frame
+     * was. */
+    (void)state_->presentation.updateCpuFrame(
+        FrameDescription {}, [](ScanoutFramebuffer& framebuffer) {
+            framebuffer.fillSelfTestPattern();
+            return true;
+        });
 }
 
 PresentOutcome NativeDisplay::presentMetal(
     const MetalScanout& scanout) noexcept
 {
     return state_->presentation.present(scanout);
+}
+
+void NativeDisplay::captureFrame(
+    CaptureGeometry geometry,
+    CaptureAdmission admit,
+    CaptureCompletion done) noexcept
+{
+    if (geometry == CaptureGeometry::scanout) {
+        state_->presentation.captureFile(geometry, {}, std::move(admit), std::move(done));
+        return;
+    }
+    /* The presented picture is the view's, so the view says first whether it
+     * shows and how large its drawable is: the one thing read on the thread
+     * that owns the view. The capture itself only books its work there; the
+     * frame is read, copied and drawn on the capture's own thread. */
+    state_->captureDrawableSize(
+        [state = state_, geometry, admit = std::move(admit), done = std::move(done)](
+            std::optional<DisplaySize> drawable) mutable {
+            if (!drawable) {
+                completeCaptureLater(CaptureStatus::notOnScreen, {}, geometry, std::move(done));
+                return;
+            }
+            state->presentation.captureFile(geometry, *drawable, std::move(admit), std::move(done));
+        });
 }
 
 DisplayStatistics NativeDisplay::statistics() const noexcept

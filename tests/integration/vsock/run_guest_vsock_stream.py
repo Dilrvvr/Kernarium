@@ -48,6 +48,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import console_argument  # noqa: E402
 
 # The runner of the suspend contract owns the management console.
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
@@ -809,6 +810,7 @@ def main() -> int:
                 f"ncpus={VCPUS}",
                 f"--vsock-forward=127.0.0.1:0-{SERVER_PORT}",
                 f"--vsock-forward=127.0.0.1:0-{REFUSED_PORT}",
+                console_argument(private),
             ),
             overlay_shell=True,
             separate_host_output=True,

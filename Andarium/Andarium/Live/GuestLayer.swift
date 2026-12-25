@@ -34,13 +34,16 @@ struct GuestLayer: View {
                         Color.black.ignoresSafeArea()
                         display
                             .frame(width: area?.width, height: area?.height)
-                            .background { pictureInPictureAnchor }
+                            #if !NO_BACKGROUND_MODES
+                        .background { pictureInPictureAnchor }
+                            #endif
                             .offset(x: area.map { $0.midX - centre.x } ?? 0, y: area.map { $0.midY - centre.y } ?? 0)
                             // In a window, iPadOS draws its window controls over the
                             // top-left corner of the content, which would cover the
                             // guest's status bar; the system knows where they are. A
                             // scene that covers the screen has none.
-                            .containerCornerOffset(SceneCoverage.cornerOffsetEdges(coversScreen: coversScreen), sizeToFit: true)
+                            .containerCornerOffset(
+                                SceneCoverage.cornerOffsetEdges(coversScreen: coversScreen), sizeToFit: true)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
@@ -52,6 +55,7 @@ struct GuestLayer: View {
         }
     }
 
+    #if !NO_BACKGROUND_MODES
     /// Holds the layer of the Picture in Picture window in the view hierarchy,
     /// behind the guest's display: iOS starts the window on its own only for a
     /// layer that is on screen.
@@ -63,6 +67,7 @@ struct GuestLayer: View {
                 .accessibilityHidden(true)
         }
     }
+    #endif
 
     private var display: GuestDisplayView {
         var display = GuestDisplayView(
@@ -70,7 +75,10 @@ struct GuestLayer: View {
             accessibility: accessibility,
             // A touch beside the side keys reaches the guest, and
             // puts the keys away.
-            touchDidBegin: { model.session.closeSideKeys() },
+            touchDidBegin: {
+                model.session.closeSideKeys()
+                model.faceIDPersonActed()
+            },
             // The hardware keyboard and mouse: the display takes the
             // keys and the system pointer, except while a sheet or an
             // alert needs them.
@@ -86,27 +94,42 @@ struct GuestLayer: View {
         }
         // An Apple Pencil is the guest's stylus where the guest has one.
         display.stylus = (model.driver as? LiveRuntime)?.stylus
+        // The cards and keys over the display are asked where they are, and only when VoiceOver wants to know: the
+        // display is not updated because one of them comes, moves or goes.
+        display.accessibilityCovers = { [model] in model.touchCovers }
+        // VoiceOver's action on the display is there only to turn the screen
+        // reader on: once it is on, the display takes touches directly.
+        display.accessibilityAction = { [model] in model.switchScreenReaderFromAction(true) }
         return display
     }
 
     /// Android's screen for VoiceOver while the session shows it; the boot
     /// screen covers it before. Touches go straight through while Android's
-    /// screen reader is on, which then speaks instead of VoiceOver.
+    /// screen reader is on, which then speaks instead of VoiceOver, or about to
+    /// be.
     private var accessibility: GuestDisplayAccessibility? { Self.accessibility(of: model) }
 
     /// How the display reads for VoiceOver, from the model: the state of the
     /// screen reader as its value, a hint that says what touching does and
-    /// how to come back, and direct touch exactly while the screen reader is
-    /// on.
+    /// how to come back, and direct touch while the screen reader is on, and
+    /// while it is about to be turned on, when the display takes no touch for
+    /// Android yet. Its label is all it has where VoiceOver has just spoken the
+    /// rest.
     static func accessibility(of model: AppModel) -> GuestDisplayAccessibility? {
         guard case .running = model.phase else { return nil }
         let reader = model.session.reader
+        let action = reader.isOn ? nil : model.screenReaderAction
+        let speaks = model.offersScreenReader && !reader.displayQuiet
         return GuestDisplayAccessibility(
             label: ScreenReaderWords.displayLabel,
-            value: model.offersScreenReader && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
-            hint: model.offersScreenReader ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) : nil,
-            directTouch: reader.isOn,
-            takesFocus: reader.isOn && model.displayMayTakeFocus)
+            value: speaks && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
+            hint: speaks
+                ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil)
+                : nil,
+            directTouch: reader.displayIsTouchArea,
+            takesFocus: reader.displayIsTouchArea && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
+            focusRequests: model.session.displayFocusRequests,
+            actionName: action?.name, holdsTouches: reader.handingOver)
     }
 
     private var showsGuest: Bool { model.phase.showsGuestDisplay }

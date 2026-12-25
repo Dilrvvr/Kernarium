@@ -253,6 +253,8 @@ struct NativeDisplayState final :
         std::uint32_t width,
         std::uint32_t height) noexcept override;
     void resetGuestSession() noexcept override;
+    void captureDrawableSize(
+        std::function<void(std::optional<DisplaySize>)> done) noexcept override;
     void scheduleGuestWindowResize(DisplaySize size) noexcept;
     void applyPendingGuestWindowResize() noexcept;
     void rotatePresentation(int quarterTurns) noexcept;
@@ -1110,6 +1112,34 @@ void NativeDisplayState::reportRenderFailure(const char* message) noexcept
         std::fprintf(stderr, "Native GPU display failed: %s\n", message);
 }
 
+/* The view's drawable as it shows on the main thread, which owns the view.
+ * The old snapshot's conditions: the view is in a window and not hidden, and
+ * has a drawable of at least one pixel each way. */
+void NativeDisplayState::captureDrawableSize(
+    std::function<void(std::optional<DisplaySize>)> done) noexcept
+{
+    try {
+        auto weak = weak_from_this();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            std::optional<DisplaySize> size;
+            if (auto state = weak.lock()) {
+                MTKView* shown = state->view;
+                const CGSize drawable =
+                    shown == nil ? CGSizeZero : shown.drawableSize;
+                if (shown != nil && shown.window != nil && !shown.hidden &&
+                    drawable.width >= 1.0 && drawable.height >= 1.0) {
+                    size = DisplaySize {
+                        static_cast<std::uint32_t>(drawable.width),
+                        static_cast<std::uint32_t>(drawable.height)};
+                }
+            }
+            done(size);
+        });
+    } catch (...) {
+        done(std::nullopt);
+    }
+}
+
 void NativeDisplayState::shutdown() noexcept
 {
     if (!running.exchange(false, std::memory_order_acq_rel))
@@ -1121,7 +1151,7 @@ void NativeDisplayState::shutdown() noexcept
     }
     presentation.shutdown();
     auto state = shared_from_this();
-    dispatch_async(dispatch_get_main_queue(), ^{
+    void (^cleanup)() = ^{
         NSApplication* application = NSApplication.sharedApplication;
         if (application.delegate == state->windowDelegate)
             application.delegate = nil;
@@ -1132,7 +1162,13 @@ void NativeDisplayState::shutdown() noexcept
         state->window = nil;
         state->windowDelegate = nil;
         stopApplication();
-    });
+    };
+    /* A stop on the main thread cleans up before it returns: a process that
+     * ends right after it never runs a block queued to the main queue. */
+    if (NSThread.isMainThread)
+        cleanup();
+    else
+        dispatch_async(dispatch_get_main_queue(), cleanup);
 }
 
 std::uint32_t NativeDisplay::grantedRefreshRate(
@@ -1140,6 +1176,12 @@ std::uint32_t NativeDisplay::grantedRefreshRate(
 {
     /* The window of a Mac keeps its 60 Hz mode and its on-demand presents. */
     return 60;
+}
+
+bool NativeDisplay::grantedWideColour(void*) noexcept {
+    /* The window of a Mac states no wide colour: only the colour test
+     * launcher turns it on there. */
+    return false;
 }
 
 NativeDisplay::NativeDisplay(

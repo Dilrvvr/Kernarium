@@ -49,6 +49,12 @@ takes the same three steps with a new version and the unchanged fingerprint.
 
 Each artifact descriptor records the bridge identity it was built with, and
 configure rejects an artifact whose identity differs from `identity.env`.
+`scripts/check-embedded-artifacts.py` fails an archive whose accepted kernel
+descriptor (mainline arm64, mainline x86_64, or Android arm64) records another
+version or fingerprint than `identity.env`, and no `PENDING_INPUTS_DECISION`
+covers it. A change that needs the host and the kernel together therefore
+raises the host/kernel ABI version, so the kernels are rebuilt and accepted
+before the host that needs them can be archived.
 `bridge_imports.py` owns and enforces the import policy (`import-policy.tsv`
 and forbidden direct host imports) during every kernel build and artifact
 verification.

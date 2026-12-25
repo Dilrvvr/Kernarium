@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+# The private Binder service of KeyMint's process for the fingerprint HAL (route p0005).
+kernarium.fingerprint.IFingerprintTokens/default u:object_r:kernarium_fingerprint_tokens_service:s0

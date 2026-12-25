@@ -103,9 +103,15 @@ class Payload:
         """Replace the runtime's ``/boot.env``."""
         self._files["/boot.env"] = guest.GuestFile(parameters.encode())
 
+    def set_init(self, script: bytes) -> None:
+        """Replace the runtime's ``/init``, for a boot that needs no image
+        root; the replacement ends the run itself."""
+        self._files["/init"] = guest.GuestFile(script, 0o755)
+
     @property
     def files(self) -> Mapping[str, guest.GuestFile]:
-        """Archive paths and contents, ``/payload/...`` and ``/boot.env``."""
+        """Archive paths and contents, ``/payload/...``, ``/init`` and
+        ``/boot.env``."""
         return dict(self._files)
 
     def write(
@@ -199,6 +205,11 @@ def require_automation_app(app: pathlib.Path) -> None:
                 "kernarium-ios-device-automation presets with "
                 "Kernarium/scripts/package-ios-frameworks.sh --automation"
             )
+
+
+def require_launched_identifier(app: pathlib.Path) -> None:
+    """Refuse an application the run would not launch (see ios_device)."""
+    ios_device.require_bundle_identifier(app, BUNDLE_ID, KernariumError)
 
 
 def require_automation_boot(transcript: str) -> None:

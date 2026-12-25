@@ -9,11 +9,11 @@ buffers and hands a picture to the host for a GPU consumer. None of that
 was written down, and a product that enables the decoder sets a property
 the README did not name.
 ---
- README.md | 68 +++++++++++++++++++++++++++++++++++++++++++++++--------
- 1 file changed, 59 insertions(+), 9 deletions(-)
+ README.md | 71 ++++++++++++++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 62 insertions(+), 9 deletions(-)
 
 diff --git a/README.md b/README.md
-index 6afdbbb4a7532fbbe6a9c3b64eacc5b620ce1721..2192544d390053520b6dc2daad5ffd128090100d 100644
+index 6afdbbb4a7532fbbe6a9c3b64eacc5b620ce1721..e6cc086a057852b756c2e34f968ed4b2867d751c 100644
 --- a/README.md
 +++ b/README.md
 @@ -362,22 +362,24 @@ resources the instance needs, see below.
@@ -50,7 +50,7 @@ index 6afdbbb4a7532fbbe6a9c3b64eacc5b620ce1721..2192544d390053520b6dc2daad5ffd12
  
  ### Supported Input Pixel Formats:
  
-@@ -398,4 +400,52 @@ PPS NAL units are prepended to IDR frames by enabling the
+@@ -398,4 +400,55 @@ PPS NAL units are prepended to IDR frames by enabling the
  support this control the encoder will manually cache and prepend SPS and PPS NAL
  units.
  
@@ -86,10 +86,13 @@ index 6afdbbb4a7532fbbe6a9c3b64eacc5b620ce1721..2192544d390053520b6dc2daad5ffd12
 +
 +### Input Blocks
 +
-+The device refuses a coded buffer smaller than the size it negotiated. The
-+component reads the largest such size from the device and sizes its input blocks
-+from the picture size up to it (1 MiB to 16 MiB), and copies a block that a
-+client of the block model sized smaller into a pool block.
++The device refuses a coded buffer smaller than the size it negotiated, and reads
++it from its first byte. The component reads the largest such size from the device
++and sizes its input blocks from the picture size up to it (1 MiB to 16 MiB). It
++copies into a pool block an input that it cannot queue in place: a block smaller
++than the size the device negotiated when the decoder started (a client of the
++block model may allocate such blocks), or data at an offset into its block. The
++maximum input size, which grows with the picture size, does not decide that.
 +
 +### Picture Size
 +

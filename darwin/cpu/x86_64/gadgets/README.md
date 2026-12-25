@@ -46,8 +46,19 @@ Rules for changing the region:
 
 The ordinary bank handles every decoded shape; the register-baked bank
 (`engine/generate_baked.py`, `native_baked.hpp` — enumeration orders must
-change together) handles plain 64-bit forms without segment, address-size or
-`LOCK` overrides.
+change together) handles plain forms without `FS` or `GS`, address-size or `LOCK`
+overrides, in long mode and in compatibility mode. A task whose `DS`, `ES` or
+`SS` is not flat keeps the ordinary bank, one instruction at a time, and
+`execute` refuses it.
+
+A 32-bit program's addresses wrap at 4 GiB, whatever 64-bit code left above
+bit 31 of a register: ESP, register bit offsets and an access that runs across
+4 GiB included. Code that a store running across 4 GiB writes in page 0 is not
+seen as changed; Linux maps no page there. A fused entry it can name has a
+second entry 16 bytes before it that sums in 32 bits (`compat32_entry` in
+`engine/common.inc`), and its indexed addresses, `PUSH` and `POP` have entries
+of their own; the 16-bit stack forms it shares with long mode have twins in
+`engine/narrow_address.inc`.
 
 ## Stream and block contracts
 
@@ -70,6 +81,11 @@ change together) handles plain 64-bit forms without segment, address-size or
   Linux reports PREFETCHW as `3dnowprefetch` and has no flag name for
   PREFETCHWT1. VAES, VPCLMULQDQ and RDTSCP execute without their CPUID
   bits set. RDTSCP still raises `#GP` when guest timestamp reads are disabled.
+  RDTSC and RDTSCP read the host counter scaled to at least 1 GHz. Each read
+  exceeds the last one made through the same state, so reads that share a tick
+  run ahead of the counter by one unit each: the JIT keeps the last value in
+  the live JIT frame (one per vCPU, address space, execution mode and
+  floating-point mode), the gadget engine in the vCPU's `CpuState`.
 - System instructions match CPL 3 on Linux with UMIP (privileged forms raise
   `#GP` before memory access; `RDPID`/`RDTSCP` report CPU 0, node 0).
   `CMPXCHG16B` raises `#GP(0)` when unaligned.

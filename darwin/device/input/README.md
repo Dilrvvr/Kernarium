@@ -65,9 +65,12 @@ unchanged.
 
 ## Connected state
 
-The hardware keyboard, mouse and pointer exist from boot and are plugged and
-unplugged dynamically (`EventQueue::Attachment::pluggable`); the mouse and
-pointer are plugged together as one mouse to Android.
+The hardware keyboard, mouse and pointer exist from boot, in an Android guest
+and in an x86-64 Linux guest (the arm64 Linux runtime has none and answers
+`-ENODEV`), and are plugged and unplugged dynamically
+(`EventQueue::Attachment::pluggable`); the mouse and pointer are plugged
+together as one mouse. An x86-64 guest's image ignores the absolute pointer, so
+its applications use the relative mouse alone.
 
 - A device advertises its event bitmaps only while plugged and probed, and
   raises configuration changes only for visible transitions.
@@ -78,6 +81,9 @@ pointer are plugged together as one mouse to Android.
   bounded hold (`EventQueue::heldEventLimit`); overflow drops held input and
   resets host tracking until registration. A kernel without the driver change
   never registers a plugged device.
+- The keyboard's keys wait in the same hold for `EventQueue::readerSettle`
+  after the notice too, because a guest's readers open a new event node only
+  after the driver has registered it; an unplug meanwhile drops them.
 - Queue overflow drops a report whole and sends one synthetic release for all
   held keys and contacts (`HeldInput`) on the next accepted report or drain.
 - Only key/button presses and whole wheel detents wake a suspended guest;

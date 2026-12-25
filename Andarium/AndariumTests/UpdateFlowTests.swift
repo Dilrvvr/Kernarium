@@ -37,6 +37,23 @@ final class StubDriver: RuntimeDriver {
     }
     private(set) var erased = 0
     var eraseFails = false
+    /// The consent step of an erase: how many times it ran, and whether it cannot (the settings cannot be read or
+    /// written).
+    private(set) var consentWithdrawals = 0
+    var withdrawalFails = false
+    func withdrawFaceIDConsent() async throws {
+        if withdrawalFails { throw InstanceError.refused("The settings cannot be read.") }
+        consentWithdrawals += 1
+    }
+    /// What the settings on disk say, as the read-back of a start finds them; nil where there are none.
+    var settingsOnDisk: Guest?
+    var readBackFails = false
+    private(set) var readBacks = 0
+    func readGuestBack() throws -> Guest? {
+        readBacks += 1
+        if readBackFails { throw InstanceError.refused("The settings cannot be read.") }
+        return settingsOnDisk
+    }
     /// The erase, once the files are gone, goes on only when this is false:
     /// the time a real erase takes to delete the rest, in which a save would
     /// write the guest back. Held at most ten seconds.
@@ -63,7 +80,12 @@ final class StubDriver: RuntimeDriver {
     func measuredUsedBytes() -> UInt64 { diskUsedBytes }
     /// The values that tell this installation apart, as a run's driver knows them.
     var identifiers = GuestIdentifiers.none
-    func guestIdentifiers() -> GuestIdentifiers { identifiers }
+    /// How many times the model read them.
+    private(set) var identifierReads = 0
+    func guestIdentifiers() -> GuestIdentifiers {
+        identifierReads += 1
+        return identifiers
+    }
     /// How many times the model asked to stop the start under way.
     private(set) var guestStops = 0
     func stopGuest() { guestStops += 1 }
@@ -106,6 +128,8 @@ final class StubDriver: RuntimeDriver {
     var guestShell: (any GuestShell)?
     /// The runtime's port forwarding, as a test with it plays it (`PortForwardingModelTests`).
     var portForwarding: (any PortForwardingSource)?
+    /// The runtime's device search, as a test with it plays it (`LocalDiscoveryModelTests`).
+    var localDiscovery: (any LocalDiscoverySource)?
     /// The runtime's record of the run that was begun, as the test plays it.
     var sessionRecord: SessionRecord?
     /// The runtime's own record files, for a test that plays a relaunch
@@ -130,6 +154,13 @@ final class StubDriver: RuntimeDriver {
     /// What Settings' "When hot" told the driver, in order.
     private(set) var heatLimits: [Bool] = []
     func setHeatLimit(_ on: Bool) { heatLimits.append(on) }
+    var androidMediaPlays = false
+    private(set) var outputMixes: [AudioOutputMix] = []
+    var onOutputMix: ((AudioOutputMix) -> Void)?
+    func setAudioOutputMix(_ mix: AudioOutputMix) {
+        outputMixes.append(mix)
+        onOutputMix?(mix)
+    }
     /// How often the choice in force changed while a guest could be running.
     private(set) var backgroundModeChanges = 0
     func backgroundModeChanged() { backgroundModeChanges += 1 }
@@ -245,9 +276,6 @@ final class StubDriver: RuntimeDriver {
     func createBugReport(update: @escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         try await bugReport(update)
     }
-    /// The words about Bluetooth the driver gives the bug report; none for a driver with no session.
-    var bluetoothReport: BugReportArchive.Entry?
-    func bluetoothReportEntry() -> BugReportArchive.Entry? { bluetoothReport }
     var install: (@Sendable (@Sendable (BusyUpdate) -> Void) async throws -> Void) = { _ in }
     private(set) var installed = 0
     /// Whether each attempt carried the flag, in order.
@@ -490,8 +518,12 @@ final class StubDriver: RuntimeDriver {
     var noticeFiles = RecordingNoticeFiles()
     lazy var textMessageNotice = TextMessageNotice(
         directory: URL(fileURLWithPath: "/instance"), files: noticeFiles)
-    func startAdbOverNetwork() throws {
+    var lastAdbAuthenticatedWithHostKey = false
+    var lastAdbLoopbackOnly = false
+    func startAdbOverNetwork(authenticateWithHostKey: Bool, loopbackOnly: Bool) throws {
         if let startError { throw startError }
+        lastAdbAuthenticatedWithHostKey = authenticateWithHostKey
+        lastAdbLoopbackOnly = loopbackOnly
         listening = true
         starts += 1
     }
@@ -500,6 +532,37 @@ final class StubDriver: RuntimeDriver {
         stops += 1
         closedComputers += connectedComputers
         connectedComputers = 0
+    }
+    /// Recovery operations as the stub plays them.
+    var rebootError: Error?
+    var rebootOutcome: RecoveryControlOutcome = .acknowledged
+    var onReboot: (@MainActor (RecoveryRebootTarget) async throws -> RecoveryControlOutcome)?
+    private(set) var recoveryReboots: [RecoveryRebootTarget] = []
+    var powerOffError: Error?
+    var powerOffOutcome: RecoveryControlOutcome = .acknowledged
+    var onPowerOff: (@MainActor () async throws -> RecoveryControlOutcome)?
+    private(set) var recoveryPowerOffs = 0
+    var recoveryLogs = RecoveryGuestLogs(
+        commandLine: "console=ttyAMA0 androidboot.slot_suffix=_a",
+        lastInstall: "/cache/recovery/last_install",
+        recoveryLog: "[   1.00] recovery starting")
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome {
+        recoveryReboots.append(target)
+        if let onReboot { return try await onReboot(target) }
+        if let rebootError { throw rebootError }
+        return rebootOutcome
+    }
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome {
+        recoveryPowerOffs += 1
+        if let onPowerOff { return try await onPowerOff() }
+        if let powerOffError { throw powerOffError }
+        return powerOffOutcome
+    }
+    /// Holds the collection of Recovery's logs, as one that outlasts a restart.
+    var onRecoveryGuestLogs: (@MainActor () async -> Void)?
+    func recoveryGuestLogs() async -> RecoveryGuestLogs {
+        await onRecoveryGuestLogs?()
+        return recoveryLogs
     }
     func localNetworkAddress() -> String? { address }
     /// Runs after the model has read whether the listener is open: the last
@@ -520,7 +583,9 @@ final class StubDriver: RuntimeDriver {
     func reopenAdbOverNetwork() throws -> Bool {
         guard guestAwake else { return false }
         return try run.whileLive {
-            try startAdbOverNetwork()
+            try startAdbOverNetwork(
+                authenticateWithHostKey: lastAdbAuthenticatedWithHostKey,
+                loopbackOnly: lastAdbLoopbackOnly)
             return true
         } ?? false
     }

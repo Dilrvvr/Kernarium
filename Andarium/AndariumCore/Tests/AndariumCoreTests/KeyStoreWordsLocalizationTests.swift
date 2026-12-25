@@ -219,6 +219,14 @@ private struct Word: Sendable {
         }
     }
 
+    /// The languages with no wording approved here read what the catalog holds as well.
+    @Test(arguments: ShippedLanguages.translated)
+    func everyProductionAccessorReadsTheCatalogInEveryLanguage(language: String) {
+        for word in Word.all() {
+            #expect(word.code(in: language) == Say.text(word.english, in: language), "\(word.name) in \(language)")
+        }
+    }
+
     /// A refusal's words are the same ones the alert's buttons and body use.
     @Test func eachRefusalNamesItsTitleAndBody() {
         let incomplete = KeyStoreWords.words(for: .incompleteStorage)
@@ -230,5 +238,12 @@ private struct Word: Sendable {
         let earlier = KeyStoreWords.words(for: .firstReleaseDisk)
         #expect(earlier.title == KeyStoreWords.earlierVersionTitle)
         #expect(earlier.body == KeyStoreWords.earlierVersionBody)
+        let settings = KeyStoreWords.words(for: .unreadableSettings)
+        #expect(settings.title == "Virtual machine settings can’t be read")
+        #expect(
+            settings.body
+                == "Repair keeps your data and writes new settings, or erase the virtual machine to start over.")
+        #expect(settings.title == KeyStoreWords.unreadableSettingsTitle)
+        #expect(settings.body == KeyStoreWords.unreadableSettingsBody)
     }
 }

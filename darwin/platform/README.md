@@ -25,6 +25,13 @@ cache as JSON keyed by host model, OS build and format revision
 set never shrinks, and concurrent session counts below the probe ceiling are
 re-measured once in the background without lowering cached counts.
 
+The discovery thread opens hardware sessions (up to sixteen at once after a cache
+hit) and nothing joins it, so a process ends it first:
+`settleVideoEncodeDiscovery(bound)` stops it at its next probe, starts none again
+for the rest of the process, and waits at most `bound` for the one in flight,
+which ends by its own deadline. What it cut short is neither cached nor
+published. It makes no discovery that did not exist.
+
 ## Sessions
 
 Hardware is required. Callers write frames into the session's pixel-buffer pool
@@ -55,10 +62,17 @@ the stream with errors until `reset()`.
 
 ## Tests
 
-`platform-video-encoder-bitstream` needs no hardware; `platform-video-encoder`,
-`platform-video-encoder-packed-rgb-color`, `platform-video-encoder-recovery`
-and `platform-video-encoder-cache` share the
-`video-encoder-hardware` resource lock.
+`platform-video-encoder-bitstream` and `platform-video-encoder-discovery` need
+no hardware. The tests that open hardware video sessions (the encoder tests,
+the two decoder tests and the other hardware users listed in
+[`tests/support/video`](../../tests/support/video/README.md)) take turns: the
+`video-encoder-hardware` resource lock within a CTest run, and the lock file of
+the user account their `main()` takes across the runs of every worktree on the
+host.
+`platform-video-encoder-cache` discovers on the host once; its other cases run
+the product's cache reader and writer over a scripted host
+(`platform-video-encoder-cache-stand-in` runs all of them without a session),
+and a test that reaches the discovery waits for its thread before it exits.
 `Kernarium/KernariumTests/HostVideoEncoderTests.mm` checks the same on iPad.
 
 # Platform camera
@@ -92,8 +106,56 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   (`video_stabilization.hpp`), never automatic. Stills capture JPEG, Bayer
   (carrying DNG colour data via `dng_color.hpp`), or both, at exact requested
   anchor sizes (excluding 24 MP deferred proxies); failures report structured
-  reasons (`camera_still_failure.hpp`). Still exposure comes from Exif/DNG
-  (`still_exposure.hpp`), with missing or implausible values reported as zero.
+  reasons (`camera_still_failure.hpp`). While a video is stabilized the host
+  takes a JPEG still's pixels, which may be a crop, and scales and encodes them
+  to the size asked (`apple/turned_still.hpp`); Bayer stills are not scaled.
+  Still exposure comes from Exif/DNG (`still_exposure.hpp`), with missing or
+  implausible values reported as zero.
+  Each setting is written to the device alone, so one the device refuses costs
+  no other; a camera states the sensitivity and exposure range of its anchor
+  format (a longest exposure at most a tenth of a percent above a whole frame
+  rate's interval as that interval), and a manual exposure is brought within the
+  running format's range.
+  A bias under a lock moves the locked exposure. A camera with manual exposure
+  writes it as a custom exposure, sensitivity first, within the format's and
+  the frame's limits, and unlocks to automatic with that bias. A camera without
+  leaves the bias to the device, and its lock settles once the readings have
+  moved by it, or have stayed short of it for a second. A region alone under a
+  lock is no write. A lock written before the camera states an exposure is
+  written once it does, and a camera opened again takes its lock anew. A stream
+  whose exposure is not manual runs at its own frame, also after a long manual
+  exposure.
+  One tracker (`exposure_control.hpp`) states the exposure of the frames and
+  the photos: frames before a changed exposure applies are searching at any
+  age, a manual exposure is the one asked from the frame it applies at, a lock
+  holds the exposure it settled at until the next write, and a photo is read
+  from the write it was captured under (its own where a newer write is not
+  yet answered, or where it was taken before the lock latched and states
+  another exposure); a write that is not answered ends its wait after a bound
+  that grows with the exposure and the frame duration, and states what the
+  device holds. The first frames of a video that starts are held back while a
+  manual exposure is not in them, to the same bound and never so long that the
+  stand-ins come first; frames of a running video
+  and of a start with no manual exposure are not held, and the device layer's
+  wait for a first picture covers the hold. The same bound ends a device's flag
+  that it is adjusting its exposure or white balance, where its readings stay at
+  rest: within a few percent of the first of their run for 100 ms. An automatic
+  exposure is not at rest in the 200 ms after a write that follows another (from
+  the time the device applies it), nor in the first 200 ms of delivered frames
+  after the camera is opened, its streams are configured anew (a change of the
+  rate alone is none) or its torch is switched, and a lock that a bias moves is
+  waited for longer, since a phone ramps over seconds. A metering region
+  written alone starts that wait afresh, but in a run of such writes less than
+  600 ms apart the third and later do so only a second and a half after the
+  last wait began, so that an application that follows a subject is not left
+  searching;
+  the device is told every region. A photo of an
+  automatic exposure is searching while the preview is. A frame
+  duration that cuts a manual exposure short releases the time asked. The
+  tracker lives exactly as long as the camera's input is in the session, and
+  an admission that adds the input or the video output writes the applied
+  settings again (`settingsWrittenAgain`). The torch is lit at the
+  brightest level the system allows and is reported fired while it is active.
 - **Interruptions and recovery.** System interruptions deliver events without
   stopping the session; system pressure caps frame rates (20 fps serious, 15 fps
   critical). A runtime error restarts once; both restart and interruption end

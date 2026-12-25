@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 /// What the peer of an interactive shell did that the host does not take.
 public enum AdbShellLimit: Error, Equatable, Sendable {
@@ -77,7 +78,7 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     /// must not carry another stream while this one lives.
     public init(
         connection: AdbConnection, command: String, sendWait: Duration = AdbInteractiveShell.sendWait,
-        clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping @Sendable () -> Double = { MonotonicClock.suspendingSeconds() }
     ) throws {
         let stream = try connection.open(AdbConnection.shellService(command))
         self.connection = connection
@@ -337,7 +338,7 @@ struct MonotonicDeadline {
     private let due: Double
     private let now: @Sendable () -> Double
 
-    init(after seconds: Double, now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+    init(after seconds: Double, now: @escaping @Sendable () -> Double = { MonotonicClock.suspendingSeconds() }) {
         self.now = now
         due = now() + max(seconds, 0)
     }
@@ -425,7 +426,7 @@ final class SendDeadlineMonitor: @unchecked Sendable {
     private var running = false
     private var stopped = false
 
-    init(now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+    init(now: @escaping @Sendable () -> Double = { MonotonicClock.suspendingSeconds() }) {
         self.now = now
     }
 

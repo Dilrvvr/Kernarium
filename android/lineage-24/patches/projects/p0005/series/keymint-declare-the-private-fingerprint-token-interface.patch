@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:47:45 +0900
+Subject: [PATCH] keymint: declare the private fingerprint token interface
+
+Add the aidl_interface kernarium.fingerprint.tokens, an unstable,
+vendor-local interface with NDK and Rust backends only. The product's
+fingerprint sensor uses it to reach the non-secure KeyMint process: one
+call checks a Gatekeeper password token, the other issues a fingerprint
+token, and four service-specific error codes name their failures. The
+interface imports the latest KeyMint AIDL for HardwareAuthToken, and
+its Rust library is available to the non-secure KeyMint APEX.
+
+Nothing implements or registers the interface yet.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ security/keymint/aidl/default/Android.bp      | 34 ++++++++
+ .../fingerprint/IFingerprintTokens.aidl       | 77 +++++++++++++++++++
+ 2 files changed, 111 insertions(+)
+ create mode 100644 security/keymint/aidl/default/kernarium/fingerprint/IFingerprintTokens.aidl
+
+diff --git a/security/keymint/aidl/default/Android.bp b/security/keymint/aidl/default/Android.bp
+index 30b4987c32003d378c38a1e4844d0eb267338304..8252da02f0e2440892bb03e7bb8bee51c72b30db 100644
+--- a/security/keymint/aidl/default/Android.bp
++++ b/security/keymint/aidl/default/Android.bp
+@@ -249,3 +249,37 @@ genrule {
+     out: ["android.hardware.security.keymint-service.nonsecure.apex.rc"],
+     cmd: "sed -E 's%/vendor/bin/%/apex/com.android.hardware.keymint/bin/%' $(in) > $(out)",
+ }
++
++// The private interface through which the product's fingerprint sensor reaches the non-secure
++// KeyMint process on a biometric boot: it checks a password token and issues a fingerprint token
++// with the agreed HMAC key. It is vendor-local and unstable (no VINTF declaration), and it needs
++// only the NDK backend, for the sensor, and the Rust backend, for the KeyMint binary.
++aidl_interface {
++    name: "kernarium.fingerprint.tokens",
++    vendor_available: true,
++    unstable: true,
++    defaults: [
++        "android.hardware.security.keymint-latest-defaults",
++    ],
++    srcs: [
++        "kernarium/fingerprint/*.aidl",
++    ],
++    backend: {
++        java: {
++            enabled: false,
++        },
++        cpp: {
++            enabled: false,
++        },
++        ndk: {
++            apps_enabled: false,
++        },
++        rust: {
++            enabled: true,
++            apex_available: [
++                "//apex_available:platform",
++                "com.android.hardware.keymint.rust_nonsecure",
++            ],
++        },
++    },
++}
+diff --git a/security/keymint/aidl/default/kernarium/fingerprint/IFingerprintTokens.aidl b/security/keymint/aidl/default/kernarium/fingerprint/IFingerprintTokens.aidl
+new file mode 100644
+index 0000000000000000000000000000000000000000..94bab064a946d33e6719f312875bcb43e213418a
+--- /dev/null
++++ b/security/keymint/aidl/default/kernarium/fingerprint/IFingerprintTokens.aidl
+@@ -0,0 +1,77 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package kernarium.fingerprint;
++
++import android.hardware.security.keymint.HardwareAuthToken;
++
++/**
++ * Private, vendor-local interface of the non-secure KeyMint process, for the fingerprint sensor
++ * of a product whose approval comes from the host. It is not a HAL: it is unstable, has no VINTF
++ * declaration, and is registered as "kernarium.fingerprint.IFingerprintTokens/default" only on
++ * boots whose product SKU enables the sensor.
++ *
++ * Both calls come from the sensor, which runs as AID_SYSTEM. A caller with any other UID gets
++ * EX_SECURITY before any work. The calls use the HMAC key that the KeyMint TA agreed through
++ * ISharedSecret; the key never leaves the TA. They do no I/O, and at most one is admitted at a
++ * time.
++ *
++ * Failures are service-specific errors with the codes below.
++ */
++interface IFingerprintTokens {
++    /**
++     * There is no shared-secret agreement yet, the clock reads zero, or the TA's worker failed.
++     */
++    const int ERROR_UNAVAILABLE = 1;
++
++    /**
++     * Another call of this interface is still being served; this one was rejected unserved.
++     */
++    const int ERROR_BUSY = 2;
++
++    /**
++     * The token is not an acceptable password token: its type is not PASSWORD, its challenge is
++     * not the expected one, its secure user ID is zero, its MAC is wrong, or its age is outside
++     * 0 to 600 seconds of CLOCK_BOOTTIME.
++     */
++    const int ERROR_INVALID_TOKEN = 3;
++
++    /**
++     * The secure user ID or the authenticator ID given to mintFingerprintToken is zero.
++     */
++    const int ERROR_INVALID_ARGUMENT = 4;
++
++    /**
++     * Checks a hardware authentication token that Gatekeeper issued for a password.
++     *
++     * @param token the token to check
++     * @param expectedChallenge the challenge the token must carry exactly; zero is a valid value
++     * @return the token's secure user ID, which is never zero
++     */
++    long verifyPasswordToken(in HardwareAuthToken token, long expectedChallenge);
++
++    /**
++     * Issues a FINGERPRINT hardware authentication token with the current boot time in
++     * milliseconds as its timestamp, MACed with the agreed key.
++     *
++     * @param secureUserId the user's secure user ID; must not be zero
++     * @param authenticatorId the fingerprint authenticator ID; must not be zero
++     * @param operationId the challenge of the key operation; carried unchanged, zero included
++     * @return the token
++     */
++    HardwareAuthToken mintFingerprintToken(
++            long secureUserId, long authenticatorId, long operationId);
++}

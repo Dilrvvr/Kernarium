@@ -9652,7 +9652,23 @@
       "file": "k-tests-single-instruction-tests-xor.jsonl"
     },
     {
+      "name": "repository/addr32-counts-xlat-moffs-and-masked-stores-in-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/addr32-eip-relative.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/addr32-operands-across-4-gib-in-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/addr32-rep-strings-in-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/addr32-single-strings-zero-counts-and-wrap-in-long-mode.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9668,7 +9684,59 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/bit-strings-wrap-at-the-address-size.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-16-bit-addressing-and-loop.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-16-bit-implicit-operands-through-fs.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-16-bit-operands-across-64-kib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-addresses-wrap-at-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-and-long-mode-run-the-same-bytes.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-bit-offsets-wrap-at-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-cmpxchg8b-across-16-byte-lines.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-read-across-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-shift-and-multiply-flags.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-stack-wraps-at-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-vector-atomic-addresses-wrap-at-4-gib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/far-transfers-switch-long-and-compatibility-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/flags-read-after-shifts-and-multiplies.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9704,6 +9772,10 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/multiply-flags-in-every-register-pair.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/pushf-stores-no-resume-flag.s",
       "file": "repository-cases.jsonl"
     },
@@ -9712,11 +9784,31 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/rdtscp-aux-dependent-consumer.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/rdtscp-bracketed-by-rdtsc.s",
       "file": "repository-cases.jsonl"
     },
     {
       "name": "repository/segment-selectors-load-and-describe-linux-segments.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shift-counts-of-every-size.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shift-flags-in-every-register.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shuffle-controls-take-every-value.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/shuffle-split-read-fault-keeps-destination.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9768,11 +9860,31 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/vaes-round-state-and-key-aliases.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vaes-split-read-fault-keeps-destination.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/vaes-vex-lanes-and-operands.s",
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/vpclmulqdq-register-xor-span.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vpclmulqdq-split-read-fault-keeps-destination.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/vpclmulqdq-vex-lanes-and-operands.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vpclmulqdq-xor-fault-keeps-completed-product.s",
       "file": "repository-cases.jsonl"
     },
     {

@@ -47,6 +47,17 @@ MAGISK = REPOSITORY / "android/lineage-24/metadata/magisk.env"
 CATALOG = REPOSITORY / "Andarium/Localization/Localizable.xcstrings"
 
 
+def app_languages() -> tuple[str, ...]:
+    """The languages Andarium is translated into, as localization.py lists them."""
+    spec = importlib.util.spec_from_file_location(
+        "localization", REPOSITORY / "Andarium/scripts/localization.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["localization"] = module
+    spec.loader.exec_module(module)
+    return module.ANDARIUM_LANGUAGES
+
+
 class AcknowledgementsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.document = json.loads(ack.RESOURCE.read_text(encoding="utf-8"))
@@ -404,9 +415,7 @@ class TranslatedLibrariesTests(unittest.TestCase):
         strings = json.loads(CATALOG.read_text(encoding="utf-8"))["strings"]
         for key in (APPROVED_PARAGRAPH, ROW_TITLE):
             entry = strings[key]
-            self.assertEqual(
-                sorted(entry["localizations"]), ["ar", "es", "ja", "zh-Hans", "zh-Hant"]
-            )
+            self.assertEqual(sorted(entry["localizations"]), sorted(app_languages()))
             for language, localization in entry["localizations"].items():
                 self.assertEqual(localization["stringUnit"]["state"], "translated", language)
                 self.assertTrue(localization["stringUnit"]["value"].strip(), language)
@@ -568,6 +577,26 @@ class RootProjectsTests(unittest.TestCase):
             texts.agreeing((("one", "COPYING"), ("three", "COPYING")))
 
 
+class RecordedProgramsNoticeTests(unittest.TestCase):
+    """Skia, whose generated programs Andarium prepares ahead of Android."""
+
+    def test_the_resource_carries_skias_licence_at_the_revision_android_pins(self) -> None:
+        document = json.loads(ack.RESOURCE.read_text(encoding="utf-8"))
+        project = next(row for row in document["projects"] if row["id"] == "skia")
+        self.assertEqual(
+            project["texts"],
+            [
+                {"title": "Revision", "text": ack.SKIA_REVISION},
+                {"text": (ack.ROOT / ack.SKIA_LICENSE).read_text(encoding="utf-8")},
+            ],
+        )
+        manifest = ack.ROOT / "android/lineage-24/metadata/base-manifest.xml"
+        self.assertRegex(
+            manifest.read_text(encoding="utf-8"),
+            f'name="platform/external/skia"[^>]* revision="{ack.SKIA_REVISION}"',
+        )
+
+
 class VerbatimNoticesTests(unittest.TestCase):
     # Independent source files, including whitespace, metadata and code that
     # must not be confused with the notice itself.
@@ -610,6 +639,7 @@ class VerbatimNoticesTests(unittest.TestCase):
         "libslirp/COPYRIGHT": "libslirp contributors\n",
         "pcre2/LICENCE.md": PCRE_NOTICE,
         "proxy-libintl/COPYING": "\tProxy libintl terms\n",
+        f"repository/{ack.SKIA_LICENSE}": "  Skia terms.\n",
     }
 
     def setUp(self) -> None:
@@ -620,7 +650,9 @@ class VerbatimNoticesTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(text.encode())
             pins[relative] = hashlib.sha256(text.encode()).hexdigest()
-        self.texts = ack.Texts(self.root, self.root / "linux", pins)
+        self.texts = ack.Texts(
+            self.root, self.root / "linux", pins, repository=self.root / "repository"
+        )
 
     def generate(self) -> tuple[dict, dict]:
         llvm = ack.project_entry(id="llvm", texts=[{"text": "Synthetic LLVM permission.\n"}])

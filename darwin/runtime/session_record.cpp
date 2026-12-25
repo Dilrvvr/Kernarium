@@ -5,9 +5,12 @@
 #include "fixed_text.hpp"
 #include "guest_memory_budget.hpp"
 #include "platform/apple/os_process_entitlements.hpp"
+#include "platform/audio_figures.hpp"
+#include "platform/host_environment.hpp"
 #include "platform/host_wait.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -16,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <iterator>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
@@ -68,6 +72,13 @@ std::atomic<bool> boot_reported{false};
 std::atomic<std::uint32_t> boot_restarts{0};
 /* The ramdisk the boot that begins uses (set_session_boot_ramdisk). */
 std::atomic<BootRamdisk> boot_ramdisk{BootRamdisk::unreported};
+/* Whether a state may carry text the guest or a library wrote
+ * (set_session_console_quoted). */
+std::atomic<bool> console_quoted{true};
+/* Why the boot's request for the JIT runs on gadgets
+ * (set_session_jit_fallback). */
+std::atomic<uml::cpu::JitMemoryStatus> jit_fallback{
+	uml::cpu::JitMemoryStatus::ready};
 std::atomic<int> console_descriptors[console_slots] = {-1, -1, -1, -1};
 
 std::atomic<int> record_descriptor{-1};
@@ -76,6 +87,8 @@ std::atomic<bool> session_open{false};
 std::atomic<std::int64_t> session_started{0};
 std::atomic<bool> exit_hook_installed{false};
 std::atomic<bool> crash_recorded{false};
+/* True once the thread that took the crash record has written it. */
+std::atomic<bool> crash_written{false};
 
 /* The record and the output it quotes: static, so an end formats nothing on
  * a stack it does not know the size of. One end writes them, the first. */
@@ -105,11 +118,23 @@ char checkpoint_scratch[session_state_max_bytes];
 std::atomic_flag state_checkpointing = ATOMIC_FLAG_INIT;
 /* The size of the end's record in `record_text`, 0 while the session runs. */
 std::atomic<std::size_t> terminal_size{0};
+/* The end that record says; running while the session runs. */
+std::atomic<SessionEnd> terminal_end{SessionEnd::running};
+/* The loader's reason for a kernel it refused (note_loader_failure). */
+constexpr std::size_t loader_failure_size = 240;
+char loader_failure_text[loader_failure_size];
+std::atomic<std::size_t> loader_failure_length{0};
 std::atomic<std::uint64_t> checkpointed_output_end{0};
 std::atomic<bool> checkpointed_completed{false};
 /* The most an end waits for a checkpoint of the state under way, in
  * milliseconds. */
 constexpr unsigned state_checkpoint_wait_ms = 50;
+/* The most a thread whose fault came second waits for the first to write the
+ * crash record, in milliseconds. */
+constexpr unsigned crash_record_wait_ms = 100;
+/* The most the loop guard's end waits for a checkpoint under way, in
+ * milliseconds (end_session_restart_loop). */
+constexpr unsigned restart_loop_flag_wait_ms = 1000;
 
 /* The record's first bytes are a fixed slot that only the checkpoints write,
  * the next are the stall slot that only the stall watch writes, the network
@@ -164,6 +189,13 @@ struct Interval final {
 	std::uint64_t underruns{};
 	std::uint64_t throttle_ns{};
 	std::uint64_t raise_ns{};
+	std::uint64_t jit_made{};
+	std::uint64_t jit_placed{};
+	std::uint64_t jit_evicted{};
+	std::uint64_t jit_wrapped{};
+	std::uint64_t jit_lost{};
+	std::uint64_t jit_kept{};
+	std::uint64_t jit_timed_ns{};
 };
 
 /* One checkpoint's figures in MiB, as the history keeps them. */
@@ -198,6 +230,8 @@ struct HistoryEntry final {
 os_unfair_lock history_lock = OS_UNFAIR_LOCK_INIT;
 HistoryEntry recent[memory_history_recent];
 HistoryEntry older[memory_history_older];
+/* Where the last memory slot's "sound" line stands, 0 while it has none. */
+std::size_t sound_line_offset{};
 std::uint64_t checkpoints_taken{};
 std::size_t older_kept{};
 /* The reading the next row is measured from (previous_valid), when it was
@@ -276,17 +310,27 @@ Text &figure(Text &text, bool known, std::uint64_t value) noexcept
 
 constexpr std::uint64_t nanoseconds_per_millisecond = 1'000'000;
 
+/* A count in thousands, rounded up, so that any of it shows. */
+constexpr std::uint64_t thousands(std::uint64_t count) noexcept
+{
+	return count / 1000 + (count % 1000 != 0);
+}
+
 /* "h SECONDS ... OTHER SPAN FRAMES GAP THERMAL PRESSURE COMPRESSED INTERNAL
  * RELIEFS SHED RENEWALS LARGEST CPU VCPU PERF MHZ ENERGY UNDERRUNS
- * THROTTLE/RAISE": the
+ * THROTTLE/RAISE MADE PLACED EVICTED WRAPPED LOST JITMS": the
  * figures in MiB, milliseconds and counts; the CPU times in milliseconds; PERF
  * the percent of the CPU time spent on performance cores; MHZ the cycles per
  * CPU second; ENERGY in millijoules; UNDERRUNS the host output's underruns,
  * both playback streams' added (platform/audio_figures.hpp); THROTTLE/RAISE the
  * milliseconds in the row's
  * time that the application held the vCPUs down and that it raised them
- * (platform/background_figures.hpp), as one word. The row of the older history
- * sums its window. */
+ * (platform/background_figures.hpp), as one word. The x86-64 JIT's figures
+ * (platform/x86_jit_figures.hpp) are MADE and PLACED, the units in thousands
+ * rounded up, EVICTED, WRAPPED and LOST, the address spaces dropped and the
+ * segments the code pools gave up, and JITMS, the milliseconds of vCPU time in
+ * making and placing; "-" without that JIT, or without a store to time. The
+ * row of the older history sums its window. */
 Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 {
 	text.text("h ").number(entry.seconds)
@@ -340,6 +384,15 @@ Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 	} else {
 		text.text(" -");
 	}
+	const bool jit = has(RunFigures::x86_jit);
+	figure(text, jit, thousands(run.jit_made));
+	figure(text, jit, thousands(run.jit_placed));
+	figure(text, jit, run.jit_evicted);
+	figure(text, jit, run.jit_wrapped);
+	figure(text, jit, run.jit_lost);
+	figure(text, jit, thousands(run.jit_kept));
+	figure(text, has(RunFigures::x86_jit_time),
+		run.jit_timed_ns / nanoseconds_per_millisecond);
 	return text.text("\n");
 }
 
@@ -407,6 +460,7 @@ void forget_history() noexcept
 	malloc_in_use = 0;
 	previous_valid = false;
 	stride_total = {};
+	sound_line_offset = 0;
 	os_unfair_lock_unlock(&history_lock);
 }
 
@@ -467,6 +521,22 @@ Interval interval_between(const RunFigures &now, const RunFigures &before,
 		interval.throttle_ns = delta(now.throttle_ns, before.throttle_ns);
 		interval.raise_ns = delta(now.raise_ns, before.raise_ns);
 	}
+	if (both(RunFigures::x86_jit)) {
+		interval.known |= RunFigures::x86_jit;
+		interval.jit_made = delta(now.jit_made, before.jit_made);
+		interval.jit_placed = delta(now.jit_placed, before.jit_placed);
+		interval.jit_evicted = delta(now.jit_evicted, before.jit_evicted);
+		interval.jit_wrapped = delta(now.jit_wrapped, before.jit_wrapped);
+		interval.jit_lost = delta(now.jit_lost, before.jit_lost);
+		interval.jit_kept = delta(now.jit_kept, before.jit_kept);
+		/* The time is a total from before the first engine too, so the
+		 * reading before needs no store of its own. */
+		if ((now.sources & RunFigures::x86_jit_time) != 0) {
+			interval.known |= RunFigures::x86_jit_time;
+			interval.jit_timed_ns =
+				delta(now.jit_timed_ns, before.jit_timed_ns);
+		}
+	}
 	return interval;
 }
 
@@ -490,6 +560,13 @@ void add(Interval &total, const Interval &part) noexcept
 	total.underruns += part.underruns;
 	total.throttle_ns += part.throttle_ns;
 	total.raise_ns += part.raise_ns;
+	total.jit_made += part.jit_made;
+	total.jit_placed += part.jit_placed;
+	total.jit_evicted += part.jit_evicted;
+	total.jit_wrapped += part.jit_wrapped;
+	total.jit_lost += part.jit_lost;
+	total.jit_kept += part.jit_kept;
+	total.jit_timed_ns += part.jit_timed_ns;
 }
 
 /* A row of the history and which kind it is. */
@@ -537,6 +614,81 @@ std::size_t first_row_that_fits(const Row (&rows)[history_rows],
 	return first;
 }
 
+/* A word of the sound line, by its enumerator. */
+template <typename Kind, std::size_t count>
+std::string_view sound_word(
+	const std::array<std::string_view, count> &words, Kind kind) noexcept
+{
+	const auto index = static_cast<std::size_t>(kind);
+	return index < count ? words[index] : "other";
+}
+
+/* " name value", or " name -" where there is nothing to say. An age beyond six
+ * digits, more than eleven days, is written as the largest of those. */
+Text &sound_value(
+	Text &text, std::string_view name, bool known, std::int64_t value) noexcept
+{
+	text.text(" ").text(name).text(" ");
+	return known ? text.number(std::min<std::int64_t>(value, 999999))
+		     : text.text("-");
+}
+
+/* The line "sound ...": the system's two answers about other apps' audio with
+ * their age, the last interruption, what each of the guest's two playback
+ * streams does and since when, and the last call the audio session refused;
+ * ages in seconds before the checkpoint. Numbers and the host's own words. */
+void sound_line(Text &text, const ::uml::platform::SoundFigures &sound) noexcept
+{
+	static constexpr std::array<std::string_view, 9> states{"none",
+		"stopped", "paused", "held", "muted", "failed", "playing",
+		"interrupted", "waiting"};
+	static constexpr std::array<std::string_view, 4> calls{
+		"none", "category", "activate", "deactivate"};
+	static constexpr std::array<std::string_view, 3> categories{
+		"other", "playback", "record"};
+	static constexpr std::array<std::string_view, 5> modes{
+		"other", "default", "movie", "spoken", "chat"};
+	static constexpr std::array<std::string_view,
+		::uml::platform::soundOutputs>
+		streams{"first", "second"};
+	const bool asked = sound.askedSeconds >= 0;
+	const bool began = sound.beganSeconds >= 0;
+	const bool ended = sound.endedSeconds >= 0;
+	text.text("sound");
+	sound_value(text, "other-holds", asked, sound.otherHolds ? 1 : 0);
+	sound_value(text, "other-heard", asked, sound.otherHeard ? 1 : 0);
+	sound_value(text, "asked", asked, sound.askedSeconds);
+	sound_value(text, "interrupted", began, sound.beganSeconds);
+	sound_value(text, "ended", ended, sound.endedSeconds);
+	sound_value(text, "advised", ended, sound.resumeAdvised ? 1 : 0);
+	for (std::size_t stream = 0; stream < streams.size(); ++stream) {
+		const auto &output = sound.outputs[stream];
+		text.text(" ").text(streams[stream]).text(" ").text(
+			sound_word(states, output.state));
+		sound_value(text, "for", output.seconds >= 0, output.seconds);
+	}
+	if (sound.refusedSeconds < 0) {
+		text.text(" refused -");
+		return;
+	}
+	text.text(" refused ").text(sound_word(calls, sound.call)).text(" ")
+		.number(sound.code).text(" ")
+		.text(sound_word(categories, sound.category)).text(" ")
+		.text(sound_word(modes, sound.mode));
+	sound_value(text, "ago", true, sound.refusedSeconds);
+}
+
+/* The line in the bytes it always takes, so that a change can rewrite it where
+ * it stands. */
+void padded_sound_line(char (&line)[session_sound_line_bytes],
+	const ::uml::platform::SoundFigures &sound) noexcept
+{
+	Text text{line, sizeof(line) - 1};
+	sound_line(text, sound);
+	std::memset(line + text.size(), ' ', sizeof(line) - 1 - text.size());
+	line[sizeof(line) - 1] = '\n';
+}
+
 /* The memory slot: the format line, then the process's footprint, its peak
  * and what its limit leaves, in bytes; with a terms reader, the terms now and
  * at the highest checkpoint and the history, in MiB and the figures of the run
@@ -546,6 +698,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 {
 	static char slot[memory_slot_size];
 	os_unfair_lock_lock(&history_lock);
+	sound_line_offset = 0;
 	Text text{slot, sizeof(slot) - 1};
 	const std::int64_t at = now();
 	text.text("uml-session 9\nmemory at ").number(at);
@@ -661,10 +814,30 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 					figures.jit_link_recycles,
 					jit_link_recycles_at_begin)))
 				.text("\n");
+		if ((figures.sources & RunFigures::x86_jit) != 0 &&
+		    figures.jit_vcpus != 0)
+			text.text("jit-plan vcpus ")
+				.number(figures.jit_vcpus)
+				.text(" spaces ")
+				.number(figures.jit_spaces)
+				.text(" pool-kib ")
+				.number(figures.jit_pool_kib)
+				.text(" store-kib ")
+				.number(figures.jit_store_kib)
+				.text(" region-mib ")
+				.number(figures.jit_region_mib)
+				.text("\n");
+		if ((figures.sources & RunFigures::sound) != 0) {
+			char line[session_sound_line_bytes];
+			padded_sound_line(line, figures.sound_figures);
+			sound_line_offset = text.size();
+			text.text({line, sizeof(line)});
+		}
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
-			"perf mhz energy underruns throttle/raise\n");
+			"perf mhz energy underruns throttle/raise made placed evicted "
+			"wrapped lost kept jitms\n");
 		Row rows[history_rows];
 		const std::size_t count = collect_rows(rows);
 		for (std::size_t n = first_row_that_fits(rows, count,
@@ -1230,25 +1403,84 @@ void write_camera_slot(int descriptor) noexcept
 	} while (written < 0 && errno == EINTR);
 }
 
-/* Waits one checkpoint interval inside libsystem_kernel alone: the thread
- * fence defers a thread inside libsystem_c (nanosleep, usleep) on every pass,
- * and so never holds this uml-* thread. */
-void wait_for_next_checkpoint() noexcept
+/* Signalled when what the sound does changes (platform/audio_figures.hpp).
+ * Made before the thread that waits on it, and never destroyed. One signal
+ * stands for every change until the thread takes it, so that a burst of them
+ * rewrites the line once or twice. */
+semaphore_t checkpoint_wake{};
+std::atomic<bool> sound_changed{false};
+
+void wake_for_sound() noexcept
+{
+	if (!sound_changed.exchange(true, std::memory_order_acq_rel))
+		(void)semaphore_signal(checkpoint_wake);
+}
+
+/* The "sound" line of the last memory slot, rewritten where it stands with
+ * what the sound does now. */
+void rewrite_sound_line(int descriptor) noexcept
+{
+	static char line[session_sound_line_bytes];
+	os_unfair_lock_lock(&history_lock);
+	if (descriptor >= 0 && sound_line_offset != 0) {
+		padded_sound_line(line, ::uml::platform::soundFigures());
+		ssize_t written;
+		do {
+			written = pwrite(descriptor, line, sizeof(line),
+				static_cast<off_t>(sound_line_offset));
+		} while (written < 0 && errno == EINTR);
+	}
+	os_unfair_lock_unlock(&history_lock);
+}
+
+/* Waits inside libsystem_kernel alone: the thread fence defers a thread inside
+ * libsystem_c (nanosleep, usleep) on every pass, and so never holds this uml-*
+ * thread. True when the sound changed first, false at `due`. */
+bool wait_for_sound_until(std::uint64_t due) noexcept
 {
 	mach_timebase_info_data_t base{};
 	(void)mach_timebase_info(&base);
-	const std::uint64_t deadline = mach_absolute_time() +
-		static_cast<std::uint64_t>(memory_checkpoint_interval_ms) *
-		1000000ULL * base.denom / base.numer;
-	while (mach_wait_until(deadline) == KERN_ABORTED) {
+	while (checkpoint_wake != MACH_PORT_NULL) {
+		const std::uint64_t now = mach_absolute_time();
+		if (now >= due)
+			return false;
+		const std::uint64_t left = (due - now) * base.numer / base.denom;
+		const mach_timespec_t span{
+			static_cast<unsigned>(left / 1000000000ULL),
+			static_cast<clock_res_t>(left % 1000000000ULL)};
+		const kern_return_t waited =
+			semaphore_timedwait(checkpoint_wake, span);
+		if (waited == KERN_SUCCESS)
+			return true;
+		if (waited == KERN_OPERATION_TIMED_OUT)
+			return false;
+		if (waited != KERN_ABORTED)
+			break;
 	}
+	while (mach_wait_until(due) == KERN_ABORTED) {
+	}
+	return false;
 }
 
 void *checkpoint_memory(void *) noexcept
 {
 	(void)pthread_setname_np("uml-session-record");
+	mach_timebase_info_data_t base{};
+	(void)mach_timebase_info(&base);
 	for (;;) {
-		wait_for_next_checkpoint();
+		const std::uint64_t due = mach_absolute_time() +
+			static_cast<std::uint64_t>(memory_checkpoint_interval_ms) *
+			1000000ULL * base.denom / base.numer;
+		while (wait_for_sound_until(due)) {
+			/* Taken before the figures are read: a change made after
+			 * this signals again. An exchange, so that what the
+			 * signalling thread stored is read. */
+			(void)sound_changed.exchange(false,
+				std::memory_order_acq_rel);
+			if (session_open.load(std::memory_order_acquire))
+				rewrite_sound_line(record_descriptor.load(
+					std::memory_order_acquire));
+		}
 		if (session_open.load(std::memory_order_acquire))
 			checkpoint_session_memory();
 	}
@@ -1273,6 +1505,11 @@ void start_checkpoints() noexcept
 		(void)pthread_attr_setdetachstate(&attributes,
 			PTHREAD_CREATE_DETACHED);
 		(void)pthread_attr_setstacksize(&attributes, 64 * 1024);
+		if (semaphore_create(mach_task_self(), &checkpoint_wake,
+			    SYNC_POLICY_FIFO, 0) == KERN_SUCCESS) {
+			sound_changed.store(false, std::memory_order_release);
+			::uml::platform::setSoundObserver(&wake_for_sound);
+		}
 		if (pthread_create(&thread, &attributes, checkpoint_memory,
 			    nullptr) != 0)
 			checkpoint_thread_started.store(false);
@@ -1337,6 +1574,7 @@ KnownValue<known_zone_capacity> known_zone;
 /* What stands where a value was taken out. */
 constexpr std::string_view masked_value{"<masked>"};
 constexpr std::string_view masked_zone{"<time zone>"};
+constexpr std::string_view masked_language{"<language>"};
 constexpr std::string_view masked_address{"<address>"};
 
 /* The arguments whose value is an identity value. */
@@ -1514,14 +1752,17 @@ Mask by_address(std::string_view text, std::size_t from) noexcept
 }
 
 /* The first thing at or after `from` that the record does not keep: the value
- * of an assignment of the serial number, the adb key or the time zone, those
- * values wherever they stand, and any hardware address. */
+ * of an assignment of the serial number, the adb key, the time zone or the
+ * language, the first three of those values wherever they stand, and any
+ * hardware address. The language is by its assignment alone: a tag of two or
+ * three letters is no identity value, and it says what the person speaks. */
 Mask next_mask(std::string_view text, std::size_t from) noexcept
 {
 	Mask best;
 	keep_earlier(best, by_name(text, from, "serialno=", masked_value));
 	keep_earlier(best, by_name(text, from, "adb_key=", masked_value));
 	keep_earlier(best, by_name(text, from, "timezone=", masked_zone));
+	keep_earlier(best, by_name(text, from, "language=", masked_language));
 	keep_earlier(best, by_value(text, from, known_key.view(), masked_value,
 				key_before, key_after));
 	keep_earlier(best, by_value(text, from, known_serial.view(), masked_value,
@@ -1610,12 +1851,28 @@ std::size_t format_state(char *buffer, char *scratch, SessionEnd end,
 		case BootRamdisk::unreported: break;
 		}
 	}
+	switch (jit_fallback.load(std::memory_order_relaxed)) {
+	case uml::cpu::JitMemoryStatus::ready: break;
+	case uml::cpu::JitMemoryStatus::unsupported:
+		record.text("\njit-fallback unsupported");
+		break;
+	case uml::cpu::JitMemoryStatus::no_debugger:
+		record.text("\njit-fallback no-debugger");
+		break;
+	case uml::cpu::JitMemoryStatus::failed:
+		record.text("\njit-fallback not-prepared");
+		break;
+	case uml::cpu::JitMemoryStatus::other_settings:
+		record.text("\njit-fallback other-settings");
+		break;
+	}
 	if (!message.empty()) {
 		record.text("\nmessage ");
 		keep_masked(record, scratch, message, false);
 	}
 	record.text("\n");
-	tail = from_whole_line(tail);
+	tail = console_quoted.load(std::memory_order_relaxed) ?
+		from_whole_line(tail) : std::string_view{};
 	if (!tail.empty()) {
 		record.text("kernel-output\n");
 		keep_masked(record, scratch, tail, true);
@@ -1679,6 +1936,7 @@ void write_record(SessionEnd end, int status, std::string_view message,
 	/* A checkpoint whose write lands from here on writes this record again
 	 * (checkpoint_state); it reads the size, so the record is formatted. */
 	terminal_size.store(size, std::memory_order_seq_cst);
+	terminal_end.store(end, std::memory_order_seq_cst);
 	write_state(descriptor, record_text);
 }
 
@@ -1762,16 +2020,105 @@ int fault_signal(std::string_view registers) noexcept
 	return signal_number;
 }
 
+/* The part of a host-fault report that a record which quotes no console may
+ * keep: "signal=N" and the registers after it, each a name the handler writes
+ * and a number in printf's %#x form ("0", or 0x and up to sixteen hex
+ * digits), up to the first word that is not one. The output the report is
+ * read from is shared with the guest's console, so nothing else of it is
+ * kept. Empty without a signal. */
+std::string_view checked_registers(std::string_view report) noexcept
+{
+	constexpr std::string_view names[]{"esr=", "far=", "pc=", "sp=", "lr=",
+		"address="};
+	const auto digits = [](std::string_view text, std::size_t most,
+				    bool hex) {
+		return !text.empty() && text.size() <= most &&
+			std::all_of(text.begin(), text.end(), [hex](char c) {
+				return (c >= '0' && c <= '9') ||
+					(hex && c >= 'a' && c <= 'f');
+			});
+	};
+	std::size_t kept = 0;
+	for (std::size_t from = 0; from < report.size();) {
+		const std::size_t space = report.find(' ', from);
+		const std::size_t end = space == report.npos ? report.size() :
+							       space;
+		auto word = report.substr(from, end - from);
+		if (kept == 0) {
+			if (!word.starts_with("signal=") ||
+			    !digits(word.substr(7), 3, false))
+				break;
+		} else {
+			const auto name = std::find_if(std::begin(names),
+				std::end(names), [word](std::string_view name) {
+					return word.starts_with(name);
+				});
+			if (name == std::end(names))
+				break;
+			word.remove_prefix(name->size());
+			if (word != "0" && !(word.starts_with("0x") &&
+					    digits(word.substr(2), 16, true)))
+				break;
+		}
+		kept = end;
+		from = end + 1;
+	}
+	return report.substr(0, kept);
+}
+
+/* The session's one crash record. The thread that takes it writes the record
+ * and says so when it is done; a thread whose fault came meanwhile waits a
+ * bounded time for that write, since the process ends when this thread's
+ * handler does, and a record that is not written yet is lost with it. */
+struct CrashRecordTurn {
+	const bool mine;
+
+	CrashRecordTurn() noexcept
+	    : mine(!crash_recorded.exchange(true, std::memory_order_acq_rel))
+	{
+		if (mine)
+			return;
+		const std::int64_t deadline = steady_ms() + crash_record_wait_ms;
+		while (!crash_written.load(std::memory_order_acquire) &&
+		       steady_ms() < deadline)
+			sched_yield();
+	}
+
+	~CrashRecordTurn()
+	{
+		if (mine)
+			crash_written.store(true, std::memory_order_release);
+	}
+
+	CrashRecordTurn(const CrashRecordTurn &) = delete;
+	CrashRecordTurn &operator=(const CrashRecordTurn &) = delete;
+};
+
 void record_host_fault() noexcept
 {
-	if (crash_recorded.exchange(true, std::memory_order_acq_rel))
+	const CrashRecordTurn turn;
+	if (!turn.mine)
 		return;
 	if (!session_open.exchange(false, std::memory_order_seq_cst))
 		return;
 	const auto tail = output_tail();
-	const auto registers = host_fault_message(tail);
+	auto registers = host_fault_message(tail);
+	if (!console_quoted.load(std::memory_order_relaxed))
+		registers = checked_registers(registers);
 	write_record(SessionEnd::host_fault, fault_signal(registers), registers,
 		tail);
+}
+
+/* `value` as sixteen hex digits, the form a register is read in. */
+Text &hex_register(Text &text, std::uintptr_t value) noexcept
+{
+	constexpr char digits[] = "0123456789abcdef";
+	char word[sizeof(std::uintptr_t) * 2];
+	for (std::size_t index = sizeof(word); index != 0; --index) {
+		word[index - 1] = digits[value & 0xfU];
+		value >>= 4U;
+	}
+	return text.text({word, sizeof(word)});
 }
 
 void name_thread(std::string_view message) noexcept
@@ -1810,6 +2157,8 @@ std::string_view session_end_name(SessionEnd end) noexcept
 		return "process-exit";
 	case SessionEnd::host_fault:
 		return "host-fault";
+	case SessionEnd::restart_loop:
+		return "restart-loop";
 	}
 	return "unknown";
 }
@@ -1951,6 +2300,8 @@ bool begin_session_record(std::string_view path,
 		std::memory_order_relaxed);
 	checkpointed_completed.store(false, std::memory_order_relaxed);
 	terminal_size.store(0, std::memory_order_seq_cst);
+	terminal_end.store(SessionEnd::running, std::memory_order_seq_cst);
+	loader_failure_length.store(0, std::memory_order_seq_cst);
 	session_open.store(true, std::memory_order_seq_cst);
 	write_record_unguarded(descriptor, SessionEnd::running, 0, {}, {});
 	state_checkpointing.clear(std::memory_order_seq_cst);
@@ -2092,6 +2443,16 @@ void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept
 	boot_ramdisk.store(ramdisk, std::memory_order_relaxed);
 }
 
+void set_session_console_quoted(bool quoted) noexcept
+{
+	console_quoted.store(quoted, std::memory_order_relaxed);
+}
+
+void set_session_jit_fallback(uml::cpu::JitMemoryStatus status) noexcept
+{
+	jit_fallback.store(status, std::memory_order_relaxed);
+}
+
 void set_network_notice(NetworkNotice notice) noexcept
 {
 	const auto before =
@@ -2104,12 +2465,18 @@ void capture_process_entitlements() noexcept
 {
 	static const bool captured = [] {
 		try {
+			/* The kind of process the loader reads the entitlements of
+			 * (GuestHost/Sources/KernariumRuntimeLoader.mm): an iOS
+			 * application on a Mac has the Mac's address space and is
+			 * read as such. */
 #if TARGET_OS_OSX
-			constexpr auto where = platform::EntitlementPlatform::macos;
+			const auto where = platform::EntitlementPlatform::macos;
 #elif TARGET_OS_SIMULATOR
-			constexpr auto where = platform::EntitlementPlatform::ios_simulator;
+			const auto where = platform::EntitlementPlatform::ios_simulator;
 #else
-			constexpr auto where = platform::EntitlementPlatform::ios_device;
+			const auto where = platform::running_ios_app_on_macos() ?
+				platform::EntitlementPlatform::ios_app_on_mac :
+				platform::EntitlementPlatform::ios_device;
 #endif
 			const auto run = platform::os_limited_free_address_run(
 				guest_memory::native_window_floor_bytes);
@@ -2144,16 +2511,96 @@ void record_kernel_crash() noexcept
 {
 	/* A second vCPU that crashes while the first records leaves the first
 	 * one's record and name alone. */
-	if (crash_recorded.exchange(true, std::memory_order_acq_rel))
+	const CrashRecordTurn turn;
+	if (!turn.mine)
 		return;
 	const auto tail = output_tail();
 	const auto message = panic_message(tail);
+	const bool quoted = console_quoted.load(std::memory_order_relaxed);
+	/* A crash report shows thread names. */
 	if (!message.empty())
-		name_thread(message);
+		name_thread(quoted ? message : std::string_view{"guest kernel"});
 	if (!session_open.exchange(false, std::memory_order_seq_cst))
 		return;
+	/* The panic's text is the guest's, like the output that holds it. */
 	write_record(message.empty() ? SessionEnd::kernel_abort :
-		SessionEnd::guest_panic, SIGABRT, message, tail);
+		SessionEnd::guest_panic, SIGABRT,
+		quoted ? message : std::string_view{}, tail);
+}
+
+void end_session_restart_loop(int status, std::string_view message) noexcept
+{
+	/* The first end of a session wins, and only a record that says the guest
+	 * restarted is the one the loop's stop changes: it rewrites what the same
+	 * boot's own end wrote, with that boot's output. */
+	if (session_open.load(std::memory_order_seq_cst) ||
+	    terminal_end.load(std::memory_order_seq_cst) != SessionEnd::restarted)
+		return;
+	const int descriptor = record_descriptor.load(std::memory_order_acquire);
+	if (descriptor < 0)
+		return;
+	/* The first end's record is still in `record_text`, and a checkpoint
+	 * that was delayed past that end writes it again from the flag: this end
+	 * takes the flag too, so that no checkpoint reads the text while it is
+	 * formatted again. Nothing here is a signal handler, so it waits a
+	 * moment for a checkpoint to finish its write, and leaves the first
+	 * end's record (the guest restarted) if one does not. */
+	const std::int64_t deadline = steady_ms() + restart_loop_flag_wait_ms;
+	while (state_checkpointing.test_and_set(std::memory_order_seq_cst)) {
+		if (steady_ms() >= deadline)
+			return;
+		sched_yield();
+	}
+	if (terminal_end.load(std::memory_order_seq_cst) ==
+	    SessionEnd::restarted) {
+		write_network_slot(descriptor);
+		const std::size_t size = format_state(record_text, record_scratch,
+			SessionEnd::restart_loop, status, message, output_tail());
+		terminal_size.store(size, std::memory_order_seq_cst);
+		terminal_end.store(SessionEnd::restart_loop,
+			std::memory_order_seq_cst);
+		write_state(descriptor, record_text);
+	}
+	state_checkpointing.clear(std::memory_order_seq_cst);
+}
+
+void record_host_signal(int signal_number, std::uintptr_t program_counter,
+	std::uintptr_t address) noexcept
+{
+	const CrashRecordTurn turn;
+	if (!turn.mine)
+		return;
+	if (!session_open.exchange(false, std::memory_order_seq_cst))
+		return;
+	char registers[sizeof("signal=-2147483648 pc=0x address=0x") +
+		2 * sizeof(std::uintptr_t) * 2];
+	Text text{registers, sizeof(registers)};
+	text.text("signal=").number(signal_number).text(" pc=0x");
+	hex_register(text, program_counter).text(" address=0x");
+	hex_register(text, address);
+	write_record(SessionEnd::host_fault, signal_number,
+		{registers, text.size()}, output_tail());
+}
+
+void note_loader_failure(std::string_view message) noexcept
+{
+	while (!message.empty() &&
+	       (message.back() == '\n' || message.back() == '\r'))
+		message.remove_suffix(1);
+	/* The loader's words carry system error texts and symbol names: a
+	 * record that keeps no such text says only that the kernel did not
+	 * start. */
+	if (!message.empty() && !console_quoted.load(std::memory_order_relaxed))
+		message = "the kernel did not start";
+	const std::size_t size = std::min(message.size(), loader_failure_size);
+	std::memcpy(loader_failure_text, message.data(), size);
+	loader_failure_length.store(size, std::memory_order_release);
+}
+
+std::string_view loader_failure_message() noexcept
+{
+	return {loader_failure_text,
+		loader_failure_length.load(std::memory_order_acquire)};
 }
 
 ssize_t kernel_write(int descriptor, const void *buffer, std::size_t length)
@@ -2248,7 +2695,13 @@ void reset_session_record() noexcept
 	boot_reported.store(false, std::memory_order_relaxed);
 	boot_restarts.store(0, std::memory_order_relaxed);
 	boot_ramdisk.store(BootRamdisk::unreported, std::memory_order_relaxed);
+	console_quoted.store(true, std::memory_order_relaxed);
+	jit_fallback.store(uml::cpu::JitMemoryStatus::ready,
+		std::memory_order_relaxed);
 	crash_recorded.store(false, std::memory_order_release);
+	crash_written.store(false, std::memory_order_release);
+	terminal_end.store(SessionEnd::running, std::memory_order_release);
+	loader_failure_length.store(0, std::memory_order_release);
 	while (state_checkpointing.test_and_set(std::memory_order_seq_cst))
 		sched_yield();
 	learn_known_values({});

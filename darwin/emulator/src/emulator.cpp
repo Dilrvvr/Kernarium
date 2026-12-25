@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "uml/emulator.h"
 #include "device.hpp"
+#include "device/guest_end/exit_drain.hpp"
 #include "options.hpp"
 #include "carrier_activity.hpp"
 #include "context.hpp"
@@ -34,6 +35,7 @@
 #include <new>
 #include <optional>
 #include <algorithm>
+#include <array>
 #include <span>
 #include <string>
 #include <string_view>
@@ -57,6 +59,66 @@ extern "C" {
 namespace uml::emulator {
 
 namespace {
+
+/* The key of --x86-code-cache=, which comes over a descriptor, so it is in no
+ * argument, variable or file. The first run of a handle that names one reads
+ * and closes it, whatever becomes of that run, and the handle keeps the key
+ * for the runs that follow a restart: by then the number may be anything's,
+ * and is never used again. The release of a powered-off guest ends that. */
+class CodeCacheKey final {
+public:
+	CodeCacheKey() = default;
+	CodeCacheKey(const CodeCacheKey &) = delete;
+	CodeCacheKey &operator=(const CodeCacheKey &) = delete;
+	~CodeCacheKey() { wipe(); }
+
+	void take(int argc, const char *const argv[]) noexcept
+	{
+		const int descriptor = x86_code_cache_key_descriptor(argc, argv);
+		std::lock_guard lock{mutex_};
+		if (taken_ || descriptor < 0)
+			return;
+		taken_ = true;
+		std::size_t filled{};
+		while (filled < key_.size()) {
+			const auto got = ::read(descriptor, key_.data() + filled,
+				key_.size() - filled);
+			if (got < 0 && errno == EINTR)
+				continue;
+			if (got <= 0)
+				break;
+			filled += static_cast<std::size_t>(got);
+		}
+		(void)::close(descriptor);
+		held_ = filled == key_.size();
+	}
+
+	/* A run without the key keeps no translations. */
+	void keep(std::string_view directory) noexcept
+	{
+		std::lock_guard lock{mutex_};
+		if (held_)
+			::uml::runtime::set_translated_code_files(directory, key_);
+		else
+			std::fputs("Darwin UML: x86 code cache: no key; this run keeps none\n",
+				stderr);
+	}
+
+	void wipe() noexcept
+	{
+		std::lock_guard lock{mutex_};
+		bzero(key_.data(), key_.size());
+		__asm__ volatile("" ::"r"(key_.data()) : "memory");
+		held_ = false;
+		/* The next session of the handle brings its own. */
+		taken_ = false;
+	}
+
+private:
+	std::mutex mutex_;
+	std::array<std::uint8_t, 32> key_{};
+	bool taken_{}, held_{};
+};
 
 /* A kernel without the console's "sync" command can only be asked for SysRq
  * 's', which reports that its writeback started, not that it finished. This
@@ -655,6 +717,7 @@ public:
 			/* The session is over and none of its executors exists: the
 			 * next one chooses its ahead-of-time component afresh. */
 			::uml::runtime::end_aot_session();
+			code_cache_key_.wipe();
 		}
 		return result;
 	}
@@ -669,6 +732,7 @@ public:
 		start_refused_for_memory_.store(false, std::memory_order_release);
 		if (argc < 0 || (argc != 0 && argv == nullptr))
 			return -UML_EMULATOR_INVALID_ARGUMENT;
+		code_cache_key_.take(argc, argv);
 		if (kernel_view_.empty())
 			return -UML_EMULATOR_UNSUPPORTED;
 		ProcessAddressSpaceAdmission process_admission;
@@ -682,6 +746,7 @@ public:
 		if (!run_scope.entered())
 			return -UML_EMULATOR_RUNTIME_ERROR;
 		clear_run_end();
+		kernel_status_ = 0;
 		/* A process runs one guest, and that guest may restart itself: this
 		 * handle's guest, after a run that ended with a restart, goes back to
 		 * the process once the run is admitted. Refuse any other later run
@@ -695,6 +760,12 @@ public:
 		auto prepared = prepare_emulator_options(argc, argv, rootfs_);
 		if (!prepared.valid || prepared.arguments.empty())
 			return -UML_EMULATOR_INVALID_ARGUMENT;
+		if (prepared.jit_device != nullptr && !x86_jit_reproduces_a_device) {
+			std::fputs("Darwin x86 JIT: --jit-device= names a device "
+				   "whose sizes only the macOS x86-64 build takes\n",
+				stderr);
+			return -UML_EMULATOR_UNSUPPORTED;
+		}
 		if (runtime_.set_execution_engine(prepared.engine) != 0)
 			return -UML_EMULATOR_UNSUPPORTED;
 		runtime_.set_top_byte_ignore(prepared.top_byte_ignore);
@@ -795,6 +866,8 @@ public:
 				prepared.jit_cache_budget, prepared.guest_cpus,
 				prepared.jit_executor_cache_budget))
 			return -UML_EMULATOR_RUNTIME_ERROR;
+		if (jit_run && !prepared.x86_code_cache_path.empty())
+			code_cache_key_.keep(prepared.x86_code_cache_path);
 		/* Before any gadget executor exists, for the same reason; an
 		 * x86-64 address space starts on the gadget engine in a JIT run
 		 * too. The limit the launch states for a host that sets none comes
@@ -818,6 +891,17 @@ public:
 		 * and removes it when the run returns, however the guest ended. */
 		const ::uml::device::GuestConsoleRun console_run{
 			!prepared.informational && prepared.host_console_directory};
+		if (auto console = console_run.guest_argument()) {
+			/* The last of the kernel's own arguments, which a "--" ends:
+			 * the launch's own keep their places. */
+			arguments.insert(std::find(arguments.begin() + 1,
+						 arguments.end(), "--"),
+				std::move(*console));
+			argument_pointers.clear();
+			for (auto &argument : arguments)
+				argument_pointers.push_back(argument.data());
+			argument_pointers.push_back(nullptr);
+		}
 		/* The geometry of the guest's size is checked, and the window it
 		 * needs reserved, before anything else is: a size the product has no
 		 * layout for reserves nothing. A host that has not the address space
@@ -895,6 +979,8 @@ public:
 					&::uml::runtime::run_figures);
 				(void)::uml::runtime::begin_session_record(
 					prepared.session_record_path, arguments);
+				::uml::device::set_host_fault_observer(
+					&::uml::runtime::record_host_signal);
 				run_end_recorder.emplace(*this);
 				stall_watch = ::uml::runtime::start_stall_watch();
 				graphics_wait_watch =
@@ -904,8 +990,9 @@ public:
 			 * the loader restores it around a real kernel. */
 			const ::uml::runtime::KernelSignalScope kernel_signals{0, 0};
 			kernel_entry.enter();
-			return entry(static_cast<int>(arguments.size()),
+			kernel_status_ = entry(static_cast<int>(arguments.size()),
 				argument_pointers.data(), environment_pointers.data());
+			return kernel_status_;
 		}
 #endif
 #if UML_EMULATOR_HAS_KERNEL_RUNNER
@@ -916,6 +1003,8 @@ public:
 				&::uml::runtime::run_figures);
 			(void)::uml::runtime::begin_session_record(
 				prepared.session_record_path, arguments);
+			::uml::device::set_host_fault_observer(
+				&::uml::runtime::record_host_signal);
 			run_end_recorder.emplace(*this);
 			stall_watch = ::uml::runtime::start_stall_watch();
 			graphics_wait_watch =
@@ -927,6 +1016,7 @@ public:
 		}
 		/* The choice is the session's once the loader is about to enter the
 		 * kernel: a kernel image it refuses leaves it as it was. */
+		kernel_status_ = 0;
 		const auto result = uml_elf_run(kernel_view_.data(),
 			kernel_view_.size(), native_layout.load_bias,
 			native_layout.reserved ? native_layout.window_start : 0U,
@@ -935,6 +1025,7 @@ public:
 			environment_pointers.data(), [](void *state) noexcept {
 				static_cast<KernelEntryState *>(state)->enter();
 			}, &kernel_entry);
+		kernel_status_ = result;
 		return result;
 #else
 		return -UML_EMULATOR_UNSUPPORTED;
@@ -1570,12 +1661,22 @@ private:
 		power_off_pending_ = end.kind == UML_EMULATOR_RUN_END_POWER_OFF &&
 			::uml::runtime::process_guest_spent();
 		using ::uml::runtime::SessionEnd;
+		/* A kernel that returned with no word of its own failed, and its
+		 * record says what it returned and, for a kernel the loader refused,
+		 * why. The other ends are the guest's or the person's and say
+		 * nothing more. */
+		const bool failed = end.kind != UML_EMULATOR_RUN_END_STOPPED &&
+			end.kind != UML_EMULATOR_RUN_END_RESTART &&
+			end.kind != UML_EMULATOR_RUN_END_POWER_OFF;
 		::uml::runtime::end_session_record(
 			end.kind == UML_EMULATOR_RUN_END_STOPPED ? SessionEnd::stopped :
 			end.kind == UML_EMULATOR_RUN_END_RESTART ?
 				SessionEnd::restarted :
 			end.kind == UML_EMULATOR_RUN_END_POWER_OFF ?
-				SessionEnd::powered_off : SessionEnd::failed, 0);
+				SessionEnd::powered_off : SessionEnd::failed,
+			failed ? kernel_status_ : 0,
+			failed ? ::uml::runtime::loader_failure_message() :
+				std::string_view{});
 #if DARWIN_UML_X86_64_GUEST
 		::uml::runtime::report_x86_run_counters();
 #endif
@@ -1892,6 +1993,11 @@ private:
 	 * the process when the handle runs again. Only the handle's one run at a
 	 * time reads or writes it. */
 	bool restartable_{};
+	CodeCacheKey code_cache_key_;
+	/* What the kernel of the run returned, which a run that failed records
+	 * as its status. Only the handle's one run at a time writes it, before
+	 * the recorder reads it. */
+	int kernel_status_{};
 	/* Only the handle that owns a cleanly powered-off guest can release it.
 	 * Clearing this on success prevents an old handle from releasing a later
 	 * guest belonging to another handle. */

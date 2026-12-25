@@ -23,15 +23,18 @@ struct SettingsOrderTests {
     private enum Row: String, CaseIterable {
         case install = "Install APK"
         case files = "Internal storage"
+        case recoveryReboot = "Reboot to Android\u{2026}"
         case stats = "CPU"
         case performance = "When hot"
         case developer = "ADB over network"
         case portForwarding = "Port forwarding"
         case diagnostics = "Create bug report"
+        case recoveryLog = "Save recovery log"
     }
 
     private func model(
-        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal, portForwarding: Bool = false
+        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal,
+        portForwarding: Bool = false
     ) -> AppModel {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
@@ -69,13 +72,14 @@ struct SettingsOrderTests {
     /// Settings drawn in a view tall enough to draw every section, for as long
     /// as `body` runs.
     private func hosted<Result>(
-        _ model: AppModel, _ body: (UIView) async throws -> Result
+        _ model: AppModel, voiceOver: Bool = false, _ body: (UIView) async throws -> Result
     ) async throws -> Result {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let container = UIViewController()
         lease.window.rootViewController = container
-        let settings = UIHostingController(rootView: SessionSettingsSheet(large: true).environment(model))
+        let settings = UIHostingController(
+            rootView: SessionSettingsSheet(large: true, voiceOver: voiceOver).environment(model))
         container.addChild(settings)
         settings.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2600)
         container.view.addSubview(settings.view)
@@ -142,6 +146,21 @@ struct SettingsOrderTests {
         #expect(try await rows(of: model(capabilities: neither)) == [.stats, .performance, .developer, .diagnostics])
     }
 
+    /// While VoiceOver runs, the screen reader's switch follows the sections of the apps and files,
+    /// a few flicks in. Without it the switch stays below the diagnostics.
+    @Test(arguments: [true, false])
+    func theScreenReadersSwitchFollowsTheFirstSectionsWhileVoiceOverRuns(voiceOver: Bool) async throws {
+        let labels = try await hosted(model(), voiceOver: voiceOver) { try await settledElements(of: $0) }.map(\.label)
+        func index(_ text: String) throws -> Int {
+            try #require(labels.firstIndex { $0.contains(text) }, "no \(text) in \(labels)")
+        }
+        let files = try index(Row.files.rawValue)
+        let reader = try index(ScreenReaderWords.title)
+        let stats = try index(Row.stats.rawValue)
+        let diagnostics = try index(Row.diagnostics.rawValue)
+        #expect(voiceOver ? files < reader && reader < stats : diagnostics < reader, "Settings draws \(labels)")
+    }
+
     /// Port forwarding is the first row of the developer options' second group,
     /// below ADB over network and above the diagnostics, and only where the
     /// run's runtime carries it.
@@ -184,6 +203,63 @@ struct SettingsOrderTests {
         #expect(!has(off, "In an app on this device, run:"))
     }
 
+    /// Start with Android is drawn while ADB over network is off and a press
+    /// changes it, whichever way it stands.
+    @Test func startWithAndroidCanBeChangedWhileAdbOverNetworkIsOff() async throws {
+        for keep in [false, true] {
+            let model = model()
+            model.guest?.keepAdbOverNetwork = keep
+            model.session.usbDebugging = true
+            try await hosted(model) { view in
+                let drawn = try await settledElements(of: view)
+                let toggle = try #require(
+                    drawn.first { $0.label == "Start with Android" && $0.element }, "\(drawn.map(\.label))")
+                #expect(!toggle.node.accessibilityTraits.contains(.notEnabled))
+                #expect(toggle.node.accessibilityActivate(), "the press did nothing")
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(model.keepsAdbOverNetwork == !keep && !model.session.adb)
+            }
+        }
+    }
+
+    /// Start with Android stands directly under ADB over network, above the
+    /// commands, so that the half-height sheet of the alert's button shows both.
+    @Test func startWithAndroidStandsAboveTheCommands() async throws {
+        let model = model()
+        model.session.adb = true
+        model.session.adbAddress = "192.0.2.23"
+        let labels = try await settled(of: model).map(\.label)
+        #expect(readingOrder(["ADB over network", "Start with Android", "run:"], in: labels) != nil, "\(labels)")
+    }
+
+    /// With Start with Android set, the words under ADB over network say, on and
+    /// off, what ends the turning on at each start.
+    @Test(arguments: [true, false]) func theWordsUnderAdbSayWhatEndsStartWithAndroid(on: Bool) async throws {
+        let model = model()
+        model.guest?.keepAdbOverNetwork = true
+        model.session.usbDebugging = true
+        model.session.adb = on
+        let first =
+            on
+            ? "Android asks before a new computer or app connects."
+            : "Lets a computer on your network, or an app on this device, connect with adb."
+        let words =
+            first
+            + " ADB over network turns on each time Android starts until USB debugging or Start with Android is turned off."
+        let labels = try await settled(of: model).map(\.label)
+        #expect(labels.contains(words), "\(labels)")
+    }
+
+    /// Recovery has no boot of Android for the choice to act at.
+    @Test func recoveryHasNoStartWithAndroidSwitch() async throws {
+        let recoveryModel = model(mode: .recovery)
+        recoveryModel.guest?.keepAdbOverNetwork = true
+        recoveryModel.setAdbOverNetwork(true)
+        let labels = try await settled(of: recoveryModel).map(\.label)
+        #expect(
+            labels.contains("ADB over network") && !labels.contains { $0.contains("Start with Android") }, "\(labels)")
+    }
+
     /// Each command row has its own copy button: pressing one shows Copied on
     /// that row alone, and the other still offers Copy command. The buttons
     /// are told apart by the command each carries as its value.
@@ -224,11 +300,139 @@ struct SettingsOrderTests {
         }
     }
 
-    /// Recovery runs no adb: neither section, nor the developer options and
-    /// the diagnostics, are offered, as before.
-    @Test func recoveryOffersNoneOfThem() async throws {
-        let order = try await rows(of: model(mode: .recovery))
-        #expect(order == [.stats], "Settings draws \(order)")
+    /// In Recovery with the USB access, `adb connect 127.0.0.1:5555` stands under two headings, "Over USB
+    /// from a computer" and "In an app on this device". A press of Copy on one ticks that row, not both.
+    @Test func copyingACommandThatStandsUnderTwoHeadingsTicksOnlyTheRowPressed() async throws {
+        let recoveryModel = model(mode: .recovery)
+        recoveryModel.setAdbOverNetwork(true)
+        let command = "adb connect 127.0.0.1:5555"
+        try await hosted(recoveryModel) { view in
+            // The rows top to bottom; read at once, as the feedback lasts 1.6 seconds.
+            @MainActor func rows() -> [Element] {
+                Self.elements(in: view).filter { $0.button && $0.value == command }
+                    .sorted { $0.frame.minY < $1.frame.minY }
+            }
+            @MainActor func labels() -> [String] { rows().map(\.label) }
+            _ = try await settledElements(of: view)
+            #expect(labels() == ["Copy command", "Copy command"], "\(labels())")
+            #expect(rows()[0].node.accessibilityActivate(), "the press did nothing")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(labels() == ["Copied", "Copy command"], "pressing the first row: \(labels())")
+            #expect(rows()[1].node.accessibilityActivate(), "the second press did nothing")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(labels() == ["Copy command", "Copied"], "pressing the second row: \(labels())")
+        }
+    }
+
+    /// Recovery offers Recovery actions, Stats (without Frame rate), Developer
+    /// (ADB over network, defaulting to loopback with opt-in local-network
+    /// access), and Save recovery log, while omitting Install APK, file
+    /// browser, Performance, Create bug report, and Send feedback.
+    @Test func recoveryOffersRecoverySectionsInOrder() async throws {
+        let recoveryModel = model(mode: .recovery)
+        let order = try await rows(of: recoveryModel)
+        #expect(
+            order == [.recoveryReboot, .stats, .developer, .recoveryLog],
+            "Settings draws \(order)")
+        let labels = try await settled(of: recoveryModel).map(\.label)
+        #expect(!labels.contains { $0.contains("Frame rate") }, "Recovery omits Frame rate: \(labels)")
+        #expect(!labels.contains { $0.contains("Sideload ZIP") }, "Recovery omits Sideload ZIP: \(labels)")
+        #expect(!labels.contains { $0.contains("Send feedback") }, "Recovery omits Send feedback: \(labels)")
+
+        // Switching ADB over network on in Recovery defaults to loopback-only.
+        recoveryModel.setAdbOverNetwork(true)
+        let loopbackLabels = try await settled(of: recoveryModel).map(\.label)
+        #expect(loopbackLabels.contains { $0.contains("iproxy 5555 5555") }, "\(loopbackLabels)")
+        #expect(loopbackLabels.contains { $0.contains("adb connect 127.0.0.1:5555") }, "\(loopbackLabels)")
+        #expect(!loopbackLabels.contains { $0.contains("adb connect 192.0.2.23:5555") }, "\(loopbackLabels)")
+
+        // Switching to local network shows the disclosure and LAN command.
+        recoveryModel.setRecoveryAdbScope(.allInterfaces)
+        let lanLabels = try await settled(of: recoveryModel).map(\.label)
+        #expect(lanLabels.contains { $0.contains("without confirmation") }, "\(lanLabels)")
+        #expect(lanLabels.contains { $0.contains("adb connect 192.0.2.23:5555") }, "\(lanLabels)")
+    }
+
+    /// Where each of `fragments` first comes in `labels` after the one before it, or nil for the first that does
+    /// not come: the order VoiceOver reads them in, whatever else (the copy buttons) lies between.
+    private func readingOrder(_ fragments: [String], in labels: [String]) -> [Int]? {
+        var found: [Int] = []
+        var from = 0
+        for fragment in fragments {
+            guard let index = labels[from...].firstIndex(where: { $0.contains(fragment) }) else { return nil }
+            found.append(index)
+            from = index + 1
+        }
+        return found
+    }
+
+    /// The Recovery section is two groups under one heading: the reboots, then Power off and Force stop,
+    /// with no heading for the second group and no sentence under the section; Stats follows at once.
+    @Test func theRecoverySectionIsTwoGroupsAndNothingIsWrittenUnderIt() async throws {
+        let elements = try await settled(of: model(mode: .recovery))
+        // The hosted list's own scroll bar is not part of the screen.
+        let labels = elements.map(\.label).filter { !$0.hasPrefix("Vertical scroll bar") }
+        let titles = ["Reboot to Android\u{2026}", "Reboot to Recovery\u{2026}", "Power off\u{2026}", "Force stop\u{2026}"]
+        let heading = try #require(elements.first { $0.label == "Recovery" }, "no heading in \(labels)")
+        #expect(heading.node.accessibilityTraits.contains(.header))
+        let start = try #require(labels.firstIndex(of: "Recovery"))
+        #expect(Array(labels[start...].prefix(6)) == ["Recovery"] + titles + ["Stats"], "Settings reads \(labels)")
+        for title in titles {
+            let row = try #require(elements.first { $0.label == title })
+            #expect(row.button && row.element, "\(title) is not a button")
+        }
+        #expect(labels.filter { $0 == "Recovery" }.count == 1)
+    }
+
+    /// ADB over network in Recovery, switched on with the default access: the switch, Access, the one line
+    /// for that access, a heading for each place and its commands, and the footer that says when it ends.
+    @Test func recoveryAdbReadsSwitchAccessLineCommandsAndFooterInThatOrder() async throws {
+        let recoveryModel = model(mode: .recovery)
+        recoveryModel.setAdbOverNetwork(true)
+        let labels = try await settled(of: recoveryModel).map(\.label)
+        let order = readingOrder(
+            [
+                "ADB over network", "Access", "A computer over USB or an app on this device can connect without confirmation.",
+                "Over USB from a computer, run:", "iproxy 5555 5555", "adb connect 127.0.0.1:5555",
+                "In an app on this device, run:", "adb connect 127.0.0.1:5555",
+                "ADB over network turns off when Recovery restarts or stops.",
+            ], in: labels)
+        #expect(order != nil, "Settings reads \(labels)")
+        #expect(!labels.contains { $0.contains("Any device on your network") })
+        #expect(!labels.contains { $0.contains("Then connect") })
+    }
+
+    /// Switched off, the section still says who can connect with the access chosen, and has no commands or
+    /// footer. The Local network line is the one of the choice made, not the one of the default.
+    @Test(arguments: [AdbBindScope.loopbackOnly, .allInterfaces])
+    func recoveryAdbOffSaysWhoCanConnectAndNothingElse(scope: AdbBindScope) async throws {
+        let recoveryModel = model(mode: .recovery)
+        recoveryModel.session.recoveryAdbScope = scope
+        let labels = try await settled(of: recoveryModel).map(\.label)
+        let line = scope == .allInterfaces
+            ? "Any device on your network can connect without confirmation."
+            : "A computer over USB or an app on this device can connect without confirmation."
+        #expect(readingOrder(["ADB over network", "Access", line], in: labels) != nil, "Settings reads \(labels)")
+        #expect(!labels.contains { $0.contains("run:") || $0.contains("adb connect") || $0.contains("iproxy") })
+        #expect(!labels.contains { $0.contains("turns off when Recovery restarts or stops") })
+    }
+
+    /// With Local network on, the computer's command is the one with the device's address, and the
+    /// loopback group of the USB access is gone.
+    @Test func recoveryAdbOnTheLocalNetworkNamesTheComputerAndTheDevice() async throws {
+        let recoveryModel = model(mode: .recovery)
+        recoveryModel.setRecoveryAdbScope(.allInterfaces)
+        recoveryModel.setAdbOverNetwork(true)
+        let labels = try await settled(of: recoveryModel).map(\.label)
+        let order = readingOrder(
+            [
+                "ADB over network", "Access", "Any device on your network can connect without confirmation.",
+                "On a computer on the same network, run:", "adb connect 192.0.2.23:5555",
+                "In an app on this device, run:", "adb connect 127.0.0.1:5555",
+                "ADB over network turns off when Recovery restarts or stops.",
+            ], in: labels)
+        #expect(order != nil, "Settings reads \(labels)")
+        #expect(!labels.contains { $0.contains("iproxy") || $0.contains("Over USB from a computer") })
     }
 
     // MARK: Performance

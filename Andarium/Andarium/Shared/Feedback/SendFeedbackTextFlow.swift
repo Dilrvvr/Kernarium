@@ -351,14 +351,16 @@ struct SendFeedbackThumb: View {
 
     private var at: UInt64 { UInt64(Double(total) * fraction) }
 
+    private var percent: String { MeterWords.percent(Int((fraction * 100).rounded())) }
+
     private var spoken: String {
-        "\(Int((fraction * 100).rounded())) %, "
+        "\(percent), "
             + String(localized: "\(Formats.size(bytes: at)) of \(Formats.size(bytes: total))", table: "Feedback")
     }
 
     private var label: some View {
         VStack(alignment: .trailing, spacing: 1) {
-            Text(verbatim: "\(Int((fraction * 100).rounded())) %")
+            Text(verbatim: percent)
                 .font(.title3.weight(.bold))
                 .monospacedDigit()
             Text(String(localized: "\(Formats.size(bytes: at)) of \(Formats.size(bytes: total))", table: "Feedback"))

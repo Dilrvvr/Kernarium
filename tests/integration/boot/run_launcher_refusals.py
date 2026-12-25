@@ -93,6 +93,12 @@ REFUSALS: list[tuple[list[str], str]] = [
         CONFIGURE + "--input-script belongs to the test launchers; this launcher "
         "has no scripted input",
     ),
+    # An empty Metal shader cache of its own is the test launchers' alone.
+    (
+        ["--cold-metal-cache"],
+        CONFIGURE + "--cold-metal-cache belongs to the test launchers; this launcher "
+        "keeps the Metal shader cache it has",
+    ),
     (["--video", explicit(VIDEO)], COLLISION.format("--video", "Virtio video")),
     (
         ["--video-encoder", explicit(VIDEO_ENCODER)],
@@ -330,6 +336,12 @@ ACCEPTED: list[list[str]] = [
 ]
 
 
+# What a test launcher says of the empty cache it took, and the function it
+# takes it with, which no product launcher may hold.
+COLD_CACHE_LINE = "Cold Metal shader cache: "
+COLD_CACHE_SYMBOL = b"MTLSetShaderCachePath"
+
+
 class CaseFailure(RuntimeError):
     pass
 
@@ -390,6 +402,40 @@ def check(emulator: pathlib.Path) -> None:
         if "--no-network" not in run(emulator, scratch, ["--help"]).stderr:
             raise CaseFailure("--help omits --no-network")
         print("ok: --help lists --no-network")
+        if COLD_CACHE_SYMBOL in emulator.read_bytes():
+            raise CaseFailure("the product launcher holds the cold Metal shader cache")
+        print("ok: the product launcher does not hold the cold Metal shader cache")
+
+
+def check_cold_metal_cache(emulator: pathlib.Path, scratch: pathlib.Path) -> None:
+    """The test launcher takes an empty Metal shader cache for each launch and
+    removes it as the launch ends; here one that stops before any guest boots."""
+    if COLD_CACHE_SYMBOL not in emulator.read_bytes():
+        raise CaseFailure("the test launcher does not hold the cold Metal shader cache")
+    arguments = [
+        "--cold-metal-cache",
+        "--virtio-console-socket=/nonexistent-directory/console.sock",
+    ]
+    taken = []
+    for _ in range(2):
+        result = run(emulator, scratch, arguments)
+        named = [
+            line.removeprefix(COLD_CACHE_LINE)
+            for line in result.stderr.splitlines()
+            if line.startswith(COLD_CACHE_LINE)
+        ]
+        if result.returncode != 1 or len(named) != 1 or pathlib.Path(named[0]).exists():
+            raise CaseFailure(
+                f"{arguments}: status {result.returncode}, expected 1 with one empty cache "
+                f"taken and removed; stderr:\n{result.stderr}"
+            )
+        taken.append(named[0])
+    if taken[0] == taken[1]:
+        raise CaseFailure(f"two launches took one cache: {taken[0]}")
+    result = run(emulator, scratch, ["--version", "--cold-metal-cache"])
+    if result.returncode != 0 or COLD_CACHE_LINE in result.stderr:
+        raise CaseFailure(f"an informational run took a cache:\n{result.stderr}")
+    print("ok: the test launcher takes an empty Metal shader cache and removes it")
 
 
 def check_gnss_test_launcher(emulator: pathlib.Path) -> None:
@@ -411,6 +457,7 @@ def check_gnss_test_launcher(emulator: pathlib.Path) -> None:
                 f"status {result.returncode}, expected 1 with {message!r}; stderr:\n{result.stderr}"
             )
         print("ok: the test launcher takes silent: and names a bad one")
+        check_cold_metal_cache(emulator, scratch)
 
 
 # What only the test source (gnss/test_source.cpp) writes or says: its record

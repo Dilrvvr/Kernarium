@@ -108,5 +108,8 @@
 /* The generator's tail families, compare-and-branch first, each after the
  * last, so they grow without moving any other bank entry. */
 #include "baked_tail.inc"
-.purgem follow_block_link
+	gadget_group narrow_address
+#include "engine/narrow_address.inc"
+/* The generator's late families, behind the last handwritten group. */
+#include "baked_late.inc"
 	gadget_region_end

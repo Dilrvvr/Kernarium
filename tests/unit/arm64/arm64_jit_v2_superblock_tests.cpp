@@ -66,6 +66,22 @@ void operator delete(void *pointer, std::size_t) noexcept
 	operator delete(pointer);
 }
 
+/* AddressSanitizer serves the nothrow form itself rather than through the one
+ * above, so it is replaced too: delete then always finds a size in front. */
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept
+{
+	try {
+		return operator new(size);
+	} catch (...) {
+		return nullptr;
+	}
+}
+
+void operator delete(void *pointer, const std::nothrow_t &) noexcept
+{
+	operator delete(pointer);
+}
+
 namespace {
 
 using namespace v2_rows;
@@ -1077,7 +1093,9 @@ void sixty_four_alternating_base_loads_compile()
  * once, above what was funded. 2,049 overlapping units of 64 loads on two
  * alternating bases put 131,136 sites in a table of 176,000, past the point
  * where a table that doubled has to take the funded capacity beside the half
- * it holds.
+ * it holds. The index beside the records is a few KiB, under the size of
+ * block this counts: its allocation is pinned by the contract tests and its
+ * charge by the cache geometry tests.
  */
 void the_table_of_sites_never_holds_two_buffers()
 {

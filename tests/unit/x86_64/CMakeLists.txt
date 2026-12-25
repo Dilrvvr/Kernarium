@@ -32,11 +32,13 @@ uml_add_unit_test(
 # engine for GADGETS and the FEXCore JIT for JIT, then any LIBRARIES. A RUNNER
 # lands in bin/ for the tooling tests and, with JIT, sees the arm64 tests'
 # register oracle, which checks FEXCore's emitted code. REGION, with JIT, takes
-# the executable memory from the owner's region route, as an iOS device does,
-# in place of its macOS window: the binary prepares one region before main
-# (jit_region_prepare.cpp), whose executable mapping is read-execute for good
-# and is written only through its alias. UNPREPARED, with REGION, leaves the
-# preparation to the test, which makes the process's one region itself.
+# the executable memory from the owner's region route, as an iOS device and the
+# macOS product do, in place of a MAP_JIT window: the binary prepares one region
+# before main (jit_region_prepare.cpp), whose executable mapping is
+# read-execute for good and is written only through its alias, and links the
+# macOS product's own owner object. UNPREPARED, with REGION, leaves the
+# preparation to the test, which makes the process's one region itself and so
+# takes the owner with the region test's hooks.
 function(uml_add_x86_64_test_binary TARGET SOURCE)
     cmake_parse_arguments(
         PARSE_ARGV 2
@@ -57,13 +59,13 @@ function(uml_add_x86_64_test_binary TARGET SOURCE)
         message(FATAL_ERROR "${TARGET}: REGION needs JIT")
     endif()
     if(_x86_JIT AND _x86_REGION)
-        target_link_libraries(
-            ${TARGET}
-            PRIVATE uml_x86_64_jit uml_cpu_executable_memory_region_test UML::ThirdPartyFEXCore
-        )
-        if(NOT _x86_UNPREPARED)
+        if(_x86_UNPREPARED)
+            set(_owner uml_cpu_executable_memory_region_test)
+        else()
+            set(_owner uml_cpu_executable_memory_self_region)
             target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
         endif()
+        target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit ${_owner} UML::ThirdPartyFEXCore)
     elseif(_x86_JIT)
         target_link_libraries(
             ${TARGET}
@@ -361,9 +363,10 @@ uml_add_unit_test(
 # fails the run until its row is removed.
 #
 # Every JIT row runs on two routes to executable memory. The ordinary route is
-# macOS's: a MAP_JIT window, written inside the thread's write window. The
-# `-region` rows (target suffix `_region`) take their memory from the owner's
-# region route, as an iOS device does once a debugger has blessed one region:
+# a MAP_JIT window, written inside the thread's write window, which the unit
+# trees' JIT still takes. The `-region` rows (target suffix `_region`) take
+# their memory from the owner's region route, as an iOS device does once a
+# debugger has blessed one region and as the macOS product does by itself:
 # it stays read-execute, a write to its executable address, a protection
 # change of it or an access past it stops the test, and every write goes
 # through the alias.
@@ -380,11 +383,26 @@ if(TARGET uml_x86_64_jit)
         TIMEOUT 30
     )
     uml_add_x86_64_test_binary(
+        uml_x86_64_translated_code_files_tests
+        x86_64_translated_code_files_tests.cpp
+        JIT
+    )
+    uml_add_unit_test(
+        NAME x86-64-translated-code-files
+        COMMAND uml_x86_64_translated_code_files_tests
+        LABELS cpu;x86-64
+        TIMEOUT 120
+    )
+    uml_add_x86_64_test_binary(
         uml_x86_64_timestamp_tests
         x86_64_timestamp_tests.cpp
         GADGETS
         JIT
         TEST_CLOCK
+    )
+    target_include_directories(
+        uml_x86_64_timestamp_tests
+        PRIVATE ${PROJECT_SOURCE_DIR}/tests/unit/arm64
     )
     foreach(_timestamp_frequency IN ITEMS 24000000 1000000000)
         uml_add_unit_test(
@@ -402,6 +420,15 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_restart_jump_tests
         LABELS cpu;x86-64
     )
+    # The translator's container allocator, from the installed header and
+    # library alone.
+    add_executable(uml_x86_64_jit_container_alloc_tests x86_64_jit_container_alloc_tests.cpp)
+    target_link_libraries(uml_x86_64_jit_container_alloc_tests PRIVATE UML::ThirdPartyFEXCore)
+    uml_add_unit_test(
+        NAME x86-64-jit-container-alloc
+        COMMAND uml_x86_64_jit_container_alloc_tests
+        LABELS cpu;x86-64
+    )
     set(_exclusions "${CMAKE_CURRENT_SOURCE_DIR}/jit_corpus_exclusions.tsv")
     foreach(_route IN ITEMS ordinary region)
         if(_route STREQUAL "region")
@@ -410,10 +437,10 @@ if(TARGET uml_x86_64_jit)
             set(_region REGION)
             set(_prepared_by_test REGION UNPREPARED)
             set(_route_define UML_X86_JIT_REGION=1)
-            # The scan reads each buffer once, so no buffer may start over under
-            # it: the region route's engines have a small buffer by default, and
-            # eight address spaces of this size still fit its region.
-            set(_scan_buffer --code-buffer-bytes 7340032)
+            # The scan reads each unit once, so no segment may start over under
+            # it: the region route's engines have a small pool by default, and
+            # one of this size holds the whole corpus and fits its region.
+            set(_scan_buffer --code-pool-bytes 58720256)
         else()
             set(_t "")
             set(_n "")
@@ -440,7 +467,7 @@ if(TARGET uml_x86_64_jit)
                 NAME x86-64-jit-store-reference-corpus${_n}
                 COMMAND "${CMAKE_COMMAND}" -E env DARWIN_UML_X86_TRANSLATED_CODE_REFERENCE=1
                 $<TARGET_FILE:uml_x86_64_fex_asm_jit_runner${_t}> --translated-store
-                --code-buffer-bytes 524288 --require-wraps 1 --exclusions "${_exclusions}" "${_corpus}"
+                --code-pool-bytes 524288 --require-wraps 1 --exclusions "${_exclusions}" "${_corpus}"
                 LABELS cpu;x86-64
                 TIMEOUT 300
             )
@@ -462,24 +489,24 @@ if(TARGET uml_x86_64_jit)
             LABELS cpu;x86-64
             TIMEOUT 300
         )
-        # The same run from a fixed code buffer small enough that it fills over and
-        # over: each time it fills, the whole cache starts over inside the same
-        # buffer, as the one executable region of a device requires, with the same
-        # results. The run fails unless the buffer wrapped at least fifty times.
+        # The same run from a code pool small enough that it fills over and
+        # over: each time it is full, a segment starts over inside the same
+        # memory, as the one executable region of a device requires, with the
+        # same results. The run fails unless fifty segments were given up.
         uml_add_unit_test(
             NAME x86-64-jit-code-buffer-wrap${_n}
             COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
-                --code-buffer-bytes 262144 --require-wraps 50 "${_corpus}"
+                --code-pool-bytes 262144 --require-wraps 50 "${_corpus}"
             LABELS cpu;x86-64
             TIMEOUT 300
         )
-        # And from a buffer so small that some units do not fit it empty: the
-        # engine compiles each from fewer of its instructions, with the same
+        # And from segments so small that some units do not fit one: the engine
+        # compiles each from fewer of its instructions, with the same
         # results.
         uml_add_unit_test(
             NAME x86-64-jit-code-buffer-split${_n}
             COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
-                --code-buffer-bytes 49152 --require-splits 20 "${_corpus}"
+                --code-pool-bytes 65536 --require-splits 20 "${_corpus}"
             LABELS cpu;x86-64
             TIMEOUT 300
         )
@@ -688,9 +715,42 @@ if(TARGET uml_x86_64_jit)
             LABELS cpu;x86-64
             TIMEOUT 300
         )
+        # One pool of translated code for every address space, in pools small
+        # enough to give segments up often.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_pool_tests${_t}
+            x86_64_jit_pool_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-pool${_n}
+            COMMAND uml_x86_64_jit_pool_tests${_t}
+            LABELS cpu;x86-64;tsan
+            TIMEOUT 300
+        )
+        if(UML_X86_CODE_POOL_CHECK)
+            # Each mistake that the checker knows, made on purpose in a pool
+            # small enough to turn often, with owner numbers that start over.
+            foreach(_mistake RANGE 1 13)
+                set(_test x86-64-jit-pool-mistake-${_mistake}${_n})
+                uml_add_unit_test(
+                    NAME ${_test}
+                    COMMAND uml_x86_64_jit_pool_tests${_t}
+                    LABELS cpu;x86-64
+                    TIMEOUT 300
+                )
+                set_tests_properties(
+                    ${_test}
+                    PROPERTIES
+                        ENVIRONMENT
+                            "FEXCORE_CODE_POOL_SHAPE=16,64,3;FEXCORE_CODE_POOL_MISTAKE=${_mistake}"
+                        PASS_REGULAR_EXPRESSION "code pool check failed"
+                )
+            endforeach()
+        endif()
         # The guest state a dispatch leaves from inside a unit, and from units
-        # all over the largest fixed code buffer and one just over a direct
-        # branch's reach.
+        # all over the largest code pool.
         uml_add_x86_64_test_binary(
             uml_x86_64_jit_exit_state_tests${_t}
             x86_64_jit_exit_state_tests.cpp
@@ -705,7 +765,7 @@ if(TARGET uml_x86_64_jit)
         )
         # The prepared region is smaller than these buffers.
         if(NOT _region)
-            foreach(_far_bytes IN ITEMS 134217728 134234112)
+            foreach(_far_bytes IN ITEMS 134217728)
                 uml_add_unit_test(
                     NAME x86-64-jit-exit-state-far-${_far_bytes}
                     COMMAND uml_x86_64_jit_exit_state_tests far ${_far_bytes}
@@ -714,6 +774,21 @@ if(TARGET uml_x86_64_jit)
                 )
             endforeach()
         endif()
+        # Guest accesses through the software TLB: across pages that lie apart
+        # in host memory, at constant displacements, after a page's host memory
+        # changes, and a mask one block must not take from another.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_access_tests${_t}
+            x86_64_jit_access_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-access${_n}
+            COMMAND uml_x86_64_jit_access_tests${_t}
+            LABELS cpu;x86-64
+            TIMEOUT 300
+        )
         # The sizes a host sets for the code buffer and the lookup cache are
         # checked in a release build, and a bad one stops the process with a
         # message.
@@ -775,6 +850,18 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_fp_mode_tests${_t}
             LABELS cpu;x86-64
         )
+        # 64-bit mode ignores 0x66 on a near branch.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_branch_size_tests${_t}
+            x86_64_jit_branch_size_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-branch-size${_n}
+            COMMAND uml_x86_64_jit_branch_size_tests${_t}
+            LABELS cpu;x86-64
+        )
         # VPDPBUSD and its relatives under every lowering the host can run.
         uml_add_x86_64_test_binary(
             uml_x86_64_jit_vnni_tests${_t}
@@ -787,6 +874,57 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_vnni_tests${_t}
             LABELS cpu;x86-64
             TIMEOUT 300
+        )
+        # The ES string forms under the address-size prefix in compatibility
+        # mode, which wrap at 64 KiB.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_address_size_tests${_t}
+            x86_64_jit_address_size_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-address-size${_n}
+            COMMAND uml_x86_64_jit_address_size_tests${_t}
+            LABELS cpu;x86-64
+        )
+        # REP STOS and REP MOVS against their element-by-element definition,
+        # with faults between elements and fills over translated code.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_string_tests${_t}
+            x86_64_jit_string_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-string${_n}
+            COMMAND uml_x86_64_jit_string_tests${_t}
+            LABELS cpu;x86-64
+        )
+        # FS and GS limits in compatibility mode, over one engine so that the
+        # translations of earlier descriptors are still there.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_segment_limit_tests${_t}
+            x86_64_jit_segment_limit_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-segment-limit${_n}
+            COMMAND uml_x86_64_jit_segment_limit_tests${_t}
+            LABELS cpu;x86-64
+        )
+        # The gather encodings that raise #UD, and one that loads.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_gather_tests${_t}
+            x86_64_jit_gather_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-gather${_n}
+            COMMAND uml_x86_64_jit_gather_tests${_t}
+            LABELS cpu;x86-64
         )
         # What one whole-process budget gives every engine on an iOS device, each
         # named limit at its edges, the budget published once and the engines

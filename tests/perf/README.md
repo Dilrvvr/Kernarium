@@ -31,7 +31,8 @@ legacy handovers, require the baseline counter layout and zero handovers.
   run and settle about 45 s between runs, because iOS releases the previous
   guest's wired window asynchronously. Every device runner first counts the
   free diagnostic-report slots on the device and refuses a short store
-  ([testing](../../docs/testing.md)).
+  ([testing](../../docs/testing.md)); the Android runner also stops for a
+  system alert and for a device that is not on this Mac's USB cable.
   Device-run artifacts omit device identifiers and display names.
   Attached Instruments or other sampling turns a run into a diagnostic
   capture.
@@ -39,6 +40,27 @@ legacy handovers, require the baseline counter layout and zero handovers.
   [`../../docs/optimization-history.md`](../../docs/optimization-history.md).
   Do not add raw profiles, temporary paths, or a separate investigation
   document to the repository.
+
+## Release qualification
+
+[`qualify_judge.py`](qualify_judge.py) turns a release's performance runs into
+verdicts by the workloads, margins and floors in
+[`qualification.json`](qualification.json), a local baseline and the runs' result
+files, in the formats [`qualify_inputs.py`](qualify_inputs.py) documents;
+margins and floors are provisional until an A against A calibration, and
+measured numbers stay outside the repository. Its `receipt` command binds the
+verdicts to a clean commit, its accepted artifacts, the measured build and the
+published baseline, and `verify-receipt` clears an archive only against that
+baseline and the archive step's record of the same build. Nothing calls it
+yet: it belongs before an application archive, beside
+[`check-embedded-artifacts.py`](../../scripts/check-embedded-artifacts.py).
+
+Its memory rows hold a release as its timed rows do. They score the
+application's whole footprint and the memory the guest has in use, after boot,
+at a workload's steady point and after it closes, and the footprint's peak over
+a session, from captures that the runs record; no runner records them yet. A
+memory row is WORSE only when the difference is also large enough in absolute
+terms, which the manifest's `memory.worseAtLeastMiB` sets.
 
 ## Runners
 
@@ -52,12 +74,45 @@ python3 tests/perf/run_ios_device_android.py --device DEVICE-UDID \
 Linux device workloads run through `run_ios_device_workload.py`
 ([Kernarium](../../Kernarium/README.md#automation-runs)), Android device
 workloads through `run_ios_device_android.py`
-([Andarium](../../Andarium/README.md#automation)).
+([Andarium](../../Andarium/README.md#automation)). A device on another Mac runs
+through the [device route](../../docs/testing.md); a routed summary says which
+wall-clock rows include the route's latency, and they are not comparable with
+earlier rows.
 
 For x86 dispatch qualification, `inspect_x86_dispatch.py` prints selector
 instruction ranges and dynamic imports from digest-pinned guest ELF files
 without running them. Check the branch predicates and their target before
 choosing a timed workload. Instruction presence alone is not selector proof.
+
+## x86-64 phone pairs
+
+[`x86_phone_pairs.py`](x86_phone_pairs.py) measures a changed x86-64 engine
+against its control on a connected iPhone, on the JIT or on the gadgets. Its
+inputs are two x86_64 automation runtimes that
+`package-ios-frameworks.sh --automation --runtimes x86_64` packaged and the
+carrier application that
+[`x86_phone_carrier.py`](x86_phone_carrier.py) builds. No guest image is
+needed: the boot payload brings its own `/init` and the programs of
+[`x86-phone-pairs.json`](x86-phone-pairs.json), or of the list `--programs`
+names.
+
+A program prints `bench KERNEL ARM batch=N ns_per_call=T` lines; each
+program, kernel and arm is one row, and a `control` kernel's rows show the
+machine's drift without being judged. Blocks boot control, new, new, control,
+and the verdict (BETTER, WORSE or UNDECIDED) is
+[`qualify_judge.py`](qualify_judge.py)'s paired interval at 4, 8 or 20 blocks.
+A boot counts only when the carrier names the runtime it loaded, the engine
+that ran and the phone. The two arms are different runtimes, except with
+`--calibration`, which measures the harness itself. A run stops at a boot that
+fails, at a refusal of the phone's tools and at any guest illegal instruction;
+the same `--out` goes on from the complete blocks with the same arms and
+settings on the same phone, except after an illegal instruction. `--dry` runs
+it all against a scripted phone.
+
+The JIT needs a debugger:
+[`ios_jit_debugger.py`](../integration/support/ios_jit_debugger.py) for a phone
+on this Mac's cable, or the site's device kit, named by `--device-kit`, for
+one the [device route](../../docs/testing.md) reaches.
 
 ## Native graphics benchmarks
 

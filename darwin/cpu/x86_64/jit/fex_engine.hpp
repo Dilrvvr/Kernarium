@@ -45,6 +45,16 @@ struct AddressSpaceChanges final {
 	std::span<const GuestRange> code_ranges{};
 	bool all_mappings{};
 	bool all_code{};
+	/* The history no longer names the changed ranges. `changed_pages`,
+	 * where set, sets `changed` for each of `count` held guest pages whose
+	 * code may have changed after `sequence` and returns how many it set, or
+	 * a negative value when it cannot tell; without it, or then, every
+	 * translation goes. */
+	bool code_history_lost{};
+	int (*changed_pages)(void *context, std::uint64_t sequence,
+		const std::uint64_t *pages, std::size_t count,
+		std::uint8_t *changed){};
+	void *changed_pages_context{};
 };
 
 struct JitRunRequest final {
@@ -57,8 +67,8 @@ struct JitRunRequest final {
 	/* Polled between chunks of a long repeated string instruction. */
 	const ::uml::cpu::InterruptToken *interrupt{};
 	/* Whether another agent may observe the address space's memory: the
-	 * run then keeps x86's total store order. Once a generation runs
-	 * ordered it must never run unordered again. */
+	 * run then keeps x86's total store order. Each ordering has code of its
+	 * own, so a space that stops being shared runs unordered again. */
 	bool orders_stores{true};
 	/* Run only the instruction at RIP, translated on its own: one whose
 	 * accesses the host's segment model checked (`prepare_segment_step`),
@@ -96,17 +106,21 @@ struct FexEngineOptions final {
 	 * twice as much, so a small value costs only compile time; a test lowers
 	 * it to make every large unit grow. */
 	std::uint32_t code_bytes_per_node{};
-	/* Bytes of each address space's code buffer, a multiple of 16 KiB.
-	 * A buffer of this size never grows: a compile that finds it full
-	 * drops every translation of the space and starts it over, so a
-	 * dispatch goes on from the block it compiled first
-	 * (code_buffer_wraps()), and a unit too large for the empty buffer is
-	 * compiled again from fewer of its instructions
-	 * (code_buffer_splits()). Zero is FEXCore's buffer, 16 MiB, which a
-	 * larger one replaces when translations fill it, except on a
-	 * debugger-prepared region (jit_memory::debugger_route()), whose
+	/* Bytes of the engine's one pool of translated code, which all its
+	 * address spaces share: a multiple of 16 KiB, at least 64 KiB, of which
+	 * the pool uses whole segments of 128 KiB, or of a quarter of a pool too
+	 * small for four. A full pool gives one segment up
+	 * (code_buffer_wraps()) and only its translations are lost; a unit too
+	 * long for a segment is compiled again from fewer of its instructions
+	 * (code_buffer_splits()). Zero is FEXCore's own buffer for each space,
+	 * 16 MiB, which a larger one replaces when translations fill it, except
+	 * on a debugger-prepared region (jit_memory::debugger_route()), whose
 	 * memory is a fixed budget: there it is a default size. */
-	std::uint32_t code_buffer_bytes{};
+	std::uint32_t code_pool_bytes{};
+	/* The bytes of the pool in use at first; it takes twice as much each
+	 * time that much has been placed within a second of the vCPU thread's
+	 * CPU time, up to code_pool_bytes. Zero is 4 MiB. */
+	std::uint32_t code_pool_start_bytes{};
 	/* The most entries, a power of two, the first level of an address
 	 * space's lookup cache grows to. Zero is FEXCore's 1 Mi entries, and
 	 * the region's default on a debugger-prepared region. */
@@ -117,6 +131,10 @@ struct FexEngineOptions final {
 	 * geometry (jit_cache_geometry.hpp) when the run has a bounded plan. A number
 	 * above the limit stops the process with a message. */
 	std::size_t maximum_spaces{};
+	/* Of those, the most that keep the pages of their software TLB and lookup
+	 * cache: the least recently run beyond it give them back and fill them
+	 * again when they next run. Zero is every space. */
+	std::size_t awake_spaces{};
 	/* Whether an address space is still there. A generation that is gone
 	 * never runs again, so its space gives way to the next one the engine
 	 * needs; without this every generation counts as live. */
@@ -142,11 +160,12 @@ struct FexEngineOptions final {
 [[nodiscard]] inline FexEngineOptions engine_options_for(
 	const JitCacheGeometry &geometry) noexcept
 {
-	return {.code_buffer_bytes =
-			static_cast<std::uint32_t>(geometry.code_buffer_bytes),
+	return {.code_pool_bytes =
+			static_cast<std::uint32_t>(geometry.code_pool_bytes),
 		.lookup_l1_entries =
 			static_cast<std::uint32_t>(geometry.lookup_l1_entries),
-		.maximum_spaces = geometry.spaces_per_executor};
+		.maximum_spaces = geometry.spaces_per_executor,
+		.awake_spaces = geometry.awake_spaces_per_executor};
 }
 
 class FexEngine final {
@@ -196,11 +215,26 @@ public:
 		std::uint64_t failed_spaces{};
 		/* Code history ranges handed to FEXCore for invalidation. */
 		std::uint64_t replayed_code_ranges{};
+		/* A space's whole translation dropped at a hand-over, by why: a
+		 * published range that names everything, a history too short to
+		 * tell which pages changed, or more than half of the held pages
+		 * changed. A space that held no page is not counted. */
+		std::uint64_t whole_drops_named{};
+		std::uint64_t whole_drops_unknown{};
+		std::uint64_t whole_drops_broad{};
+		/* Hand-overs at which the history was too short for ranges and only
+		 * the pages it marks were dropped from a space that held some, and
+		 * the pages so dropped and kept. */
+		std::uint64_t selective_drops{};
+		std::uint64_t selective_pages_dropped{};
+		std::uint64_t selective_pages_kept{};
 		/* A new native mapping published from a translated template. */
 		std::uint64_t translated_code_placements{};
 	};
 	/* Failed or refused registrations in a row after which a space gives up. */
 	static constexpr std::uint64_t registration_failure_limit = 64;
+	/* Pages a space whose history is too short drops one by one at most. */
+	static constexpr std::size_t selective_page_limit = 1024;
 	[[nodiscard]] Diagnostics diagnostics() const noexcept;
 
 	/* Retires the software-TLB entries the mapping changes cover and the
@@ -220,16 +254,21 @@ public:
 
 	/* Compiles this engine restarted with a larger code buffer. */
 	[[nodiscard]] std::uint64_t code_buffer_restarts() const noexcept;
-	/* Compiles that found a fixed code buffer full and started it over. */
+	/* Segments of the pool given up to make room. */
 	[[nodiscard]] std::uint64_t code_buffer_wraps() const noexcept;
-	/* Units too large for an empty fixed code buffer, compiled again from
-	 * fewer of their instructions. */
+	/* Units too long for a segment of the pool, compiled again from fewer
+	 * of their instructions. */
 	[[nodiscard]] std::uint64_t code_buffer_splits() const noexcept;
+	/* The bytes of the pool in use: 0 before the first dispatch, and without
+	 * a pool. */
+	[[nodiscard]] std::size_t code_pool_limit_bytes() const noexcept;
 	/* How many spaces were made over a gone generation's instead of built. */
 	[[nodiscard]] std::uint64_t recycled_spaces() const noexcept;
 	/* The spaces the engine holds now, and how many it has released to make
 	 * room under its maximum for another address space. */
 	[[nodiscard]] std::size_t space_count() const noexcept;
+	/* The spaces whose software TLB and lookup cache are resident. */
+	[[nodiscard]] std::size_t awake_space_count() const noexcept;
 	[[nodiscard]] std::uint64_t evicted_spaces() const noexcept;
 	/* What the engine did with the executable memory of its spaces on the
 	 * region route: blocks it kept for the next space and written pages it
@@ -239,18 +278,19 @@ public:
 	/* The storage the guest pages the spaces hold code for take: the pages
 	 * the spaces count, the entries their registries keep (shared by the
 	 * spaces of one address space, counted once), and how often a space gave
-	 * them all back because its buffer started over or it counted more than
+	 * them all back because the spaces together counted more than
 	 * `maximum_tracked_pages`. */
 	struct CodePageStorage final {
 		std::size_t space_pages{};
 		std::size_t registry_entries{};
 		std::uint64_t reclaims{};
+		/* Pages given back because the pool gave up every unit on them. */
+		std::uint64_t released_pages{};
 	};
 	[[nodiscard]] CodePageStorage code_page_storage() const noexcept;
-	/* The most pages a space counts at a dispatch boundary
-	 * (jit_cache_geometry.hpp, maximum_tracked_pages_for): that of its fixed
-	 * code buffer. Zero where the buffer grows instead of starting over, which
-	 * has no such limit. */
+	/* The most pages the spaces count together at a dispatch boundary
+	 * (jit_cache_geometry.hpp, maximum_tracked_pages_for): that of the pool.
+	 * Zero without one, which has no such limit. */
 	[[nodiscard]] std::size_t maximum_tracked_pages() const noexcept;
 	/* The entries of the first level of each space's lookup cache that the
 	 * engine gives FEXCore: the option's, or on a debugger-prepared region

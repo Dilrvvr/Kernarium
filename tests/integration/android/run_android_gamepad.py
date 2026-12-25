@@ -498,15 +498,125 @@ def identity_problems(device: ProbeDevice, family: Family) -> list[str]:
     return problems
 
 
-def key_sequence_problem(events: list[ProbeEvent], device: int, buttons: list[str]) -> str | None:
-    """The key events of one device must be a press and a release per button, in order. A button that the system
-    may consume (the gamepad Home) may be missing, and a repeat is not an event."""
+def parse_getevent_keys_for_device(text: str, device_name: str) -> set[str] | None:
+    """`getevent -lp`: the KEY event names advertised for `device_name`, or None if the device is absent."""
+    in_device = False
+    in_key = False
+    keys: set[str] = set()
+    for line in text.splitlines():
+        if line.startswith("add device "):
+            in_device = False
+            in_key = False
+            continue
+        if line.strip().startswith("name:"):
+            in_device = f'"{device_name}"' in line
+            in_key = False
+            continue
+        if not in_device:
+            continue
+        if line.strip().startswith("KEY ("):
+            in_key = True
+            _, _, rest = line.partition(":")
+            keys.update(token for token in rest.split() if token)
+            continue
+        if in_key:
+            if line.startswith(" " * 12) and ":" not in line:
+                keys.update(token for token in line.split() if token)
+            else:
+                in_key = False
+    return keys if keys else None
+
+
+GETEVENT_EVENT = re.compile(r"^\[\s*[\d.]+\]\s+(\S+)\s+(\S+)\s+(\S+)\s*$")
+
+
+def parse_getevent_syn_groups(text: str) -> list[list[tuple[str, str, str]]]:
+    """`getevent -lt`: events grouped into lists delimited by EV_SYN SYN_REPORT."""
+    groups: list[list[tuple[str, str, str]]] = []
+    current: list[tuple[str, str, str]] = []
+    for line in text.splitlines():
+        match = GETEVENT_EVENT.match(line)
+        if not match:
+            continue
+        ev_type, ev_code, ev_value = match.groups()
+        if ev_type == "EV_SYN" and ev_code == "SYN_REPORT":
+            if current:
+                groups.append(current)
+                current = []
+        else:
+            current.append((ev_type, ev_code, ev_value))
+    return groups
+
+
+def xbox_bluetooth_evdev_key_problems(keys: set[str] | None) -> list[str]:
+    if keys is None:
+        return ["getevent -lp listed no Xbox Wireless Controller KEY block"]
+    expected = families_module.XBOX_BLUETOOTH_EVDEV_KEYS
+    missing = sorted(expected - keys)
+    extra = sorted(keys - expected)
+    problems = []
+    if missing:
+        problems.append(f"missing evdev keys {missing}")
+    if extra:
+        problems.append(f"unexpected evdev keys {extra}")
+    return problems
+
+
+def chord_grouping_problems(groups: list[list[tuple[str, str, str]]]) -> list[str]:
+    """One A+Record report and the neutral one after it, as `getevent -lt` groups them: both keys go down
+    in one SYN_REPORT group, and up in one."""
+    a_names = {"BTN_GAMEPAD", "BTN_SOUTH"}
+    problems = []
+    for value in ("DOWN", "UP"):
+        if not any(
+            any(t == "EV_KEY" and c in a_names and v == value for t, c, v in g)
+            and any(t == "EV_KEY" and c == "KEY_RECORD" and v == value for t, c, v in g)
+            for g in groups
+        ):
+            problems.append(
+                f"btn-a-and-record {value} did not arrive in one SYN_REPORT group: {groups}"
+            )
+    return problems
+
+
+def xbox_bluetooth_range_problems(ranges: dict[str, dict], tolerance: float = 1e-4) -> list[str]:
+    problems = []
+    for axis, (
+        want_min,
+        want_max,
+        want_flat,
+        want_fuzz,
+    ) in families_module.XBOX_BLUETOOTH_MOTION_RANGES.items():
+        entry = ranges.get(axis)
+        if entry is None:
+            problems.append(f"missing motion range {axis}")
+            continue
+        for field_name, want in (
+            ("min", want_min),
+            ("max", want_max),
+            ("flat", want_flat),
+            ("fuzz", want_fuzz),
+        ):
+            got = float(entry[field_name])
+            if abs(got - want) > tolerance:
+                problems.append(f"{axis}.{field_name} is {got}, expected {want}")
+    return problems
+
+
+def key_sequence_problem(
+    events: list[ProbeEvent],
+    device: int,
+    buttons: list[str],
+    optional_buttons: frozenset[str] = families_module.ADVISORY_BUTTONS,
+) -> str | None:
+    """The key events of one device must be a press and a release per button, in order. Buttons in
+    `optional_buttons` (the gamepad Home when the system may consume it) may be missing; repeats are ignored."""
     wanted: list[tuple[int, str]] = []
     optional: set[int] = set()
     for button in buttons:
         code = families_module.KEYCODES[button]
         wanted += [(code, "down"), (code, "up")]
-        if button in families_module.ADVISORY_BUTTONS:
+        if button in optional_buttons:
             optional.add(code)
     seen = [
         (event.code, event.action)
@@ -1315,6 +1425,203 @@ def check_hot_plug(session: Session) -> None:
         )
 
 
+def check_xbox_bluetooth_fixture(session: Session) -> None:
+    """Drives slot 0 with the exact descriptor and 17-byte reports generated from Swift's `XboxProfile`
+    (`tests/unit/andarium/fixtures/gamepad-xbox-bluetooth.txt`). Checks evdev capabilities, Android motion ranges
+    (including flat and fuzz), strict delivery of every button including Mode and Record, combined digital and
+    analog triggers, hat diagonals, neutral, single-report A+Record event grouping, and rumble."""
+    fixture = families_module.load_xbox_bluetooth_fixture()
+    identity = fixture.identity
+    guest, link = session.guest, session.link
+    slot = 0
+    mark = link.mark()
+    link.send(
+        wire.create(
+            slot,
+            identity.bus,
+            identity.vendor,
+            identity.product,
+            identity.version,
+            0,
+            identity.name,
+            f"kernarium-gamepad-{slot}",
+            fixture.descriptor,
+        )
+    )
+    created = link.wait_for(
+        "CREATED for Xbox Bluetooth fixture",
+        OUTPUT_SECONDS,
+        lambda frames: next(
+            (f for _, f in frames if isinstance(f, wire.Created) and f.slot == slot),
+            None,
+        ),
+        mark,
+    )
+    assert isinstance(created, wire.Created)
+    if created.result != 0:
+        raise Failure(f"CREATE failed with {created.result}")
+    try:
+        link.send(wire.input_report(slot, fixture.reports["neutral"]))
+        state = guest.wait_devices("Xbox Bluetooth fixture created", 1)
+        device = state.device_named(identity.name)
+        if device is None:
+            raise Failure(f"probe sees no {identity.name!r}")
+        problems: list[str] = []
+
+        # Key layout and evdev identifier from dumpsys input.
+        dump_entries = [d for d in guest.input_dump() if d.name == identity.name]
+        if not dump_entries:
+            problems.append("dumpsys input lists no Xbox Wireless Controller")
+            event_path = None
+        else:
+            entry = dump_entries[0]
+            event_path = entry.path
+            if (entry.bus, entry.vendor, entry.product, entry.version) != (
+                identity.bus,
+                identity.vendor,
+                identity.product,
+                identity.version,
+            ):
+                problems.append(
+                    f"dumpsys identifier {entry.bus}:{entry.vendor:04x}:{entry.product:04x}:{entry.version:04x}"
+                )
+            if entry.key_layout is None or not entry.key_layout.endswith("/Generic.kl"):
+                problems.append(f"key layout {entry.key_layout}, expected Generic.kl")
+
+        # Android InputDevice identity, supported key list, and motion ranges (with flat and fuzz).
+        if (device.vendor, device.product) != (identity.vendor, identity.product):
+            problems.append(f"vendor:product {device.vendor:04x}:{device.product:04x}")
+        if device.sources & (SOURCE_GAMEPAD | SOURCE_JOYSTICK) != (
+            SOURCE_GAMEPAD | SOURCE_JOYSTICK
+        ):
+            problems.append(f"sources {device.sources:#x}")
+        if device.vibrators != 2:
+            problems.append(f"vibrators {device.vibrators}, expected 2")
+        if device.battery_present or device.lights:
+            problems.append(f"unexpected battery={device.battery_present} lights={device.lights}")
+        wanted_android_keys = {
+            families_module.KEYCODES[b]
+            for b in families_module.XBOX_BLUETOOTH_BUTTONS
+            if b != "record"
+        }
+        if device.keys != wanted_android_keys:
+            problems.append(
+                f"probe keys {sorted(device.keys)}, expected {sorted(wanted_android_keys)}"
+            )
+        problems += xbox_bluetooth_range_problems(device.ranges)
+
+        # evdev capability check via getevent -lp (exact 16 keys: BTN_C and BTN_Z included, KEY_RECORD included).
+        ge_lp = guest.adb_run("shell", "getevent -lp")
+        if ge_lp.returncode == 0:
+            problems += xbox_bluetooth_evdev_key_problems(
+                parse_getevent_keys_for_device(ge_lp.stdout, identity.name)
+            )
+        else:
+            problems.append(f"getevent -lp failed rc={ge_lp.returncode}")
+
+        # Strict press/release for all 14 buttons including l2, r2, mode, and record.
+        guest.broadcast(cmd="reset")
+        link.send(wire.input_report(slot, fixture.reports["neutral"]))
+        time.sleep(STEP_SECONDS)
+        for button in families_module.XBOX_BLUETOOTH_BUTTONS:
+            link.send(wire.input_report(slot, fixture.reports[f"btn-{button}"]))
+            time.sleep(STEP_SECONDS)
+            link.send(wire.input_report(slot, fixture.reports["neutral"]))
+            time.sleep(STEP_SECONDS)
+        time.sleep(1.0)
+        key_problem = key_sequence_problem(
+            guest.probe_state().events,
+            device.id,
+            list(families_module.XBOX_BLUETOOTH_BUTTONS),
+            optional_buttons=frozenset(),
+        )
+        if key_problem:
+            problems.append(f"buttons: {key_problem}")
+
+        # Event grouping: simultaneous A + Record arrives in one SYN_REPORT frame.
+        if not event_path:
+            problems.append("no event path in dumpsys input: A+Record grouping was not checked")
+        else:
+            capture = subprocess.Popen(
+                [guest.adb, "-s", guest.serial, "shell", f"timeout 5 getevent -lt {event_path}"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            time.sleep(0.4)
+            link.send(wire.input_report(slot, fixture.reports["btn-a-and-record"]))
+            time.sleep(0.2)
+            link.send(wire.input_report(slot, fixture.reports["neutral"]))
+            time.sleep(0.2)
+            ge_lt_out, _ = capture.communicate(timeout=10)
+            problems += chord_grouping_problems(parse_getevent_syn_groups(ge_lt_out))
+
+        # Sticks, analog + digital triggers, hat (including diagonals), neutral.
+        guest.broadcast(cmd="reset")
+        link.send(wire.input_report(slot, fixture.reports["neutral"]))
+        time.sleep(STEP_SECONDS)
+        expected_axes: list[tuple[str, dict[str, float]]] = []
+        neutral_axes = {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0,
+            "rz": 0.0,
+            "ltrigger": 0.0,
+            "rtrigger": 0.0,
+            "hat_x": 0.0,
+            "hat_y": 0.0,
+        }
+        for case_name, vector in families_module.XBOX_BLUETOOTH_AXIS_CASES:
+            link.send(wire.input_report(slot, fixture.reports[case_name]))
+            time.sleep(STEP_SECONDS)
+            link.send(wire.input_report(slot, fixture.reports["neutral"]))
+            time.sleep(STEP_SECONDS)
+            expected_axes.append((case_name, vector))
+            expected_axes.append(("neutral", neutral_axes))
+        time.sleep(1.0)
+        axis_state = guest.probe_state()
+        axis_problem = axes_subsequence_problem(axis_state.events, device.id, expected_axes)
+        if axis_problem:
+            problems.append(f"axes: {axis_problem}")
+        trigger_key_problem = key_sequence_problem(
+            axis_state.events, device.id, ["l2", "r2"], optional_buttons=frozenset()
+        )
+        if trigger_key_problem:
+            problems.append(f"digital triggers during analog sweep: {trigger_key_problem}")
+
+        # Rumble output report 3.
+        xbox_family = session.families["xbox"]
+        link.slots[slot] = xbox_family
+        mark = link.mark()
+        guest.broadcast(
+            cmd="vibrate", device=device.id, strong=255, weak=100, ms=400, mode="motors"
+        )
+        _, out_start = await_rumble(
+            link,
+            slot,
+            mark,
+            lambda out: getattr(out, "rumble", (0, 0)) != (0, 0),
+            "xbox fixture: rumble start",
+        )
+        left, right = out_start.rumble  # type: ignore[attr-defined]
+        if abs(left - 100) > RUMBLE_TOLERANCE["xbox"] or abs(right - 39) > RUMBLE_TOLERANCE["xbox"]:
+            problems.append(f"rumble motors {left},{right}, expected ~100,39")
+        after_start = link.mark()
+        await_rumble(
+            link,
+            slot,
+            after_start,
+            lambda out: getattr(out, "rumble", (1, 1)) == (0, 0),
+            "xbox fixture: rumble stop",
+        )
+        raise_problems(problems)
+    finally:
+        link.slots.pop(slot, None)
+        link.send(wire.destroy(slot))
+        guest.wait_devices("after destroying Xbox Bluetooth fixture", 0)
+
+
 def check_replacement(session: Session) -> None:
     guest = session.guest
     session.create_all([(0, "xbox")])
@@ -1577,6 +1884,8 @@ def run_checks(guest: Guest, options: argparse.Namespace) -> Report:
         print("connections")
         with step("four controllers hot plug and unplug"):
             check_hot_plug(session)
+        with step("xbox bluetooth Swift fixture: capabilities, inputs, grouping and rumble"):
+            check_xbox_bluetooth_fixture(session)
         with step("a second host replaces the first"):
             check_replacement(session)
         with step("a host that drops takes its controllers and may return"):

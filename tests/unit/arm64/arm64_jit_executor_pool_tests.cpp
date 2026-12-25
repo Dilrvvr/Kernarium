@@ -18,6 +18,8 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -378,6 +380,115 @@ void misordered_drain_is_safe_stale_and_recoverable() {
           "recovered session teardown left a pooled executor alive");
 }
 
+/* A straddling run, which the first engine's execution made in the pooled
+ * executor and compiled into its arena, is the second engine's too: the
+ * shared check the run's members call is in the arena's slab and the site
+ * table the miss looks the caller up in is the executor's, so an engine that
+ * takes the executor after another runs the unit on a cold translation
+ * cache (a miss, which the table names the member of) and on a warm one (a
+ * hit). The loads and the stores cross the end of a page and lie within one,
+ * and each engine's guest state is its own: x30 is the guest's after every
+ * run. */
+void a_straddling_run_is_served_by_the_executor_the_next_engine_borrows() {
+  constexpr unsigned long generation = 0xc803;
+  constexpr std::uint64_t page = DARWIN_UML_GUEST_PAGE_SIZE;
+  constexpr std::uint64_t loads = code_base;
+  constexpr std::uint64_t stores = code_base + 0x100;
+  constexpr std::uint64_t data = code_base + page;
+  constexpr std::uint64_t link = 0x0123'4567'89ab'cdefULL;
+  const auto pattern = [](std::uint64_t offset) {
+    return static_cast<std::byte>((offset * 37U + 11U) & 0xffU);
+  };
+  const auto pattern_x = [&](std::uint64_t offset) {
+    std::uint64_t value = 0;
+    for (unsigned index = 0; index < 8U; ++index)
+      value |= static_cast<std::uint64_t>(pattern(offset + index))
+               << (8U * index);
+    return value;
+  };
+
+  JitBacking backing{3};
+  backing.put32(0, 0xf940'0002U);          // ldr x2, [x0]
+  backing.put32(4, 0xf940'1003U);          // ldr x3, [x0, #32]
+  backing.put32(8, system_call);
+  backing.put32(0x100, 0xf900'0002U);      // str x2, [x0]
+  backing.put32(0x104, 0xf900'1003U);      // str x3, [x0, #32]
+  backing.put32(0x108, system_call);
+  std::vector<std::byte> bytes(2U * page);
+  for (std::size_t offset = 0; offset < bytes.size(); ++offset)
+    bytes[offset] = pattern(offset);
+  backing.put(page, bytes);
+  JitMapping mapping{generation, code_base, backing, 3};
+
+  require(arm64::acquire_jit_cache_run_session(),
+          "could not acquire the straddle pool session");
+  auto first = ::uml::cpu::make_cpu_engine(EngineKind::jit);
+  auto second = ::uml::cpu::make_cpu_engine(EngineKind::jit);
+  require(first != nullptr && second != nullptr,
+          "could not create the pooled straddle engines");
+
+  const auto run = [&](CpuEngine &engine, std::uint64_t pc,
+                       std::uint64_t address, std::uint64_t x2,
+                       std::uint64_t x3) {
+    arm64::CpuState cpu{};
+    cpu.pc = pc;
+    cpu.registers[0] = address;
+    cpu.registers[2] = x2;
+    cpu.registers[3] = x3;
+    cpu.registers[30] = link;
+    auto memory = std::make_unique<::uml::memory::StaticGuestMemory>();
+    ExecutionRequest request{
+        .cpu = cpu,
+        .memory = *memory,
+        .translated_memory = memory.get(),
+        .generation = generation,
+        .instruction_budget = 8,
+    };
+    const auto result = engine.run(request);
+    require(result.reason == ExitReason::system_call &&
+                result.retired_instructions == 3 &&
+                cpu.registers[30] == link && cpu.registers[0] == address,
+            "a straddling run changed the guest's state");
+    return std::pair{cpu.registers[2], cpu.registers[3]};
+  };
+  /* The loads: across the end of the first data page, then within it; each
+   * address runs twice, so that the second finds the translations of the
+   * first (a hit) after the miss that filled them. */
+  struct Load final {
+    CpuEngine *engine;
+    std::uint64_t offset;
+  };
+  for (const auto step : {Load{first.get(), page - 8U},
+                          Load{first.get(), page - 8U},
+                          Load{second.get(), page - 8U},
+                          Load{second.get(), page - 8U},
+                          Load{second.get(), 64U}, Load{second.get(), 64U},
+                          Load{first.get(), 64U}, Load{first.get(), 64U},
+                          Load{first.get(), 256U}, Load{second.get(), 256U}}) {
+    const auto [x2, x3] =
+        run(*step.engine, loads, data + step.offset, 0, 0);
+    require(x2 == pattern_x(step.offset) && x3 == pattern_x(step.offset + 32U),
+            "a straddling load run read the wrong bytes");
+  }
+  /* The stores of the second engine, across the page end and within a page,
+   * land in the backing; the first engine reads them back. */
+  constexpr std::uint64_t first_value = 0x1122'3344'5566'7788ULL;
+  constexpr std::uint64_t second_value = 0x99aa'bbcc'ddee'ff01ULL;
+  for (const auto offset : {page - 8U, std::uint64_t{128}}) {
+    static_cast<void>(
+        run(*second, stores, data + offset, first_value, second_value));
+    require(backing.get64(page + offset) == first_value &&
+                backing.get64(page + offset + 32U) == second_value,
+            "a straddling store run wrote the wrong bytes");
+    const auto [x2, x3] = run(*first, loads, data + offset, 0, 0);
+    require(x2 == first_value && x3 == second_value,
+            "a straddling load run did not read what the other engine stored");
+  }
+  first.reset();
+  second.reset();
+  arm64::release_jit_cache_run_session();
+}
+
 } // namespace
 
 int main() {
@@ -410,5 +521,6 @@ int main() {
   a_queued_waiter_precedes_a_tight_preferred_reborrow();
   an_n_plus_one_task_waits_and_wakes_without_a_fatal_exit();
   misordered_drain_is_safe_stale_and_recoverable();
+  a_straddling_run_is_served_by_the_executor_the_next_engine_borrows();
   return EXIT_SUCCESS;
 }

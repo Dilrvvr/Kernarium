@@ -111,9 +111,10 @@ uses a separate 128 KiB host signal stack.
 running x86_64 and i386 userspace (never arm64/AArch32, never Android), turns
 off `UML_ARM64_SME`, and enables `UML_DARWIN_MM_SHARED` for the x86-64 JIT.
 
-Signals, `RFLAGS`, exceptions, ptrace, and syscall dispatch (plus
-syscall-user-dispatch for Wine) follow x86 Linux
-(`run_guest_x86_64_rflags.py`, `run_guest_x86_64_exceptions.py`), with these
+Signals, `RFLAGS`, exceptions, segment selectors and their bases, ptrace,
+and syscall dispatch (plus syscall-user-dispatch for Wine) follow x86 Linux
+(`run_guest_x86_64_rflags.py`, `run_guest_x86_64_exceptions.py`,
+`run_guest_x86_64_segments.py`, `run_guest_x86_64_int80.py`), with these
 deliberate differences:
 
 - `RFLAGS.IF` is always set (signal return restores only `FIX_EFLAGS`).
@@ -125,9 +126,9 @@ deliberate differences:
   compatibility requires separate guest qualification.
 
 Overlay-only reason: x86_64 slice topics (i386 tasks, x86 `/proc/cpuinfo`,
-`modify_ldt()`, CS/SS signal state, `RFLAGS.TF`, x86 ptrace, page-fault P bit,
-and `flush_dcache_folio()` for x86 code writes) apply only to x86 userspace and
-are not built into arm64 or Android kernels.
+`modify_ldt()`, FS/GS selectors, CS/SS signal state, `RFLAGS.TF`, x86 ptrace,
+page-fault P bit, and `flush_dcache_folio()` for x86 code writes) apply only to
+x86 userspace and are not built into arm64 or Android kernels.
 
 ## Android product
 
@@ -193,6 +194,29 @@ verifies that each descriptor's final tree matches `UML_KERNEL_FINAL_TREE`, the
 packaged kernel matches its descriptor and requested config symbols, and the
 banner records `kernarium@kernarium`. Note: manifests record no config digest,
 so removing a symbol from a fragment is not caught automatically.
+
+### Your own Android kernel
+
+A source build of Andarium can carry a changed Android kernel, for example one
+with another root solution compiled in. Such builds are unsupported. The kernel
+is part of the signed app, so on iOS it cannot load modules and its code cannot
+change while it runs: everything has to be built in, and Android's `init_boot`
+holds no kernel to replace.
+
+Commit the change on the replay's `codex/linux-6.18-darwin` branch, export it
+with `scripts/rebase-patches.sh`, add options to `config/android.fragment`, then
+build and publish the bundle as above, under a release id of your own. Select it
+when packaging the device runtime:
+
+```sh
+Kernarium/scripts/package-ios-frameworks.sh --runtimes android \
+  --configure-arg -DUML_ANDROID17_KERNEL_ARTIFACT_DIR=/path/to/bundle
+```
+
+The presets `kernarium-ios-simulator-android` and `macos-android17` take the same
+`-D` setting when configured. Keep Andarium's Root switch off when the kernel brings its own root.
+Development builds accept the bundle; a Release or AltStore archive refuses a
+kernel that is not the accepted one.
 
 ## Toolchain
 

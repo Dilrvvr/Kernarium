@@ -78,6 +78,10 @@ public:
 
   [[nodiscard]] Label make_label();
   void bind(Label label);
+  /* Whether anything emitted so far refers to a label that is not bound. */
+  [[nodiscard]] bool referenced(Label label) const noexcept {
+    return labels_[label] == unbound_referenced;
+  }
   void emit(std::uint32_t instruction);
   /* emit() in the caller's translation unit, for one that appends a word at
    * every turn. */
@@ -133,6 +137,9 @@ public:
   void call_preserving_flags(const void *function);
   /* The same for a shared stub that is entered with BL and leaves to the
    * function, which returns to the stub's caller. */
+  /* A BL whose target only the store knows: a trap word and a relocation
+   * of `kind`, which ExecutableArena::store_block turns into the BL. */
+  void branch_link_on_store(JitRelocationKind kind);
   void jump_preserving_flags(const void *function);
   void branch_register(unsigned reg);
   /* The CpuState::sme_host_mode the translation runs in
@@ -183,6 +190,7 @@ public:
 private:
   static constexpr std::size_t unbound =
       std::numeric_limits<std::size_t>::max();
+  static constexpr std::size_t unbound_referenced = unbound - 1U;
 
   void patch(Label label, BranchKind kind, std::uint32_t instruction);
   /* Calls a jit_sme_transition.S routine, which preserves NZCV. */

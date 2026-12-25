@@ -6,11 +6,13 @@
 #include "android_identity.hpp"
 #include "android_layout.hpp"
 #include "android_release_identity.hpp"
+#include "kernel_command_line.hpp"
 
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,6 +63,25 @@ struct BootSelection {
 	}
 };
 
+/* The boot asked for the release's root ramdisk and it cannot be taken: the
+ * release carries none, or the image is not one the host starts. */
+class RootImageError final : public std::invalid_argument {
+public:
+	using std::invalid_argument::invalid_argument;
+};
+
+/* The release's own system disk, partition layout or kernel command line is
+ * missing or is not one the host boots: the copy of the release is damaged. A
+ * system failure that says nothing of those files, such as a process out of
+ * descriptors, stays itself. */
+class SystemImageError final : public std::invalid_argument {
+public:
+	using std::invalid_argument::invalid_argument;
+};
+
+/* The release's partition layout (readLayout). */
+Layout readReleaseLayout(const std::filesystem::path &release);
+
 struct RestartBoot {
 	BootSelection boot;
 	/* The disk held a bootloader request, now cleared. */
@@ -91,7 +112,8 @@ inline constexpr std::string_view releaseRootBootImage{"root/init_boot-magisk.im
  * Construction checks the layout, both disks and that they are two files; the
  * boot operations check them again, since a guest that restarts boots on
  * whatever the files are by then. Every check throws std::invalid_argument, or
- * std::system_error for an I/O failure. */
+ * std::system_error for an I/O failure; every failure of the root image is a
+ * RootImageError, and of the release's own files a SystemImageError. */
 class Storage final {
 public:
 	/* `release` is the release root and `dataDisk` an existing data disk
@@ -130,7 +152,7 @@ public:
 	 * must be a regular file of at most 256 MiB, with the header of the
 	 * release's own `init_boot` form and a ramdisk in a format the kernel
 	 * unpacks; a release without one, and anything malformed, throw
-	 * std::invalid_argument. */
+	 * RootImageError. */
 	BootSelection selectBoot(BootMode requestedMode,
 				 RootMode root = RootMode::off) const;
 
@@ -180,21 +202,8 @@ inline constexpr std::string_view bootDevicesArgument{
  * argument cannot carry as itself (see uml::block::usable_ubd_path). */
 void validateUbdPath(const std::filesystem::path &path, std::string_view label);
 
-/* `text` without its quote characters (`"` and `'`), which Android's
- * command-line reader removes before it looks at an argument: a word written
- * `"androidboot.serialno=x"` sets a serial number like the plain one. */
-[[nodiscard]] std::string withoutQuotes(std::string_view text);
-
-/* Whether a whitespace-separated word of `text`, quotes removed, starts with
- * `prefix`, or is that key with no value when `prefix` ends in `=` (Android's
- * init reads a bare key as an empty property, and the first word of a key
- * wins). A launcher argument that carries a word of the arguments it sets
- * itself must be refused whole, the compound `quiet androidboot.serialno=x`
- * included, because UML joins its arguments with spaces. */
-[[nodiscard]] bool carriesPrefix(std::string_view text,
-				 std::string_view prefix);
-
-/* The whitespace-separated arguments of a release's kernel command-line file.
+/* The arguments of a release's kernel command-line file, its words as
+ * kernel_command_line.hpp reads them (any ASCII white space ends one).
  * Throws when the file is not a readable regular file, when it holds no
  * argument, when a `"` group spans white space or a `"` never closes (the
  * words would no longer be the arguments Android reads, and the launcher's own
@@ -209,6 +218,15 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label);
 std::vector<std::string> readKernelCommandLine(
 	const std::filesystem::path &path,
 	std::span<const std::string_view> launcherPrefixes);
+
+/* The guest property the Android colour test launcher sets (its
+ * `--wide-colour-boot-arg`) to turn the guest's wide-colour configuration on
+ * for a boot. It is for the lab and the tests alone: no product launcher, no
+ * application and no release's command line sets it, so every product
+ * launcher and the application runtime list it among the prefixes a release
+ * may not carry. */
+inline constexpr std::string_view wideColourPrefix{
+	"androidboot.kernarium.wide_colour="};
 
 /* The kernel argument that gives the guest its display density. Android init
  * imports it as ro.boot.lcd_density and the product's vendor init copies it to

@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [Unit]
 Description=Steam gaming session
-After=systemd-user-sessions.service network.target kernarium-splash-stop.service
-Wants=network.target kernarium-splash-stop.service
+After=systemd-user-sessions.service
 RequiresMountsFor=/home /var
-Conflicts=getty@tty1.service
+Conflicts=getty@tty1.service kernarium-desktop.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 User=deck
@@ -14,6 +15,9 @@ PAMName=login
 # process it starts from holds capabilities without being setuid. The gaming
 # session requires none, so the bounding set is emptied.
 CapabilityBoundingSet=
+# The image keeps no crash dumps: a crash of Steam's helpers left a file of tens of megabytes on the data
+# disk each time. Soft and hard limit are both zero, so no program of the session can raise it.
+LimitCORE=0
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 RuntimeDirectory=kernarium-steam-progress
 RuntimeDirectoryMode=0700
@@ -24,7 +28,24 @@ StandardInput=tty
 TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
+# A session another one left on the seat is ended first, and waited for: the desktop's, or the
+# one a crashed compositor left. At boot logind holds no session file yet, and the shell alone says so:
+# the Python script's start-up and its query of logind would cost over half a second of the start.
+ExecStartPre=+/bin/sh -c 'ls -A /run/systemd/sessions 2>/dev/null | grep -q . && exec /usr/local/libexec/kernarium-session clear-seat || true'
+# dbus-run-session reports a compositor killed by a signal as a failed exit:
+# start a new session, first stopping a supervisor the failed one left
+# running, which holds the lock the new supervisor needs. The stop is best
+# effort (the supervisor may still be stopping its client and screen); the
+# start then requires the lock to be free, waiting up to 12 s for it, and fails
+# otherwise so the unit retries within its start limit. A lock file that does
+# not exist is not made here (root would own it): no supervisor ever ran. It
+# runs as root: a step that runs as the unit's user opens a login session of its
+# own (PAM), and logind makes and removes it before the real one.
+ExecStartPre=+/bin/sh -c 'if [ -e /run/kernarium-steam-progress/supervisor.pid ]; then timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop || :; fi; [ ! -e /run/kernarium-steam-progress/supervisor.lock ] || exec /usr/bin/flock -w 12 -F /run/kernarium-steam-progress/supervisor.lock /bin/true'
 ExecStart=/usr/local/bin/steam-gaming-session
+TimeoutStartSec=150
+Restart=on-failure
+RestartSec=2
 StandardOutput=journal
 StandardError=journal
 

@@ -7,8 +7,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 
 namespace uml::gpu::testing {
 namespace {
@@ -20,6 +22,10 @@ std::mutex completionMutex;
 std::condition_variable completionChanged;
 bool completionsHeld {};
 unsigned completionsWaiting {};
+unsigned completionsToFail {};
+
+std::mutex observerMutex;
+std::function<void(CaptureStep)> captureObserver;
 
 } // namespace
 
@@ -63,6 +69,21 @@ unsigned heldReadbackCompletions() noexcept
     return completionsWaiting;
 }
 
+void failNextReadbackCompletions(unsigned count) noexcept
+{
+    std::lock_guard lock(completionMutex);
+    completionsToFail = count;
+}
+
+bool consumeReadbackFailure() noexcept
+{
+    std::lock_guard lock(completionMutex);
+    if (completionsToFail == 0)
+        return false;
+    --completionsToFail;
+    return true;
+}
+
 void readbackCompletionCheckpoint() noexcept
 {
     std::unique_lock lock(completionMutex);
@@ -72,6 +93,23 @@ void readbackCompletionCheckpoint() noexcept
     (void)completionChanged.wait_for(
         lock, std::chrono::seconds(10), [] { return !completionsHeld; });
     --completionsWaiting;
+}
+
+void setCaptureObserver(std::function<void(CaptureStep)> observer) noexcept
+{
+    std::lock_guard lock(observerMutex);
+    captureObserver = std::move(observer);
+}
+
+void captureStep(CaptureStep step) noexcept
+{
+    std::function<void(CaptureStep)> observer;
+    {
+        std::lock_guard lock(observerMutex);
+        observer = captureObserver;
+    }
+    if (observer)
+        observer(step);
 }
 
 } // namespace uml::gpu::testing

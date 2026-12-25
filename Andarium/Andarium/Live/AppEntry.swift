@@ -100,9 +100,11 @@ struct AppEntry {
     static func fromArguments(
         environment: [String: String], defaults: UserDefaults, store: VirtualMachineStore?
     ) -> AppEntry {
-        var entry = entry(for: resolve(
-            environment: environment, defaults: defaults, store: store,
-            processorCount: GuestProcessorLimit.vCPUs(physicalProcessorCount: ProcessInfo.processInfo.activeProcessorCount)))
+        var entry = entry(
+            for: resolve(
+                environment: environment, defaults: defaults, store: store,
+                processorCount: GuestProcessorLimit.vCPUs(
+                    physicalProcessorCount: ProcessInfo.processInfo.activeProcessorCount)))
         entry.defaults = defaults
         return entry
     }
@@ -118,7 +120,8 @@ struct AppEntry {
     /// before any model exists.
     nonisolated static func hubLocation() -> AndroidAppsHub.Location {
         // A query the system runs reaches here on any thread; the launch is read once, on the main thread.
-        let target = Thread.isMainThread
+        let target =
+            Thread.isMainThread
             ? MainActor.assumeIsolated { processResolution().target }
             : DispatchQueue.main.sync { MainActor.assumeIsolated { processResolution().target } }
         return hubLocation(for: target)
@@ -157,9 +160,16 @@ struct AppEntry {
     /// What a deleted virtual machine leaves outside its folder: its adb key
     /// and its remembered text-message sender. False where the key could not be
     /// removed, which the next start tries again.
-    static func forgetMachine(_ id: VirtualMachineID, defaults: UserDefaults = .standard) -> Bool {
+    static func forgetMachine(
+        _ id: VirtualMachineID, defaults: UserDefaults = .standard,
+        generations: () -> PairingGenerations? = { PairingGenerations.standard() }
+    ) -> Bool {
         GuestSms.SenderMemory(defaults: defaults, owner: id).forget()
-        return machineKeyStore(id).delete()
+        GamepadGuideButtonNotice.forget(scope: id.rawValue, defaults: defaults)
+        // No tag the machine made is made again, whoever restores its files.
+        // A store that cannot be opened retires nothing: the delete stays pending and is tried again.
+        let generation = generations()?.retire(PairingMachine.key(id)) ?? false
+        return machineKeyStore(id).delete() && generation
     }
 
     /// The folder of the guest this launch runs.
@@ -215,15 +225,16 @@ struct AppEntry {
     /// `environment` is the launch's unless a test supplies another.
     /// `packagedKernel` is the release of the kernel the application carries
     /// unless a test states another.
+    /// `systemFolder` is the system the application carries (its bundle's) unless a test states another.
     func makeModel(
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        packagedKernel: String? = AppEntry.packagedKernel
+        packagedKernel: String? = AppEntry.packagedKernel,
+        systemFolder: URL? = Bundle.main.resourceURL?.appendingPathComponent(SystemFolder.name)
     ) -> AppModel {
         let launch = overrides
         let bundle = Bundle.main
         let version = Self.appVersion(bundle)
-        let systemFolder = bundle.resourceURL?.appendingPathComponent(SystemFolder.name)
         let host = Self.hostDevice()
         // A UI test of the hardware keyboard and mouse opens the session with
         // no guest behind it.
@@ -244,10 +255,11 @@ struct AppEntry {
                 system = try SystemInfo(manifest: manifest, appVersion: version, packagedKernel: packagedKernel)
                 carried = try SystemFolder.release(in: systemFolder)
             } catch {
-                problem = String(localized: "This copy of Andarium does not carry a usable system: \(error.localizedDescription)")
+                print("Andarium: this copy carries no usable system: \(error.localizedDescription)")
+                problem = Self.missingFilesText
             }
         } else {
-            problem = String(localized: "This copy of Andarium does not carry a system.")
+            problem = Self.missingFilesText
         }
 
         let locations = GuestLocations(directory: guestFolder)
@@ -260,11 +272,13 @@ struct AppEntry {
         }
         let storage = TwoDiskStorage(
             locations: locations,
-            release: carried?.identity ?? ReleaseIdentity(
-                releaseID: "unavailable", buildFingerprint: "unavailable", buildNumber: BuildNumber.oldest, securityPatch: "",
-                systemDiskSHA256: String(repeating: "0", count: 64), dataLayout: 1, minimumGiB: 4, defaultGiB: 8,
-                maximumGiB: 64
-            ),
+            release: carried?.identity
+                ?? ReleaseIdentity(
+                    releaseID: "unavailable", buildFingerprint: "unavailable", buildNumber: BuildNumber.oldest,
+                    securityPatch: "",
+                    systemDiskSHA256: String(repeating: "0", count: 64), dataLayout: 1, minimumGiB: 4, defaultGiB: 8,
+                    maximumGiB: 64
+                ),
             releaseDirectory: systemFolder ?? locations.directory
         )
         // What the last process left half done in the snapshots (a restore, a
@@ -277,10 +291,12 @@ struct AppEntry {
             print("Andarium: the snapshots could not be recovered: \(error.localizedDescription)")
         }
         var guest: Guest?
+        var settingsUnreadable = false
         do {
             guest = try storage.load()
         } catch {
-            problem = problem ?? String(localized: "The virtual machine\u{2019}s settings could not be read: \(error.localizedDescription)")
+            print("Andarium: the virtual machine's settings could not be read: \(error.localizedDescription)")
+            settingsUnreadable = true
         }
         // A stored memory size above the bound of its vCPU count comes down to
         // it; a size the launch states stays as stated.
@@ -294,9 +310,12 @@ struct AppEntry {
         )
         if let id = target.machineID { model.smsSender = GuestSms.SenderMemory(defaults: defaults, owner: id) }
         model.machines = makeSwitcher(for: model)
+        // Without a usable system there is no runtime to make below, and no start to offer.
+        model.carriesNoSystem = carried == nil
         // An iPhone's guest follows the device's orientation; a harness launch
         // may state it for another device.
-        model.followsDeviceOrientation = launch.followsDeviceOrientation
+        model.followsDeviceOrientation =
+            launch.followsDeviceOrientation
             ?? (UIDevice.current.userInterfaceIdiom == .phone)
         #if !targetEnvironment(simulator) && !NO_JIT
         // A build on an iPhone or an iPad, Debug or Release, can run the guest
@@ -307,6 +326,10 @@ struct AppEntry {
         // A build whose gate counts no attached debugger as serving (Debug
         // without `ANDARIUM_JIT_DEBUGGER=1`) is offered no call to make.
         if model.jitAvailable { model.stikDebug = JitDebugger().offering(.live) }
+        #endif
+        #if !NO_JIT
+        // A process that another application hosts words Home's steps for it.
+        model.jitHosting = .of(executablePath: ProcessExecutable.path(), mainBundlePath: Bundle.main.bundlePath)
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB
@@ -326,7 +349,8 @@ struct AppEntry {
         // (and carries over what the earlier switch stored), unless the launch
         // is a harness's and decides for its run alone
         // (`ScreenAreaPreference.launch`).
-        let area = ScreenAreaPreference().launch(automated: !Self.isPersonsLaunch(overrides: launch, environment: environment))
+        let area = ScreenAreaPreference().launch(
+            automated: !Self.isPersonsLaunch(overrides: launch, environment: environment))
         model.screenArea = launch.screenArea ?? area.area
         model.screenAreaDecidedByLaunch = !area.keepsChanges
         model.session.showStats = stats.showOnScreen
@@ -356,6 +380,23 @@ struct AppEntry {
             stated: HighRefreshLaunch.stated(in: environment))
         model.highRefreshOn = refresh.isOn
         model.highRefreshDecidedByLaunch = !refresh.keepsChanges
+        // What is kept about reading this device's pasteboard, and the device's side of the Clipboard switch's
+        // guided setup (`ClipboardTurnOn`).
+        let clipboard = ClipboardAccessPreference()
+        model.clipboardAccess = clipboard.state
+        model.clipboardIOSHasAsked = clipboard.iOSHasAsked
+        model.clipboardStopped = clipboard.stopped
+        model.clipboardGuideOver = clipboard.guideOver
+        model.clipboardOwnWrite = clipboard.ownWrite
+        model.clipboardDevice = ClipboardTurnOn()
+        ClipboardTurnOn.follow(model)
+        // The Display sheet's "Wide colour" is the person's last choice, on at first, unless the launch
+        // is a harness's and decides for its run alone (`WideColourPreference`).
+        let wideColour = WideColourPreference().launch(
+            automated: !Self.isPersonsLaunch(overrides: launch, environment: environment),
+            stated: WideColourLaunch.stated(in: environment))
+        model.wideColourOn = wideColour.isOn
+        model.wideColourDecidedByLaunch = !wideColour.keepsChanges
         // The translated libraries run wherever the build carries the
         // translated-code framework (what Acknowledgements reads); only a
         // harness launch keeps them out of its run (`ANDARIUM_AOT=0`).
@@ -371,8 +412,9 @@ struct AppEntry {
         // A harness launch can keep the device's haptics silent for its run
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
-        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
+        #endif
 
         // What a run leaves for the next launch to read (the pause and edges
         // markers, the session and start records and their copies) belongs to
@@ -393,9 +435,13 @@ struct AppEntry {
             in: recordsDirectory, containers: Self.containerPaths(), endedOutOfForeground: closedInBackground,
             metricKit: installDirectory)
         ExitReports.shared.start(keepingIn: installDirectory)
+        #if MAIN_THREAD_WATCH
+        MainThreadWatchLaunch.start(in: recordsDirectory)
+        #endif
         if carried != nil {
             // A harness launch of an isolated instance may state the free space.
-            let watched = launch.instance == nil
+            let watched =
+                launch.instance == nil
                 ? freeSpace : Self.harnessFreeSpace(in: locations.directory, fallback: freeSpace)
             if launch.instance != nil {
                 Self.answerSpaceScreenFromHarness(model: model, directory: locations.directory)
@@ -414,22 +460,29 @@ struct AppEntry {
             model.rootAvailable = carried?.root != nil
             // "Start in safe mode" is offered only where the image turns the argument on.
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
-            runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
             // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
+            // Only a release that names wide colour among its boot options offers it (`AppModel.wideColourUnavailable`).
+            model.adoptReleaseBootOptions(carried?.bootOptions)
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
-            model.edgesBootMarker = model.releaseTakesEdgesAtBoot
+            model.edgesBootMarker =
+                model.releaseTakesEdgesAtBoot
                 ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil
-            // Home shows the Bluetooth row only in a build that has it, for a release that names it, in a launch that
-            // offers Bluetooth LE (`AppModel.bluetoothOffered`).
-            model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             // Only a release that names the clipboard gives a run its bridge (`AppModel.clipboardOffered`).
             runtime.clipboardOffered = carried?.bootOptions.clipboard == true
             runtime.speechOffered = system.supportsHostSpeech
-            if Self.isPersonsLaunch(overrides: launch, environment: environment) {
+            if Self.isPersonsLaunch(overrides: launch, environment: environment)
+                || SpeechCheckLaunch.requested(in: environment)
+            {
                 runtime.observeSpeechCheck(appVersion: version)
             }
             model.clipboardOffered = runtime.clipboardOffered
+            // Only a release that names the sensor offers Face ID, and only then is the device asked what it has.
+            runtime.faceIDOffered = carried?.bootOptions.biometric == true
+            runtime.faceIDMachine = PairingMachine.key(target.machineID, instance: launch.instance)
+            model.faceID.offered = runtime.faceIDOffered
+            model.faceIDAvailabilityReader = { FaceIDInstall.reading() }
+            model.refreshFaceIDAvailability()
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.
@@ -447,7 +500,6 @@ struct AppEntry {
             model.microphone?.refresh()
             model.location?.refresh()
             model.camera?.refresh()
-            model.bluetooth?.refresh()
             #if !NO_JIT
             // A guest the launch is about to make is the one the debugger
             // prepares for once the first screen has rendered.
@@ -467,8 +519,19 @@ struct AppEntry {
         model.appUpdate = makeAppUpdate(on: model)
         if let problem {
             model.alert = AppAlert(title: String(localized: "Andarium is incomplete"), message: problem)
+        } else if settingsUnreadable {
+            // Repair needs the system this copy carries; without it the alert above says what to do.
+            model.incompleteStorage = IncompleteStorage(refusal: .unreadableSettings, guest: Guest.fresh(on: host))
         }
         return model
+    }
+
+    /// The text of the alert at launch for a copy with no system it can use.
+    private static var missingFilesText: String {
+        String(
+            localized:
+                "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
+        )
     }
 
     /// The model of a UI test's launch of the hardware keyboard and mouse
@@ -507,23 +570,32 @@ struct AppEntry {
         let heat = HeatLimitPreference().launch(automated: true, stated: HeatLimitLaunch.stated(in: environment))
         model.heatLimitOn = heat.isOn
         model.heatLimitDecidedByLaunch = true
-        model.highRefreshOn = HighRefreshPreference().launch(
-            automated: true, stated: HighRefreshLaunch.stated(in: environment)).isOn
+        model.highRefreshOn =
+            HighRefreshPreference().launch(
+                automated: true, stated: HighRefreshLaunch.stated(in: environment)
+            ).isOn
         model.highRefreshDecidedByLaunch = true
+        model.wideColourOn =
+            WideColourPreference().launch(
+                automated: true, stated: WideColourLaunch.stated(in: environment)
+            ).isOn
+        model.wideColourDecidedByLaunch = true
         model.sideKeysIdleOpacity = SideKeysPreference().launch(automated: true).idleOpacity
         model.sideKeysIdleOpacityDecidedByLaunch = true
         // The side keys play their feedback here too: a launch that keeps the
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
-        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
+        #endif
         let probe = InputProbe()
         model.inputProbe = probe
         // A probe that states iOS's thermal state runs the thermal session
         // against a stand-in for the guest's HAL, which says what Android
         // would be told in the probe's log.
         let thermalStated = ThermalOverride.stated(in: environment) != nil
-        let hal = thermalStated
+        let hal =
+            thermalStated
             ? ThermalProbeHal { [weak probe] severity in
                 DispatchQueue.main.async { MainActor.assumeIsolated { probe?.record("heat told \(severity)") } }
             } : nil
@@ -629,9 +701,10 @@ struct AppEntry {
     /// Support`; the library directory's name is safe on a device and on a Mac.
     /// A harness launch's isolated `instance` lives beside it.
     nonisolated static func guestDirectory(instance: String? = nil) -> URL {
-        let library = (try? FileManager.default.url(
-            for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        )) ?? FileManager.default.temporaryDirectory
+        let library =
+            (try? FileManager.default.url(
+                for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            )) ?? FileManager.default.temporaryDirectory
         if let instance {
             return library.appendingPathComponent("TestGuests", isDirectory: true)
                 .appendingPathComponent(instance, isDirectory: true)
@@ -664,6 +737,17 @@ struct AppEntry {
         )) ?? FileManager.default.temporaryDirectory
     }
 
+    /// Whether iOS shows a Picture in Picture window for Android. A build
+    /// without background modes (`NO_BACKGROUND_MODES`) carries no window.
+    @MainActor
+    private static var systemSupportsPictureInPicture: Bool {
+        #if NO_BACKGROUND_MODES
+        false
+        #else
+        GuestPictureInPicture.isSupported
+        #endif
+    }
+
     @MainActor
     static func hostDevice(camera: CameraPlatform? = nil) -> HostDevice {
         let info = ProcessInfo.processInfo
@@ -693,11 +777,21 @@ struct AppEntry {
             supportsPointer: UIDevice.current.userInterfaceIdiom != .phone,
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
-            memoryEntitlements: entitlements,
-            supportsPictureInPicture: GuestPictureInPicture.isSupported,
+            memoryEntitlements: entitlements, installation: installation(hosted: HostedRun.current),
+            supportsPictureInPicture: systemSupportsPictureInPicture,
             // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
             isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision
         )
+    }
+
+    /// How this installation came to the device, which the notes of a missing capability depend on; `hosted` is
+    /// whether another application runs it.
+    static func installation(hosted: Bool) -> Installation {
+        #if ALTSTORE
+        .altStorePAL
+        #else
+        hosted ? .hosted : .standalone
+        #endif
     }
 
     static func memoryEntitlements() -> MemoryEntitlements { GuestHostDeviceProbe.memoryEntitlements() }
@@ -773,7 +867,7 @@ enum DisplayOptionsStore {
 
     static func load(from defaults: UserDefaults = .standard) -> DisplayOptions {
         guard let data = defaults.data(forKey: key),
-              let options = try? JSONDecoder().decode(DisplayOptions.self, from: data)
+            let options = try? JSONDecoder().decode(DisplayOptions.self, from: data)
         else { return DisplayOptions() }
         return options
     }
@@ -829,10 +923,11 @@ enum SystemFolder {
             manifest: Data(contentsOf: folder.appendingPathComponent(manifest)), layout: layoutData
         )
         guard let object = try JSONSerialization.jsonObject(with: layoutData) as? [String: Any],
-              let system = object["system_disk"] as? [String: Any],
-              let declared = (system["size_bytes"] as? NSNumber)?.uint64Value, declared > 0
+            let system = object["system_disk"] as? [String: Any],
+            let declared = (system["size_bytes"] as? NSNumber)?.uint64Value, declared > 0
         else { throw Problem.missing("the system disk's size in \(layout)") }
-        let actual = UInt64((try? folder.appendingPathComponent(systemDisk).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        let actual = UInt64(
+            (try? folder.appendingPathComponent(systemDisk).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         guard actual == declared else { throw Problem.sizeDiffers(declared: declared, actual: actual) }
         let manifestData = try Data(contentsOf: folder.appendingPathComponent(manifest))
         return Release(

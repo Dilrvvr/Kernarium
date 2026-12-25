@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <initializer_list>
 #include <span>
 #include <string_view>
 
@@ -20,8 +21,12 @@ using ::uml::platform::GraphicsRetirement;
 using ::uml::platform::GraphicsWaitFigures;
 using ::uml::platform::GraphicsWaitSnapshot;
 
-/* The longest entry the record writes. */
-constexpr std::size_t entry_bytes = 5120;
+/* The longest entry the record writes: its lines and three whole stacks. */
+constexpr std::size_t entry_bytes = 12288;
+/* The stacks of a slot a later one can point to, and the shortest run of
+ * outermost frames worth a pointer. */
+constexpr std::size_t listed_limit = 24;
+constexpr std::size_t shared_tail_min = 4;
 /* A wait shorter than this is the ordinary run of the queue. */
 constexpr std::uint64_t settled_wait_ns = 500'000'000ULL;
 /* The most a function name takes in a line. */
@@ -47,6 +52,10 @@ static_assert(std::size(phase_names) ==
 	static_cast<std::size_t>(GraphicsPhase::fenceWait) + 1);
 static_assert(std::size(retirement_names) ==
 	::uml::platform::graphicsRetirementReasons);
+constexpr const char *queue_words[] = {"the threaded context's worker",
+	"the driver's submit thread", "a pipeline cache thread"};
+static_assert(std::size(queue_words) ==
+	static_cast<std::size_t>(Queue::pipeline_cache) + 1);
 
 /* The virtio-gpu commands, and the two of the device's own. */
 [[nodiscard]] const char *command_name(std::uint32_t command) noexcept
@@ -162,32 +171,82 @@ void call_subject(FixedText &text, const GraphicsCall &call) noexcept
 	}
 }
 
+[[nodiscard]] bool named(const Frame &frame, std::string_view symbol) noexcept
+{
+	return frame.symbol != nullptr && std::string_view{frame.symbol} == symbol;
+}
+
+[[nodiscard]] bool same_frame(const Frame &one, const Frame &other) noexcept
+{
+	return one.image == other.image && one.offset == other.offset;
+}
+
 [[nodiscard]] bool same_frames(const Stack &one, const Stack &other) noexcept
 {
 	if (one.count != other.count || one.gap_at != other.gap_at ||
 	    one.omitted != other.omitted)
 		return false;
 	for (std::size_t index = 0; index < one.count; ++index)
-		if (one.frames[index].image != other.frames[index].image ||
-		    one.frames[index].offset != other.frames[index].offset)
+		if (!same_frame(one.frames[index], other.frames[index]))
 			return false;
 	return true;
 }
 
-/* `listed` is the last stack the slot holds in full, or null. */
-void stack_lines(FixedText &text, const Stack &stack,
-	const Stack *listed) noexcept
+/* How many outermost frames `one` shares with `listed`, none of them at or
+ * inside what `one` left out, which it writes itself, nor inside what `listed`
+ * left out. */
+[[nodiscard]] std::size_t shared_tail(
+	const Stack &one, const Stack &listed) noexcept
+{
+	const std::size_t floor = one.omitted != 0 ? one.gap_at + 1 : 0;
+	const std::size_t other_floor = listed.omitted != 0 ? listed.gap_at : 0;
+	std::size_t shared = 0;
+	while (one.count - shared > floor &&
+	       listed.count - shared > other_floor &&
+	       same_frame(one.frames[one.count - 1 - shared],
+		       listed.frames[listed.count - 1 - shared]))
+		++shared;
+	return shared;
+}
+
+/* The stacks a slot holds, numbered from 1 in the order it holds them. */
+struct Listed final {
+	std::array<const Stack *, listed_limit> stacks{};
+	std::size_t count{};
+};
+
+/* The lines of a stack, after `whose` it is. What an earlier stack of the slot
+ * already says is pointed to: a waiting thread's stack is often the same from
+ * one call to the next, and its outermost frames almost always. */
+void stack_lines(FixedText &text, std::string_view whose, const Stack &stack,
+	Listed &listed) noexcept
 {
 	if (!stack.taken)
 		return;
-	text.text(" where the service thread was (")
-		.text(stack.waiting ? "waiting" : "running");
-	if (listed != nullptr && same_frames(stack, *listed)) {
-		text.text("): in the same frames as last listed above\n");
-		return;
+	text.text(whose).text(" (").text(stack.waiting ? "waiting" : "running");
+	std::size_t shared = 0;
+	std::size_t shared_with = 0;
+	for (std::size_t index = 0; index < listed.count; ++index) {
+		if (same_frames(stack, *listed.stacks[index])) {
+			text.text("): in the same frames as stack ");
+			count(text, index + 1).text(" above\n");
+			return;
+		}
+		const std::size_t found = shared_tail(stack, *listed.stacks[index]);
+		if (found > shared) {
+			shared = found;
+			shared_with = index;
+		}
+	}
+	if (listed.count < listed.stacks.size()) {
+		listed.stacks[listed.count++] = &stack;
+		text.text(", stack ");
+		count(text, listed.count);
 	}
 	text.text("), innermost first:\n");
-	for (std::size_t index = 0; index < stack.count; ++index) {
+	const std::size_t own =
+		shared >= shared_tail_min ? stack.count - shared : stack.count;
+	for (std::size_t index = 0; index < own; ++index) {
 		const Frame &frame = stack.frames[index];
 		if (stack.omitted != 0 && index == stack.gap_at) {
 			text.text("  ... ");
@@ -206,10 +265,60 @@ void stack_lines(FixedText &text, const Stack &stack,
 		text.text(" [image+");
 		hex(text, frame.offset).text("]\n");
 	}
+	if (own != stack.count) {
+		text.text("  ... then the outermost ");
+		count(text, stack.count - own).text(" frames of stack ");
+		count(text, shared_with + 1).text(" above\n");
+	}
+}
+
+/* How much of an entry's stacks is written: what does not fit is said to be
+ * left out. */
+enum class Detail : std::uint8_t {
+	full,
+	service_thread,
+	none,
+};
+
+void entry_stacks(FixedText &text, const Stack &stack, const Peers &peers,
+	Detail detail, Listed &listed) noexcept
+{
+	if (!stack.taken)
+		return;
+	if (detail == Detail::none) {
+		text.text(" the stacks taken here were left out for room\n");
+		return;
+	}
+	stack_lines(text, " where the service thread was", stack, listed);
+	if (!peers.looked)
+		return;
+	if (peers.busy == 0) {
+		text.text(" the thread it waited for: none of the driver's queue"
+			  " threads was found at a job\n");
+		return;
+	}
+	if (detail == Detail::service_thread) {
+		text.text(" the stacks of the driver's threads at a job were left"
+			  " out for room\n");
+		return;
+	}
+	for (std::size_t index = 0; index < peers.count; ++index) {
+		const Peer &peer = peers.found[index];
+		char whose[96];
+		FixedText made{whose, sizeof(whose)};
+		made.text(" a driver thread at a job then, ")
+			.text(queue_words[static_cast<std::size_t>(peer.queue)]);
+		stack_lines(text, {whose, made.size()}, peer.stack, listed);
+	}
+	if (peers.busy > peers.count) {
+		text.text(" and ");
+		count(text, peers.busy - peers.count)
+			.text(" more driver threads at a job, not listed\n");
+	}
 }
 
 void record_entry(FixedText &text, const Record &record,
-	std::uint64_t start_ns, const Stack *listed) noexcept
+	std::uint64_t start_ns, Detail detail, Listed &listed) noexcept
 {
 	const GraphicsWaitSnapshot &figures = record.figures;
 	text.text("\nstall ");
@@ -311,7 +420,12 @@ void record_entry(FixedText &text, const Record &record,
 		seconds(text, since(record.at_ns, figures.holdChangedNs))
 			.text(" before this");
 	}
-	text.text(")\n GPU memory reclaims: ");
+	text.text(")");
+	if (figures.venusEndingContexts != 0) {
+		text.text("; destroyed contexts still ending: ");
+		count(text, figures.venusEndingContexts);
+	}
+	text.text("\n GPU memory reclaims: ");
 	count(text, figures.reclaim.count).text(", last took ");
 	seconds(text, figures.reclaim.lastNs)
 		.text(", longest since the app started ");
@@ -326,13 +440,12 @@ void record_entry(FixedText &text, const Record &record,
 		.text(error_reply_name(figures.lastErrorReply)).text("), ");
 	count(text, figures.rendererErrors).text(" renderer errors (last code ");
 	count(text, figures.lastRendererError).text(")\n");
-	stack_lines(text, record.stack, listed);
+	entry_stacks(text, record.stack, record.peers, detail, listed);
 }
 
-/* A slow call is its two lines, and its stack where the slot has room. */
+/* A slow call is its two lines, and its stacks where the slot has room. */
 void long_entry(FixedText &text, const LongCall &kept,
-	std::uint64_t start_ns, bool with_stack,
-	const Stack *listed = nullptr) noexcept
+	std::uint64_t start_ns, Detail detail, Listed &listed) noexcept
 {
 	const GraphicsCall &call = kept.call.call;
 	text.text("\nslow call: ended ").utc(kept.ended_utc_ms / 1000);
@@ -347,48 +460,241 @@ void long_entry(FixedText &text, const LongCall &kept,
 	text.text("\n of that, creating and waiting for fences ");
 	seconds(text, call.fenceNs).text(", reclaiming GPU memory ");
 	seconds(text, call.reclaimNs).text("\n");
-	if (with_stack)
-		stack_lines(text, kept.stack, listed);
+	if (!kept.stack.taken)
+		text.text(" no stack was taken of this call\n");
+	entry_stacks(text, kept.stack, kept.peers, detail, listed);
+}
+
+void ring_entry(FixedText &text, const RingHold &kept,
+	std::uint64_t start_ns, Detail detail, Listed &listed) noexcept
+{
+	text.text("\nring thread in one command: thread ");
+	count(text, kept.thread).text(", of Vulkan context ");
+	count(text, kept.context).text(", noticed ")
+		.utc(kept.noticed_utc_ms / 1000);
+	if (kept.since_ns < start_ns) {
+		text.text("; began before the guest started, for at least ");
+	} else {
+		text.text("; from ");
+		seconds(text, since(kept.since_ns, start_ns))
+			.text(", for at least ");
+	}
+	seconds(text, kept.held_ns).text(
+		kept.state == Hold::held ? ", still in it\n" :
+		kept.state == Hold::went_on ? ", then went on\n" :
+					       ", then not followed\n");
+	text.text(" in a Metal compile: ")
+		.text(kept.compile ? "yes" : "not seen").text("\n");
+	if (detail == Detail::none) {
+		text.text(" the stack taken here was left out for room\n");
+		return;
+	}
+	stack_lines(text, " where the ring thread was", kept.stack, listed);
+}
+
+[[nodiscard]] bool same_name(const Frame &frame,
+	std::initializer_list<std::string_view> symbols) noexcept
+{
+	for (const std::string_view symbol : symbols)
+		if (named(frame, symbol))
+			return true;
+	return false;
+}
+
+/* The index of the ring thread's function in a walk, its size when absent. */
+[[nodiscard]] std::size_t ring_loop_of(std::span<const Frame> walked) noexcept
+{
+	std::size_t at = 0;
+	while (at < walked.size() && !named(walked[at], "vkr_ring_thread"))
+		++at;
+	return at;
+}
+
+/* Which write of the record a hold this long is in: it is written when it is
+ * kept, at the stall's two times, and every second_record_ns after. */
+[[nodiscard]] std::uint64_t hold_write(std::uint64_t held_ns) noexcept
+{
+	return held_ns >= second_record_ns ?
+		1 + held_ns / second_record_ns :
+		held_ns >= first_record_ns ? 1 : 0;
 }
 
 } // namespace
 
-void keep_frames(Stack &stack, std::span<const Frame> walked) noexcept
+std::optional<std::uint32_t> ring_of(std::string_view name) noexcept
 {
+	constexpr std::string_view prefix = "vkr-ring-";
+	if (!name.starts_with(prefix))
+		return std::nullopt;
+	name.remove_prefix(prefix.size());
+	std::uint32_t context = 0;
+	const auto [end, error] = std::from_chars(
+		name.data(), name.data() + name.size(), context);
+	if (error != std::errc{} || end != name.data() + name.size())
+		return std::nullopt;
+	return context;
+}
+
+bool ring_in_command(std::span<const Frame> walked) noexcept
+{
+	const std::size_t loop = ring_loop_of(walked);
+	if (loop == walked.size())
+		return walked.size() >= stack_walk_limit;
+	/* A command is run by a call into the renderer; between commands the
+	 * ring thread is in itself and the system's waits, or in the C11
+	 * calls it did not inline. */
+	for (std::size_t index = 0; index < loop; ++index)
+		if (!walked[index].system &&
+		    !same_name(walked[index],
+			    {"cnd_wait", "mtx_lock", "thrd_yield",
+				    "vkr_ring_relax"}))
+			return true;
+	return false;
+}
+
+bool in_metal_compile(std::span<const Frame> walked) noexcept
+{
+	for (const Frame &frame : walked) {
+		if (same_name(frame,
+			    {"mtl_new_library", "mtl_new_render_pipeline",
+				    "mtl_new_compute_pipeline_state"}))
+			return true;
+		if (!frame.system || frame.symbol == nullptr)
+			continue;
+		const std::string_view symbol{frame.symbol};
+		if (symbol.find("MTLCompiler") != std::string_view::npos ||
+		    symbol.find("MTLLibraryBuilder") != std::string_view::npos)
+			return true;
+	}
+	return false;
+}
+
+Stack ring_stack(std::span<const Frame> walked, bool waiting) noexcept
+{
+	Stack stack{};
+	stack.taken = true;
+	stack.waiting = waiting;
+	keep_frames(stack, walked.first(ring_loop_of(walked)));
+	return stack;
+}
+
+void keep_frames(Stack &stack, std::span<const Frame> walked,
+	std::size_t head, std::size_t limit) noexcept
+{
+	limit = std::min(limit, stack.frames.size());
+	head = std::min(head, limit);
 	std::size_t own = 0;
 	while (own < walked.size() && walked[own].system)
 		++own;
 	/* Nothing to leave out, or nothing further to reach. */
-	const bool deep = walked.size() > stack.frames.size() &&
-		own > stack_head_frames && own < walked.size();
-	const std::size_t head = deep ? stack_head_frames :
-		std::min(walked.size(), stack.frames.size());
-	std::copy_n(walked.begin(), head, stack.frames.begin());
-	stack.count = head;
+	const bool deep = walked.size() > limit && own > head &&
+		own < walked.size();
+	const std::size_t kept = deep ? head : std::min(walked.size(), limit);
+	std::copy_n(walked.begin(), kept, stack.frames.begin());
+	stack.count = kept;
 	stack.gap_at = 0;
 	stack.omitted = 0;
 	if (!deep)
 		return;
-	stack.gap_at = head;
-	stack.omitted = own - head;
+	stack.gap_at = kept;
+	stack.omitted = own - kept;
 	for (std::size_t index = own;
-	     index < walked.size() && stack.count < stack.frames.size(); ++index)
+	     index < walked.size() && stack.count < limit; ++index)
 		stack.frames[stack.count++] = walked[index];
 }
+
+std::optional<Queue> queue_of(std::string_view name) noexcept
+{
+	if (const std::size_t colon = name.rfind(':');
+	    colon != std::string_view::npos)
+		name.remove_prefix(colon + 1);
+	const std::size_t digits = name.find_first_of("0123456789");
+	if (digits == std::string_view::npos ||
+	    name.find_first_not_of("0123456789", digits) !=
+		    std::string_view::npos)
+		return std::nullopt;
+	const std::string_view queue = name.substr(0, digits);
+	if (queue == "gdrv")
+		return Queue::threaded_context;
+	if (queue == "zfq")
+		return Queue::submit;
+	if (queue == "zcfq" || queue == "zcq")
+		return Queue::pipeline_cache;
+	return std::nullopt;
+}
+
+bool at_a_job(std::span<const Frame> walked) noexcept
+{
+	/* The driver's innermost frame below the calls it blocks in. */
+	const Frame *own = nullptr;
+	bool loop = false;
+	for (const Frame &frame : walked) {
+		if (own == nullptr && !frame.system &&
+		    !named(frame, "cnd_wait") && !named(frame, "mtx_lock"))
+			own = &frame;
+		loop = loop || named(frame, "util_queue_thread_func");
+	}
+	if (!loop)
+		return walked.size() >= stack_walk_limit;
+	return own != nullptr && !named(*own, "util_queue_thread_func");
+}
+
+Stack peer_stack(std::span<const Frame> walked, bool waiting) noexcept
+{
+	std::size_t end = 0;
+	while (end < walked.size() &&
+	       !named(walked[end], "util_queue_thread_func"))
+		++end;
+	Stack stack{};
+	stack.taken = true;
+	stack.waiting = waiting;
+	keep_frames(stack, walked.first(end), peer_head_frames,
+		peer_frame_limit);
+	return stack;
+}
+
+bool waits_for_queue(const Stack &stack) noexcept
+{
+	/* The fence of a job, or room in a full queue. An enqueue is also
+	 * passed through without waiting: it waits for room only while the
+	 * thread waits in a condition wait inside it. */
+	bool condition = false;
+	for (std::size_t index = 0; stack.taken && index < stack.count;
+	     ++index) {
+		const Frame &frame = stack.frames[index];
+		if (named(frame, "_util_queue_fence_wait") ||
+		    named(frame, "_util_queue_fence_wait_timeout") ||
+		    (stack.waiting && condition &&
+			    named(frame, "util_queue_add_job_locked")))
+			return true;
+		condition = condition || named(frame, "cnd_wait");
+	}
+	return false;
+}
+
+namespace {
+
+/* The thread's stack, and the driver's threads when it waits for one. */
+void sample_with_peers(std::uint32_t thread, Probe &probe, Stack &stack,
+	Peers &peers) noexcept
+{
+	stack = probe.sample(thread);
+	peers = Peers{};
+	if (!waits_for_queue(stack))
+		return;
+	peers.looked = true;
+	peers.busy = probe.sample_busy_queue_threads(thread, peers.found);
+	peers.count = std::min(peers.busy, peers.found.size());
+}
+
+} // namespace
 
 bool Log::collect_long_calls(std::uint64_t now_ns,
 	const GraphicsWaitSnapshot &seen, const GraphicsWaitFigures &figures,
 	Probe &probe) noexcept
 {
-	/* A call that will be kept is sampled once, while it still runs. */
-	const GraphicsCall &call = seen.call;
-	if (call.activity != GraphicsActivity::idle &&
-	    since(now_ns, call.startNs) >= graphicsLongCallNs &&
-	    sampled_start_ != call.startNs && figures.serviceThread() != 0) {
-		sampled_start_ = call.startNs;
-		sampled_ = probe.sample(figures.serviceThread());
-	}
-	/* What the figures no longer keep is gone. */
+	/* The finished calls take their samples first, before a call in progress
+	 * takes the sample's place. What the figures no longer keep is gone. */
 	if (seen.longCalls > long_seen_ + graphicsLongCalls)
 		long_seen_ = seen.longCalls - graphicsLongCalls;
 	bool changed = false;
@@ -396,14 +702,208 @@ bool Log::collect_long_calls(std::uint64_t now_ns,
 		const auto found = figures.longCall(long_seen_);
 		if (!found)
 			continue;
+		const bool sampled = found->call.startNs == sampled_start_;
 		LongCall &kept = long_[long_total_ % long_.size()];
 		kept = LongCall{.call = *found,
 			.ended_utc_ms = found->endedWallMs,
-			.stack = found->call.startNs == sampled_start_ ? sampled_ :
-								 Stack{}};
+			.stack = sampled ? sampled_ : Stack{},
+			.peers = sampled ? sampled_peers_ : Peers{}};
 		++long_total_;
 		changed = true;
 	}
+	/* A call that will be kept is sampled once, while it still runs. */
+	const GraphicsCall &call = seen.call;
+	const std::uint32_t service = figures.serviceThread();
+	if (call.activity != GraphicsActivity::idle &&
+	    sampled_start_ != call.startNs && service != 0) {
+		const std::uint64_t age = since(now_ns, call.startNs);
+		if (age >= graphicsLongCallNs) {
+			sampled_start_ = call.startNs;
+			sample_with_peers(service, probe, sampled_,
+				sampled_peers_);
+		} else if (age >= graphicsLongCallNs - sample_lead_ns) {
+			look_at(call.startNs + graphicsLongCallNs);
+		}
+	}
+	return changed;
+}
+
+void Log::look_at(std::uint64_t at_ns) noexcept
+{
+	if (due_ns_ == 0 || at_ns < due_ns_)
+		due_ns_ = at_ns;
+}
+
+RingHold *Log::hold_of(const Ring &ring) noexcept
+{
+	if (ring.hold == 0)
+		return nullptr;
+	RingHold &kept = holds_[(ring.hold - 1) % holds_.size()];
+	return kept.number == ring.hold ? &kept : nullptr;
+}
+
+bool Log::end_hold(Ring &ring, Hold how) noexcept
+{
+	RingHold *kept = hold_of(ring);
+	ring.hold = 0;
+	if (kept == nullptr)
+		return false;
+	kept->state = how;
+	return true;
+}
+
+bool Log::follow_ring(Ring &ring, const RingThread &thread,
+	std::uint64_t now_ns, bool paused, bool resumed, Probe &probe) noexcept
+{
+	bool changed = false;
+	if (thread.cpu_ns != ring.cpu_ns) {
+		changed = end_hold(ring, Hold::went_on);
+		ring.cpu_ns = thread.cpu_ns;
+		ring.since_ns = now_ns;
+		ring.sampled = false;
+	}
+	/* Time the process did not run, or the guest was paused for, is no
+	 * time in a command. One found between commands stays so. */
+	if ((paused || resumed) && (!ring.sampled || ring.hold != 0)) {
+		changed = end_hold(ring, Hold::unseen) || changed;
+		ring.since_ns = now_ns;
+		ring.sampled = false;
+	}
+	if (paused)
+		return changed;
+	if (ring.hold != 0) {
+		rings_quiet_ = false;
+		if (RingHold *kept = hold_of(ring)) {
+			const std::uint64_t held = since(now_ns, ring.since_ns);
+			changed = hold_write(held) != hold_write(kept->held_ns) ||
+				changed;
+			kept->held_ns = held;
+		}
+		return changed;
+	}
+	if (ring.sampled)
+		return changed;
+	rings_quiet_ = false;
+	const std::uint64_t age = since(now_ns, ring.since_ns);
+	if (age < ring_hold_ns) {
+		if (age >= ring_hold_ns - sample_lead_ns)
+			look_at(ring.since_ns + ring_hold_ns);
+		return changed;
+	}
+	/* One that is runnable has not waited: it may yet prove to. */
+	if (!thread.waiting)
+		return changed;
+	const RingSample sample = probe.sample_ring(thread);
+	/* One sample for each stillness, whether or not it could be taken. A
+	 * thread that has run since it was read gives none, and its CPU time
+	 * starts it anew at the next look. */
+	ring.sampled = true;
+	if (!sample.stack.taken || !sample.stack.waiting || !sample.in_command)
+		return changed;
+	RingHold &kept = holds_[hold_total_ % holds_.size()];
+	kept = RingHold{.number = ++hold_total_,
+		.thread = ring.thread,
+		.context = thread.context,
+		.since_ns = ring.since_ns,
+		.held_ns = age,
+		.noticed_utc_ms = probe.wall_ms(),
+		.state = Hold::held,
+		.compile = sample.compile,
+		.stack = sample.stack};
+	ring.hold = kept.number;
+	return true;
+}
+
+bool Log::keep_rings(std::span<const RingThread> found, std::uint64_t now_ns,
+	Probe &probe) noexcept
+{
+	bool changed = false;
+	for (std::size_t index = 0; index < ring_count_; ++index)
+		rings_[index].seen = false;
+	/* One already followed has a hold on its port of its own. */
+	for (const RingThread &thread : found)
+		for (std::size_t index = 0; index < ring_count_; ++index)
+			if (rings_[index].port == thread.port) {
+				rings_[index].seen = true;
+				probe.release_ring_thread(thread.port);
+			}
+	std::size_t kept = 0;
+	for (std::size_t index = 0; index < ring_count_; ++index) {
+		if (rings_[index].seen) {
+			rings_[kept++] = rings_[index];
+		} else {
+			changed = end_hold(rings_[index], Hold::unseen) ||
+				changed;
+			probe.release_ring_thread(rings_[index].port);
+		}
+	}
+	ring_count_ = kept;
+	for (const RingThread &thread : found) {
+		bool known = false;
+		for (std::size_t index = 0; index < ring_count_; ++index)
+			known = known || rings_[index].port == thread.port;
+		/* Those followed are all among the found, which are no more
+		 * than there is room for. */
+		if (known)
+			continue;
+		rings_[ring_count_++] = Ring{.port = thread.port,
+			.context = thread.context,
+			.thread = ++ring_threads_total_,
+			.cpu_ns = thread.cpu_ns,
+			.since_ns = now_ns};
+	}
+	return changed;
+}
+
+bool Log::follow_rings(std::uint64_t now_ns, const GraphicsWaitSnapshot &seen,
+	Probe &probe) noexcept
+{
+	const bool resumed = rings_looked_ns_ != 0 &&
+		since(now_ns, rings_looked_ns_) > ring_gap_ns;
+	rings_looked_ns_ = now_ns;
+	rings_quiet_ = true;
+	/* A ring thread is a Vulkan context's: with none of those and none
+	 * followed there is nothing to look for. */
+	if (seen.venusContexts == 0 && ring_count_ == 0) {
+		ring_finds_ = 0;
+		return false;
+	}
+	if (seen.venusRingChanges != ring_changes_) {
+		ring_changes_ = seen.venusRingChanges;
+		ring_finds_ = ring_find_looks;
+	}
+	/* The followed threads are read by their ports. A sweep of the
+	 * process's threads, which costs far more, is made only after the
+	 * rings may have changed or one of them could not be read. */
+	std::array<RingThread, ring_limit> found{};
+	std::size_t count = ring_count_;
+	bool find = ring_finds_ != 0;
+	for (std::size_t index = 0; !find && index < ring_count_; ++index) {
+		found[index] = {.port = rings_[index].port,
+			.context = rings_[index].context};
+		find = !probe.read_ring_thread(found[index]);
+	}
+	bool changed = false;
+	if (find) {
+		if (ring_finds_ != 0)
+			--ring_finds_;
+		count = std::min(
+			probe.find_ring_threads(found), found.size());
+		changed = keep_rings(
+			std::span{found}.first(count), now_ns, probe);
+	}
+	/* A ring thread names itself some time after it was asked for: the
+	 * watch stays up for the sweeps still owed. A guest that is paused
+	 * wakes it again when it goes on. */
+	if (ring_finds_ != 0 && seen.venusContexts != 0 && !seen.held)
+		rings_quiet_ = false;
+	for (std::size_t at = 0; at < count; ++at)
+		for (std::size_t index = 0; index < ring_count_; ++index)
+			if (rings_[index].port == found[at].port)
+				changed = follow_ring(rings_[index], found[at],
+						  now_ns, seen.held, resumed,
+						  probe) ||
+					changed;
 	return changed;
 }
 
@@ -452,9 +952,9 @@ void Log::add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
 			seen.fences.retirements[index] - idle_retired_[index];
 	made.pressure = probe.memory_pressure();
 	/* The thread of a stall that ended is no longer where it waited. */
-	if ((kind == Freeze::first || kind == Freeze::second) &&
-	    figures.serviceThread() != 0)
-		made.stack = probe.sample(figures.serviceThread());
+	const std::uint32_t service = figures.serviceThread();
+	if ((kind == Freeze::first || kind == Freeze::second) && service != 0)
+		sample_with_peers(service, probe, made.stack, made.peers);
 	if (stalls_ == 1 && first_count_ < first_.size()) {
 		first_[first_count_++] = made;
 		return;
@@ -466,6 +966,7 @@ void Log::add(Freeze kind, std::uint64_t now_ns, std::uint64_t waited_ns,
 bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	Probe &probe) noexcept
 {
+	due_ns_ = 0;
 	if (closed_)
 		return false;
 	const GraphicsWaitSnapshot seen = figures.snapshot();
@@ -476,6 +977,7 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	}
 	const auto ring = figures.readRing();
 	bool changed = collect_long_calls(now_ns, seen, figures, probe);
+	changed = follow_rings(now_ns, seen, probe) || changed;
 
 	const bool queued =
 		!seen.held && ring && ring->available != ring->used;
@@ -520,7 +1022,7 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 
 	const int kick = figures.kickDescriptor();
 	quiet_ = !open_ && queue_since_ == 0 && !fenced && !untold &&
-		seen.call.activity == GraphicsActivity::idle &&
+		rings_quiet_ && seen.call.activity == GraphicsActivity::idle &&
 		(seen.held || kick < 0 || !probe.kick_pending(kick));
 	return changed;
 }
@@ -530,6 +1032,12 @@ bool Log::close(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 {
 	bool changed = look(now_ns, figures, probe);
 	closed_ = true;
+	/* A hold still open is written as long as it got. */
+	for (std::size_t index = 0; index < ring_count_; ++index) {
+		changed = rings_[index].hold != 0 || changed;
+		probe.release_ring_thread(rings_[index].port);
+	}
+	ring_count_ = 0;
 	if (open_) {
 		GraphicsWaitSnapshot seen = figures.snapshot();
 		for (int again = 0; seen.torn() && again < 3; ++again)
@@ -571,6 +1079,18 @@ const LongCall &Log::long_call(std::size_t index) const noexcept
 	return long_[(oldest + index) % long_.size()];
 }
 
+std::size_t Log::ring_hold_count() const noexcept
+{
+	return static_cast<std::size_t>(
+		std::min<std::uint64_t>(hold_total_, holds_.size()));
+}
+
+const RingHold &Log::ring_hold(std::size_t index) const noexcept
+{
+	const std::uint64_t oldest = hold_total_ - ring_hold_count();
+	return holds_[(oldest + index) % holds_.size()];
+}
+
 std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 	std::int64_t now_unix) const noexcept
 {
@@ -585,15 +1105,29 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 		.text("\nSeconds below are counted from the guest's start and, like "
 		      "the durations, leave out time the device slept.\nstalls: ");
 	count(text, stalls_).text(", service calls of 1 s or longer: ");
-	count(text, long_total_).text("\n");
+	count(text, long_total_);
+	if (hold_total_ != 0) {
+		text.text(", ring threads in one command for 1 s or longer: ");
+		count(text, hold_total_);
+	}
+	text.text("\n");
 
 	char entry[entry_bytes];
-	/* The slow calls' own lines are kept room for: they are short, and say
-	 * how long the longest calls were whatever else is left out. */
+	/* The own lines of the slow calls and of the held ring threads are kept
+	 * room for: they are short, and say how long the longest were whatever
+	 * else is left out. */
 	std::size_t reserved = 0;
+	for (std::size_t index = 0; index < ring_hold_count(); ++index) {
+		FixedText made{entry, sizeof(entry)};
+		Listed none{};
+		ring_entry(made, ring_hold(index), start_ns_, Detail::none,
+			none);
+		reserved += made.size();
+	}
 	for (std::size_t index = 0; index < long_count(); ++index) {
 		FixedText made{entry, sizeof(entry)};
-		long_entry(made, long_call(index), start_ns_, false);
+		Listed none{};
+		long_entry(made, long_call(index), start_ns_, Detail::none, none);
 		reserved += made.size();
 	}
 	const auto append = [&text, capacity, &entry, &reserved](
@@ -604,33 +1138,50 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 		return true;
 	};
 	/* The first stall's records in order, then the later ones and the slow
-	 * calls newest first: what a full slot leaves out is the oldest. */
-	const Stack *listed = nullptr;
+	 * calls newest first: what a full slot leaves out is the oldest. An
+	 * entry that does not fit with its stacks is written with fewer. */
+	constexpr Detail details[] = {
+		Detail::full, Detail::service_thread, Detail::none};
+	Listed listed{};
+	const auto append_entry = [&](const auto &write) {
+		for (const Detail detail : details) {
+			FixedText made{entry, sizeof(entry)};
+			Listed with = listed;
+			write(made, detail, with);
+			if (append(made)) {
+				listed = with;
+				return;
+			}
+		}
+	};
 	const auto append_record = [&](const Record &kept) {
-		FixedText made{entry, sizeof(entry)};
-		record_entry(made, kept, start_ns_, listed);
-		if (append(made) && kept.stack.taken)
-			listed = &kept.stack;
+		append_entry([&](FixedText &made, Detail detail, Listed &with) {
+			record_entry(made, kept, start_ns_, detail, with);
+		});
 	};
 	for (std::size_t index = 0; index < first_count_; ++index)
 		append_record(first_[index]);
 	for (std::size_t index = record_count(); index > first_count_; --index)
 		append_record(record(index - 1));
+	for (std::size_t index = ring_hold_count(); index > 0; --index) {
+		const RingHold &kept = ring_hold(index - 1);
+		FixedText shortest{entry, sizeof(entry)};
+		Listed none{};
+		ring_entry(shortest, kept, start_ns_, Detail::none, none);
+		reserved -= std::min(reserved, shortest.size());
+		append_entry([&](FixedText &made, Detail detail, Listed &with) {
+			ring_entry(made, kept, start_ns_, detail, with);
+		});
+	}
 	for (std::size_t index = long_count(); index > 0; --index) {
 		const LongCall &kept = long_call(index - 1);
-		FixedText shorter{entry, sizeof(entry)};
-		long_entry(shorter, kept, start_ns_, false);
-		reserved -= std::min(reserved, shorter.size());
-		FixedText made{entry, sizeof(entry)};
-		long_entry(made, kept, start_ns_, true, listed);
-		if (append(made)) {
-			if (kept.stack.taken)
-				listed = &kept.stack;
-		} else {
-			FixedText again{entry, sizeof(entry)};
-			long_entry(again, kept, start_ns_, false);
-			append(again);
-		}
+		FixedText shortest{entry, sizeof(entry)};
+		Listed none{};
+		long_entry(shortest, kept, start_ns_, Detail::none, none);
+		reserved -= std::min(reserved, shortest.size());
+		append_entry([&](FixedText &made, Detail detail, Listed &with) {
+			long_entry(made, kept, start_ns_, detail, with);
+		});
 	}
 	slot[text.size()] = '\0';
 	return text.size();

@@ -16,9 +16,10 @@ from each image.
     capture-screens.py --list
 
 `--language` runs the Preview in one of Andarium's languages (en, zh-Hans,
-zh-Hant, ja, es, ar): the launch carries `-AppleLanguages` and `-AppleLocale`, the
-file names and the manifest name the language, and the Simulator's own
-language stays as it is. Without it the Simulator's language decides.
+zh-Hant, ja, es, ar, ru, tr, uk, de, fr, vi, pt-BR, pl, ko): the launch carries
+`-AppleLanguages` and `-AppleLocale`, the file names and the manifest name the
+language, and the Simulator's own language stays as it is. Without it the
+Simulator's language decides.
 
 One run at a time captures into a directory: the runs would share the
 screenshots' working files and read and write manifest.json. A second run into
@@ -99,6 +100,15 @@ LANGUAGES = {
     "ja": "ja_JP",
     "es": "es_ES",
     "ar": "ar_AE",
+    "ru": "ru_RU",
+    "tr": "tr_TR",
+    "uk": "uk_UA",
+    "de": "de_DE",
+    "fr": "fr_FR",
+    "vi": "vi_VN",
+    "pt-BR": "pt_BR",
+    "pl": "pl_PL",
+    "ko": "ko_KR",
 }
 LOCK_FILE = ".capture.lock"
 
@@ -311,7 +321,7 @@ SHOTS: list[Shot] = [
         "home-capabilities",
         "Home",
         "home-capabilities",
-        "Home scrolled to Capabilities: Location off, Microphone off, Camera off and, on an iPhone, Haptics on (their defaults); no Bluetooth LE row, as in every shipped build.",
+        "Home scrolled to Capabilities: Location off, Microphone off, Camera off and, on an iPhone, Haptics on (their defaults).",
         dark=True,
     ),
     s(
@@ -384,6 +394,79 @@ SHOTS: list[Shot] = [
         "Home",
         "home-mic-alert",
         "Turning Microphone on while iOS refuses it: the alert that offers Settings.",
+    ),
+    s(
+        "home-capabilities-clipboard",
+        "Home",
+        "home-clipboard",
+        "Capabilities with the Clipboard switch off, and the note under the group about it.",
+    ),
+    s(
+        "home-capabilities-clipboard-on",
+        "Home",
+        "home-clipboard-on",
+        "Capabilities with Clipboard on.",
+    ),
+    s(
+        "home-capabilities-clipboard-denied",
+        "Home",
+        "home-clipboard-refused",
+        "Capabilities after iOS asked about or refused reading copied text: the Clipboard row is dimmed, off, and says it is not allowed in Settings.",
+        dark=True,
+    ),
+    s(
+        "home-capabilities-clipboard-asks",
+        "Home",
+        "home-clipboard-asks",
+        "Capabilities with Clipboard on while iOS asks before each paste: the line under the row says so and leads to Settings.",
+    ),
+    s(
+        "home-clipboard-setup",
+        "Home",
+        "home-clipboard-setup",
+        "The clipboard setup's first step, after the switch: paste once and tap Allow Paste, then Settings.",
+    ),
+    s(
+        "home-clipboard-setup-asked",
+        "Home",
+        "home-clipboard-setup-asked",
+        "The clipboard setup after iOS asked: the first step is done, and Settings is what is left.",
+    ),
+    s(
+        "home-clipboard-setup-settings",
+        "Home",
+        "home-clipboard-setup-settings",
+        "The clipboard setup's Settings step alone, from the line under the Clipboard row.",
+    ),
+    s(
+        "home-clipboard-setup-denied",
+        "Home",
+        "home-clipboard-setup-denied",
+        "The clipboard setup where iOS refuses without asking: only Settings helps.",
+    ),
+    s(
+        "home-clipboard-setup-allowed",
+        "Home",
+        "home-clipboard-setup-allowed",
+        "The clipboard setup's end where text came without a question.",
+    ),
+    s(
+        "home-clipboard-setup-returned",
+        "Home",
+        "home-clipboard-setup-returned",
+        "The clipboard setup's end back from Settings: it says what to do if the setting was not changed.",
+    ),
+    s(
+        "home-clipboard-setup-later",
+        "Home",
+        "home-clipboard-setup-later",
+        "The clipboard setup's end where there was nothing to paste: iOS asks at the first copy.",
+    ),
+    s(
+        "home-clipboard-setup-copy",
+        "Home",
+        "home-clipboard-setup-copy",
+        "The clipboard setup's page with a Copy button, in Safari's view, where there was nothing to paste.",
     ),
     s(
         "home-capabilities-haptics-off",
@@ -581,60 +664,6 @@ SHOTS: list[Shot] = [
         "Home",
         "home-camera-unavailable",
         "Capabilities on a device with no camera (the Simulator, say): Camera is disabled and the note says there is no camera to share.",
-        dark=True,
-    ),
-    s(
-        "home-capabilities-bluetooth-on",
-        "Home",
-        "home-bluetooth-on",
-        "Capabilities with Bluetooth LE on, iOS having allowed it: the row between Camera and Haptics, with its note about devices that need no pairing.",
-        "-bluetoothLE",
-        "on",
-        dark=True,
-    ),
-    s(
-        "home-capabilities-bluetooth-denied",
-        "Home",
-        "home-bluetooth-denied",
-        "Capabilities after iOS refused Bluetooth or its app permission was removed: the row is dimmed and says it is not allowed in Settings.",
-        "-bluetoothLE",
-        "on",
-        dark=True,
-    ),
-    s(
-        "home-capabilities-bluetooth-alert",
-        "Home",
-        "home-bluetooth-alert",
-        "Turning Bluetooth LE on while iOS refuses Bluetooth: the alert that offers Settings.",
-        "-bluetoothLE",
-        "on",
-        dark=True,
-    ),
-    s(
-        "home-capabilities-bluetooth-restricted",
-        "Home",
-        "home-bluetooth-restricted",
-        "Capabilities on a device that restricts Bluetooth (Screen Time or a profile): the row is dimmed and says it is restricted.",
-        "-bluetoothLE",
-        "on",
-        dark=True,
-    ),
-    s(
-        "home-capabilities-bluetooth-restricted-alert",
-        "Home",
-        "home-bluetooth-restricted-alert",
-        "Turning Bluetooth LE on while the device restricts Bluetooth: the alert explains and has only OK.",
-        "-bluetoothLE",
-        "on",
-        dark=True,
-    ),
-    s(
-        "home-capabilities-bluetooth-unavailable",
-        "Home",
-        "home-bluetooth-unavailable",
-        "Capabilities on a device with no Bluetooth (the Simulator, say): Bluetooth LE is disabled and the note says there is none to share.",
-        "-bluetoothLE",
-        "on",
         dark=True,
     ),
     s(
@@ -915,6 +944,47 @@ SHOTS: list[Shot] = [
         "1.5",
     ),
     s(
+        "display-sheet-wide-on",
+        "Sheets",
+        "display-sheet-wide-on",
+        "The Display sheet of a version that offers Wide color (this one does not), on a screen that shows Display P3 and a release that names it: Color with the switch on, the default, below the resolutions.",
+        "-displayEdges",
+        "1",
+    ),
+    s(
+        "display-sheet-wide-off",
+        "Sheets",
+        "display-sheet-wide-off",
+        "The Display sheet of someone who turned Wide color off: its section below the resolutions, with its one-line note and the switch off.",
+        "-displayEdges",
+        "1",
+        dark=True,
+    ),
+    s(
+        "display-sheet-wide-screen",
+        "Sheets",
+        "display-sheet-wide-screen",
+        "The Display sheet on a screen that shows standard colors only: the Wide color switch is dimmed, shows the choice that is kept (on), and says why in the note's place.",
+        "-displayEdges",
+        "1",
+    ),
+    s(
+        "display-sheet-wide-release",
+        "Sheets",
+        "display-sheet-wide-release",
+        "The Display sheet on a release made before Wide color: the switch is dimmed and gives the same reason as a release without Screen area, that it needs a newer Android version.",
+        "-displayEdges",
+        "1",
+    ),
+    s(
+        "display-sheet-wide-simulator",
+        "Sheets",
+        "display-sheet-wide-simulator",
+        "The Display sheet in the iOS Simulator: the switch is dimmed and says it is not available there (only developers see it).",
+        "-displayEdges",
+        "1",
+    ),
+    s(
         "display-sheet-120-ipad-13",
         "Sheets",
         "display-sheet-120",
@@ -1088,15 +1158,15 @@ SHOTS: list[Shot] = [
         "whatsnew-open-unsupported",
         "What's New",
         "whatsnew-unsupported-open",
-        "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with the entries of builds 20 and 19 left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.",
+        "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with the entries of builds 27, 20 and 19 left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.",
         "-whatsNewFrom",
-        "16",
+        "25",
     ),
     s(
         "whatsnew-history",
         "What's New",
         "whatsnew-history",
-        "Info's What's New page, newest release first: the entries of 1.3 (20) are on top, above 1.2 (19)'s and build 16's notes.",
+        "Info's What's New page, newest release first: the entries of 1.4 (27) are on top, above 1.3 (20)'s, 1.2 (19)'s and build 16's notes.",
     ),
     # The update notice of a sideloaded build (Preview/UpdatePreview.swift: a made-up version file read by the real rules)
     s(
@@ -1509,6 +1579,20 @@ SHOTS: list[Shot] = [
         "Guest",
         "session-clipboard-offer",
         "The card over the running guest that offers the text just copied on this device: a caption, the system's Paste button and a close button.",
+        dark=True,
+    ),
+    s(
+        "session-clipboard-stopped",
+        "Guest",
+        "session-clipboard-stopped",
+        "The notice over the running guest that this device's copied text can no longer go to Android, with Open Settings and Not now.",
+        dark=True,
+    ),
+    s(
+        "session-clipboard-asked",
+        "Guest",
+        "session-clipboard-asked",
+        "The notice over the running guest after iOS asked about a paste during a run, with Open Settings and Not now.",
         dark=True,
     ),
     s(

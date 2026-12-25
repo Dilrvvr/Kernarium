@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 07:00:13 +0900
+Subject: [PATCH] BiometricService: no Identity Check for the guest's own
+ fingerprint sensor
+
+SettingObserver.getMandatoryBiometricsEnabledAndRequirementsSatisfiedForUser
+and isIdentityCheckActive return false, with the toggle-disabled reason,
+when ro.boot.product.hardware.sku is biometric or haptics_biometric, the
+products SystemConfig reads the fingerprint files for. isIdentityCheckActive
+returns before the test override, so a test cannot switch Identity Check
+on either. Other products are unchanged.
+
+Both PreAuthInfo paths then never drop the requested credential fallback
+or narrow the authenticators to the strong biometric. A request for
+Identity Check alone gets MANDATORY_BIOMETRIC_UNAVAILABLE_ERROR, as it
+does when the setting is off. A request for a biometric alone still never
+gains a PIN.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../server/biometrics/BiometricService.java   | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/services/core/java/com/android/server/biometrics/BiometricService.java b/services/core/java/com/android/server/biometrics/BiometricService.java
+index 2c63a5882ebd3f7e15d023fcab93df8925640648..88d6e059faec00cc05e3812ac5bc208e66f131d0 100644
+--- a/services/core/java/com/android/server/biometrics/BiometricService.java
++++ b/services/core/java/com/android/server/biometrics/BiometricService.java
+@@ -76,6 +76,7 @@ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.RemoteException;
+ import android.os.ServiceManager;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.provider.Settings;
+@@ -592,8 +593,22 @@ public class BiometricService extends SystemService {
+             }
+         }
+ 
++        /**
++         * Identity Check is not offered where the fingerprint sensor is the guest's own, the
++         * products that SystemConfig reads the fingerprint files for, whatever the settings say.
++         */
++        private static boolean isIdentityCheckOffForProduct() {
++            final String sku = SystemProperties.get("ro.boot.product.hardware.sku", "");
++            return "biometric".equals(sku) || "haptics_biometric".equals(sku);
++        }
++
+         public boolean getMandatoryBiometricsEnabledAndRequirementsSatisfiedForUser(
+                 PromptInfo promptInfo, int userId) {
++            if (isIdentityCheckOffForProduct()) {
++                promptInfo.setIdentityCheckInactiveReason(
++                        IdentityCheckInfo.IDENTITY_CHECK_TOGGLE_DISABLED);
++                return false;
++            }
+             if (!mMandatoryBiometricsEnabled.containsKey(userId)) {
+                 updateMandatoryBiometricsForAllProfiles(userId);
+             }
+@@ -649,6 +664,12 @@ public class BiometricService extends SystemService {
+          * Returns if Identity Check is active or not for the given @param userId.
+          */
+         public boolean isIdentityCheckActive(PromptInfo promptInfo, int userId) {
++            if (isIdentityCheckOffForProduct()) {
++                // Before the test override: a test cannot switch it on either.
++                promptInfo.setIdentityCheckInactiveReason(
++                        IdentityCheckInfo.IDENTITY_CHECK_TOGGLE_DISABLED);
++                return false;
++            }
+             if (mIdentityCheckStatus != null
+                     && mIdentityCheckStatus.isIdentityCheckValueForTestAvailable()) {
+                 return mIdentityCheckStatus.isIdentityCheckActive();

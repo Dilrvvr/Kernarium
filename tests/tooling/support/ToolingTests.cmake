@@ -14,7 +14,8 @@ uml_add_tooling_test(
 # The interruption runner reads a booted Simulator device's processes from
 # `ps`, whose rows of a process with multi-line arguments include lines that
 # are no process; the runner ignores them rather than failing before it runs
-# either test binary.
+# either test binary. The same test holds every interruption case to one of the
+# runner's shards.
 uml_add_tooling_test(
     NAME apple-audio-interruption-runner
     COMMAND ${Python3_EXECUTABLE} -B
@@ -40,4 +41,16 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_launcher_sample.py
     LABELS guest
     TIMEOUT 30
+)
+
+# The listing that the tree-reading tooling tests share judges the files Git
+# lists and never one it ignores (the dependency sources under external/, the
+# nested Deckarium clone, build folders), where a checkout holds such files; a
+# tree without Git is walked.
+uml_add_tooling_test(
+    NAME tooling-tracked-tree
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_tracked_tree.py
+    LABELS audit
+    TIMEOUT 60
 )

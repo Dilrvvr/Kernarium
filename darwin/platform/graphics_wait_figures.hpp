@@ -166,6 +166,13 @@ struct GraphicsWaitSnapshot final {
     std::uint32_t lastErrorReply {};
     std::uint32_t rendererErrors {};
     std::uint32_t lastRendererError {};
+    /* The Vulkan (Venus) contexts there are, and a count that moves when the
+     * renderer's ring threads may have come or gone. */
+    std::uint32_t venusContexts {};
+    std::uint64_t venusRingChanges {};
+    /* Venus contexts that were destroyed and still wait for a command of one
+     * of their rings, and so keep their memory. */
+    std::uint32_t venusEndingContexts {};
     std::uint64_t longCalls {};
     /* The call, or the fences, were being written for as long as the reader
      * looked: what it holds of that part is not to be used. */
@@ -173,6 +180,24 @@ struct GraphicsWaitSnapshot final {
     bool fencesTorn {};
 
     [[nodiscard]] bool torn() const noexcept { return callTorn || fencesTorn; }
+};
+
+/* One Venus ring thread as the renderer library reports it. The command it
+ * is in is the commandSeqno'th since the ring began; it began at
+ * commandStartNs on graphicsWaitClockNs's clock, which is 0 while the thread
+ * has none in hand; and the commands that took 100 ms or more have taken
+ * longCommandNs between them, longCommands of them, the one in hand not
+ * among them. A start that two looks see with the same number is one
+ * command, which has not ended. The number can trail the start by a command,
+ * and a ring's first command shows its start while the number is still 0, so
+ * a non-zero start does not say the number is not 0. */
+struct GraphicsRingFigures final {
+    std::uint32_t context {};
+    std::uint64_t ring {};
+    std::uint64_t commandSeqno {};
+    std::uint64_t commandStartNs {};
+    std::uint64_t longCommandNs {};
+    std::uint64_t longCommands {};
 };
 
 class GraphicsWaitFigures final {
@@ -420,6 +445,23 @@ public:
         lastRendererError_.store(code, std::memory_order_relaxed);
     }
 
+    /* The device, after a Venus context was made or went, and when the guest
+     * asked the renderer for a ring: its ring threads come and go with these
+     * and with nothing else. */
+    void noteVenusContexts(std::size_t contexts) noexcept
+    {
+        venusContexts_.store(static_cast<std::uint32_t>(contexts),
+            std::memory_order_relaxed);
+        noteVenusRingRequest();
+    }
+
+    /* The count moves after what it tells of was written, and is read
+     * before it: a reader that sees a change sees the contexts of it. */
+    void noteVenusRingRequest() noexcept
+    {
+        bump(venusRingChanges_, 1, std::memory_order_release);
+    }
+
     /* A reclaim of cached GPU memory, from whichever thread runs it; the
      * caller lets one run at a time. */
     void beginReclaim() noexcept
@@ -490,6 +532,12 @@ public:
         result.rendererErrors = rendererErrors_.load(std::memory_order_relaxed);
         result.lastRendererError =
             lastRendererError_.load(std::memory_order_relaxed);
+        result.venusRingChanges =
+            venusRingChanges_.load(std::memory_order_acquire);
+        result.venusContexts = venusContexts_.load(std::memory_order_relaxed);
+        const auto ending =
+            endingContextsSource_.load(std::memory_order_acquire);
+        result.venusEndingContexts = ending != nullptr ? ending() : 0U;
         result.longCalls = longTotal_.load(std::memory_order_acquire);
         return result;
     }
@@ -553,6 +601,42 @@ public:
         parked_.store(false, std::memory_order_seq_cst);
     }
 
+    /* Where the Venus ring threads' figures are read from: the GPU device
+     * sets it once its renderer is up and clears it when the renderer goes.
+     * The source never blocks and may be called from any thread. */
+    using RingFiguresSource =
+        std::size_t (*)(GraphicsRingFigures* out, std::size_t max) noexcept;
+
+    void setRingFiguresSource(RingFiguresSource source) noexcept
+    {
+        ringFiguresSource_.store(source, std::memory_order_release);
+    }
+
+    /* The source that is set, or none. */
+    [[nodiscard]] RingFiguresSource ringFiguresSource() const noexcept
+    {
+        return ringFiguresSource_.load(std::memory_order_acquire);
+    }
+
+    /* Where the count of ending Venus contexts is read from, set and cleared
+     * like the ring figures' source.  It never blocks and may be called from
+     * any thread. */
+    using EndingContextsSource = std::uint32_t (*)() noexcept;
+
+    void setEndingContextsSource(EndingContextsSource source) noexcept
+    {
+        endingContextsSource_.store(source, std::memory_order_release);
+    }
+
+    /* The figures of at most `max` ring threads, as many as there are; none
+     * before a source is set. */
+    [[nodiscard]] std::size_t readRingFigures(
+        GraphicsRingFigures* out, std::size_t max) const noexcept
+    {
+        const auto source = ringFiguresSource();
+        return source != nullptr ? source(out, max) : 0U;
+    }
+
 private:
     /* The fields of a call, each of them atomic. */
     struct CallCells final {
@@ -608,11 +692,11 @@ private:
     static constexpr std::uint32_t dispatchedKnownBit = 1U << 16U;
 
     static void bump(std::atomic<std::uint64_t>& counter,
-        std::uint64_t by = 1) noexcept
+        std::uint64_t by = 1,
+        std::memory_order order = std::memory_order_relaxed) noexcept
     {
         /* One writer at a time, so no read-modify-write is needed. */
-        counter.store(counter.load(std::memory_order_relaxed) + by,
-            std::memory_order_relaxed);
+        counter.store(counter.load(std::memory_order_relaxed) + by, order);
     }
 
     static void bump(std::atomic<std::uint32_t>& counter) noexcept
@@ -725,6 +809,10 @@ private:
     std::atomic<std::uint32_t> lastErrorReply_ {0};
     std::atomic<std::uint32_t> rendererErrors_ {0};
     std::atomic<std::uint32_t> lastRendererError_ {0};
+    std::atomic<std::uint32_t> venusContexts_ {0};
+    std::atomic<std::uint64_t> venusRingChanges_ {0};
+    std::atomic<RingFiguresSource> ringFiguresSource_ {nullptr};
+    std::atomic<EndingContextsSource> endingContextsSource_ {nullptr};
 
     std::atomic<std::uint64_t> reclaimCount_ {0};
     std::atomic<std::uint64_t> reclaimTotalNs_ {0};

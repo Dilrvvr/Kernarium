@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:20:34 +0900
+Subject: [PATCH] u_threaded_context: stage an image that finds its texture
+ busy
+
+tc_texture_subdata() sends a large image to a busy texture through a
+staging buffer and a buffer-to-image copy only while the queue is
+recording a render pass. Anywhere else it waits for everything queued
+and uploads the image from the calling thread, so a texture upload
+waits for whatever the driver thread is doing, a shader compile of any
+length included. With a host that serves every guest context from one
+thread that wait is every guest's.
+
+Stage the image whenever the texture is busy and the driver takes the
+copy, in a render pass or not. A texture that is idle is uploaded
+directly, as before. The staging buffer is as large as the upload reads,
+and an upload whose layout the copy cannot take, rows that do not hold
+whole texels or layers that do not hold their rows, is not staged. A
+context keeps at most 32 MiB of staging buffers waiting for its driver
+thread: beyond that an upload takes the path that waits, unless it is the
+only one. A texture that is an attachment of the render pass ends the pass
+at the copy, and the copy applies a clear of the image that is still waiting
+for the render pass first, as every other copy to or from the image does.
+GALLIUM_TC_STATS also prints how many uploads the context staged, the
+largest, and the most it held at once.
+
+A texture that another context has work on that has not reached the GPU
+is busy too. The upload waited for that work on the calling thread
+before it chose a path, and that work can be behind a compile of any
+length on the other context's driver thread. An image that is queued or
+staged now waits for it on the driver thread, as a draw does, and only
+an upload that the calling thread runs itself waits for it there.
+
+An upload whose rows overlap, a row pitch below the width of the image,
+is not staged either, and GALLIUM_TC_STATS prints how many uploads
+waited for the driver thread.
+---
+ .../auxiliary/util/u_threaded_context.c       | 106 +++++++++++++++---
+ .../auxiliary/util/u_threaded_context.h       |  14 +++
+ src/gallium/drivers/zink/zink_context.c       |  11 +-
+ 3 files changed, 114 insertions(+), 17 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index d19f5829dd2635d4584abe033f20a57e28c98326..dad51401e4a35ef3c3352adf60220ff5e402b557 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -362,8 +362,9 @@ tc_get_renderpass_info(struct threaded_context *tc)
+    return tc->renderpass_info_recording;
+ }
+ 
++/* whether the recording render pass is still open and uses the resource */
+ static bool
+-tc_check_fb_access(struct threaded_context *tc, struct pipe_resource *src, struct pipe_resource *dst)
++tc_fb_access(struct threaded_context *tc, struct pipe_resource *src, struct pipe_resource *dst)
+ {
+    bool fb_access = false;
+ 
+@@ -375,6 +376,14 @@ tc_check_fb_access(struct threaded_context *tc, struct pipe_resource *src, struc
+    }
+    fb_access |= tc->fb_resources[PIPE_MAX_COLOR_BUFS] && (tc->fb_resources[PIPE_MAX_COLOR_BUFS] == src || tc->fb_resources[PIPE_MAX_COLOR_BUFS] == dst);
+    fb_access |= tc->fb_resolve && (tc->fb_resolve == src || tc->fb_resolve == dst);
++   return fb_access;
++}
++
++static bool
++tc_check_fb_access(struct threaded_context *tc, struct pipe_resource *src, struct pipe_resource *dst)
++{
++   bool fb_access = tc_fb_access(tc, src, dst);
++
+    if (fb_access && !tc->renderpass_info_recording->ended) {
+       tc->in_renderpass = false;
+       tc->renderpass_info_recording->ended = true;
+@@ -4580,11 +4589,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
+    uint64_t size;
+    uint32_t last_row_stride;
+ 
+-   /* A large upload that finds the texture idle runs on this thread, and the
+-    * queued wait of tc_touch would come after it.
+-    */
+-   tc_touch_sync(tc, resource);
+-
+    assert(box->height >= 1);
+    assert(box->depth >= 1);
+ 
+@@ -4593,15 +4597,55 @@ tc_texture_subdata(struct pipe_context *_pipe,
+    size = (box->depth - 1) * layer_stride +
+           (box->height - 1) * (uint64_t)stride +
+           last_row_stride;
++
++   /* An image that is queued, or staged for a copy, waits for another
++    * context's work on the texture on the driver thread. Only an upload that
++    * this thread runs itself waits here, and with a host that serves every
++    * guest context from one thread that wait is every guest's: the work it
++    * waits for can be behind a shader compile of any length.
++    *
++    * A staging buffer holds what the upload really reads, and the copy needs
++    * rows of whole texels and, with more than one layer, a layer that holds
++    * its rows; an upload with another layout is not staged. A context also
++    * keeps no more than TC_MAX_STAGED_BYTES of staging buffers waiting for
++    * the driver thread, except that an upload alone may exceed it: beyond
++    * that, the upload takes the path that waits.
++    */
++   const bool queued = size <= TC_MAX_SUBDATA_BYTES;
++   const unsigned blocksize = util_format_get_blocksize(resource->format);
++   /* the rows of the upload must not overlap: Vulkan reads each of them from
++    * a row length of at least the width */
++   const bool layout_stageable =
++      (!stride || (stride >= util_format_get_stride(resource->format, box->width) &&
++                   stride % blocksize == 0)) &&
++      (box->depth == 1 ||
++       (stride && layer_stride % stride == 0 &&
++        layer_stride >= (box->height - 1) * (uint64_t)stride + last_row_stride));
++   const uint32_t staged = p_atomic_read(&tc->staged_bytes);
++   const bool stageable = !queued && resource->usage != PIPE_USAGE_STAGING &&
++                          tc->options.parse_renderpass_info && layout_stageable &&
++                          size <= INT32_MAX &&
++                          (!staged || staged + size <= TC_MAX_STAGED_BYTES);
++   const bool stage_busy = stageable && tc_touch_would_wait(tc, resource);
++   if (queued)
++      tc_touch(tc, resource);
++   else if (!stage_busy)
++      tc_touch_sync(tc, resource);
++
+    if (!size)
+       return;
+ 
++   /* A queued call, a staged copy or a sync ends a render pass that the
++    * texture is an attachment of, at that call.
++    */
++   const bool fb_access = tc->options.parse_renderpass_info && tc->in_renderpass &&
++                          tc_fb_access(tc, NULL, resource);
+    bool ended = false;
+-   if (tc->options.parse_renderpass_info && tc->in_renderpass)
++   if (queued && fb_access)
+       ended = tc_check_fb_access(tc, NULL, resource);
+ 
+    /* Small uploads can be enqueued, big uploads must sync. */
+-   if (size <= TC_MAX_SUBDATA_BYTES) {
++   if (queued) {
+       struct tc_texture_subdata *p =
+          tc_add_slot_based_call(tc, TC_CALL_texture_subdata, tc_texture_subdata, size);
+ 
+@@ -4619,29 +4663,43 @@ tc_texture_subdata(struct pipe_context *_pipe,
+       struct pipe_context *pipe = tc->pipe;
+       struct threaded_resource *tres = threaded_resource(resource);
+       unsigned unsync_usage = TC_TRANSFER_MAP_THREADED_UNSYNC | PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_WRITE;
+-      /* if the info ended here, sync so that tc_sync resets it */
+-      bool can_unsync = !ended && !tc_resource_batch_usage_test_busy(tc, resource) &&
++      /* a texture of the render pass is not written behind its back */
++      bool can_unsync = !stage_busy && !fb_access &&
++                        !tc_resource_batch_usage_test_busy(tc, resource) &&
+                         tc->options.is_resource_busy &&
+                         !tc->options.is_resource_busy(tc->pipe->screen, tres->latest, usage | unsync_usage);
+ 
+-      /* upload to staging buffer and then buf2img copy */
++      /* upload to staging buffer and then buf2img copy: a texture that is
++       * busy, in a render pass or not, takes the upload without a sync, which
++       * would wait for everything queued, a compile of any length included.
++       */
+       struct pipe_resource *pres = NULL;
+-      if (!can_unsync && resource->usage != PIPE_USAGE_STAGING &&
+-          tc->options.parse_renderpass_info && tc->in_renderpass)
+-         pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, layer_stride * box->depth);
++      if (!can_unsync && stageable)
++         pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, size);
+ 
+       if (pres) {
+          tc->base.buffer_subdata(&tc->base, pres, 0, 0, size, data);
+-         tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride, layer_stride, level, box);
++         /* the copy call ends a render pass of the texture itself */
++         tc->staging_upload_bytes = size;
++         tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride,
++                                    box->depth == 1 ? 0 : layer_stride, level, box);
++         tc->staging_upload_bytes = 0;
+          pipe_resource_reference(&pres, NULL);
+       } else {
+          /* Either the upload is not staged, or the driver had no memory for
+-          * the staging buffer: the driver uploads it directly.
++          * the staging buffer: the driver uploads it directly, after the work
++          * that is still to reach it.
+           */
++         if (stage_busy)
++            tc_touch_sync(tc, resource);
+          if (can_unsync) {
+             usage |= unsync_usage;
+          } else {
++            /* if the info ends here, sync so that tc_sync resets it */
++            if (fb_access)
++               tc_check_fb_access(tc, NULL, resource);
+             tc_sync(tc);
++            tc->num_upload_syncs++;
+             tc_use_driver_directly(tc);
+          }
+          pipe->texture_subdata(pipe, resource, level, usage, box, data,
+@@ -5874,6 +5932,8 @@ tc_launch_grid(struct pipe_context *_pipe,
+ 
+ struct tc_image_copy_buffer {
+    struct tc_call_base base;
++   /* the size of the staging buffer this copy ends the wait for, or 0 */
++   unsigned staged_bytes;
+    unsigned buffer_stride;
+    unsigned buffer_layer_stride;
+    unsigned level;
+@@ -5892,6 +5952,8 @@ tc_call_image_copy_buffer(struct pipe_context *pipe, void *call, struct tc_batch
+                            p->buffer_layer_stride, p->level, &p->box);
+    tc_drop_resource_reference(p->dst);
+    tc_drop_resource_reference(p->src);
++   if (p->staged_bytes)
++      p_atomic_add(&batch->tc->staged_bytes, (uint32_t)0 - p->staged_bytes);
+    return call_size(tc_image_copy_buffer);
+ }
+ 
+@@ -5915,6 +5977,13 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
+       tc_add_call(tc, TC_CALL_image_copy_buffer,
+                   tc_image_copy_buffer);
+ 
++   p->staged_bytes = tc->staging_upload_bytes;
++   if (p->staged_bytes) {
++      const uint32_t now = p_atomic_add_return(&tc->staged_bytes, p->staged_bytes);
++      tc->peak_staged_bytes = MAX2(tc->peak_staged_bytes, now);
++      tc->num_staged_uploads++;
++      tc->largest_staged_upload = MAX2(tc->largest_staged_upload, p->staged_bytes);
++   }
+    if (dst->target == PIPE_BUFFER)
+       tc_buffer_disable_cpu_storage(&tbuf->b);
+    bool ended = false;
+@@ -6934,6 +7003,11 @@ tc_destroy(struct pipe_context *_pipe)
+                  tc->num_buffer_lists, TC_MAX_BUFFER_LISTS);
+          fprintf(stderr, "tc: %u empty flushes skipped\n", tc->num_skipped_flushes);
+          fprintf(stderr, "tc: %u batches flushed by a trim\n", tc->num_trim_flushes);
++         fprintf(stderr, "tc: %u staged uploads, largest %u bytes, at most %u bytes at once\n",
++                 tc->num_staged_uploads, tc->largest_staged_upload,
++                 tc->peak_staged_bytes);
++         fprintf(stderr, "tc: %u uploads waited for the driver thread\n",
++                 tc->num_upload_syncs);
+       }
+    }
+ 
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index c3d5fd677494b2cf43951d1ef0064c7538d37282..13010c903de5d1fdb328c945febb1d71306a25dd 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -308,6 +308,11 @@ struct tc_epoch;
+  */
+ #define TC_MAX_SUBDATA_BYTES        320
+ 
++/* What a context keeps in staging buffers for the driver thread to copy from:
++ * beyond this an upload takes the path that waits, unless it is alone.
++ */
++#define TC_MAX_STAGED_BYTES         (32u << 20)
++
+ enum tc_binding_type {
+    TC_BINDING_VERTEX_BUFFER,
+    TC_BINDING_STREAMOUT_BUFFER,
+@@ -800,6 +805,15 @@ struct threaded_context {
+     * ago, in a full ring), and buffer_list_predecessor the one before.
+     */
+    unsigned num_batches, num_buffer_lists;
++   /* the bytes of staging buffers queued for the driver thread to copy; the
++    * copy ends the wait of each, and the size of the staging buffer a copy
++    * that tc_texture_subdata queues now has
++    */
++   uint32_t staged_bytes;
++   unsigned staging_upload_bytes;
++   unsigned num_staged_uploads, largest_staged_upload, peak_staged_bytes;
++   /* texture uploads that waited for the driver thread */
++   unsigned num_upload_syncs;
+    uint8_t batch_successor[TC_MAX_BATCHES];
+    uint8_t buffer_list_successor[TC_MAX_BUFFER_LISTS];
+    uint8_t buffer_list_predecessor[TC_MAX_BUFFER_LISTS];
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index be5a7dd296112a7de0e0acd35e6d7bf145a9185b..158005dbed8a4ed1aae65b962414e8a56ac5b31e 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -5688,7 +5688,16 @@ zink_image_copy_buffer(struct pipe_context *pctx,
+                            buffer_layer_stride / buffer_stride * util_format_get_blockheight(img->format) :
+                            util_format_get_nblocksy(img->format, box->height);
+ 
+-   zink_copy_image_buffer(zink_context(pctx), zink_resource(pdst), zink_resource(psrc),
++   /* a clear of the image that is still waiting for a render pass comes first,
++    * as it does for a map or a copy of the image: the copy is recorded ahead of
++    * the render pass, whose clear would otherwise overwrite it
++    */
++   struct zink_context *ctx = zink_context(pctx);
++   if (img == pdst)
++      zink_fb_clears_apply_or_discard(ctx, img, zink_rect_from_box(box), box->z, box->depth, false);
++   else
++      zink_fb_clears_apply_region(ctx, img, zink_rect_from_box(box), box->z, box->depth);
++   zink_copy_image_buffer(ctx, zink_resource(pdst), zink_resource(psrc),
+                           buffer_offset, stride, layer_stride, level, box, 0);
+    if (zink_resource(img)->fb_bind_count)
+       zink_context(pctx)->rp_tc_info_updated = true;

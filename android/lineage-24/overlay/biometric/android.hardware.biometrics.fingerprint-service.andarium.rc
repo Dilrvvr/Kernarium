@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# The fingerprint HAL exists only on a device whose host approves scans: the host passes
+# androidboot.product.hardware.sku=biometric (or haptics_biometric on a device with haptics), the
+# ODM manifest of that SKU declares the HAL, and nothing else declares or starts one. Without the
+# SKU no process runs, Android sees no sensor, and nothing listens on the port. The service runs
+# as system because the per-user fpdata directory belongs to system (mode 0700), holds only the
+# capability that port 706 needs, and has no interface line: the sensor registers itself once its
+# port is bound, so a failed bind leaves no registration to wait for.
+service vendor.fingerprint-andarium /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.andarium
+    class hal
+    user system
+    group system
+    capabilities NET_BIND_SERVICE
+    oneshot
+    disabled
+
+on boot && property:ro.boot.product.hardware.sku=biometric
+    enable vendor.fingerprint-andarium
+    start vendor.fingerprint-andarium
+
+on boot && property:ro.boot.product.hardware.sku=haptics_biometric
+    enable vendor.fingerprint-andarium
+    start vendor.fingerprint-andarium

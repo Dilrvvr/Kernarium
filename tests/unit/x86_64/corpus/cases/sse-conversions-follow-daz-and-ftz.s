@@ -51,6 +51,7 @@ _start:
 	emms
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 flush_up:
 	.long 0xdfc0

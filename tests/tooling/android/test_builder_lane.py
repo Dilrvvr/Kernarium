@@ -987,6 +987,45 @@ def sms_policy_fixture(
     vendor = camera_rule
     if variant == "clipboard-camera-repeated-outside-vendor":
         ext += camera_rule
+    # The fingerprint sensor's rules (overlay/sepolicy/vendor/hal_fingerprint_default.te) as the compiler writes
+    # them: the capability that port 706 needs, which the sensor and the platform's early-VM launchers alone hold
+    # among the types that may bind a vsock socket; the private token service of the KeyMint process, a service type
+    # that only that process may add and the sensor may find; and the sensor's binder call to that process.
+    plat += "(allow early_virtmgr_vendor self (capability (net_bind_service)))\n"
+    if variant != "fingerprint-no-capability":
+        vendor += "(allow hal_fingerprint_default self (capability (net_bind_service)))\n"
+        vendor += "(allow hal_fingerprint_default self (cap_userns (net_bind_service)))\n"
+    if variant == "fingerprint-capability-for-another-binder":
+        vendor += "(allow kernarium_gamepad self (capability (net_bind_service)))\n"
+    if variant != "fingerprint-token-service-not-a-service-type":
+        vendor += "(typeattributeset service_manager_type (kernarium_fingerprint_tokens_service))\n"
+    if variant != "fingerprint-token-service-not-found":
+        vendor += "(allow hal_fingerprint_default kernarium_fingerprint_tokens_service (service_manager (find)))\n"
+    if variant != "fingerprint-token-service-not-added":
+        vendor += "(allow hal_keymint_default kernarium_fingerprint_tokens_service (service_manager (add find)))\n"
+    if variant == "fingerprint-token-service-added-by-another":
+        vendor += (
+            "(allow system_server kernarium_fingerprint_tokens_service (service_manager (add)))\n"
+        )
+    if variant != "fingerprint-no-binder-call":
+        vendor += "(allow hal_fingerprint_default hal_keymint_default (binder (call transfer)))\n"
+    # An application domain beside the reviewed principals: it finds the token service, or calls either binder.
+    for app_variant, app_rule in (
+        (
+            "fingerprint-token-service-found-by-an-app",
+            "(allow untrusted_app kernarium_fingerprint_tokens_service (service_manager (find)))\n",
+        ),
+        (
+            "fingerprint-keymint-called-by-an-app",
+            "(allow untrusted_app hal_keymint_default (binder (call transfer)))\n",
+        ),
+        (
+            "fingerprint-sensor-called-by-an-app",
+            "(allow untrusted_app hal_fingerprint_default (binder (call transfer)))\n",
+        ),
+    ):
+        if variant == app_variant:
+            vendor += app_rule
     sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
     property_context += (
         "\n".join(
@@ -1567,6 +1606,42 @@ def speech_apk_fixture(binary_xml, variant: str | None, *, page: bool) -> bytes:
         "page-meta-data": (element("meta-data", (("name", "x"), ("value", "y"))),),
     }.get(variant, ())
     components = [element("service", service, (intent, metadata))]
+    if page:
+        # The two activities Android's Text-to-speech settings ask of the engine; a variant breaks the first.
+        for index, (name, action) in enumerate(
+            (
+                (".SpeechVoiceDataActivity", "android.speech.tts.engine.CHECK_TTS_DATA"),
+                (".SpeechSampleTextActivity", "android.speech.tts.engine.GET_SAMPLE_TEXT"),
+            )
+        ):
+            answer = {"name": name, "exported": True, "directBootAware": True}
+            filter_action = action
+            if index == 0:
+                answer.update(
+                    {
+                        "answer-unexported": {"exported": False},
+                        "answer-not-direct-boot": {"directBootAware": False},
+                        "answer-disabled": {"enabled": False},
+                        "answer-permission": {"permission": "android.permission.BIND_TEXT_SERVICE"},
+                        "answer-label": {"label": "Data"},
+                    }.get(variant, {})
+                )
+                if variant == "answer-wrong-action":
+                    filter_action = "android.speech.tts.engine.INSTALL_TTS_DATA"
+            filter_children = [
+                element("action", (("name", filter_action),)),
+                element("category", (("name", "android.intent.category.DEFAULT"),)),
+            ]
+            if index == 0 and variant == "answer-second-action":
+                filter_children.append(element("action", (("name", "android.intent.action.VIEW"),)))
+            if not (index == 0 and variant == "answer-missing"):
+                components.append(
+                    element(
+                        "activity",
+                        tuple(answer.items()),
+                        (element("intent-filter", (), tuple(filter_children)),),
+                    )
+                )
     if page and variant != "page-missing":
         components.append(element("activity", tuple(activity.items()), inside))
     if variant == "page-second":
@@ -2144,107 +2219,178 @@ def corrupt_archive_member(path: Path, name: str) -> None:
     path.write_bytes(bytes(data))
 
 
-def verify_target_files_fixtures(verifier: Path) -> None:
+def canonical_rejection_key(value: object) -> str:
+    """Stable key for target-files rejection options across 2 s ZIP time boundaries.
+
+    ZipFile.writestr stamps local time at two-second resolution into archive bytes,
+    so deduplicating by raw bytes splits identical synthetic APKs/APEXes when a
+    shard crosses a boundary and shifts later shard indices.
+    """
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                f"{key!r}:{canonical_rejection_key(item)}" for key, item in sorted(value.items())
+            )
+            + "}"
+        )
+    if isinstance(value, (list, tuple)):
+        return (
+            f"{type(value).__name__}("
+            + ",".join(canonical_rejection_key(item) for item in value)
+            + ")"
+        )
+    if isinstance(value, bytes) and value[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(value)) as archive:
+                entries = [
+                    (
+                        info.filename,
+                        info.compress_type,
+                        info.external_attr,
+                        info.internal_attr,
+                        info.flag_bits,
+                        info.create_system,
+                        info.extra,
+                        info.comment,
+                        archive.read(info),
+                    )
+                    for info in archive.infolist()
+                ]
+            return f"zip:{entries!r}"
+        except zipfile.BadZipFile:
+            pass
+    return repr(value)
+
+
+def verify_target_files_fixtures(
+    verifier: Path,
+    shard: tuple[int, int] = (0, 1),
+    *,
+    list_only: bool = False,
+) -> None:
+    """Verify the target-files verifier against its fixtures.
+
+    A shard (INDEX, COUNT) runs the rejection cases whose place is INDEX modulo COUNT; the first
+    shard also runs the accepted archives and the checks that state the command line, which
+    are a few dozen runs against more than a thousand rejections. The shards together run every
+    case once.
+    """
+    shard_index, shard_count = shard
+    first_shard = shard_index == 0
+
+    def first_only(group: str) -> bool:
+        """Whether this run makes a group of checks that only the first shard makes; a listing
+        names the group there and makes nothing."""
+        if first_shard and list_only:
+            print(f"first-shard:{group}")
+        return first_shard and not list_only
+
     sys.path.insert(0, str(verifier.parent))
     from release_common import BUILD_VARIANTS, configured_build_variant
     import camera_layouts
 
     tool = load_tool(verifier)
-    # Init's tokens: what the motion-property guard compares, and what it must not mistake for a command.
-    for text, commands in (
-        (
-            "on boot\n    setprop ro.boot.kernarium.compass 1  # a host\n",
-            [["on", "boot"], ["setprop", "ro.boot.kernarium.compass", "1"]],
-        ),
-        (
-            'setprop "ro.boot.kernarium.compass" 1\n',
-            [["setprop", "ro.boot.kernarium.compass", "1"]],
-        ),
-        (
-            '"setprop" ro.boot.kernarium.orientation 1\n',
-            [["setprop", "ro.boot.kernarium.orientation", "1"]],
-        ),
-        (
-            "setprop \\\n    ro.boot.kernarium.compass \\\n 1\n",
-            [["setprop", "ro.boot.kernarium.compass", "1"]],
-        ),
-        ("# setprop ro.boot.kernarium.compass 1\n", []),
-        ('setprop persist.x "a b" #c\n', [["setprop", "persist.x", "a b"]]),
-        ('setprop "$marker" 1\n', [["setprop", "$marker", "1"]]),
-        ("setprop\r\n  ro.x 1\r\n", [["setprop"], ["ro.x", "1"]]),
-    ):
-        if tool.init_commands(text) != commands:
-            fail(f"init_commands({text!r}) is {tool.init_commands(text)}, not {commands}")
-    # The scan of a policy's CIL rules decodes nothing (a query decodes the names it compares, when it
-    # compares them, so a rule it never reaches may hold any byte), and it takes the rule patterns of the
-    # file, neverallow and allow rules: three groups (source, target, permissions) or four (with an
-    # object class). A pattern of another count is refused, not mapped onto those.
-    scanned = tool.cil_rules(
-        b"(allow a b\xff (file (read \xff)))\n(allow c d (file (open)))\n", tool.CIL_FILE_ALLOW_RULE
-    )
-    if scanned != ((b"a", b"b\xff", b"", (b"read", b"\xff")), (b"c", b"d", b"", (b"open",))):
-        fail(f"the CIL rule scan of a file allow rule is {scanned}")
-    scanned = tool.cil_rules(
-        b"(neverallow a b (property_service (set \xff)))\n", tool.CIL_NEVERALLOW_RULE
-    )
-    if scanned != ((b"a", b"b", b"property_service", (b"set", b"\xff")),):
-        fail(f"the CIL rule scan of a neverallow rule is {scanned}")
-    for groups in (0, 1, 2, 5):
-        odd = re.compile(rb"".join(rb"(\S+) " for _ in range(groups)))
-        try:
-            tool.cil_rules(b"x y\n", odd)
-        except ValueError as refused:
-            if str(odd.pattern) not in str(refused) or f"has {groups}" not in str(refused):
-                fail(
-                    f"the CIL rule scan refuses a pattern of {groups} groups without saying so: {refused}"
-                )
-        else:
-            fail(f"the CIL rule scan takes a pattern of {groups} groups")
-    # The camera HAL's grant on the composer's file descriptors, in the forms the compiled vendor policy has (the
-    # attribute, and the six-digit version of a platform symbol) and in the near misses it must not accept.
-    camera_fence = b"(allow hal_camera_default hal_graphics_composer (fd (use)))"
-    for accepted, line in (
-        ("the rule", camera_fence),
-        ("more permissions", camera_fence.replace(b"(use)", b"(use getattr)")),
-        (
-            "versioned names",
-            b"(allow hal_camera_default_202604 hal_graphics_composer_202604 (fd (use)))",
-        ),
-    ):
-        if not tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
-            fail(f"the camera fence check rejects {accepted}")
-    for rejected, line in (
-        (
-            "another numeric source symbol",
-            camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_2 "),
-        ),
-        (
-            "another numeric target symbol",
-            camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_2 "),
-        ),
-        (
-            "a five-digit source suffix",
-            camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_20260 "),
-        ),
-        ("a seven-digit target suffix", camera_fence.replace(b"composer ", b"composer_2026040 ")),
-        (
-            "a named source suffix",
-            camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_xx "),
-        ),
-        (
-            "the composer's type",
-            camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_default "),
-        ),
-        ("the camera attribute", camera_fence.replace(b"hal_camera_default ", b"hal_camera ")),
-        ("another permission", camera_fence.replace(b"(use)", b"(getattr)")),
-        ("another class", camera_fence.replace(b"(fd (use))", b"(file (use))")),
-        ("a dontaudit", camera_fence.replace(b"(allow", b"(dontaudit")),
-        ("a neverallow", camera_fence.replace(b"(allow", b"(neverallow")),
-        ("a comment", b";;" + camera_fence),
-        ("two rules on a line", camera_fence + b" " + camera_fence),
-    ):
-        if tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
-            fail(f"the camera fence check accepts {rejected}")
+    if first_only("init-tokens"):
+        # Init's tokens: what the motion-property guard compares, and what it must not mistake for a command.
+        for text, commands in (
+            (
+                "on boot\n    setprop ro.boot.kernarium.compass 1  # a host\n",
+                [["on", "boot"], ["setprop", "ro.boot.kernarium.compass", "1"]],
+            ),
+            (
+                'setprop "ro.boot.kernarium.compass" 1\n',
+                [["setprop", "ro.boot.kernarium.compass", "1"]],
+            ),
+            (
+                '"setprop" ro.boot.kernarium.orientation 1\n',
+                [["setprop", "ro.boot.kernarium.orientation", "1"]],
+            ),
+            (
+                "setprop \\\n    ro.boot.kernarium.compass \\\n 1\n",
+                [["setprop", "ro.boot.kernarium.compass", "1"]],
+            ),
+            ("# setprop ro.boot.kernarium.compass 1\n", []),
+            ('setprop persist.x "a b" #c\n', [["setprop", "persist.x", "a b"]]),
+            ('setprop "$marker" 1\n', [["setprop", "$marker", "1"]]),
+            ("setprop\r\n  ro.x 1\r\n", [["setprop"], ["ro.x", "1"]]),
+        ):
+            if tool.init_commands(text) != commands:
+                fail(f"init_commands({text!r}) is {tool.init_commands(text)}, not {commands}")
+        # The scan of a policy's CIL rules decodes nothing (a query decodes the names it compares, when it
+        # compares them, so a rule it never reaches may hold any byte), and it takes the rule patterns of the
+        # file, neverallow and allow rules: three groups (source, target, permissions) or four (with an
+        # object class). A pattern of another count is refused, not mapped onto those.
+        scanned = tool.cil_rules(
+            b"(allow a b\xff (file (read \xff)))\n(allow c d (file (open)))\n",
+            tool.CIL_FILE_ALLOW_RULE,
+        )
+        if scanned != ((b"a", b"b\xff", b"", (b"read", b"\xff")), (b"c", b"d", b"", (b"open",))):
+            fail(f"the CIL rule scan of a file allow rule is {scanned}")
+        scanned = tool.cil_rules(
+            b"(neverallow a b (property_service (set \xff)))\n", tool.CIL_NEVERALLOW_RULE
+        )
+        if scanned != ((b"a", b"b", b"property_service", (b"set", b"\xff")),):
+            fail(f"the CIL rule scan of a neverallow rule is {scanned}")
+        for groups in (0, 1, 2, 5):
+            odd = re.compile(rb"".join(rb"(\S+) " for _ in range(groups)))
+            try:
+                tool.cil_rules(b"x y\n", odd)
+            except ValueError as refused:
+                if str(odd.pattern) not in str(refused) or f"has {groups}" not in str(refused):
+                    fail(
+                        f"the CIL rule scan refuses a pattern of {groups} groups without saying so: {refused}"
+                    )
+            else:
+                fail(f"the CIL rule scan takes a pattern of {groups} groups")
+        # The camera HAL's grant on the composer's file descriptors, in the forms the compiled vendor policy has (the
+        # attribute, and the six-digit version of a platform symbol) and in the near misses it must not accept.
+        camera_fence = b"(allow hal_camera_default hal_graphics_composer (fd (use)))"
+        for accepted, line in (
+            ("the rule", camera_fence),
+            ("more permissions", camera_fence.replace(b"(use)", b"(use getattr)")),
+            (
+                "versioned names",
+                b"(allow hal_camera_default_202604 hal_graphics_composer_202604 (fd (use)))",
+            ),
+        ):
+            if not tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
+                fail(f"the camera fence check rejects {accepted}")
+        for rejected, line in (
+            (
+                "another numeric source symbol",
+                camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_2 "),
+            ),
+            (
+                "another numeric target symbol",
+                camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_2 "),
+            ),
+            (
+                "a five-digit source suffix",
+                camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_20260 "),
+            ),
+            (
+                "a seven-digit target suffix",
+                camera_fence.replace(b"composer ", b"composer_2026040 "),
+            ),
+            (
+                "a named source suffix",
+                camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_xx "),
+            ),
+            (
+                "the composer's type",
+                camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_default "),
+            ),
+            ("the camera attribute", camera_fence.replace(b"hal_camera_default ", b"hal_camera ")),
+            ("another permission", camera_fence.replace(b"(use)", b"(getattr)")),
+            ("another class", camera_fence.replace(b"(fd (use))", b"(file (use))")),
+            ("a dontaudit", camera_fence.replace(b"(allow", b"(dontaudit")),
+            ("a neverallow", camera_fence.replace(b"(allow", b"(neverallow")),
+            ("a comment", b";;" + camera_fence),
+            ("two rules on a line", camera_fence + b" " + camera_fence),
+        ):
+            if tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
+                fail(f"the camera fence check accepts {rejected}")
     pinner_overlay_entry = tool.PINNER_OVERLAY
     wifi_overlay_entry = tool.WIFI_OVERLAY
     wifi_never = tool.WIFI_NEVER_DISABLED_THRESHOLD
@@ -2270,291 +2416,304 @@ def verify_target_files_fixtures(verifier: Path) -> None:
     launcher_dock = tool.LAUNCHER_DOCK
     launcher_grids = tool.LAUNCHER_GRIDS
     launcher_overlay_entry = tool.LAUNCHER_OVERLAY
-    # The reader of compiled array resources sees the same items through either string pool.
-    tables = [
-        ("config_ntpServers", ["none"]),
-        ("config_autoTimeSourcesPriority", ["telephony", "external"]),
-        ("config_ntpServers", ["ntp://ntp.example", "x"]),
-        ("empty", []),
-    ]
-    expected_arrays = {
-        "config_ntpServers": [["none"], ["ntp://ntp.example", "x"]],
-        "config_autoTimeSourcesPriority": [["telephony", "external"]],
-        "empty": [[]],
-    }
-    for utf8 in (True, False):
-        if tool.resource_arrays(synthetic_resource_table(tables, utf8=utf8)) != expected_arrays:
-            fail(
-                f"the resource array reader misreads a {'UTF-8' if utf8 else 'UTF-16'} string pool"
-            )
-    # ... and a bool resource, whether the table keeps it as a full or as a compact entry.
-    flags = [
-        ("config_flipToScreenOffEnabled", False),
-        ("other", True),
-        ("config_flipToScreenOffEnabled", True),
-    ]
-    for compact in (False, True):
-        table = synthetic_resource_table(tables, booleans=flags, compact=compact)
-        if tool.resource_booleans(table) != {
-            "config_flipToScreenOffEnabled": [False, True],
-            "other": [True],
-        }:
-            fail(f"the resource bool reader misreads {'compact' if compact else 'full'} entries")
-        if tool.resource_arrays(table) != expected_arrays:
-            fail(
-                f"the resource array reader misreads a table that also holds {'compact' if compact else 'full'} bools"
-            )
-    # ... and an integer resource, signed, in a table with or without bools, full or compact.
-    numbers = [
-        ("config_threshold", 2**31 - 1),
-        ("config_low", 1),
-        ("config_threshold", 0),
-        ("config_negative", -1),
-    ]
-    expected_integers = {
-        "config_threshold": [2**31 - 1, 0],
-        "config_low": [1],
-        "config_negative": [-1],
-    }
-    for compact in (False, True):
-        for typed_booleans in ([], flags):
-            table = synthetic_resource_table(
-                tables, booleans=typed_booleans, integers=numbers, compact=compact
-            )
-            if tool.resource_integers(table) != expected_integers:
+
+    if first_only("resource-tables"):
+        tables = [
+            ("config_ntpServers", ["none"]),
+            ("config_autoTimeSourcesPriority", ["telephony", "external"]),
+            ("config_ntpServers", ["ntp://ntp.example", "x"]),
+            ("empty", []),
+        ]
+        expected_arrays = {
+            "config_ntpServers": [["none"], ["ntp://ntp.example", "x"]],
+            "config_autoTimeSourcesPriority": [["telephony", "external"]],
+            "empty": [[]],
+        }
+        for utf8 in (True, False):
+            if tool.resource_arrays(synthetic_resource_table(tables, utf8=utf8)) != expected_arrays:
                 fail(
-                    f"the resource integer reader misreads {'compact' if compact else 'full'} entries"
+                    f"the resource array reader misreads a {'UTF-8' if utf8 else 'UTF-16'} string pool"
+                )
+        # ... and a bool resource, whether the table keeps it as a full or as a compact entry.
+        flags = [
+            ("config_flipToScreenOffEnabled", False),
+            ("other", True),
+            ("config_flipToScreenOffEnabled", True),
+        ]
+        for compact in (False, True):
+            table = synthetic_resource_table(tables, booleans=flags, compact=compact)
+            if tool.resource_booleans(table) != {
+                "config_flipToScreenOffEnabled": [False, True],
+                "other": [True],
+            }:
+                fail(
+                    f"the resource bool reader misreads {'compact' if compact else 'full'} entries"
                 )
             if tool.resource_arrays(table) != expected_arrays:
-                fail("the resource array reader misreads a table that also holds integers")
-    # ... and an <overlayable> section is seen in a table that holds the other resource types, however they are stored.
-    for compact in (False, True):
-        for declared in (False, True):
-            table = synthetic_resource_table(
-                tables, booleans=flags, integers=numbers, compact=compact, overlayable=declared
-            )
-            if tool.resource_table_defines_overlayable(table) != declared:
                 fail(
-                    f"the overlayable reader misreads a {'compact' if compact else 'full'} table "
-                    f"{'with' if declared else 'without'} the section"
+                    f"the resource array reader misreads a table that also holds {'compact' if compact else 'full'} bools"
                 )
-    # ... and which resources a table defines by default: the ones outside a resource configuration only.
-    for compact in (False, True):
-        table = synthetic_resource_table(
-            tables,
-            booleans=flags + [("only_portrait", True)],
-            integers=numbers,
-            compact=compact,
-            qualified=frozenset({"only_portrait", "config_threshold", "config_ntpServers"}),
+        # ... and an integer resource, signed, in a table with or without bools, full or compact.
+        numbers = [
+            ("config_threshold", 2**31 - 1),
+            ("config_low", 1),
+            ("config_threshold", 0),
+            ("config_negative", -1),
+        ]
+        expected_integers = {
+            "config_threshold": [2**31 - 1, 0],
+            "config_low": [1],
+            "config_negative": [-1],
+        }
+        for compact in (False, True):
+            for typed_booleans in ([], flags):
+                table = synthetic_resource_table(
+                    tables, booleans=typed_booleans, integers=numbers, compact=compact
+                )
+                if tool.resource_integers(table) != expected_integers:
+                    fail(
+                        f"the resource integer reader misreads {'compact' if compact else 'full'} entries"
+                    )
+                if tool.resource_arrays(table) != expected_arrays:
+                    fail("the resource array reader misreads a table that also holds integers")
+        # ... and an <overlayable> section is seen in a table that holds the other resource types, however they are stored.
+        for compact in (False, True):
+            for declared in (False, True):
+                table = synthetic_resource_table(
+                    tables, booleans=flags, integers=numbers, compact=compact, overlayable=declared
+                )
+                if tool.resource_table_defines_overlayable(table) != declared:
+                    fail(
+                        f"the overlayable reader misreads a {'compact' if compact else 'full'} table "
+                        f"{'with' if declared else 'without'} the section"
+                    )
+        # ... and which resources a table defines by default: the ones outside a resource configuration only.
+        for compact in (False, True):
+            table = synthetic_resource_table(
+                tables,
+                booleans=flags + [("only_portrait", True)],
+                integers=numbers,
+                compact=compact,
+                qualified=frozenset({"only_portrait", "config_threshold", "config_ntpServers"}),
+            )
+            if (
+                tool.resource_default_names(table, "bool"),
+                tool.resource_default_names(table, "integer"),
+                tool.resource_default_names(table, "array"),
+            ) != (
+                {"config_flipToScreenOffEnabled", "other"},
+                {"config_low", "config_negative"},
+                {"config_autoTimeSourcesPriority", "empty"},
+            ):
+                fail(
+                    f"the resource reader misreads which {'compact' if compact else 'full'} entries are in the default configuration"
+                )
+            if tool.resource_booleans(table)["only_portrait"] != [True]:
+                fail("the resource bool reader drops a definition under a resource configuration")
+        # A table that does not hold together is no table without the section: the header, the declared size and
+        # every chunk's bounds are checked.
+        good = synthetic_resource_table(tables, booleans=flags, overlayable=False)
+        package_at = (
+            struct.unpack_from("<H", good, 2)[0]
+            + struct.unpack_from("<I", good, struct.unpack_from("<H", good, 2)[0] + 4)[0]
         )
+        broken_tables = {
+            "empty": b"",
+            "text": b"not a resource table",
+            "wrong type": struct.pack("<H", 3) + good[2:],
+            "short header": struct.pack("<HHI", 2, 4, len(good)) + good[8:],
+            "declared size beyond the data": good[:-4],
+            "declared size below the header": good[:4] + struct.pack("<I", 8) + good[8:],
+            "chunk without a header": good[:12] + struct.pack("<HHI", 1, 4, 100) + good[20:],
+            "chunk past the table": good[:package_at]
+            + struct.pack("<HHI", 0x0200, 288, len(good))
+            + good[package_at + 8 :],
+        }
+        for label, broken in broken_tables.items():
+            try:
+                found = tool.resource_table_defines_overlayable(broken)
+            except ValueError:
+                continue
+            fail(
+                f"the overlayable reader reads a table with a {label} as one {'with' if found else 'without'} the section"
+            )
+        if tool.resource_table_defines_overlayable(good):
+            fail("the overlayable reader finds a section in the good table")
+        # The attributes of a compiled manifest's <overlay> element, through either string pool: a string, a boolean, or none.
+        for utf8 in (True, False):
+            for target, static in (
+                ("org.example.app", True),
+                ("org.example.app", False),
+                (None, True),
+                ("org.example.app", None),
+            ):
+                expected = {
+                    key: value
+                    for key, value in (("targetPackage", target), ("isStatic", static))
+                    if value is not None
+                }
+                found = tool.manifest_element_attributes(
+                    synthetic_overlay_manifest(target, static, utf8=utf8), "overlay"
+                )
+                if found != expected:
+                    fail(f"the overlay manifest reader reads {found} for {expected}")
         if (
-            tool.resource_default_names(table, "bool"),
-            tool.resource_default_names(table, "integer"),
-            tool.resource_default_names(table, "array"),
-        ) != (
-            {"config_flipToScreenOffEnabled", "other"},
-            {"config_low", "config_negative"},
-            {"config_autoTimeSourcesPriority", "empty"},
+            tool.manifest_element_attributes(synthetic_compiled_manifest(None), "overlay")
+            is not None
+        ):
+            fail("the overlay manifest reader finds an <overlay> element in a manifest without one")
+        # The icon renderer's check reads every element of a compiled manifest and asks the seapp_contexts which domain the
+        # platform gives the application's two processes.
+        with zipfile.ZipFile(
+            io.BytesIO(icons_fixture(verifier, None)["entries"][ICONS_APK_ENTRY])
+        ) as package:
+            icons_elements = tool.manifest_elements(package.read("AndroidManifest.xml"))
+        if [name for name, _ in icons_elements] != [
+            "manifest",
+            "uses-sdk",
+            "application",
+            "provider",
+            "service",
+        ]:
+            fail(f"the manifest reader finds the elements {[name for name, _ in icons_elements]}")
+        icons_attributes = dict(icons_elements)
+        if (
+            icons_attributes["manifest"].get("package") != "com.kernarium.icons"
+            or icons_attributes["uses-sdk"].get("targetSdkVersion") != 37
+            or icons_attributes["application"].get("usesNonSdkApi") is not True
+            or icons_attributes["application"].get("allowBackup") is not False
+            or icons_attributes["provider"].get("permission") != ICONS_PERMISSION
+            or icons_attributes["service"].get("isolatedProcess") is not True
+        ):
+            fail(f"the manifest reader reads {icons_attributes}")
+        try:
+            tool.manifest_elements(b"not a manifest")
+            fail("the manifest reader takes a file that is not compiled XML")
+        except ValueError:
+            pass
+        seapp = tool.parse_seapp_contexts(ICONS_SEAPP_PLAT)
+        for target, expected in (
+            (38, "untrusted_app"),
+            (37, "untrusted_app"),
+            (36, "untrusted_app_34"),
+            (34, "untrusted_app_34"),
+            (33, "untrusted_app_30"),
+            (30, "untrusted_app_30"),
+            (29, "untrusted_app_29"),
+            (28, "untrusted_app_25"),
+        ):
+            found = tool.seapp_app_domain(seapp, "default", "com.kernarium.icons", target)
+            if found != expected:
+                fail(
+                    f"the seapp_contexts lookup gives an application of target SDK {target} the domain {found}, not {expected}"
+                )
+        if tool.seapp_app_domain(seapp, "platform", "com.kernarium.icons", 37) != "platform_app_36":
+            fail("the seapp_contexts lookup does not follow the seinfo")
+        named = seapp + tool.parse_seapp_contexts(
+            "user=_app name=com.kernarium.icons domain=named type=app_data_file\n"
+            "user=_app name=com.vendor.* domain=prefixed type=app_data_file\n"
+        )
+        for package_name, expected in (
+            ("com.kernarium.icons", "named"),
+            ("com.kernarium.other", "untrusted_app"),
+            ("com.vendor.app", "prefixed"),
+            ("com.vendorx", "untrusted_app"),
+        ):
+            found = tool.seapp_app_domain(named, "default", package_name, 37)
+            if found != expected:
+                fail(
+                    f"the seapp_contexts lookup gives {package_name} the domain {found}, not {expected}"
+                )
+        if (
+            tool.seapp_app_domain(
+                tool.parse_seapp_contexts(
+                    "user=_app isPrivApp=true domain=priv_app\n"
+                    "user=_app isEphemeralApp=true domain=ephemeral_app\n"
+                    "user=_app fromRunAs=true domain=runas_app\n"
+                    "user=system domain=system_app\n"
+                ),
+                "default",
+                "x.y",
+                37,
+            )
+            is not None
         ):
             fail(
-                f"the resource reader misreads which {'compact' if compact else 'full'} entries are in the default configuration"
+                "the seapp_contexts lookup takes a line for privileged, ephemeral, run-as or system-user processes"
             )
-        if tool.resource_booleans(table)["only_portrait"] != [True]:
-            fail("the resource bool reader drops a definition under a resource configuration")
-    # A table that does not hold together is no table without the section: the header, the declared size and
-    # every chunk's bounds are checked.
-    good = synthetic_resource_table(tables, booleans=flags, overlayable=False)
-    package_at = (
-        struct.unpack_from("<H", good, 2)[0]
-        + struct.unpack_from("<I", good, struct.unpack_from("<H", good, 2)[0] + 4)[0]
-    )
-    broken_tables = {
-        "empty": b"",
-        "text": b"not a resource table",
-        "wrong type": struct.pack("<H", 3) + good[2:],
-        "short header": struct.pack("<HHI", 2, 4, len(good)) + good[8:],
-        "declared size beyond the data": good[:-4],
-        "declared size below the header": good[:4] + struct.pack("<I", 8) + good[8:],
-        "chunk without a header": good[:12] + struct.pack("<HHI", 1, 4, 100) + good[20:],
-        "chunk past the table": good[:package_at]
-        + struct.pack("<HHI", 0x0200, 288, len(good))
-        + good[package_at + 8 :],
-    }
-    for label, broken in broken_tables.items():
-        try:
-            found = tool.resource_table_defines_overlayable(broken)
-        except ValueError:
-            continue
-        fail(
-            f"the overlayable reader reads a table with a {label} as one {'with' if found else 'without'} the section"
-        )
-    if tool.resource_table_defines_overlayable(good):
-        fail("the overlayable reader finds a section in the good table")
-    # The attributes of a compiled manifest's <overlay> element, through either string pool: a string, a boolean, or none.
-    for utf8 in (True, False):
-        for target, static in (
-            ("org.example.app", True),
-            ("org.example.app", False),
-            (None, True),
-            ("org.example.app", None),
+        if (
+            tool.seapp_isolated_domain(seapp, "default", "com.kernarium.icons", 37)
+            != "isolated_app"
         ):
-            expected = {
-                key: value
-                for key, value in (("targetPackage", target), ("isStatic", static))
-                if value is not None
-            }
-            found = tool.manifest_element_attributes(
-                synthetic_overlay_manifest(target, static, utf8=utf8), "overlay"
+            fail("the seapp_contexts lookup does not give an isolated service isolated_app")
+        if (
+            tool.seapp_isolated_domain(
+                tool.parse_seapp_contexts(
+                    "user=_isolated isIsolatedComputeApp=true domain=isolated_compute_app\n"
+                ),
+                "default",
+                "x.y",
+                37,
+            )
+            is not None
+            or tool.seapp_isolated_domain([], "default", "x.y", 37) is not None
+        ):
+            fail(
+                "the seapp_contexts lookup takes a line for a shared isolated process, or invents one"
+            )
+        if (
+            tool.seapp_isolated_domain(
+                seapp + tool.parse_seapp_contexts("user=_isolated name=x.y domain=special\n"),
+                "default",
+                "x.y",
+                37,
+            )
+            != "special"
+        ):
+            fail("the seapp_contexts lookup does not prefer a line by name")
+        for lines, seinfo, target, expected in (
+            ("user=_isolated seinfo=platform domain=isolated_platform\n", "default", 37, None),
+            (
+                "user=_isolated seinfo=platform domain=isolated_platform\n",
+                "platform",
+                37,
+                "isolated_platform",
+            ),
+            ("user=_isolated minTargetSdkVersion=38 domain=newer\n", "default", 37, None),
+            ("user=_isolated maxTargetSdkVersion=36 domain=older\n", "default", 37, None),
+            (
+                "user=_isolated seinfo=platform domain=by_info\nuser=_isolated domain=plain\n",
+                "default",
+                37,
+                "plain",
+            ),
+            (
+                "user=_isolated domain=plain\nuser=_isolated seinfo=default domain=by_info\n",
+                "default",
+                37,
+                "by_info",
+            ),
+        ):
+            found = tool.seapp_isolated_domain(
+                tool.parse_seapp_contexts(lines), seinfo, "x.y", target
             )
             if found != expected:
-                fail(f"the overlay manifest reader reads {found} for {expected}")
-    if tool.manifest_element_attributes(synthetic_compiled_manifest(None), "overlay") is not None:
-        fail("the overlay manifest reader finds an <overlay> element in a manifest without one")
-    # The icon renderer's check reads every element of a compiled manifest and asks the seapp_contexts which domain the
-    # platform gives the application's two processes.
-    with zipfile.ZipFile(
-        io.BytesIO(icons_fixture(verifier, None)["entries"][ICONS_APK_ENTRY])
-    ) as package:
-        icons_elements = tool.manifest_elements(package.read("AndroidManifest.xml"))
-    if [name for name, _ in icons_elements] != [
-        "manifest",
-        "uses-sdk",
-        "application",
-        "provider",
-        "service",
-    ]:
-        fail(f"the manifest reader finds the elements {[name for name, _ in icons_elements]}")
-    icons_attributes = dict(icons_elements)
-    if (
-        icons_attributes["manifest"].get("package") != "com.kernarium.icons"
-        or icons_attributes["uses-sdk"].get("targetSdkVersion") != 37
-        or icons_attributes["application"].get("usesNonSdkApi") is not True
-        or icons_attributes["application"].get("allowBackup") is not False
-        or icons_attributes["provider"].get("permission") != ICONS_PERMISSION
-        or icons_attributes["service"].get("isolatedProcess") is not True
-    ):
-        fail(f"the manifest reader reads {icons_attributes}")
-    try:
-        tool.manifest_elements(b"not a manifest")
-        fail("the manifest reader takes a file that is not compiled XML")
-    except ValueError:
-        pass
-    seapp = tool.parse_seapp_contexts(ICONS_SEAPP_PLAT)
-    for target, expected in (
-        (38, "untrusted_app"),
-        (37, "untrusted_app"),
-        (36, "untrusted_app_34"),
-        (34, "untrusted_app_34"),
-        (33, "untrusted_app_30"),
-        (30, "untrusted_app_30"),
-        (29, "untrusted_app_29"),
-        (28, "untrusted_app_25"),
-    ):
-        found = tool.seapp_app_domain(seapp, "default", "com.kernarium.icons", target)
-        if found != expected:
-            fail(
-                f"the seapp_contexts lookup gives an application of target SDK {target} the domain {found}, not {expected}"
-            )
-    if tool.seapp_app_domain(seapp, "platform", "com.kernarium.icons", 37) != "platform_app_36":
-        fail("the seapp_contexts lookup does not follow the seinfo")
-    named = seapp + tool.parse_seapp_contexts(
-        "user=_app name=com.kernarium.icons domain=named type=app_data_file\n"
-        "user=_app name=com.vendor.* domain=prefixed type=app_data_file\n"
-    )
-    for package_name, expected in (
-        ("com.kernarium.icons", "named"),
-        ("com.kernarium.other", "untrusted_app"),
-        ("com.vendor.app", "prefixed"),
-        ("com.vendorx", "untrusted_app"),
-    ):
-        found = tool.seapp_app_domain(named, "default", package_name, 37)
-        if found != expected:
-            fail(
-                f"the seapp_contexts lookup gives {package_name} the domain {found}, not {expected}"
-            )
-    if (
-        tool.seapp_app_domain(
-            tool.parse_seapp_contexts(
-                "user=_app isPrivApp=true domain=priv_app\n"
-                "user=_app isEphemeralApp=true domain=ephemeral_app\n"
-                "user=_app fromRunAs=true domain=runas_app\n"
-                "user=system domain=system_app\n"
-            ),
-            "default",
-            "x.y",
-            37,
-        )
-        is not None
-    ):
-        fail(
-            "the seapp_contexts lookup takes a line for privileged, ephemeral, run-as or system-user processes"
-        )
-    if tool.seapp_isolated_domain(seapp, "default", "com.kernarium.icons", 37) != "isolated_app":
-        fail("the seapp_contexts lookup does not give an isolated service isolated_app")
-    if (
-        tool.seapp_isolated_domain(
-            tool.parse_seapp_contexts(
-                "user=_isolated isIsolatedComputeApp=true domain=isolated_compute_app\n"
-            ),
-            "default",
-            "x.y",
-            37,
-        )
-        is not None
-        or tool.seapp_isolated_domain([], "default", "x.y", 37) is not None
-    ):
-        fail("the seapp_contexts lookup takes a line for a shared isolated process, or invents one")
-    if (
-        tool.seapp_isolated_domain(
-            seapp + tool.parse_seapp_contexts("user=_isolated name=x.y domain=special\n"),
-            "default",
-            "x.y",
-            37,
-        )
-        != "special"
-    ):
-        fail("the seapp_contexts lookup does not prefer a line by name")
-    for lines, seinfo, target, expected in (
-        ("user=_isolated seinfo=platform domain=isolated_platform\n", "default", 37, None),
-        (
-            "user=_isolated seinfo=platform domain=isolated_platform\n",
-            "platform",
-            37,
-            "isolated_platform",
-        ),
-        ("user=_isolated minTargetSdkVersion=38 domain=newer\n", "default", 37, None),
-        ("user=_isolated maxTargetSdkVersion=36 domain=older\n", "default", 37, None),
-        (
-            "user=_isolated seinfo=platform domain=by_info\nuser=_isolated domain=plain\n",
-            "default",
-            37,
-            "plain",
-        ),
-        (
-            "user=_isolated domain=plain\nuser=_isolated seinfo=default domain=by_info\n",
-            "default",
-            37,
-            "by_info",
-        ),
-    ):
-        found = tool.seapp_isolated_domain(tool.parse_seapp_contexts(lines), seinfo, "x.y", target)
-        if found != expected:
-            fail(
-                f"the seapp_contexts lookup gives an isolated process of seinfo {seinfo} and target SDK {target} "
-                f"{found!r} for {lines!r}, not {expected!r}"
-            )
-    for package_name, name, expected in (
-        ("a.b", ".C", "a.b.C"),
-        ("a.b", "C", "a.b.C"),
-        ("a.b", "x.y.C", "x.y.C"),
-        ("a.b", "", None),
-        ("a.b", None, None),
-        ("a.b", 5, None),
-    ):
-        if tool.manifest_component_class(package_name, name) != expected:
-            fail(
-                f"the manifest's component class for {name!r} in {package_name} is not {expected!r}"
-            )
+                fail(
+                    f"the seapp_contexts lookup gives an isolated process of seinfo {seinfo} and target SDK {target} "
+                    f"{found!r} for {lines!r}, not {expected!r}"
+                )
+        for package_name, name, expected in (
+            ("a.b", ".C", "a.b.C"),
+            ("a.b", "C", "a.b.C"),
+            ("a.b", "x.y.C", "x.y.C"),
+            ("a.b", "", None),
+            ("a.b", None, None),
+            ("a.b", 5, None),
+        ):
+            if tool.manifest_component_class(package_name, name) != expected:
+                fail(
+                    f"the manifest's component class for {name!r} in {package_name} is not {expected!r}"
+                )
     release_manifest = synthetic_compiled_manifest(None, debuggable=False)
     release_apk = synthetic_apk(debuggable=False)
     preopt_apks = sorted(tool.REQUIRED_PREOPT_APKS)
@@ -2615,6 +2774,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         kernel_config.write_text(kernel_config_text(None))
         kernel_release = root / "kernel/kernel.release"
         kernel_release.write_text("6.18.21-uml-fixture\n")
+        # The tracked table of the languages a new guest can start in, as the fixture's framework and
+        # Setup Wizard make it: German, and English, which every table has.
+        language_table = root / "kernel/GuestLanguageTable.swift"
+        language_table.write_text(
+            tool.language_table_tool().swift_source([("de", ["DE"]), ("en", ["US"])])
+        )
         kernel_options = [
             "--kernel-elf",
             str(kernel),
@@ -2622,6 +2787,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             str(kernel_config),
             "--kernel-release-file",
             str(kernel_release),
+            "--guest-language-table",
+            str(language_table),
         ]
 
         video_service = tool.VIDEO_ENCODER_SERVICE
@@ -2656,6 +2823,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.vibrator-service\\.andarium"
             "  u:object_r:hal_vibrator_default_exec:s0\n"
         )
+        good_fingerprint_label = (
+            "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.biometrics\\.fingerprint-service\\.andarium"
+            "  u:object_r:hal_fingerprint_default_exec:s0\n"
+        )
         good_gnss_label = (
             "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.gnss-service\\.andarium"
             "  u:object_r:hal_gnss_default_exec:s0\n"
@@ -2663,10 +2834,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         good_thermal_label = (
             "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.thermal-service\\.andarium"
             "  u:object_r:hal_thermal_default_exec:s0\n"
-        )
-        good_bluetooth_label = (
-            "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.bluetooth-service\\.andarium"
-            "  u:object_r:hal_bluetooth_default_exec:s0\n"
         )
         good_camera_label = (
             "/vendor/bin/hw/android\\.hardware\\.camera\\.provider@2\\.7-service-google-lazy"
@@ -2679,11 +2846,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             + "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.media\\.c2-service-v4l2"
             "  u:object_r:mediacodec_exec:s0\n"
             + good_vibrator_label
+            + good_fingerprint_label
             + good_gnss_label
             + good_thermal_label
-            + good_bluetooth_label
             + good_camera_label
             + good_gamepad_label
+        )
+        # The vendor's service_contexts: an entry of a vendor HAL that the product keeps, and the fingerprint
+        # sensor's private service of KeyMint's process with the label that the policy rules name.
+        good_token_service = (
+            "kernarium.fingerprint.IFingerprintTokens/default"
+            " u:object_r:kernarium_fingerprint_tokens_service:s0\n"
+        )
+        good_service_contexts = (
+            "# The vendor's own services.\n"
+            "gce                                       u:object_r:gce_service:s0\n"
+            + good_token_service
         )
         # The GNSS HAL: declared on every device by one vendor fragment, and started at boot with its
         # class.
@@ -2760,68 +2938,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "    interface aidl android.hardware.thermal.IThermal/default\n"
             "    class hal\n    user nobody\n    group system\n"
         )
-        # The Bluetooth HAL: declared on every device by one vendor fragment, started by init only for a host
-        # that offers Bluetooth; a platform rc sets the stack to GATT alone for the same launch; the two
-        # features are in a directory of their own that SystemConfig reads for that launch.
-        good_bluetooth_manifest = (
-            '<manifest version="1.0" type="device"><hal format="aidl">'
-            "<name>android.hardware.bluetooth</name>"
-            "<fqname>IBluetoothHci/default</fqname></hal></manifest>"
-        )
-        good_bluetooth_rc = (
-            "service vendor.bluetooth-andarium /vendor/bin/hw/android.hardware.bluetooth-service.andarium\n"
-            "    interface aidl android.hardware.bluetooth.IBluetoothHci/default\n"
-            "    class hal\n    user bluetooth\n    group bluetooth\n    disabled\n\n"
-            "on boot && property:ro.boot.kernarium.bluetooth=1\n"
-            "    enable vendor.bluetooth-andarium\n    start vendor.bluetooth-andarium\n"
-        )
-        good_bluetooth_stack_rc = (
-            "on early-init && property:ro.boot.kernarium.bluetooth=1\n"
-            + "".join(
-                f"    setprop {name} {value}\n"
-                for name, value in tool.BLUETOOTH_STACK_PROPERTIES.items()
-            )
-        )
-        bluetooth_hal_name = "android.hardware.bluetooth-service.andarium"
-        bluetooth_hal_path = f"VENDOR/bin/hw/{bluetooth_hal_name}"
         # A filesystem configuration as long as an image's (a short one says nothing of a file it lacks).
-        filesystem_filler = "".join(f"vendor/filler{index} 0 0 644\n" for index in range(150))
-        bluetooth_rc_path = "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc"
-        bluetooth_fragment_path = (
-            "VENDOR/etc/vintf/manifest/android.hardware.bluetooth-service.andarium.xml"
+        filesystem_filler_plain = "".join(f"vendor/filler{index} 0 0 644\n" for index in range(150))
+        # A listing this long has to hold the record of each HAL the verifier checks the mode of: the
+        # fingerprint HAL's.
+        filesystem_filler = (
+            filesystem_filler_plain
+            + "vendor/bin/hw/android.hardware.biometrics.fingerprint-service.andarium 0 2000 755 "
+            "capabilities=0x0\n"
         )
-        bluetooth_stack_rc_path = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
-        bluetooth_feature_path = (
-            "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml"
-        )
-        bluetooth_le_feature_path = (
-            "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml"
-        )
-        bluetooth_settings_path = (
-            "VENDOR/etc/permissions/kernarium_bluetooth/kernarium_bluetooth_settings.xml"
-        )
-        bluetooth_settings_classes = (
-            "com.android.settings.Settings$ConnectedDeviceDashboardActivity",
-            "com.android.settings.Settings$AdvancedConnectedDeviceActivity",
-            "com.android.settings.Settings$BluetoothDashboardActivity",
-            "com.android.settings.Settings$BluetoothDeviceDetailActivity",
-            "com.android.settings.Settings$PreviouslyConnectedDeviceActivity",
-            "com.android.settings.bluetooth.BluetoothSettings",
-            "com.android.settings.Settings$BluetoothSettingsActivity",
-        )
-
-        def bluetooth_settings_xml(
-            classes=bluetooth_settings_classes, package="com.android.settings", enabled="true"
-        ):
-            components = "".join(
-                f'<component class="{name}" enabled="{enabled}"/>' for name in classes
-            )
-            return (
-                f'<permissions><component-override package="{package}">{components}'
-                "</component-override></permissions>"
-            ).encode()
-
-        good_bluetooth_settings = bluetooth_settings_xml()
         # The gamepad relay: a daemon that init starts with its class, in a domain of its own.
         good_gamepad_rc = (
             "service kernarium_gamepad /vendor/bin/kernarium_gamepad\n"
@@ -2855,13 +2980,28 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "        </refreshRateRange>\n      </refreshRateThrottlingPoint>\n"
             "    </refreshRateThrottlingMap>\n  </thermalThrottling>\n</displayConfiguration>\n"
         )
-        # The vibrator HAL: declared by the ODM manifest of the haptics SKU alone, and started by init
-        # for that SKU alone.
-        good_vibrator_manifest = (
-            '<manifest version="1.0" type="device"><hal format="aidl">'
-            "<name>android.hardware.vibrator</name><version>4</version>"
-            "<fqname>IVibrator/default</fqname></hal></manifest>"
+        # The vibrator HAL: declared by the ODM manifests of the haptics SKUs alone, and started by init
+        # for those SKUs alone. The fingerprint HAL likewise for the biometric SKUs.
+        good_vibrator_hal = (
+            '<hal format="aidl"><name>android.hardware.vibrator</name><version>4</version>'
+            "<fqname>IVibrator/default</fqname></hal>"
         )
+        good_fingerprint_hal = (
+            '<hal format="aidl"><name>android.hardware.biometrics.fingerprint</name>'
+            "<version>5</version><fqname>IFingerprint/default</fqname></hal>"
+        )
+        good_vibrator_manifest = (
+            f'<manifest version="1.0" type="device">{good_vibrator_hal}</manifest>'
+        )
+        good_biometric_manifest = (
+            f'<manifest version="1.0" type="device">{good_fingerprint_hal}</manifest>'
+        )
+        good_haptics_biometric_manifest = (
+            f'<manifest version="1.0" type="device">{good_vibrator_hal}{good_fingerprint_hal}'
+            "</manifest>"
+        )
+        biometric_manifest_path = "ODM/etc/vintf/manifest_biometric.xml"
+        haptics_biometric_manifest_path = "ODM/etc/vintf/manifest_haptics_biometric.xml"
         # What the motion sub-HAL's bytes hold: the log line that names both properties (its prefix is the
         # one the older runner reads) and the magnetometer's name.
         good_motion_orientation_text = (
@@ -2875,9 +3015,55 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "    interface aidl android.hardware.vibrator.IVibrator/default\n"
             "    class hal\n    user nobody\n    group nobody\n    disabled\n\n"
             "on boot && property:ro.boot.product.hardware.sku=haptics\n"
+            "    enable vendor.vibrator-andarium\n    start vendor.vibrator-andarium\n\n"
+            "on boot && property:ro.boot.product.hardware.sku=haptics_biometric\n"
             "    enable vendor.vibrator-andarium\n    start vendor.vibrator-andarium\n"
         )
         vibrator_rc_path = "VENDOR/etc/init/android.hardware.vibrator-service.andarium.rc"
+        # The fingerprint sensor: a service that runs as system with the capability its port needs, started
+        # for the biometric SKUs alone; the feature and the Settings override are in a directory of their
+        # own that SystemConfig reads for those SKUs.
+        good_fingerprint_rc = (
+            "service vendor.fingerprint-andarium "
+            "/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.andarium\n"
+            "    class hal\n    user system\n    group system\n"
+            "    capabilities NET_BIND_SERVICE\n    oneshot\n    disabled\n\n"
+            "on boot && property:ro.boot.product.hardware.sku=biometric\n"
+            "    enable vendor.fingerprint-andarium\n    start vendor.fingerprint-andarium\n\n"
+            "on boot && property:ro.boot.product.hardware.sku=haptics_biometric\n"
+            "    enable vendor.fingerprint-andarium\n    start vendor.fingerprint-andarium\n"
+        )
+        fingerprint_hal_name = "android.hardware.biometrics.fingerprint-service.andarium"
+        fingerprint_hal_path = f"VENDOR/bin/hw/{fingerprint_hal_name}"
+        fingerprint_rc_path = f"VENDOR/etc/init/{fingerprint_hal_name}.rc"
+        fingerprint_feature_path = (
+            "VENDOR/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml"
+        )
+        fingerprint_settings_path = (
+            "VENDOR/etc/permissions/kernarium_biometric/kernarium_biometric_settings.xml"
+        )
+        good_fingerprint_feature = (
+            '<permissions><feature name="android.hardware.fingerprint"/></permissions>'
+        )
+        fingerprint_settings_components = {
+            "com.android.settings.Settings$FingerprintSettingsActivity": "true",
+            "com.android.settings.safetycenter.IdentityCheckSafetySource": "false",
+            "com.android.settings.biometrics.IdentityCheckPromoCardActivity": "false",
+            "com.android.settings.biometrics.IdentityCheckNotificationPromoCardActivity": "false",
+        }
+
+        def fingerprint_settings_xml(components=None, package="com.android.settings"):
+            components = fingerprint_settings_components if components is None else components
+            listed = "".join(
+                f'<component class="{name}" enabled="{enabled}"/>'
+                for name, enabled in components.items()
+            )
+            return (
+                f'<permissions><component-override package="{package}">{listed}'
+                "</component-override></permissions>"
+            ).encode()
+
+        good_fingerprint_settings = fingerprint_settings_xml()
 
         def software_update(name: str, hevc_rate: str, vp9_size: str, vp9_blocks: str) -> str:
             # The software decoders' 3840x2160 update (config/media_codecs_c2.xml).
@@ -2903,10 +3089,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             encoders: dict[str, str] | None = None,
             performance_points: bool = True,
             measured_frame_rates: bool = True,
-            performance_point: str = "1920x1080 30-45",
+            measured_frame_rate: str = "31-45",
+            performance_point: str = "1920x1080 30-30",
+            # The HEVC encoder's 4K range is below every standard frame rate (24 and up).
+            hevc_encoder_extra_points: tuple[str, ...] = ("3840x2160 8-13",),
+            block_size: str | None = None,
             decoder_performance_points: bool = True,
             decoder_measured_frame_rates: bool = True,
-            decoder_performance_point: str = "3840x2160 49-55",
+            decoder_performance_point: str = "3840x2160 30-30",
+            decoder_extra_points: tuple[str, ...] = (),
             encoder_minimum_size: str = "64x64",
             encoder_minimum_bitrate: str = "20000",
             software_updates: tuple[str, ...] = (
@@ -2921,24 +3112,31 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             hardware_decoders = (
                 tool.VIDEO_DECODER_CODECS if hardware_decoders is None else hardware_decoders
             )
+
+            def point_limits(*points: str) -> str:
+                return "".join(
+                    f'      <Limit name="performance-point-{point.split(" ", 1)[0]}"'
+                    f' range="{point.split(" ", 1)[1]}"/>\n'
+                    for point in points
+                )
+
+            block_size_limit = (
+                f'      <Limit name="block-size" value="{block_size}"/>\n' if block_size else ""
+            )
             limits = (
                 f'      <Limit name="size" min="{encoder_minimum_size}" max="4096x4096"/>\n'
                 f'      <Limit name="bitrate" range="{encoder_minimum_bitrate}-60000000"/>\n'
+                + block_size_limit
+                + (point_limits(performance_point) if performance_points else "")
                 + (
-                    f'      <Limit name="performance-point-{performance_point.split()[0]}"'
-                    f' range="{performance_point.split()[1]}"/>\n'
-                    if performance_points
-                    else ""
-                )
-                + (
-                    '      <Limit name="measured-frame-rate-1920x1080" range="31-45"/>\n'
+                    '      <Limit name="measured-frame-rate-1920x1080"'
+                    f' range="{measured_frame_rate}"/>\n'
                     if measured_frame_rates
                     else ""
                 )
             )
             decoder_limits = (
-                f'      <Limit name="performance-point-{decoder_performance_point.split()[0]}"'
-                f' range="{decoder_performance_point.split()[1]}"/>\n'
+                point_limits(decoder_performance_point, *decoder_extra_points)
                 if decoder_performance_points
                 else ""
             ) + (
@@ -2968,7 +3166,13 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 )
                 + "  </Decoders>\n  <Encoders>\n"
                 + "".join(
-                    f'    <MediaCodec name="{name}" type="{kind}">\n{limits}    </MediaCodec>\n'
+                    f'    <MediaCodec name="{name}" type="{kind}">\n{limits}'
+                    + (
+                        point_limits(*hevc_encoder_extra_points)
+                        if kind == "video/hevc" and performance_points
+                        else ""
+                    )
+                    + "    </MediaCodec>\n"
                     for name, kind in encoders.items()
                 )
                 + "  </Encoders>\n</MediaCodecs>\n"
@@ -3064,6 +3268,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             user_permissive_su: bool = False,
             usb_debugging_default: bool = False,
             adb_secure_variant: str | None = None,
+            remote_provisioning_variant: str | None = None,
             missing_lockscreen_default: bool = False,
             use_fiemap_variant: str | None = None,
             lmkd_variant: str | None = None,
@@ -3082,6 +3287,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             flip_variant: str | None = None,
             reclaim_variant: str | None = None,
             time_zone_variant: str | None = None,
+            language_variant: str | None = None,
+            language_table_variant: str | None = None,
             keyboard_default_variant: str | None = None,
             safe_mode_variant: str | None = None,
             oldswitch_variant: str | None = None,
@@ -3091,6 +3298,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             wallpaper_variant: str | None = None,
             cas_hal_variant: str | None = None,
             adbd_variant: str | None = None,
+            keymint_variant: str | None = None,
             services_jar_variant: str | None = None,
             oldapp_variant: str | None = None,
             input_flinger_variant: str | None = None,
@@ -3165,7 +3373,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "erofs_default_compress_hints": "device/kernarium/andarium/config/erofs_compress_hints.txt",
                     "erofs_sparse_flag": "-s",
                     "userdata_extfs_inode_count": ("32768" if wrong_userdata_inodes else "8192"),
-                    "vintf_odm_manifest_skus": "haptics",
+                    "vintf_odm_manifest_skus": "haptics biometric haptics_biometric",
                 }
                 for key, value in (misc_info_edits or {}).items():
                     if value is None:
@@ -3279,6 +3487,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "product": "ro.adb.secure=0\n",
                         "product-false": "ro.adb.secure=false\n",
                     }.get(adb_secure_variant, "")
+                    + {
+                        "hostname": "remote_provisioning.hostname=provisioning.invalid\n",
+                        "rkp-only": "remote_provisioning.tee.rkp_only=1\n",
+                    }.get(remote_provisioning_variant, "")
                     + ("" if missing_lockscreen_default else "ro.lockscreen.disable.default=true\n")
                     + {
                         "property-missing": "",
@@ -3884,6 +4096,88 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         time_zone_rc = time_zone_rc.replace(old, new)
                 if time_zone_variant != "missing-rc":
                     archive.writestr("SYSTEM_EXT/etc/init/kernarium_time_zone.rc", time_zone_rc)
+                # The script that starts a new guest in the host's language, with its init file: the
+                # tracked ones, and the ways each can go wrong.
+                language_script = (
+                    verifier.parents[1] / "overlay/tools/kernarium_language.sh"
+                ).read_text()
+                language_rc = (
+                    verifier.parents[1] / "overlay/tools/kernarium_language.rc"
+                ).read_text()
+                for variant, (old, new) in {
+                    "no-property": ("getprop ro.boot.kernarium.language", "getprop ro.boot.other"),
+                    "no-database": ("/data/system/packages.xml", "/data/system/other.xml"),
+                    "no-backup": ("/data/system/packages-backup.xml", "/data/system/other.xml"),
+                    "no-reservecopy": (
+                        "/data/system/packages.xml.reservecopy",
+                        "/data/system/other.xml",
+                    ),
+                    "extra-setprop": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\nsetprop sys.kernarium.language_seen 1\n",
+                    ),
+                    "guard-off": (
+                        'if [ -n "$(getprop persist.sys.locale)" ]; then',
+                        "if false; then",
+                    ),
+                    "no-set": ('setprop persist.sys.locale "$language"', "true"),
+                    "writes-setting": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\ncmd settings put system system_locales ja\n",
+                    ),
+                    "clears-language": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\nsetprop persist.sys.language ''\n",
+                    ),
+                }.items():
+                    if language_variant == variant:
+                        if old not in language_script:
+                            fail(f"the language script lacks '{old}' for the {variant} variant")
+                        language_script = language_script.replace(old, new)
+                if language_variant != "missing-script":
+                    archive.writestr("SYSTEM_EXT/bin/kernarium_language.sh", language_script)
+                for variant, (old, new) in {
+                    "missing-service": ("service kernarium_language ", "service other_service "),
+                    "not-oneshot": ("    oneshot\n", ""),
+                    "not-disabled": ("    disabled\n", ""),
+                    "no-timeout": ("    timeout_period 10\n", ""),
+                    "timeout-huge": ("    timeout_period 10\n", "    timeout_period 99999\n"),
+                    "rc-extra": ("    disabled\n", "    disabled\n    seclabel u:r:init:s0\n"),
+                    "late": ("on post-fs-data", "on property:sys.boot_completed=1"),
+                    "no-wait": ("    exec_start kernarium_language\n", ""),
+                    "not-waited": ("exec_start kernarium_language", "start kernarium_language"),
+                }.items():
+                    if language_variant == variant:
+                        if old not in language_rc:
+                            fail(f"the language init file lacks '{old}' for the {variant} variant")
+                        language_rc = language_rc.replace(old, new)
+                if language_variant != "missing-rc":
+                    archive.writestr("SYSTEM_EXT/etc/init/kernarium_language.rc", language_rc)
+                # The framework the table of languages is made from: it translates German, its list
+                # holds English, German and French, and the variants add French or take German away.
+                from arsc_fixture import Entry, resource_table
+                from arsc_fixture import apk as resource_apk
+
+                german, french, default = ("de", "", ""), ("fr", "", ""), ("", "", "")
+                language_framework = resource_apk(
+                    members={"AndroidManifest.xml": release_manifest},
+                    table=resource_table(
+                        strings=[
+                            (config, [Entry("app_name", "x")])
+                            for config in (default,)
+                            + (() if language_table_variant == "no-german" else (german,))
+                            + ((french,) if language_table_variant == "french" else ())
+                        ],
+                        arrays=[
+                            (
+                                default,
+                                [Entry("supported_locales", ["en-US", "de-DE", "fr-FR"])],
+                            )
+                        ],
+                    ),
+                )
+                if language_table_variant != "missing-framework":
+                    archive.writestr("SYSTEM/framework/framework-res.apk", language_framework)
                 # The script that moves an older guest to the on-screen keyboard default, with its init
                 # file: the tracked ones, and the ways each can go wrong.
                 keyboard_script = (
@@ -4165,6 +4459,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         if time_zone_variant == "missing-label"
                         else "/(system_ext|system/system_ext)/bin/kernarium_time_zone\\.sh  "
                         "u:object_r:kernarium_time_zone_exec:s0\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-label"
+                        else "/(system_ext|system/system_ext)/bin/kernarium_language\\.sh  "
+                        "u:object_r:kernarium_language_exec:s0\n"
                     )
                     + (
                         ""
@@ -4490,6 +4790,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         else "ro.boot.kernarium.adb_key    "
                         "u:object_r:kernarium_adb_key_prop:s0 exact string\n"
                     )
+                    + {
+                        "hint-bootloader-label": "ro.boot.kernarium.language    "
+                        "u:object_r:bootloader_prop:s0 exact string\n",
+                        "hint-prefix-label": "ro.boot.kernarium.language    "
+                        "u:object_r:kernarium_language_boot_prop:s0\n",
+                        "hint-missing-label": "",
+                    }.get(
+                        language_variant or "",
+                        "ro.boot.kernarium.language    "
+                        "u:object_r:kernarium_language_boot_prop:s0 exact string\n",
+                    )
                     + (
                         ""
                         if wifi_network_variant == "missing-marker-context"
@@ -4716,6 +5027,64 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + (
                         "(allow kernarium_time_zone timezone_prop (property_service (set)))\n"
                         if time_zone_variant == "sets-zone-property"
+                        else ""
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-transition"
+                        else "(typetransition init kernarium_language_exec process "
+                        "kernarium_language)\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-set-rule"
+                        else "(allow kernarium_language locale_prop (property_service (set)))\n"
+                    )
+                    + (
+                        "(allow kernarium_language timezone_prop (property_service (set)))\n"
+                        if language_variant == "sets-other-property"
+                        else ""
+                    )
+                    # The ways a grant reaches the domain without a rule that names both: through an
+                    # attribute that stands for the property, or one the domain belongs to.
+                    + (
+                        "(typeattributeset language_grant_attr (timezone_prop))\n"
+                        "(allow kernarium_language language_grant_attr (property_service (set)))\n"
+                        if language_variant == "sets-through-attribute"
+                        else ""
+                    )
+                    + (
+                        "(typeattributeset language_grantee_attr (kernarium_language))\n"
+                        "(allow language_grantee_attr timezone_prop (property_service (set)))\n"
+                        if language_variant == "set-by-attribute"
+                        else ""
+                    )
+                    + (
+                        ""
+                        if language_variant == "not-core"
+                        else "(typeattributeset coredomain (kernarium_language))\n"
+                    )
+                    # The host's hint: a system-internal type that only the language domain reads.
+                    + (
+                        ""
+                        if language_variant == "hint-not-internal"
+                        else "(typeattributeset system_internal_property_type "
+                        "(kernarium_language_boot_prop))\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "hint-unreadable"
+                        else "(allow kernarium_language kernarium_language_boot_prop "
+                        "(file (read getattr map open)))\n"
+                    )
+                    + (
+                        "(allow untrusted_app kernarium_language_boot_prop (file (read)))\n"
+                        if language_variant == "hint-app-readable"
+                        else ""
+                    )
+                    + (
+                        "(allow domain kernarium_language_boot_prop (file (read)))\n"
+                        if language_variant == "hint-domain-readable"
                         else ""
                     )
                     + "".join(
@@ -5086,6 +5455,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     good_video_contexts.replace(good_net_setup_label, "")
                     if net_policy_variant == "missing-label"
                     else good_video_contexts,
+                )
+                archive.writestr(
+                    "VENDOR/etc/selinux/vendor_service_contexts", good_service_contexts
                 )
                 archive.writestr(
                     f"VENDOR/etc/vintf/manifest/{video_service}.xml",
@@ -5591,6 +5963,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 )
                 archive.writestr(vibrator_rc_path, good_vibrator_rc)
                 archive.writestr("ODM/etc/vintf/manifest_haptics.xml", good_vibrator_manifest)
+                archive.writestr(biometric_manifest_path, good_biometric_manifest)
+                archive.writestr(haptics_biometric_manifest_path, good_haptics_biometric_manifest)
+                archive.writestr(fingerprint_hal_path, synthetic_aarch64_elf())
+                archive.writestr(fingerprint_rc_path, good_fingerprint_rc)
+                archive.writestr(fingerprint_feature_path, good_fingerprint_feature)
+                archive.writestr(fingerprint_settings_path, good_fingerprint_settings)
                 archive.writestr(
                     "VENDOR/bin/hw/android.hardware.gnss-service.andarium", synthetic_aarch64_elf()
                 )
@@ -5705,22 +6083,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 )
                 archive.writestr(thermal_rc_path, good_thermal_rc)
                 archive.writestr(thermal_fragment_path, good_thermal_manifest)
-                archive.writestr(
-                    "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
-                    synthetic_aarch64_elf(),
-                )
-                archive.writestr(bluetooth_rc_path, good_bluetooth_rc)
-                archive.writestr(bluetooth_fragment_path, good_bluetooth_manifest)
-                archive.writestr(bluetooth_stack_rc_path, good_bluetooth_stack_rc)
-                archive.writestr(
-                    bluetooth_feature_path,
-                    '<permissions><feature name="android.hardware.bluetooth"/></permissions>',
-                )
-                archive.writestr(
-                    bluetooth_le_feature_path,
-                    '<permissions><feature name="android.hardware.bluetooth_le"/></permissions>',
-                )
-                archive.writestr(bluetooth_settings_path, good_bluetooth_settings)
                 archive.writestr(display_config_path, good_display_config)
                 archive.writestr(gamepad_binary_path, synthetic_aarch64_elf())
                 archive.writestr(gamepad_rc_path, good_gamepad_rc)
@@ -5784,6 +6146,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "<permissions>"
                     + "".join(f'<feature name="{name}"/>' for name in advertised_features)
                     + "</permissions>",
+                )
+                # What the base ships: device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml
+                # of the Lineage 24 tree, installed as this file when BOARD_HAVE_BLUETOOTH is false. It names
+                # the classic feature alone.
+                archive.writestr(
+                    "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
+                    '<?xml version="1.0" encoding="utf-8"?>\n'
+                    "<!-- Copyright 2023 The Android Open Source Project (Apache License 2.0) -->\n"
+                    "<permissions>\n"
+                    '    <unavailable-feature name="android.hardware.bluetooth" />\n'
+                    "</permissions>\n",
                 )
                 archive.writestr("RECOVERY/RAMDISK/system/bin/recovery", b"recovery")
                 archive.writestr(
@@ -5908,11 +6281,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "present-fence-unreliable": "ro.vendor.hwc.drm.present_fence_not_reliable=true\n",
                         "no-incremental": "",
                         "incremental-off": "ro.incremental.enable=0\n",
-                        "bluetooth-boot": "ro.incremental.enable=1\nro.boot.kernarium.bluetooth=1\n",
-                        "bluetooth-profile-extra": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=true\n",
-                        "bluetooth-profile-extra-on-as-1": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=1\n",
-                        "bluetooth-profile-extra-off": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=false\n",
-                        "bluetooth-profile-gated-on": "ro.incremental.enable=1\nbluetooth.profile.a2dp.source.enabled=true\n",
                     }.get(vendor_property_variant, "ro.incremental.enable=1\n")
                     # The primary audio HAL's ALSA ring: four periods of one HAL buffer each.
                     + {
@@ -6051,13 +6419,28 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             )
                             + (
                                 b""
-                                if services_jar_variant == "no-bluetooth-marker"
-                                else b"ro.boot.kernarium.bluetooth\x00"
+                                if services_jar_variant == "no-biometric-directory-marker"
+                                else b"kernarium_biometric\x00"
                             )
                             + (
                                 b""
-                                if services_jar_variant == "no-bluetooth-directory-marker"
-                                else b"kernarium_bluetooth\x00"
+                                if services_jar_variant == "no-fingerprint-registration-marker"
+                                else b"Fingerprint registration \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-reconcile-marker"
+                                else b"Not reconciling user \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-template-marker"
+                                else b"Rejecting the authentication: template \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-credential-marker"
+                                else b"KernariumSecureUserId\x00"
                             )
                             + (
                                 b""
@@ -6233,6 +6616,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "VENDOR/apex/com.android.hardware.cas.apex",
                         synthetic_apex("erofs", cas_content, files=cas_files),
                     )
+                # The software KeyMint, packaged the same way: its service registers the private token
+                # service of the fingerprint sensor, whose name is in the binary the payload hints store
+                # uncompressed.
+                keymint_binary = "bin/hw/android.hardware.security.keymint-service.nonsecure"
+                if keymint_variant != "missing-apex":
+                    archive.writestr(
+                        "VENDOR/apex/com.android.hardware.keymint.rust_nonsecure.apex",
+                        synthetic_apex(
+                            "erofs",
+                            b"\x00" * 8
+                            + (
+                                b""
+                                if keymint_variant == "no-token-service"
+                                else b"kernarium.fingerprint.IFingerprintTokens/default\x00"
+                            ),
+                            files=("etc/init.rc",)
+                            if keymint_variant == "no-binary"
+                            else (keymint_binary,),
+                        ),
+                    )
                 if cas_hal_variant != "no-plugin64":
                     archive.writestr(
                         "VENDOR/lib64/mediacas/libclearkeycasplugin.so",
@@ -6257,217 +6660,178 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             if corrupt_member:
                 corrupt_archive_member(path, corrupt_member)
 
-        good = root / "good.zip"
-        write_fixture(good)
-        run_tool(verifier, "--target-files", good, *kernel_options, check=True)
-        compiled = root / "speech-compiled-neverallow.zip"
-        write_fixture(compiled, sms_policy_variant="speech-relay-compiled-neverallow")
-        run_tool(verifier, "--target-files", compiled, *kernel_options, check=True)
-        print("PASS speech relay neverallows with separate compiled source rules")
-        wildcard = root / "speech-vsock-wildcard.zip"
-        write_fixture(wildcard, sms_policy_variant="speech-relay-wildcard-neverallow")
-        run_tool(verifier, "--target-files", wildcard, *kernel_options, check=True)
-        legacy = root / "no-host-speech.zip"
-        write_fixture(legacy, speech_profile=False)
-        run_tool(verifier, "--target-files", legacy, *kernel_options, check=True)
-        inherited = root / "speech-inherited-rules.zip"
-        write_fixture(inherited, speech_policy_variant="inherited")
-        run_tool(verifier, "--target-files", inherited, *kernel_options, check=True)
-        # The Bluetooth files the overlay really installs, with their comments and layout, are what the
-        # verifier accepts: the texts above are minimal, and the cases below change them.
-        overlay_root = verifier.parents[1] / "overlay"
-        real_bluetooth = root / "real-bluetooth.zip"
-        write_fixture(
-            real_bluetooth,
-            entries={
-                bluetooth_rc_path: (
-                    overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.rc"
-                ).read_bytes(),
-                bluetooth_fragment_path: (
-                    overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.xml"
-                ).read_bytes(),
-                bluetooth_stack_rc_path: (
-                    overlay_root / "tools/kernarium_bluetooth.rc"
-                ).read_bytes(),
-                bluetooth_settings_path: (
-                    overlay_root / "bluetooth/kernarium_bluetooth_settings.xml"
-                ).read_bytes(),
-                "META/vendor_filesystem_config.txt": (
-                    filesystem_filler
-                    + f"vendor/bin/hw/{bluetooth_hal_name} 0 2000 755 capabilities=0x0\n"
-                ).encode(),
-            },
-        )
-        run_tool(verifier, "--target-files", real_bluetooth, *kernel_options, check=True)
-        # A recent aapt2 writes a resource that holds one value as a compact entry.
-        compact_good = root / "compact-good.zip"
-        write_fixture(
-            compact_good,
-            flip_variant="compact",
-            camera_variant="compact",
-            wifi_overlay_variant="compact",
-            speech_policy_variant="page-compact",
-        )
-        run_tool(verifier, "--target-files", compact_good, *kernel_options, check=True)
-        # Signed target files are checked with --signed: the release certificate alone is trusted,
-        # and only a user build is signed. The unsigned fixtures above hold the test certificate's
-        # member, which each variant's unsigned build writes.
-        signed_good = root / "signed-good.zip"
-        write_fixture(signed_good, signed=True)
-        run_tool(verifier, "--target-files", signed_good, "--signed", *kernel_options, check=True)
-        # A configuration that names a navigation mode overlay without enabling it enables nothing.
-        disabled_configuration = root / "navigation-configuration-disabled.zip"
-        write_fixture(disabled_configuration, navigation_variant="config-disables-gestural")
-        run_tool(verifier, "--target-files", disabled_configuration, *kernel_options, check=True)
-        # The framework's product list decides which application directory holds the easter egg.
-        egg_in_product = root / "easter-egg-in-product.zip"
-        write_fixture(egg_in_product, easter_egg_variant="product-partition")
-        run_tool(verifier, "--target-files", egg_in_product, *kernel_options, check=True)
-        # The overlay's string pools may be UTF-16, as the build packs them.
-        utf16_layouts = root / "launcher-layouts-utf16.zip"
-        write_fixture(utf16_layouts, launcher_variant="utf16-layout")
-        run_tool(verifier, "--target-files", utf16_layouts, *kernel_options, check=True)
-        for variant in BUILD_VARIANTS:
-            signed_fixture = root / f"{variant}-signed-check.zip"
-            write_fixture(signed_fixture, build_variant=variant, signed=True)
-            result = run_tool(
-                verifier,
-                "--target-files",
-                signed_fixture,
-                "--build-variant",
-                variant,
-                "--signed",
-                *kernel_options,
+        if first_only("accepted-archives"):
+            good = root / "good.zip"
+            write_fixture(good)
+            run_tool(verifier, "--target-files", good, *kernel_options, check=True)
+            compiled = root / "speech-compiled-neverallow.zip"
+            write_fixture(compiled, sms_policy_variant="speech-relay-compiled-neverallow")
+            run_tool(verifier, "--target-files", compiled, *kernel_options, check=True)
+            print("PASS speech relay neverallows with separate compiled source rules")
+            wildcard = root / "speech-vsock-wildcard.zip"
+            write_fixture(wildcard, sms_policy_variant="speech-relay-wildcard-neverallow")
+            run_tool(verifier, "--target-files", wildcard, *kernel_options, check=True)
+            legacy = root / "no-host-speech.zip"
+            write_fixture(legacy, speech_profile=False)
+            run_tool(verifier, "--target-files", legacy, *kernel_options, check=True)
+            inherited = root / "speech-inherited-rules.zip"
+            write_fixture(inherited, speech_policy_variant="inherited")
+            run_tool(verifier, "--target-files", inherited, *kernel_options, check=True)
+            overlay_root = verifier.parents[1] / "overlay"
+            # The files that the vibrator and the fingerprint sensor install, with their comments and layout, are
+            # what the verifier accepts: the texts above are minimal, and the cases below change them.
+            real_fingerprint = root / "real-fingerprint.zip"
+            write_fixture(
+                real_fingerprint,
+                entries={
+                    vibrator_rc_path: (
+                        overlay_root / "vibrator/android.hardware.vibrator-service.andarium.rc"
+                    ).read_bytes(),
+                    "ODM/etc/vintf/manifest_haptics.xml": (
+                        overlay_root / "vibrator/manifest_haptics.xml"
+                    ).read_bytes(),
+                    biometric_manifest_path: (
+                        overlay_root / "biometric/manifest_biometric.xml"
+                    ).read_bytes(),
+                    fingerprint_rc_path: (
+                        overlay_root
+                        / "biometric/android.hardware.biometrics.fingerprint-service.andarium.rc"
+                    ).read_bytes(),
+                    fingerprint_settings_path: (
+                        overlay_root / "biometric/kernarium_biometric_settings.xml"
+                    ).read_bytes(),
+                    "META/vendor_filesystem_config.txt": filesystem_filler.encode(),
+                },
             )
-            if (result.returncode == 0) != (variant == "user") or (
-                variant != "user" and "is not signed with the release keys" not in result.stdout
-            ):
-                fail(
-                    f"a {variant} build verified as signed wrongly: {result.returncode} {result.stdout}"
-                )
-            result = run_tool(
-                verifier,
-                "--target-files",
-                signed_fixture,
-                "--build-variant",
-                variant,
-                *kernel_options,
+            run_tool(verifier, "--target-files", real_fingerprint, *kernel_options, check=True)
+            # A recent aapt2 writes a resource that holds one value as a compact entry.
+            compact_good = root / "compact-good.zip"
+            write_fixture(
+                compact_good,
+                flip_variant="compact",
+                camera_variant="compact",
+                wifi_overlay_variant="compact",
+                speech_policy_variant="page-compact",
             )
-            if result.returncode == 0 or "not an unsigned build" not in result.stdout:
-                fail(
-                    f"a signed {variant} archive verified as an unsigned build: {result.returncode} {result.stdout}"
-                )
-        # Every supported variant verifies as itself and is rejected as any
-        # other: the build-type properties follow the requested variant. These
-        # run as processes, like the good archive: they state the command line.
-        for variant in BUILD_VARIANTS:
-            for requested in BUILD_VARIANTS:
-                fixture = root / f"{variant}-as-{requested}.zip"
-                write_fixture(fixture, build_variant=variant)
+            run_tool(verifier, "--target-files", compact_good, *kernel_options, check=True)
+            # Signed target files are checked with --signed: the release certificate alone is trusted,
+            # and only a user build is signed. The unsigned fixtures above hold the test certificate's
+            # member, which each variant's unsigned build writes.
+            signed_good = root / "signed-good.zip"
+            write_fixture(signed_good, signed=True)
+            run_tool(
+                verifier, "--target-files", signed_good, "--signed", *kernel_options, check=True
+            )
+            # A configuration that names a navigation mode overlay without enabling it enables nothing.
+            disabled_configuration = root / "navigation-configuration-disabled.zip"
+            write_fixture(disabled_configuration, navigation_variant="config-disables-gestural")
+            run_tool(
+                verifier, "--target-files", disabled_configuration, *kernel_options, check=True
+            )
+            # The framework's product list decides which application directory holds the easter egg.
+            egg_in_product = root / "easter-egg-in-product.zip"
+            write_fixture(egg_in_product, easter_egg_variant="product-partition")
+            run_tool(verifier, "--target-files", egg_in_product, *kernel_options, check=True)
+            # The overlay's string pools may be UTF-16, as the build packs them.
+            utf16_layouts = root / "launcher-layouts-utf16.zip"
+            write_fixture(utf16_layouts, launcher_variant="utf16-layout")
+            run_tool(verifier, "--target-files", utf16_layouts, *kernel_options, check=True)
+            for variant in BUILD_VARIANTS:
+                signed_fixture = root / f"{variant}-signed-check.zip"
+                write_fixture(signed_fixture, build_variant=variant, signed=True)
                 result = run_tool(
                     verifier,
                     "--target-files",
-                    fixture,
+                    signed_fixture,
                     "--build-variant",
-                    requested,
+                    variant,
+                    "--signed",
                     *kernel_options,
                 )
-                if (result.returncode == 0) != (variant == requested):
+                if (result.returncode == 0) != (variant == "user") or (
+                    variant != "user" and "is not signed with the release keys" not in result.stdout
+                ):
                     fail(
-                        f"a {variant} build verified as {requested}: "
+                        f"a {variant} build verified as signed wrongly: {result.returncode} {result.stdout}"
+                    )
+                result = run_tool(
+                    verifier,
+                    "--target-files",
+                    signed_fixture,
+                    "--build-variant",
+                    variant,
+                    *kernel_options,
+                )
+                if result.returncode == 0 or "not an unsigned build" not in result.stdout:
+                    fail(
+                        f"a signed {variant} archive verified as an unsigned build: {result.returncode} {result.stdout}"
+                    )
+            # Every supported variant verifies as itself and is rejected as any
+            # other: the build-type properties follow the requested variant. These
+            # run as processes, like the good archive: they state the command line.
+            for variant in BUILD_VARIANTS:
+                for requested in BUILD_VARIANTS:
+                    fixture = root / f"{variant}-as-{requested}.zip"
+                    write_fixture(fixture, build_variant=variant)
+                    result = run_tool(
+                        verifier,
+                        "--target-files",
+                        fixture,
+                        "--build-variant",
+                        requested,
+                        *kernel_options,
+                    )
+                    if (result.returncode == 0) != (variant == requested):
+                        fail(
+                            f"a {variant} build verified as {requested}: "
+                            f"{result.returncode} {result.stdout}"
+                        )
+
+            # The root shell of a debuggable build is the platform's: it may be called through binder from every domain,
+            # the holder's and the waker's among them, with call and transfer, and with neither less nor more.
+            for sms_variant, reason in (
+                (
+                    "su-binder-widened",
+                    r"kernarium_sms_listener holds \['impersonate'\] on su of the binder class in effect",
+                ),
+                (
+                    "su-binder-removed",
+                    r"kernarium_sms_listener holds \[\] on su of the binder class in effect in a userdebug build",
+                ),
+                (
+                    "su-binder-call-only",
+                    r"kernarium_sms_listener holds \['call'\] on su of the binder class in effect in a userdebug build",
+                ),
+                (
+                    "su-binder-transfer-only",
+                    r"kernarium_sms_listener holds \['transfer'\] on su of the binder class in effect in a userdebug build",
+                ),
+            ):
+                su_fixture = root / f"userdebug-{sms_variant}.zip"
+                write_fixture(su_fixture, build_variant="userdebug", sms_policy_variant=sms_variant)
+                result = run_tool(
+                    verifier,
+                    "--target-files",
+                    su_fixture,
+                    "--build-variant",
+                    "userdebug",
+                    *kernel_options,
+                )
+                if result.returncode == 0 or not re.search(reason, result.stdout):
+                    fail(
+                        f"a userdebug build with the {sms_variant} policy verified or failed for another reason: "
                         f"{result.returncode} {result.stdout}"
                     )
 
-        # The root shell of a debuggable build is the platform's: it may be called through binder from every domain,
-        # the holder's and the waker's among them, with call and transfer, and with neither less nor more.
-        for sms_variant, reason in (
-            (
-                "su-binder-widened",
-                r"kernarium_sms_listener holds \['impersonate'\] on su of the binder class in effect",
-            ),
-            (
-                "su-binder-removed",
-                r"kernarium_sms_listener holds \[\] on su of the binder class in effect in a userdebug build",
-            ),
-            (
-                "su-binder-call-only",
-                r"kernarium_sms_listener holds \['call'\] on su of the binder class in effect in a userdebug build",
-            ),
-            (
-                "su-binder-transfer-only",
-                r"kernarium_sms_listener holds \['transfer'\] on su of the binder class in effect in a userdebug build",
-            ),
-        ):
-            su_fixture = root / f"userdebug-{sms_variant}.zip"
-            write_fixture(su_fixture, build_variant="userdebug", sms_policy_variant=sms_variant)
-            result = run_tool(
-                verifier,
-                "--target-files",
-                su_fixture,
-                "--build-variant",
-                "userdebug",
-                *kernel_options,
-            )
-            if result.returncode == 0 or not re.search(reason, result.stdout):
-                fail(
-                    f"a userdebug build with the {sms_variant} policy verified or failed for another reason: "
-                    f"{result.returncode} {result.stdout}"
+            # Only a user build refuses a debuggable application: the diagnostics
+            # variant is debuggable as a whole.
+            for variant in BUILD_VARIANTS:
+                fixture = root / f"{variant}-with-a-debuggable-application.zip"
+                write_fixture(
+                    fixture,
+                    build_variant=variant,
+                    entries={"PRODUCT/app/Fixture/Fixture.apk": synthetic_apk(debuggable=True)},
                 )
-
-        # Only a user build refuses a debuggable application: the diagnostics
-        # variant is debuggable as a whole.
-        for variant in BUILD_VARIANTS:
-            fixture = root / f"{variant}-with-a-debuggable-application.zip"
-            write_fixture(
-                fixture,
-                build_variant=variant,
-                entries={"PRODUCT/app/Fixture/Fixture.apk": synthetic_apk(debuggable=True)},
-            )
-            result = run_tool(
-                verifier,
-                "--target-files",
-                fixture,
-                "--build-variant",
-                variant,
-                *kernel_options,
-            )
-            if (result.returncode == 0) != (variant != "user"):
-                fail(
-                    f"a {variant} build with a debuggable application verified wrongly: "
-                    f"{result.returncode} {result.stdout}"
-                )
-
-        # Every variant refuses an application that requests the trade-in permission, and only a
-        # request: an application that declares it (framework-res.apk declares every platform
-        # permission) is not an application that can start the mode, and the shell package holds
-        # the permission for what a person types over adb.
-        trade_in_permission = "android.permission.ENTER_TRADE_IN_MODE"
-        for variant in BUILD_VARIANTS:
-            for slug, description, entry, apk, accepted in (
-                (
-                    "requests",
-                    "an application that requests the permission",
-                    "SYSTEM/priv-app/Fixture/Fixture.apk",
-                    synthetic_apk(permissions=(trade_in_permission,)),
-                    False,
-                ),
-                (
-                    "declares",
-                    "an application that declares the permission",
-                    "SYSTEM/priv-app/Fixture/Fixture.apk",
-                    synthetic_apk(declared=(trade_in_permission,)),
-                    True,
-                ),
-                (
-                    "shell",
-                    "the shell package requesting the permission",
-                    "SYSTEM/priv-app/Shell/Shell.apk",
-                    synthetic_apk(permissions=(trade_in_permission,)),
-                    True,
-                ),
-            ):
-                fixture = root / f"{variant}-with-trade-in-permission-{slug}.zip"
-                write_fixture(fixture, build_variant=variant, entries={entry: apk})
                 result = run_tool(
                     verifier,
                     "--target-files",
@@ -6476,63 +6840,108 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     variant,
                     *kernel_options,
                 )
-                if (result.returncode == 0) != accepted:
+                if (result.returncode == 0) != (variant != "user"):
                     fail(
-                        f"a {variant} build with {description} verified wrongly: "
+                        f"a {variant} build with a debuggable application verified wrongly: "
                         f"{result.returncode} {result.stdout}"
                     )
 
-        # TalkBack keeps the permissions of its other features, Bluetooth and location among them,
-        # and the guard of its unexported receivers, and an application that declares the network
-        # permission does not request it: every variant accepts both. None of the kept
-        # permissions is a network permission.
-        for variant in BUILD_VARIANTS:
-            fixture = root / f"{variant}-with-talkback-permissions-it-keeps.zip"
-            write_fixture(
-                fixture,
-                build_variant=variant,
-                entries={
-                    "PRODUCT/app/TalkBack/TalkBack.apk": synthetic_apk(
-                        permissions=tuple(
-                            f"android.permission.{name}"
-                            for name in (
-                                "USE_FINGERPRINT",
-                                "READ_PHONE_STATE",
-                                "VIBRATE",
-                                "WAKE_LOCK",
-                                "MODIFY_AUDIO_SETTINGS",
-                                "RECORD_AUDIO",
-                                "QUERY_ALL_PACKAGES",
-                                "RECEIVE_BOOT_COMPLETED",
-                                "FOREGROUND_SERVICE",
-                                "POST_NOTIFICATIONS",
-                                "ACCESS_FINE_LOCATION",
-                                "ACCESS_COARSE_LOCATION",
-                                "BLUETOOTH",
-                                "BLUETOOTH_ADMIN",
-                                "BLUETOOTH_CONNECT",
-                                "BLUETOOTH_SCAN",
-                            )
-                        )
-                        + (TALKBACK_GUARD_PERMISSION,),
-                        sdk23=("android.permission.WAKE_LOCK",),
-                        declared=("android.permission.INTERNET",),
+            # Every variant refuses an application that requests the trade-in permission, and only a
+            # request: an application that declares it (framework-res.apk declares every platform
+            # permission) is not an application that can start the mode, and the shell package holds
+            # the permission for what a person types over adb.
+            trade_in_permission = "android.permission.ENTER_TRADE_IN_MODE"
+            for variant in BUILD_VARIANTS:
+                for slug, description, entry, apk, accepted in (
+                    (
+                        "requests",
+                        "an application that requests the permission",
+                        "SYSTEM/priv-app/Fixture/Fixture.apk",
+                        synthetic_apk(permissions=(trade_in_permission,)),
+                        False,
+                    ),
+                    (
+                        "declares",
+                        "an application that declares the permission",
+                        "SYSTEM/priv-app/Fixture/Fixture.apk",
+                        synthetic_apk(declared=(trade_in_permission,)),
+                        True,
+                    ),
+                    (
+                        "shell",
+                        "the shell package requesting the permission",
+                        "SYSTEM/priv-app/Shell/Shell.apk",
+                        synthetic_apk(permissions=(trade_in_permission,)),
+                        True,
+                    ),
+                ):
+                    fixture = root / f"{variant}-with-trade-in-permission-{slug}.zip"
+                    write_fixture(fixture, build_variant=variant, entries={entry: apk})
+                    result = run_tool(
+                        verifier,
+                        "--target-files",
+                        fixture,
+                        "--build-variant",
+                        variant,
+                        *kernel_options,
                     )
-                },
-            )
-            result = run_tool(
-                verifier,
-                "--target-files",
-                fixture,
-                "--build-variant",
-                variant,
-                *kernel_options,
-            )
-            if result.returncode != 0:
-                fail(
-                    f"a {variant} build with TalkBack requesting only its other permissions "
-                    f"verified wrongly: {result.returncode} {result.stdout}"
+                    if (result.returncode == 0) != accepted:
+                        fail(
+                            f"a {variant} build with {description} verified wrongly: "
+                            f"{result.returncode} {result.stdout}"
+                        )
+
+            # TalkBack keeps the permissions of its other features, Bluetooth and location among them,
+            # and the guard of its unexported receivers, and an application that declares the network
+            # permission does not request it: every variant accepts both. None of the kept
+            # permissions is a network permission.
+            for variant in BUILD_VARIANTS:
+                fixture = root / f"{variant}-with-talkback-permissions-it-keeps.zip"
+                write_fixture(
+                    fixture,
+                    build_variant=variant,
+                    entries={
+                        "PRODUCT/app/TalkBack/TalkBack.apk": synthetic_apk(
+                            permissions=tuple(
+                                f"android.permission.{name}"
+                                for name in (
+                                    "USE_FINGERPRINT",
+                                    "READ_PHONE_STATE",
+                                    "VIBRATE",
+                                    "WAKE_LOCK",
+                                    "MODIFY_AUDIO_SETTINGS",
+                                    "RECORD_AUDIO",
+                                    "QUERY_ALL_PACKAGES",
+                                    "RECEIVE_BOOT_COMPLETED",
+                                    "FOREGROUND_SERVICE",
+                                    "POST_NOTIFICATIONS",
+                                    "ACCESS_FINE_LOCATION",
+                                    "ACCESS_COARSE_LOCATION",
+                                    "BLUETOOTH",
+                                    "BLUETOOTH_ADMIN",
+                                    "BLUETOOTH_CONNECT",
+                                    "BLUETOOTH_SCAN",
+                                )
+                            )
+                            + (TALKBACK_GUARD_PERMISSION,),
+                            sdk23=("android.permission.WAKE_LOCK",),
+                            declared=("android.permission.INTERNET",),
+                        )
+                    },
                 )
+                result = run_tool(
+                    verifier,
+                    "--target-files",
+                    fixture,
+                    "--build-variant",
+                    variant,
+                    *kernel_options,
+                )
+                if result.returncode != 0:
+                    fail(
+                        f"a {variant} build with TalkBack requesting only its other permissions "
+                        f"verified wrongly: {result.returncode} {result.stdout}"
+                    )
 
         # A rejection fixture is built and verified once however many tables
         # state it: the cases whose options are the same share one run, which
@@ -6541,18 +6950,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         # second).
         rejections: dict[str, dict[str, object]] = {}
 
-        def canonical(value: object) -> str:
-            if isinstance(value, dict):
-                return (
-                    "{"
-                    + ",".join(f"{key!r}:{canonical(item)}" for key, item in sorted(value.items()))
-                    + "}"
-                )
-            return repr(value)
-
         def reject(label: str, options: dict[str, object], reason: str | None = None) -> None:
             case = rejections.setdefault(
-                canonical(options),
+                canonical_rejection_key(options),
                 {"options": options, "labels": [], "reasons": [], "message": False},
             )
             case["labels"].append(label)
@@ -7036,6 +7436,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("adb-secure-off-in-product", {"adb_secure_variant": "product"}),
             ("adb-secure-false-in-product", {"adb_secure_variant": "product-false"}),
             ("adb-secure-off-in-system", {"adb_secure_variant": "system"}),
+            ("remote-provisioning-server", {"remote_provisioning_variant": "hostname"}),
+            ("remote-provisioning-only", {"remote_provisioning_variant": "rkp-only"}),
             ("user-carries-su", {"extra_entry": "SYSTEM/xbin/su"}),
             ("user-carries-remount", {"extra_entry": "SYSTEM/bin/remount"}),
             ("user-carries-procmem", {"extra_entry": "SYSTEM/bin/procmem"}),
@@ -7334,6 +7736,43 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("time-zone-missing-marker-rule", {"time_zone_variant": "missing-marker-rule"}),
             ("time-zone-marker-not-system", {"time_zone_variant": "marker-not-system"}),
             ("time-zone-missing-marker-context", {"time_zone_variant": "missing-marker-context"}),
+            ("language-missing-script", {"language_variant": "missing-script"}),
+            ("language-missing-rc", {"language_variant": "missing-rc"}),
+            ("language-missing-service", {"language_variant": "missing-service"}),
+            ("language-not-oneshot", {"language_variant": "not-oneshot"}),
+            ("language-not-disabled", {"language_variant": "not-disabled"}),
+            ("language-no-timeout", {"language_variant": "no-timeout"}),
+            ("language-late", {"language_variant": "late"}),
+            ("language-no-wait", {"language_variant": "no-wait"}),
+            ("language-not-waited", {"language_variant": "not-waited"}),
+            ("language-no-property", {"language_variant": "no-property"}),
+            ("language-no-database", {"language_variant": "no-database"}),
+            ("language-no-backup", {"language_variant": "no-backup"}),
+            ("language-no-set", {"language_variant": "no-set"}),
+            ("language-writes-setting", {"language_variant": "writes-setting"}),
+            ("language-clears-language", {"language_variant": "clears-language"}),
+            ("language-missing-label", {"language_variant": "missing-label"}),
+            ("language-missing-transition", {"language_variant": "missing-transition"}),
+            ("language-missing-set-rule", {"language_variant": "missing-set-rule"}),
+            ("language-sets-other-property", {"language_variant": "sets-other-property"}),
+            ("language-no-reservecopy", {"language_variant": "no-reservecopy"}),
+            ("language-extra-setprop", {"language_variant": "extra-setprop"}),
+            ("language-guard-off", {"language_variant": "guard-off"}),
+            ("language-timeout-huge", {"language_variant": "timeout-huge"}),
+            ("language-rc-extra", {"language_variant": "rc-extra"}),
+            ("language-sets-through-attribute", {"language_variant": "sets-through-attribute"}),
+            ("language-set-by-attribute", {"language_variant": "set-by-attribute"}),
+            ("language-not-core", {"language_variant": "not-core"}),
+            ("language-hint-bootloader-label", {"language_variant": "hint-bootloader-label"}),
+            ("language-hint-prefix-label", {"language_variant": "hint-prefix-label"}),
+            ("language-hint-missing-label", {"language_variant": "hint-missing-label"}),
+            ("language-hint-not-internal", {"language_variant": "hint-not-internal"}),
+            ("language-hint-unreadable", {"language_variant": "hint-unreadable"}),
+            ("language-hint-app-readable", {"language_variant": "hint-app-readable"}),
+            ("language-hint-domain-readable", {"language_variant": "hint-domain-readable"}),
+            ("language-table-french", {"language_table_variant": "french"}),
+            ("language-table-no-german", {"language_table_variant": "no-german"}),
+            ("language-table-missing-framework", {"language_table_variant": "missing-framework"}),
             ("mesa-gles-alignment", {"mesa_gles_alignment": 4096}),
             ("missing-hal-copy", {"init_variant": "missing-hal-copy"}),
             ("missing-gles-copy", {"init_variant": "missing-gles-copy"}),
@@ -7741,7 +8180,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            performance_point="3840x2160 30-60"
+                            performance_point="3840x2160 30-30", hevc_encoder_extra_points=()
                         )
                     }
                 },
@@ -7751,7 +8190,133 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            performance_point="3840x2160 fast"
+                            performance_point="1920x1080 fast"
+                        )
+                    }
+                },
+            ),
+            (
+                "video-performance-point-lower-bound-malformed",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 bogus-30"
+                        )
+                    }
+                },
+            ),
+            (
+                "video-performance-point-range-backwards",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 45-30"
+                        )
+                    }
+                },
+            ),
+            (
+                "video-performance-point-not-standard",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 30-45"
+                        )
+                    }
+                },
+            ),
+            (
+                "video-performance-point-covers-an-unlisted-standard",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 50-60")
+                        )
+                    }
+                },
+            ),
+            (
+                "video-standard-point-covers-another-encoder-point",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 30-30")
+                        )
+                    }
+                },
+            ),
+            (
+                "video-standard-point-covers-another-decoder-point",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            decoder_extra_points=("1920x1080 30-30",)
+                        )
+                    }
+                },
+            ),
+            (
+                "video-point-covered-by-another-point",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 8-13")
+                        )
+                    }
+                },
+            ),
+            (
+                "video-point-listed-twice",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1920x1080 30-30")
+                        )
+                    }
+                },
+            ),
+            (
+                "video-measured-frame-rate-malformed",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            measured_frame_rate="fast"
+                        )
+                    }
+                },
+            ),
+            (
+                "video-measured-frame-rate-range-backwards",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            measured_frame_rate="45-31"
+                        )
+                    }
+                },
+            ),
+            (
+                "video-block-size-above-16x16",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(block_size="64x64")
+                    }
+                },
+            ),
+            (
+                "video-block-size-not-a-power-of-two",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(block_size="12x12")
+                    }
+                },
+            ),
+            (
+                "video-performance-point-range-with-a-space",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 30- 30"
                         )
                     }
                 },
@@ -7781,7 +8346,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            decoder_performance_point="3840x2160 60-120"
+                            decoder_performance_point="3840x2160 60-60"
                         )
                     }
                 },
@@ -7791,7 +8356,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            decoder_performance_point="1280x720 60-90"
+                            decoder_performance_point="1280x720 60-60"
                         )
                     }
                 },
@@ -8809,6 +9374,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "SYSTEM/build.prop sets ro.adb.secure=0: adb authorization is the stock one",
             ),
             (
+                "remote-provisioning-server-cause",
+                {"remote_provisioning_variant": "hostname"},
+                "PRODUCT/etc/build.prop sets remote_provisioning.hostname=provisioning.invalid: "
+                "no server registers the software KeyMint",
+            ),
+            (
+                "remote-provisioning-only-cause",
+                {"remote_provisioning_variant": "rkp-only"},
+                "PRODUCT/etc/build.prop sets remote_provisioning.tee.rkp_only=1: "
+                "no server registers the software KeyMint",
+            ),
+            (
                 "unreliable-present-fence-cause",
                 {"vendor_property_variant": "present-fence-unreliable"},
                 "marks the present fences unreliable: ro.vendor.hwc.drm.present_fence_not_reliable=true",
@@ -8886,6 +9463,21 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "vendor-soc-same-as-odm-cause",
                 {"soc_variant": "vendor-same"},
                 "VENDOR/build.prop sets ro.soc.manufacturer=Kernarium: the SoC identity is the ODM",
+            ),
+            (
+                "missing-keymint-apex-cause",
+                {"keymint_variant": "missing-apex"},
+                "com.android.hardware.keymint.rust_nonsecure.apex is missing: the product needs the software KeyMint",
+            ),
+            (
+                "keymint-apex-without-binary-cause",
+                {"keymint_variant": "no-binary"},
+                "does not hold the KeyMint service bin/hw/android.hardware.security.keymint-service.nonsecure",
+            ),
+            (
+                "keymint-without-the-token-service-cause",
+                {"keymint_variant": "no-token-service"},
+                "does not register kernarium.fingerprint.IFingerprintTokens/default",
             ),
             (
                 "missing-adbd-apex-cause",
@@ -10076,6 +10668,192 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "does not define the system-owned kernarium_time_zone_prop",
             ),
             (
+                "language-missing-script-cause",
+                {"language_variant": "missing-script"},
+                "required entries are missing: .*SYSTEM_EXT/bin/kernarium_language.sh",
+            ),
+            (
+                "language-missing-rc-cause",
+                {"language_variant": "missing-rc"},
+                "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_language.rc",
+            ),
+            (
+                "language-missing-service-cause",
+                {"language_variant": "missing-service"},
+                "does not declare the kernarium_language service",
+            ),
+            (
+                "language-not-oneshot-cause",
+                {"language_variant": "not-oneshot"},
+                "does not declare kernarium_language as oneshot",
+            ),
+            (
+                "language-not-disabled-cause",
+                {"language_variant": "not-disabled"},
+                "does not declare kernarium_language as disabled",
+            ),
+            (
+                "language-no-timeout-cause",
+                {"language_variant": "no-timeout"},
+                "does not bound kernarium_language with a timeout_period",
+            ),
+            (
+                "language-late-cause",
+                {"language_variant": "late"},
+                "runs kernarium_language under 'property:sys.boot_completed=1'",
+            ),
+            (
+                "language-no-wait-cause",
+                {"language_variant": "no-wait"},
+                "does not run kernarium_language in post-fs-data",
+            ),
+            (
+                "language-not-waited-cause",
+                {"language_variant": "not-waited"},
+                "starts kernarium_language without waiting for it",
+            ),
+            (
+                "language-no-property-cause",
+                {"language_variant": "no-property"},
+                "does not contain 'ro.boot.kernarium.language'",
+            ),
+            (
+                "language-no-database-cause",
+                {"language_variant": "no-database"},
+                "does not contain '/data/system/packages.xml'",
+            ),
+            (
+                "language-no-backup-cause",
+                {"language_variant": "no-backup"},
+                "does not contain '/data/system/packages-backup.xml'",
+            ),
+            (
+                "language-no-set-cause",
+                {"language_variant": "no-set"},
+                "does not contain 'setprop persist.sys.locale",
+            ),
+            (
+                "language-writes-setting-cause",
+                {"language_variant": "writes-setting"},
+                "contains 'settings ': it may only read the boot property",
+            ),
+            (
+                "language-clears-language-cause",
+                {"language_variant": "clears-language"},
+                "contains 'persist.sys.language': it may only read the boot property",
+            ),
+            (
+                "language-missing-label-cause",
+                {"language_variant": "missing-label"},
+                "system_ext file contexts do not label /system_ext/bin/kernarium_language.sh",
+            ),
+            (
+                "language-missing-transition-cause",
+                {"language_variant": "missing-transition"},
+                "does not move init into the language domain",
+            ),
+            (
+                "language-missing-set-rule-cause",
+                {"language_variant": "missing-set-rule"},
+                "lets the language domain set \\[\\], not only locale_prop",
+            ),
+            (
+                "language-sets-other-property-cause",
+                {"language_variant": "sets-other-property"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-no-reservecopy-cause",
+                {"language_variant": "no-reservecopy"},
+                "does not contain '/data/system/packages.xml.reservecopy'",
+            ),
+            (
+                "language-extra-setprop-cause",
+                {"language_variant": "extra-setprop"},
+                "the packaged kernarium_language.sh is not overlay/tools/kernarium_language.sh",
+            ),
+            (
+                "language-guard-off-cause",
+                {"language_variant": "guard-off"},
+                "the packaged kernarium_language.sh is not overlay/tools/kernarium_language.sh",
+            ),
+            (
+                "language-timeout-huge-cause",
+                {"language_variant": "timeout-huge"},
+                "bounds kernarium_language with 'timeout_period 99999'",
+            ),
+            (
+                "language-rc-extra-cause",
+                {"language_variant": "rc-extra"},
+                "the packaged kernarium_language.rc is not overlay/tools/kernarium_language.rc",
+            ),
+            (
+                "language-sets-through-attribute-cause",
+                {"language_variant": "sets-through-attribute"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-set-by-attribute-cause",
+                {"language_variant": "set-by-attribute"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-not-core-cause",
+                {"language_variant": "not-core"},
+                "does not put kernarium_language in coredomain",
+            ),
+            (
+                "language-hint-bootloader-label-cause",
+                {"language_variant": "hint-bootloader-label"},
+                "ro.boot.kernarium.language is labelled bootloader_prop, not "
+                "kernarium_language_boot_prop",
+            ),
+            (
+                "language-hint-prefix-label-cause",
+                {"language_variant": "hint-prefix-label"},
+                "kernarium_language_boot_prop labels ro.boot.kernarium.language as a prefix",
+            ),
+            (
+                "language-hint-missing-label-cause",
+                {"language_variant": "hint-missing-label"},
+                "ro.boot.kernarium.language is labelled \\w+, not kernarium_language_boot_prop",
+            ),
+            (
+                "language-hint-not-internal-cause",
+                {"language_variant": "hint-not-internal"},
+                "kernarium_language_boot_prop is not a system_internal_prop",
+            ),
+            (
+                "language-hint-unreadable-cause",
+                {"language_variant": "hint-unreadable"},
+                "kernarium_language may not read ro.boot.kernarium.language",
+            ),
+            (
+                "language-hint-app-readable-cause",
+                {"language_variant": "hint-app-readable"},
+                "untrusted_app may read ro.boot.kernarium.language",
+            ),
+            (
+                "language-hint-domain-readable-cause",
+                {"language_variant": "hint-domain-readable"},
+                "may read ro.boot.kernarium.language",
+            ),
+            (
+                "language-table-french-cause",
+                {"language_table_variant": "french"},
+                "GuestLanguageTable.swift is not the table of this release's languages",
+            ),
+            (
+                "language-table-no-german-cause",
+                {"language_table_variant": "no-german"},
+                "GuestLanguageTable.swift is not the table of this release's languages",
+            ),
+            (
+                "language-table-missing-framework-cause",
+                {"language_table_variant": "missing-framework"},
+                "SYSTEM/framework/framework-res.apk is missing",
+            ),
+            (
                 "time-zone-missing-marker-context-cause",
                 {"time_zone_variant": "missing-marker-context"},
                 "do not label persist.sys.kernarium.timezone_applied",
@@ -10615,7 +11393,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            performance_point="3840x2160 30-60"
+                            performance_point="3840x2160 30-30", hevc_encoder_extra_points=()
                         )
                     }
                 },
@@ -10626,11 +11404,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            performance_point="3840x2160 fast"
+                            performance_point="1920x1080 fast"
                         )
                     }
                 },
-                "publishes a malformed performance-point-3840x2160",
+                r"publishes a malformed performance-point-1920x1080: 'fast'",
             ),
             (
                 "video-encoder-below-the-size-floor-cause",
@@ -10653,6 +11431,145 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     }
                 },
                 r"c2\.v4l2\.\w+\.encoder must start at 20000 bit/s",
+            ),
+            (
+                "video-performance-point-lower-bound-malformed-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 bogus-30"
+                        )
+                    }
+                },
+                r"publishes a malformed performance-point-1920x1080: 'bogus-30'",
+            ),
+            (
+                "video-performance-point-range-backwards-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 45-30"
+                        )
+                    }
+                },
+                r"publishes a malformed performance-point-1920x1080: '45-30'",
+            ),
+            (
+                "video-performance-point-not-standard-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 30-45"
+                        )
+                    }
+                },
+                r"lists performance-point-1920x1080 30-45, which covers the standard point \w+ that no listed standard point covers",
+            ),
+            (
+                "video-performance-point-covers-an-unlisted-standard-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 50-60")
+                        )
+                    }
+                },
+                r"lists performance-point-1280x720 50-60, which covers the standard point HD_50 that no listed standard point covers",
+            ),
+            (
+                "video-standard-point-covers-another-encoder-point-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 30-30")
+                        )
+                    }
+                },
+                r"lists the standard point performance-point-1920x1080 30-30 that covers the standard point performance-point-1280x720 30-30",
+            ),
+            (
+                "video-standard-point-covers-another-decoder-point-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            decoder_extra_points=("1920x1080 30-30",)
+                        )
+                    }
+                },
+                r"lists the standard point performance-point-3840x2160 30-30 that covers the standard point performance-point-1920x1080 30-30",
+            ),
+            (
+                "video-point-covered-by-another-point-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 8-13")
+                        )
+                    }
+                },
+                r"lists performance-point-1280x720 8-13, which performance-point-\d+x\d+ \d+-\d+ covers",
+            ),
+            (
+                "video-point-listed-twice-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1920x1080 30-30")
+                        )
+                    }
+                },
+                r"publishes performance-point-1920x1080 more than once",
+            ),
+            (
+                "video-measured-frame-rate-malformed-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            measured_frame_rate="fast"
+                        )
+                    }
+                },
+                r"publishes a malformed measured-frame-rate-1920x1080: 'fast'",
+            ),
+            (
+                "video-measured-frame-rate-range-backwards-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            measured_frame_rate="45-31"
+                        )
+                    }
+                },
+                r"publishes a malformed measured-frame-rate-1920x1080: '45-31'",
+            ),
+            (
+                "video-block-size-above-16x16-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(block_size="64x64")
+                    }
+                },
+                r"publishes a block size above 16x16: '64x64'",
+            ),
+            (
+                "video-block-size-not-a-power-of-two-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(block_size="12x12")
+                    }
+                },
+                r"publishes a block size that is not a power of two: '12x12'",
+            ),
+            (
+                "video-performance-point-range-with-a-space-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 30- 30"
+                        )
+                    }
+                },
+                r"publishes a malformed performance-point-1920x1080: '30- 30'",
             ),
             (
                 "video-decoder-without-performance-point-cause",
@@ -10681,22 +11598,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            decoder_performance_point="3840x2160 60-120"
+                            decoder_performance_point="3840x2160 60-60"
                         )
                     }
                 },
-                "above the decode pixel rate capacity 456192000",
+                "above the decode pixel rate capacity 400000000",
             ),
             (
                 "video-decoder-points-far-below-capacity-cause",
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            decoder_performance_point="1280x720 60-90"
+                            decoder_performance_point="1280x720 60-60"
                         )
                     }
                 },
-                "below 60% of the capacity 456192000",
+                "below 60% of the capacity 400000000",
             ),
             (
                 "video-pixel-rate-property-cause",
@@ -10716,7 +11633,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "1000",
                     }
                 },
-                "lacks ro.vendor.v4l2_codec2.video_decode_pixel_rate=456192000",
+                "lacks ro.vendor.v4l2_codec2.video_decode_pixel_rate=400000000",
             ),
             (
                 "video-codec-list-lacks-hevc-decoder-cause",
@@ -10933,17 +11850,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "ODM/etc/vintf/manifest_other.xml": b'<manifest version="1.0" type="device"/>'
                     }
                 },
-                "ODM SKU manifests must be exactly the haptics one",
+                "the ODM SKU manifests must be exactly the haptics, biometric, haptics_biometric ones",
             ),
             (
                 "odm-skus-in-the-build",
-                {"misc_info_edits": {"vintf_odm_manifest_skus": "haptics other"}},
-                "must name only the haptics ODM manifest SKU",
+                {
+                    "misc_info_edits": {
+                        "vintf_odm_manifest_skus": "haptics biometric haptics_biometric other"
+                    }
+                },
+                "must name exactly the ODM manifest SKUs",
             ),
             (
                 "no-odm-sku-in-the-build",
                 {"misc_info_edits": {"vintf_odm_manifest_skus": None}},
-                "must name only the haptics ODM manifest SKU",
+                "must name exactly the ODM manifest SKUs",
+            ),
+            (
+                "odm-sku-of-the-sensor-missing-from-the-build",
+                {"misc_info_edits": {"vintf_odm_manifest_skus": "haptics haptics_biometric"}},
+                "must name exactly the ODM manifest SKUs",
             ),
             (
                 "cuttlefish-vibrator-apex",
@@ -10975,7 +11901,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         vibrator_rc_path: good_vibrator_rc.replace(
-                            "on boot && property:ro.boot.product.hardware.sku=haptics", "on boot"
+                            "on boot && property:ro.boot.product.hardware.sku=haptics\n",
+                            "on boot\n",
                         ).encode()
                     }
                 },
@@ -10991,7 +11918,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "may have no trigger but the haptics SKU's boot trigger",
+                "may have no trigger but the boot triggers of the haptics SKUs",
             ),
             (
                 "vibrator-service-wrong-binary",
@@ -11015,6 +11942,563 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     }
                 },
                 "hal_vibrator_default_exec label",
+            ),
+            (
+                "vibrator-service-without-the-trigger-of-haptics-biometric",
+                {
+                    "entries": {
+                        vibrator_rc_path: good_vibrator_rc.split(
+                            "\non boot && property:ro.boot.product.hardware.sku=haptics_biometric"
+                        )[0].encode()
+                    }
+                },
+                "must start on 'on boot && property:ro.boot.product.hardware.sku=haptics_biometric'",
+            ),
+            (
+                "vibrator-in-the-biometric-manifest",
+                {"entries": {biometric_manifest_path: good_haptics_biometric_manifest.encode()}},
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "fingerprint-in-the-haptics-manifest",
+                {
+                    "entries": {
+                        "ODM/etc/vintf/manifest_haptics.xml": good_haptics_biometric_manifest.encode()
+                    }
+                },
+                "must declare exactly the AIDL IVibrator/default at version 4",
+            ),
+            (
+                "haptics-biometric-manifest-without-the-vibrator",
+                {"entries": {haptics_biometric_manifest_path: good_biometric_manifest.encode()}},
+                "must declare exactly the AIDL IVibrator/default at version 4 and the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "haptics-biometric-manifest-without-the-sensor",
+                {"entries": {haptics_biometric_manifest_path: good_vibrator_manifest.encode()}},
+                "must declare exactly the AIDL IVibrator/default at version 4 and the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "fingerprint-version-4-in-the-biometric-manifest",
+                {
+                    "entries": {
+                        biometric_manifest_path: good_biometric_manifest.replace(
+                            "<version>5", "<version>4"
+                        ).encode()
+                    }
+                },
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "fingerprint-instance-in-the-biometric-manifest",
+                {
+                    "entries": {
+                        biometric_manifest_path: good_biometric_manifest.replace(
+                            "IFingerprint/default", "IFingerprint/virtual"
+                        ).encode()
+                    }
+                },
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "hidl-fingerprint-in-the-biometric-manifest",
+                {
+                    "entries": {
+                        biometric_manifest_path: good_biometric_manifest.replace(
+                            'format="aidl"', 'format="hidl"'
+                        ).encode()
+                    }
+                },
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "missing-biometric-manifest",
+                {"entries": {biometric_manifest_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-haptics-biometric-manifest",
+                {"entries": {haptics_biometric_manifest_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "always-declared-fingerprint",
+                {"entries": {"VENDOR/etc/vintf/manifest.xml": good_biometric_manifest.encode()}},
+                "declares a fingerprint HAL",
+            ),
+            (
+                "fingerprint-in-a-vendor-fragment",
+                {
+                    "entries": {
+                        "VENDOR/etc/vintf/manifest/android.hardware.biometrics.fingerprint.xml": good_biometric_manifest.encode()
+                    }
+                },
+                "declares a fingerprint HAL",
+            ),
+            (
+                "fingerprint-in-the-plain-odm-manifest",
+                {"entries": {"ODM/etc/vintf/manifest.xml": good_biometric_manifest.encode()}},
+                "declares a fingerprint HAL",
+            ),
+            (
+                "cuttlefish-fingerprint-apex",
+                {
+                    "entries": {
+                        "VENDOR/apex/com.android.hardware.biometrics.fingerprint.virtual.apex": b"apex"
+                    }
+                },
+                "nonstatic image or metadata is forbidden",
+            ),
+            (
+                "missing-fingerprint-service",
+                {"entries": {fingerprint_hal_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-fingerprint-rc",
+                {"entries": {fingerprint_rc_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-fingerprint-feature",
+                {"entries": {fingerprint_feature_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-fingerprint-settings",
+                {"entries": {fingerprint_settings_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "fingerprint-service-not-disabled",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    disabled\n", ""
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-not-oneshot",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    oneshot\n", ""
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-without-the-capability",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    capabilities NET_BIND_SERVICE\n", ""
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-with-another-capability",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "capabilities NET_BIND_SERVICE",
+                            "capabilities NET_BIND_SERVICE NET_ADMIN",
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-with-an-interface",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    disabled\n",
+                            "    disabled\n    interface aidl android.hardware.biometrics.fingerprint.IFingerprint/default\n",
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-with-a-seclabel",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    disabled\n", "    disabled\n    seclabel u:r:su:s0\n"
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-as-root",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "user system", "user root"
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-wrong-binary",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "fingerprint-service.andarium", "fingerprint-service.default"
+                        ).encode()
+                    }
+                },
+                "must define one service that runs the Andarium fingerprint HAL",
+            ),
+            (
+                "fingerprint-service-for-any-sku",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "on boot && property:ro.boot.product.hardware.sku=biometric\n",
+                            "on boot\n",
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-without-the-trigger-of-haptics-biometric",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.split(
+                            "\non boot && property:ro.boot.product.hardware.sku=haptics_biometric"
+                        )[0].encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-at-early-hal",
+                {
+                    "entries": {
+                        fingerprint_rc_path: (
+                            good_fingerprint_rc
+                            + "\non early-hal\n    start vendor.fingerprint-andarium\n"
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-triggered-without-enable",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    enable vendor.fingerprint-andarium\n", "", 1
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-with-another-command",
+                {
+                    "entries": {
+                        fingerprint_rc_path: (
+                            good_fingerprint_rc + "    setprop persist.example 1\n"
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-defined-twice",
+                {
+                    "entries": {
+                        fingerprint_rc_path: (
+                            good_fingerprint_rc + "\nservice other /vendor/bin/sh\n    user root\n"
+                        ).encode()
+                    }
+                },
+                "the fingerprint init script must define one service",
+            ),
+            (
+                "fingerprint-label",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_file_contexts": good_video_contexts.replace(
+                            "hal_fingerprint_default_exec", "vendor_file"
+                        ).encode()
+                    }
+                },
+                "hal_fingerprint_default_exec label",
+            ),
+            (
+                "fingerprint-hal-empty",
+                {"entries": {fingerprint_hal_path: b""}},
+                "is empty or not an ELF file",
+            ),
+            (
+                "fingerprint-hal-not-an-elf",
+                {"entries": {fingerprint_hal_path: b"#!/bin/sh\n" + bytes(200)}},
+                "is empty or not an ELF file",
+            ),
+            (
+                "fingerprint-hal-mode-0644",
+                {
+                    "entries": {
+                        "META/vendor_filesystem_config.txt": (
+                            filesystem_filler_plain
+                            + f"vendor/bin/hw/{fingerprint_hal_name} 0 2000 644 capabilities=0x0\n"
+                        ).encode()
+                    }
+                },
+                "has mode 0644 in the filesystem configuration, not 0755",
+            ),
+            (
+                "fingerprint-hal-without-a-record",
+                {
+                    "entries": {
+                        "META/vendor_filesystem_config.txt": filesystem_filler_plain.encode()
+                    }
+                },
+                f"has no record of VENDOR/bin/hw/{fingerprint_hal_name}",
+            ),
+            (
+                "fingerprint-started-by-another-rc",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"on boot\n    start vendor.fingerprint-andarium\n"
+                    }
+                },
+                "only the fingerprint HAL's own boot actions start it",
+            ),
+            (
+                "fingerprint-enabled-by-another-rc",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"on property:sys.boot_completed=1\n    enable vendor.fingerprint-andarium\n"
+                    }
+                },
+                "only the fingerprint HAL's own boot actions start it",
+            ),
+            (
+                "fingerprint-started-by-a-ctl-property",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"on boot\n    setprop ctl.start vendor.fingerprint-andarium\n"
+                    }
+                },
+                "only the fingerprint HAL's own boot actions start it",
+            ),
+            (
+                "fingerprint-service-redefined-by-another-rc",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"service vendor.fingerprint-andarium /vendor/bin/sh\n    user root\n"
+                    }
+                },
+                "defines the fingerprint HAL's service again",
+            ),
+            (
+                "fingerprint-binary-run-by-a-second-service",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"service other_fingerprint /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.andarium\n    user root\n"
+                    }
+                },
+                "defines the fingerprint HAL's service again",
+            ),
+            (
+                "fingerprint-feature-declared-for-every-launch",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/android.hardware.fingerprint.xml": good_fingerprint_feature.encode()
+                    }
+                },
+                "absent hardware feature declaration is forbidden",
+            ),
+            (
+                "fingerprint-feature-in-another-permission-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/other.xml": good_fingerprint_feature.encode()
+                    }
+                },
+                "the fingerprint feature is declared outside VENDOR/etc/permissions/kernarium_biometric",
+            ),
+            (
+                "fingerprint-feature-in-a-sysconfig-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/fingerprint.xml": b'<config><feature name="android.hardware.fingerprint"/></config>'
+                    }
+                },
+                "the fingerprint feature is declared or taken away in",
+            ),
+            (
+                "fingerprint-feature-taken-away-in-a-sysconfig-file",
+                {
+                    "entries": {
+                        "SYSTEM/etc/sysconfig/fingerprint.xml": b'<config><unavailable-feature name="android.hardware.fingerprint"/></config>'
+                    }
+                },
+                "the fingerprint feature is declared or taken away in",
+            ),
+            (
+                "fingerprint-feature-in-a-truncated-sysconfig-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/fingerprint.xml": b'<config><feature name="android.hardware.fingerprint"/><feature name="'
+                    }
+                },
+                "declares the fingerprint feature",
+            ),
+            (
+                "fingerprint-feature-declared-twice",
+                {
+                    "entries": {
+                        fingerprint_feature_path: b'<permissions><feature name="android.hardware.fingerprint"/><feature name="android.hardware.fingerprint"/></permissions>'
+                    }
+                },
+                'is not one <feature name="android.hardware.fingerprint"/> in <permissions>',
+            ),
+            (
+                "fingerprint-feature-file-of-another-feature",
+                {
+                    "entries": {
+                        fingerprint_feature_path: b'<permissions><feature name="android.hardware.fingerprint.other"/></permissions>'
+                    }
+                },
+                'is not one <feature name="android.hardware.fingerprint"/> in <permissions>',
+            ),
+            (
+                "fingerprint-feature-withdrawn-in-its-own-file",
+                {
+                    "entries": {
+                        fingerprint_feature_path: b'<permissions><feature name="android.hardware.fingerprint"/><unavailable-feature name="android.hardware.fingerprint"/></permissions>'
+                    }
+                },
+                'is not one <feature name="android.hardware.fingerprint"/> in <permissions>',
+            ),
+            (
+                "fingerprint-feature-file-does-not-parse",
+                {"entries": {fingerprint_feature_path: good_fingerprint_feature.encode()[:-20]}},
+                "cannot parse hardware permission XML VENDOR/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml",
+            ),
+            (
+                "fingerprint-directory-with-another-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/kernarium_biometric/other.xml": b"<permissions/>"
+                    }
+                },
+                "which holds the fingerprint feature and the Settings component override alone",
+            ),
+            (
+                "fingerprint-settings-file-does-not-parse",
+                {"entries": {fingerprint_settings_path: good_fingerprint_settings[:-20]}},
+                "cannot parse hardware permission XML VENDOR/etc/permissions/kernarium_biometric/kernarium_biometric_settings.xml",
+            ),
+            (
+                "fingerprint-settings-of-another-package",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            package="com.android.other"
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-without-the-page",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            {
+                                name: enabled
+                                for name, enabled in fingerprint_settings_components.items()
+                                if "FingerprintSettingsActivity" not in name
+                            }
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-with-another-component",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            fingerprint_settings_components
+                            | {"com.android.settings.Settings$BluetoothSettingsActivity": "true"}
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-page-disabled",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            fingerprint_settings_components
+                            | {"com.android.settings.Settings$FingerprintSettingsActivity": "false"}
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-identity-check-enabled",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            fingerprint_settings_components
+                            | {
+                                "com.android.settings.safetycenter.IdentityCheckSafetySource": "true"
+                            }
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-overridden-by-another-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/other_settings.xml": fingerprint_settings_xml(
+                            {"com.android.settings.Settings$FingerprintSettingsActivity": "true"}
+                        )
+                    }
+                },
+                "overrides a Settings component that the fingerprint sensor decides",
+            ),
+            (
+                "fingerprint-settings-overridden-relative-to-the-package",
+                {
+                    "entries": {
+                        "SYSTEM/etc/sysconfig/other_settings.xml": fingerprint_settings_xml(
+                            {".biometrics.IdentityCheckPromoCardActivity": "true"}
+                        )
+                    }
+                },
+                "overrides a Settings component that the fingerprint sensor decides",
+            ),
+            (
+                "fingerprint-settings-overridden-by-a-truncated-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/other_settings.xml": b'<permissions><component-override package="com.android.settings"><component class="com.android.settings.Settings$FingerprintSettingsActivity" enabled="true"/><component class="'
+                    }
+                },
+                "overrides a Settings component that the fingerprint sensor decides",
             ),
             (
                 "missing-gnss-service",
@@ -11326,849 +12810,53 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "hal_thermal_default_exec label",
             ),
             (
-                "missing-bluetooth-service",
-                {"entries": {"VENDOR/bin/hw/android.hardware.bluetooth-service.andarium": None}},
-                "required entries are missing",
-            ),
-            (
-                "missing-bluetooth-rc",
-                {"entries": {bluetooth_rc_path: None}},
-                "required entries are missing",
-            ),
-            (
-                "missing-bluetooth-fragment",
-                {"entries": {bluetooth_fragment_path: None}},
-                "required entries are missing",
-            ),
-            (
-                "missing-bluetooth-stack-rc",
-                {"entries": {bluetooth_stack_rc_path: None}},
-                "required entries are missing",
-            ),
-            (
-                "missing-bluetooth-feature",
-                {"entries": {bluetooth_feature_path: None}},
-                "required entries are missing",
-            ),
-            (
-                "missing-bluetooth-le-feature",
-                {"entries": {bluetooth_le_feature_path: None}},
-                "required entries are missing",
-            ),
-            (
-                "missing-bluetooth-settings",
-                {"entries": {bluetooth_settings_path: None}},
-                "required entries are missing",
-            ),
-            # The Settings pages that need Bluetooth are enabled for a host that offers it by exactly one
-            # override of the Settings package that lists exactly those pages.
-            (
-                "bluetooth-settings-without-the-shortcut-alias",
-                {
-                    "entries": {
-                        bluetooth_settings_path: bluetooth_settings_xml(
-                            bluetooth_settings_classes[:-1]
-                        )
-                    }
-                },
-                "enables exactly",
-            ),
-            (
-                "bluetooth-settings-with-the-pairing-page",
-                {
-                    "entries": {
-                        bluetooth_settings_path: bluetooth_settings_xml(
-                            bluetooth_settings_classes
-                            + ("com.android.settings.Settings$BlueToothPairingActivity",)
-                        )
-                    }
-                },
-                "enables exactly",
-            ),
-            (
-                "bluetooth-settings-that-disables-a-page",
-                {"entries": {bluetooth_settings_path: bluetooth_settings_xml(enabled="false")}},
-                "enables exactly",
-            ),
-            (
-                "bluetooth-settings-for-another-package",
-                {
-                    "entries": {
-                        bluetooth_settings_path: bluetooth_settings_xml(
-                            package="com.example.settings"
-                        )
-                    }
-                },
-                "enables exactly",
-            ),
-            (
-                "bluetooth-settings-twice",
-                {
-                    "entries": {
-                        bluetooth_settings_path: good_bluetooth_settings.replace(
-                            b"</permissions>",
-                            b'<component-override package="com.android.settings"/></permissions>',
-                        )
-                    }
-                },
-                "enables exactly",
-            ),
-            (
-                "bluetooth-settings-that-does-not-parse",
-                {"entries": {bluetooth_settings_path: good_bluetooth_settings[:-20]}},
-                "cannot parse",
-            ),
-            (
-                "bluetooth-settings-override-in-a-permission-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml()
-                    }
-                },
-                "overrides a Settings page that needs Bluetooth",
-            ),
-            (
-                "bluetooth-settings-override-in-a-sysconfig-file",
-                {
-                    "entries": {
-                        "SYSTEM_EXT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(
-                            enabled="false"
-                        )
-                    }
-                },
-                "overrides a Settings page that needs Bluetooth",
-            ),
-            (
-                "bluetooth-settings-override-in-a-broken-sysconfig-file",
-                {
-                    "entries": {
-                        "PRODUCT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml()[:-12]
-                    }
-                },
-                "overrides a Settings page that needs Bluetooth",
-            ),
-            # One of the seven pages among others, whatever the order of the attributes, and in an APEX's bytes.
-            (
-                "bluetooth-settings-page-among-other-overrides",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml(
-                            (
-                                "com.android.settings.Settings$WifiSettingsActivity",
-                                "com.android.settings.Settings$BluetoothDashboardActivity",
-                            ),
-                            enabled="false",
-                        )
-                    }
-                },
-                "overrides a Settings page that needs Bluetooth",
-            ),
-            # SystemConfig expands a class name that starts with a dot against the package, so a relative spelling is the page too.
-            (
-                "bluetooth-settings-page-by-a-relative-class-name",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml(
-                            (".Settings$ConnectedDeviceDashboardActivity",)
-                        )
-                    }
-                },
-                "overrides a Settings page that needs Bluetooth",
-            ),
-            (
-                "bluetooth-settings-page-by-a-relative-class-name-disabled",
-                {
-                    "entries": {
-                        "SYSTEM_EXT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(
-                            (".bluetooth.BluetoothSettings",), enabled="false"
-                        )
-                    }
-                },
-                "overrides a Settings page that needs Bluetooth",
-            ),
-            (
-                "bluetooth-settings-page-by-a-relative-class-name-in-a-broken-file",
-                {
-                    "entries": {
-                        "PRODUCT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(
-                            (".Settings$BluetoothDashboardActivity",)
-                        )[:-12]
-                    }
-                },
-                "overrides a Settings page that needs Bluetooth",
-            ),
-            (
-                "bluetooth-settings-page-in-an-apex",
+                "fingerprint-feature-in-an-apex",
                 {
                     "entries": {
                         "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
-                            content=b'<permissions><component-override package="com.android.settings">'
-                            b'<component enabled="false" class="com.android.settings.Settings$BluetoothDashboardActivity"/>'
+                            content=b'<permissions><feature name="android.hardware.fingerprint"/></permissions>'
                         )
                     }
                 },
-                "overrides a Settings page that needs Bluetooth",
+                "declares the fingerprint feature",
             ),
-            # The inherited product's unavailable-feature file would cancel the features of the directory.
             (
-                "bluetooth-excluded-hardware-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'
-                    }
-                },
-                "nonstatic image or metadata is forbidden",
-            ),
-            (
-                "bluetooth-unavailable-feature-elsewhere",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/other_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'
-                    }
-                },
-                "takes the Bluetooth feature android.hardware.bluetooth away",
-            ),
-            (
-                "bluetooth-feature-in-another-permission-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/other_hardware.xml": b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'
-                    }
-                },
-                "declared outside VENDOR/etc/permissions/kernarium_bluetooth",
-            ),
-            (
-                "bluetooth-feature-file-in-its_old_place",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/android.hardware.bluetooth_le.xml": b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'
-                    }
-                },
-                "absent hardware feature declaration is forbidden",
-            ),
-            (
-                "bluetooth-feature-in-a-sysconfig-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/sysconfig/bluetooth.xml": b'<config><feature name="android.hardware.bluetooth"/></config>'
-                    }
-                },
-                "declared or taken away in the sysconfig file",
-            ),
-            (
-                "bluetooth-unavailable-feature-in-a-sysconfig-file",
-                {
-                    "entries": {
-                        "SYSTEM/etc/sysconfig/bluetooth.xml": b'<config><unavailable-feature name="android.hardware.bluetooth_le"/></config>'
-                    }
-                },
-                "declared or taken away in the sysconfig file",
-            ),
-            (
-                "bluetooth-directory-with-another-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/kernarium_bluetooth/other.xml": b"<permissions/>"
-                    }
-                },
-                "and the Settings component override alone",
-            ),
-            (
-                "bluetooth-feature-file-without-its-feature",
-                {"entries": {bluetooth_feature_path: b"<permissions/>"}},
-                "is not one <feature",
-            ),
-            (
-                "bluetooth-feature-file-with-a-version",
-                {
-                    "entries": {
-                        bluetooth_le_feature_path: b'<permissions><feature name="android.hardware.bluetooth_le" version="1"/></permissions>'
-                    }
-                },
-                "is not one <feature",
-            ),
-            (
-                "bluetooth-feature-file-with-another-element",
-                {
-                    "entries": {
-                        bluetooth_feature_path: b'<permissions><feature name="android.hardware.bluetooth"/>'
-                        b'<allow-in-power-save package="com.example"/></permissions>'
-                    }
-                },
-                "is not one <feature",
-            ),
-            (
-                "bluetooth-feature-file-with-the-wrong-root",
-                {
-                    "entries": {
-                        bluetooth_le_feature_path: b'<config><feature name="android.hardware.bluetooth_le"/></config>'
-                    }
-                },
-                "is not one <feature",
-            ),
-            (
-                "bluetooth-feature-file-with-the-wrong-feature",
-                {
-                    "entries": {
-                        bluetooth_feature_path: b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'
-                    }
-                },
-                "declared outside VENDOR/etc/permissions/kernarium_bluetooth",
-            ),
-            (
-                "bluetooth-feature-file-that-takes-it-away",
-                {
-                    "entries": {
-                        bluetooth_feature_path: b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'
-                    }
-                },
-                "takes the Bluetooth feature android.hardware.bluetooth away",
-            ),
-            (
-                "bluetooth-in-the-vendor-manifest",
-                {"entries": {"VENDOR/etc/vintf/manifest.xml": good_bluetooth_manifest.encode()}},
-                "declares android.hardware.bluetooth: only",
-            ),
-            (
-                "bluetooth-audio-in-a-fragment",
-                {
-                    "entries": {
-                        "VENDOR/etc/vintf/manifest/android.hardware.bluetooth.audio.xml": good_bluetooth_manifest.replace(
-                            "android.hardware.bluetooth<", "android.hardware.bluetooth.audio<"
-                        ).encode()
-                    }
-                },
-                "declares android.hardware.bluetooth.audio: only",
-            ),
-            (
-                "bluetooth-in-the-plain-odm-manifest",
-                {"entries": {"ODM/etc/vintf/manifest.xml": good_bluetooth_manifest.encode()}},
-                "declares android.hardware.bluetooth: only",
-            ),
-            (
-                "cuttlefish-bluetooth-apex",
-                {"entries": {"VENDOR/apex/com.google.cf.bt.apex": b"apex"}},
-                "nonstatic image or metadata is forbidden",
-            ),
-            (
-                "bluetooth-fragment-version-2",
-                {
-                    "entries": {
-                        bluetooth_fragment_path: good_bluetooth_manifest.replace(
-                            "<name>android.hardware.bluetooth</name>",
-                            "<name>android.hardware.bluetooth</name><version>2</version>",
-                        ).encode()
-                    }
-                },
-                "must declare exactly the AIDL IBluetoothHci/default at version 1",
-            ),
-            (
-                "bluetooth-fragment-with-a-second-hal",
-                {
-                    "entries": {
-                        bluetooth_fragment_path: good_bluetooth_manifest.replace(
-                            "</manifest>",
-                            '<hal format="aidl"><name>android.hardware.light</name>'
-                            "<version>2</version><fqname>ILights/default</fqname></hal></manifest>",
-                        ).encode()
-                    }
-                },
-                "must declare exactly the AIDL IBluetoothHci/default at version 1",
-            ),
-            (
-                "bluetooth-fragment-other-instance",
-                {
-                    "entries": {
-                        bluetooth_fragment_path: good_bluetooth_manifest.replace(
-                            "IBluetoothHci/default", "IBluetoothHci/other"
-                        ).encode()
-                    }
-                },
-                "must declare exactly the AIDL IBluetoothHci/default at version 1",
-            ),
-            (
-                "bluetooth-service-not-disabled",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "").encode()
-                    }
-                },
-                "must carry 'disabled'",
-            ),
-            (
-                "bluetooth-service-oneshot",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    disabled\n", "    disabled\n    oneshot\n"
-                        ).encode()
-                    }
-                },
-                "neither oneshot nor critical",
-            ),
-            (
-                "bluetooth-service-critical",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    disabled\n", "    disabled\n    critical\n"
-                        ).encode()
-                    }
-                },
-                "neither oneshot nor critical",
-            ),
-            (
-                "bluetooth-service-without-trigger",
-                {"entries": {bluetooth_rc_path: good_bluetooth_rc.split("\non boot")[0].encode()}},
-                "has no trigger but",
-            ),
-            (
-                "bluetooth-service-on-the-wrong-property",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "ro.boot.kernarium.bluetooth=1", "ro.boot.kernarium.bluetooth=0"
-                        ).encode()
-                    }
-                },
-                "has no trigger but",
-            ),
-            (
-                "bluetooth-service-with-a-second-trigger",
-                {
-                    "entries": {
-                        bluetooth_rc_path: (
-                            good_bluetooth_rc + "\non boot\n    start vendor.bluetooth-andarium\n"
-                        ).encode()
-                    }
-                },
-                "has no trigger but",
-            ),
-            (
-                "bluetooth-service-triggered-without-enable",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    enable vendor.bluetooth-andarium\n", ""
-                        ).encode()
-                    }
-                },
-                "must enable and start",
-            ),
-            (
-                "bluetooth-service-with-another-command",
-                {
-                    "entries": {
-                        bluetooth_rc_path: (
-                            good_bluetooth_rc + "    setprop bluetooth.profile.gatt.enabled true\n"
-                        ).encode()
-                    }
-                },
-                "must enable and start",
-            ),
-            (
-                "bluetooth-service-without-interface",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    interface aidl android.hardware.bluetooth.IBluetoothHci/default\n",
-                            "",
-                        ).encode()
-                    }
-                },
-                "must carry 'interface aidl",
-            ),
-            (
-                "bluetooth-service-wrong-user",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "user bluetooth", "user root"
-                        ).encode()
-                    }
-                },
-                "must carry 'user bluetooth'",
-            ),
-            (
-                "bluetooth-service-wrong-group",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "group bluetooth", "group root"
-                        ).encode()
-                    }
-                },
-                "must carry 'group bluetooth'",
-            ),
-            (
-                "bluetooth-service-wrong-binary",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "android.hardware.bluetooth-service.andarium",
-                            "android.hardware.bluetooth-service.default",
-                        ).encode()
-                    }
-                },
-                "must define one service that runs the Andarium Bluetooth HAL",
-            ),
-            (
-                "bluetooth-label",
-                {
-                    "entries": {
-                        "VENDOR/etc/selinux/vendor_file_contexts": good_video_contexts.replace(
-                            "hal_bluetooth_default_exec", "vendor_file"
-                        ).encode()
-                    }
-                },
-                "hal_bluetooth_default_exec label",
-            ),
-            (
-                "bluetooth-stack-rc-on-the-wrong-trigger",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
-                            "early-init", "boot"
-                        ).encode()
-                    }
-                },
-                "must be one 'on early-init && property:ro.boot.kernarium.bluetooth=1' action",
-            ),
-            (
-                "bluetooth-stack-rc-without-trigger",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: good_bluetooth_stack_rc.split("\n", 1)[1].encode()
-                    }
-                },
-                "must be one 'on early-init && property:ro.boot.kernarium.bluetooth=1' action",
-            ),
-            (
-                "bluetooth-stack-rc-leaves-a-profile-on",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
-                            "bluetooth.profile.a2dp.source.enabled false",
-                            "bluetooth.profile.a2dp.source.enabled true",
-                        ).encode()
-                    }
-                },
-                "must set exactly GATT on, every other profile off",
-            ),
-            (
-                "bluetooth-stack-rc-forgets-a-profile",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
-                            "    setprop bluetooth.profile.hid.host.enabled false\n", ""
-                        ).encode()
-                    }
-                },
-                "must set exactly GATT on, every other profile off",
-            ),
-            (
-                "bluetooth-stack-rc-turns-gatt-off",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
-                            "bluetooth.profile.gatt.enabled true",
-                            "bluetooth.profile.gatt.enabled false",
-                        ).encode()
-                    }
-                },
-                "must set exactly GATT on, every other profile off",
-            ),
-            (
-                "bluetooth-stack-rc-keeps-vendor-commands",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
-                            "bluetooth.ble.vnd.included false", "bluetooth.ble.vnd.included true"
-                        ).encode()
-                    }
-                },
-                "must set exactly GATT on, every other profile off",
-            ),
-            (
-                "bluetooth-stack-rc-sets-another-property",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: (
-                            good_bluetooth_stack_rc + "    setprop persist.example 1\n"
-                        ).encode()
-                    }
-                },
-                "must set exactly GATT on, every other profile off",
-            ),
-            (
-                "bluetooth-stack-rc-with-another-command",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: (
-                            good_bluetooth_stack_rc + "    start example\n"
-                        ).encode()
-                    }
-                },
-                "has a command that is not one setprop",
-            ),
-            (
-                "bluetooth-stack-rc-sets-a-property-twice",
-                {
-                    "entries": {
-                        bluetooth_stack_rc_path: (
-                            good_bluetooth_stack_rc
-                            + "    setprop bluetooth.profile.gatt.enabled true\n"
-                        ).encode()
-                    }
-                },
-                "has a command that is not one setprop",
-            ),
-            (
-                "init-sets-the-bluetooth-property",
-                {
-                    "entries": {
-                        "SYSTEM/etc/init/early-bluetooth.rc": b"on early-init\n    setprop ro.boot.kernarium.bluetooth 1\n"
-                    }
-                },
-                "early-bluetooth.rc sets ro.boot.kernarium.bluetooth",
-            ),
-            # A profile that the inherited image enables and the stack's init script does not turn off would run
-            # for a host that offers Bluetooth: a build.prop may enable only the profiles that script sets.
-            (
-                "bluetooth-extra-profile-in-a-property-file",
-                {"vendor_property_variant": "bluetooth-profile-extra"},
-                "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled",
-            ),
-            # init loads prop.default as well: the same property checks read it.
-            (
-                "bluetooth-extra-profile-in-prop-default",
-                {
-                    "entries": {
-                        "SYSTEM/etc/prop.default": b"ro.secure=1\nbluetooth.profile.sap.server.enabled=true\n"
-                    }
-                },
-                "SYSTEM/etc/prop.default enables bluetooth.profile.sap.server.enabled",
-            ),
-            (
-                "bluetooth-property-in-prop-default",
-                {"entries": {"VENDOR/etc/prop.default": b"ro.boot.kernarium.bluetooth=1\n"}},
-                "VENDOR/etc/prop.default sets ro.boot.kernarium.bluetooth=1: the launch alone states whether the host offers Bluetooth",
-            ),
-            (
-                "bluetooth-extra-profile-enabled-as-1-in-a-property-file",
-                {"vendor_property_variant": "bluetooth-profile-extra-on-as-1"},
-                "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled",
-            ),
-            (
-                "bluetooth-property-in-a-property-file",
-                {"vendor_property_variant": "bluetooth-boot"},
-                "VENDOR/build.prop sets ro.boot.kernarium.bluetooth=1: the launch alone states whether the host offers Bluetooth",
-            ),
-            # The HAL binary: a program, runnable by its mode in the image's own filesystem configuration.
-            (
-                "bluetooth-hal-empty",
-                {"entries": {bluetooth_hal_path: b""}},
-                "is empty or not an ELF file",
-            ),
-            (
-                "bluetooth-hal-not-an-elf",
-                {"entries": {bluetooth_hal_path: b"#!/bin/sh\n" + bytes(200)}},
-                "is empty or not an ELF file",
-            ),
-            (
-                "bluetooth-hal-wrong-machine",
-                {"entries": {bluetooth_hal_path: synthetic_aarch64_elf(edit=("<H", 18, 62))}},
-                "target ELF is not AArch64",
-            ),
-            (
-                "bluetooth-hal-mode-0644",
-                {
-                    "entries": {
-                        "META/vendor_filesystem_config.txt": (
-                            filesystem_filler
-                            + f"vendor/bin/hw/{bluetooth_hal_name} 0 2000 644 capabilities=0x0\n"
-                        ).encode()
-                    }
-                },
-                "has mode 0644 in the filesystem configuration, not 0755",
-            ),
-            (
-                "bluetooth-hal-without-a-record",
-                {"entries": {"META/vendor_filesystem_config.txt": filesystem_filler.encode()}},
-                "has no record of VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
-            ),
-            # No other init file starts, enables or defines the service, or sets the stack's profiles.
-            (
-                "bluetooth-started-by-another-rc",
-                {
-                    "entries": {
-                        "VENDOR/etc/init/other.rc": b"on boot\n    start vendor.bluetooth-andarium\n"
-                    }
-                },
-                "only the Bluetooth HAL's own boot action starts it",
-            ),
-            (
-                "bluetooth-enabled-by-another-rc",
-                {
-                    "entries": {
-                        "VENDOR/etc/init/other.rc": b"on property:sys.boot_completed=1\n    enable vendor.bluetooth-andarium\n"
-                    }
-                },
-                "only the Bluetooth HAL's own boot action starts it",
-            ),
-            (
-                "bluetooth-started-by-a-ctl-property",
-                {
-                    "entries": {
-                        "VENDOR/etc/init/other.rc": b"on boot\n    setprop ctl.start vendor.bluetooth-andarium\n"
-                    }
-                },
-                "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone",
-            ),
-            (
-                "bluetooth-service-redefined-by-another-rc",
-                {
-                    "entries": {
-                        "VENDOR/etc/init/other.rc": b"service vendor.bluetooth-andarium /vendor/bin/sh\n    user root\n"
-                    }
-                },
-                "defines the Bluetooth HAL's service again",
-            ),
-            (
-                "bluetooth-binary-run-by-a-second-service",
-                {
-                    "entries": {
-                        "VENDOR/etc/init/other.rc": b"service other_bluetooth /vendor/bin/hw/android.hardware.bluetooth-service.andarium\n    user root\n"
-                    }
-                },
-                "defines the Bluetooth HAL's service again",
-            ),
-            (
-                "bluetooth-profile-set-by-another-rc",
-                {
-                    "entries": {
-                        "VENDOR/etc/init/other.rc": b"on boot\n    setprop bluetooth.profile.a2dp.source.enabled true\n"
-                    }
-                },
-                "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone",
-            ),
-            (
-                "bluetooth-vendor-capabilities-set-by-another-rc",
-                {
-                    "entries": {
-                        "SYSTEM/etc/init/other.rc": b"on boot\n    setprop bluetooth.core.le.vendor_capabilities.enabled true\n"
-                    }
-                },
-                "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone",
-            ),
-            # The service block has the five options and no others.
-            (
-                "bluetooth-service-with-a-seclabel",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    disabled\n", "    disabled\n    seclabel u:r:su:s0\n"
-                        ).encode()
-                    }
-                },
-                "must have exactly the options",
-            ),
-            (
-                "bluetooth-service-with-capabilities",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    disabled\n", "    disabled\n    capabilities NET_ADMIN\n"
-                        ).encode()
-                    }
-                },
-                "must have exactly the options",
-            ),
-            (
-                "bluetooth-service-with-a-second-class",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    disabled\n", "    disabled\n    class main\n"
-                        ).encode()
-                    }
-                },
-                "must have exactly the options",
-            ),
-            (
-                "bluetooth-service-with-a-repeated-option",
-                {
-                    "entries": {
-                        bluetooth_rc_path: good_bluetooth_rc.replace(
-                            "    disabled\n", "    disabled\n    user bluetooth\n"
-                        ).encode()
-                    }
-                },
-                "must have exactly the options",
-            ),
-            # SystemConfig applies a feature as it reads it and only logs a later error.
-            (
-                "bluetooth-feature-in-a-truncated-sysconfig-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/sysconfig/bluetooth.xml": b'<config><feature name="android.hardware.bluetooth_le"/><feature name="'
-                    }
-                },
-                "does not parse",
-            ),
-            # An APEX's permission files are read for features too.
-            # The attributes of the declaration come in any order.
-            (
-                "bluetooth-feature-with-the-version-first-in-a-truncated-sysconfig-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/sysconfig/bluetooth.xml": b'<config><feature version="1" name="android.hardware.bluetooth_le"/><feature name="'
-                    }
-                },
-                "does not parse",
-            ),
-            (
-                "bluetooth-feature-with-the-version-first-in-an-apex",
+                "fingerprint-settings-override-in-an-apex",
                 {
                     "entries": {
                         "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
-                            content=b'<permissions><feature version="1" name="android.hardware.bluetooth"/></permissions>'
+                            content=b'<component-override package="com.android.settings">'
+                            b'<component class=".Settings$FingerprintSettingsActivity" enabled="true"/>'
+                            b"</component-override>"
                         )
                     }
                 },
-                "declares a Bluetooth feature",
+                "overrides a Settings page that the fingerprint sensor decides",
             ),
             (
-                "bluetooth-feature-in-an-apex",
-                {
-                    "entries": {
-                        "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
-                            content=b'<permissions><feature name="android.hardware.bluetooth"/></permissions>'
-                        )
-                    }
-                },
-                "declares a Bluetooth feature",
+                "services-jar-without-the-biometric-directory",
+                {"services_jar_variant": "no-biometric-directory-marker"},
+                "lacks the directory that the SystemConfig fingerprint topic reads",
             ),
             (
-                "bluetooth-unavailable-feature-in-an-apex",
-                {
-                    "entries": {
-                        "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
-                            content=b"<permissions>\n<unavailable-feature name='android.hardware.bluetooth_le'/>"
-                        )
-                    }
-                },
-                "declares a Bluetooth feature",
+                "services-jar-without-the-fingerprint-registration",
+                {"services_jar_variant": "no-fingerprint-registration-marker"},
+                "lacks the fingerprint topic that bounds the HAL lookups and the registration",
             ),
             (
-                "services-jar-without-the-bluetooth-property",
-                {"services_jar_variant": "no-bluetooth-marker"},
-                "lacks the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth",
+                "services-jar-without-the-fingerprint-reconciliation",
+                {"services_jar_variant": "no-fingerprint-reconcile-marker"},
+                "lacks the fingerprint topic that reconciles a user's records before use",
             ),
             (
-                "services-jar-without-the-bluetooth-directory",
-                {"services_jar_variant": "no-bluetooth-directory-marker"},
-                "lacks the directory that SystemConfig topic reads",
+                "services-jar-without-the-fingerprint-template-check",
+                {"services_jar_variant": "no-fingerprint-template-marker"},
+                "lacks the fingerprint topic that checks each template against the credential",
+            ),
+            (
+                "services-jar-without-the-fingerprint-credential-check",
+                {"services_jar_variant": "no-fingerprint-credential-marker"},
+                "lacks the fingerprint topic that checks the credential's secure user id",
             ),
             (
                 "display-config-in-the-product-partition",
@@ -12481,6 +13169,112 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "sms-listener-through-an-attribute",
                 {"sms_policy_variant": "listener-through-attribute"},
                 "vsock socket are not the reviewed ones \\(unreviewed: \\['untrusted_app",
+            ),
+            (
+                "fingerprint-sensor-without-net-bind-service",
+                {"sms_policy_variant": "fingerprint-no-capability"},
+                "hal_fingerprint_default lacks vsock bind or net_bind_service",
+            ),
+            (
+                "fingerprint-capability-held-by-another-vsock-binder",
+                {"sms_policy_variant": "fingerprint-capability-for-another-binder"},
+                "\\['kernarium_gamepad'\\] may bind a vsock socket and hold net_bind_service",
+            ),
+            (
+                "fingerprint-token-service-not-a-service-type",
+                {"sms_policy_variant": "fingerprint-token-service-not-a-service-type"},
+                "kernarium_fingerprint_tokens_service is not a service_manager_type",
+            ),
+            (
+                "fingerprint-token-service-not-added-by-keymint",
+                {"sms_policy_variant": "fingerprint-token-service-not-added"},
+                "\\[\\] may add kernarium_fingerprint_tokens_service: only \\['hal_keymint_default'\\] may",
+            ),
+            (
+                "fingerprint-token-service-added-by-another",
+                {"sms_policy_variant": "fingerprint-token-service-added-by-another"},
+                "\\['hal_keymint_default', 'system_server'\\] may add kernarium_fingerprint_tokens_service",
+            ),
+            (
+                "fingerprint-sensor-cannot-find-the-token-service",
+                {"sms_policy_variant": "fingerprint-token-service-not-found"},
+                "hal_fingerprint_default may not find kernarium_fingerprint_tokens_service",
+            ),
+            (
+                "fingerprint-sensor-cannot-call-keymint",
+                {"sms_policy_variant": "fingerprint-no-binder-call"},
+                "hal_fingerprint_default may not call hal_keymint_default's binder",
+            ),
+            (
+                "fingerprint-token-service-found-by-an-app",
+                {"sms_policy_variant": "fingerprint-token-service-found-by-an-app"},
+                "\\['untrusted_app'\\] may find kernarium_fingerprint_tokens_service: only",
+            ),
+            (
+                "fingerprint-keymint-called-by-an-app",
+                {"sms_policy_variant": "fingerprint-keymint-called-by-an-app"},
+                "\\['untrusted_app'\\] may call hal_keymint_default's binder: only",
+            ),
+            (
+                "fingerprint-sensor-called-by-an-app",
+                {"sms_policy_variant": "fingerprint-sensor-called-by-an-app"},
+                "\\['untrusted_app'\\] may call hal_fingerprint_default's binder: only",
+            ),
+            # The name of the private service and the label that the policy rules name.
+            (
+                "fingerprint-token-service-without-an-entry",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": good_service_contexts.replace(
+                            good_token_service, ""
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-with-another-label",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": good_service_contexts.replace(
+                            "kernarium_fingerprint_tokens_service", "default_android_service"
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-labelled-twice",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": (
+                            good_service_contexts
+                            + good_token_service.replace(
+                                "kernarium_fingerprint_tokens_service", "hal_keymint_service"
+                            )
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-covered-by-a-wildcard",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": (
+                            good_service_contexts
+                            + "kernarium.fingerprint.* u:object_r:default_android_service:s0\n"
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            # The platform's launcher of the Trusty security VM, which the sensor's port rule exempts by name,
+            # is no part of the product.
+            (
+                "trusty-security-vm-launcher",
+                {"extra_entry": "SYSTEM_EXT/bin/trusty_security_vm_launcher"},
+                "unneeded static-layout executable is forbidden",
             ),
             (
                 "sms-vsock-creator-by-name",
@@ -13540,6 +14334,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "unneeded built-in application payload is forbidden: SYSTEM/app/AndariumKeyMouseProbe",
             ),
             (
+                "biometric-probe-left-in-the-image",
+                {
+                    "entries": {
+                        "SYSTEM/app/AndariumBiometricProbe/AndariumBiometricProbe.apk": synthetic_apk(
+                            debuggable=False
+                        )
+                    }
+                },
+                "unneeded built-in application payload is forbidden: SYSTEM/app/AndariumBiometricProbe",
+            ),
+            (
                 "sms-probe-left-in-the-image",
                 {
                     "entries": {
@@ -14118,9 +14923,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 (
                     f"speech-{variant}",
                     {"speech_policy_variant": variant},
-                    "expected one manifest/application/activity",
+                    "expected the engine's activities",
                 )
-                for variant in ("page-missing", "page-second")
+                for variant in ("page-missing", "page-second", "page-renamed", "answer-missing")
             ),
             *(
                 (
@@ -14132,8 +14937,31 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "page-unexported",
                     "page-not-direct-boot",
                     "page-disabled",
-                    "page-renamed",
                 )
+            ),
+            *(
+                (
+                    f"speech-{variant}",
+                    {"speech_policy_variant": variant},
+                    "SpeechVoiceDataActivity exported, enabled and Direct Boot aware",
+                )
+                for variant in ("answer-unexported", "answer-not-direct-boot", "answer-disabled")
+            ),
+            *(
+                (
+                    f"speech-answer-{key}",
+                    {"speech_policy_variant": f"answer-{key}"},
+                    f"unexpected {key} attribute on android.kernarium.speech.SpeechVoiceDataActivity",
+                )
+                for key in ("permission", "label")
+            ),
+            *(
+                (
+                    f"speech-{variant}",
+                    {"speech_policy_variant": variant},
+                    "SpeechVoiceDataActivity to answer android.speech.tts.engine.CHECK_TTS_DATA alone",
+                )
+                for variant in ("answer-wrong-action", "answer-second-action")
             ),
             *(
                 (
@@ -14657,7 +15485,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-without-home",
@@ -14668,7 +15496,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
+            ),
+            (
+                "side-key-layout-without-overview",
+                {
+                    "entries": {
+                        input_device_files["Vendor_1af4_Product_0002.kl"]: side_key_layout.replace(
+                            "key 580   APP_SWITCH\n", ""
+                        ).encode()
+                    }
+                },
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-with-another-label",
@@ -14679,7 +15518,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-with-a-flag",
@@ -14829,6 +15668,81 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/permissions/android.hardware.camera.front.xml": b"<permissions/>"
+                    }
+                },
+                "absent hardware feature declaration is forbidden",
+            ),
+            # The image has no Bluetooth: the inherited exclusion file (the fixture's content is the real file's,
+            # which names the classic feature alone) is there and names the classic feature as unavailable, and no
+            # file of etc/permissions or etc/sysconfig declares either feature as available.
+            (
+                "missing-bluetooth-exclusion-file",
+                {"entries": {"VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": None}},
+                "required entries are missing: VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
+            ),
+            (
+                "bluetooth-exclusion-file-empty",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b"<permissions/>"
+                    }
+                },
+                "does not name android.hardware.bluetooth as unavailable",
+            ),
+            (
+                "bluetooth-exclusion-file-without-classic",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth_le"/></permissions>'
+                    }
+                },
+                "does not name android.hardware.bluetooth as unavailable",
+            ),
+            (
+                "bluetooth-feature-in-the-vendor-permissions",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/extra-bluetooth.xml": b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'
+                    }
+                },
+                "absent hardware feature is advertised in VENDOR/etc/permissions/extra-bluetooth.xml: "
+                "android.hardware.bluetooth_le",
+            ),
+            (
+                "bluetooth-classic-feature-in-the-vendor-permissions",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/extra-bluetooth.xml": b'<permissions><feature name="android.hardware.bluetooth"/></permissions>'
+                    }
+                },
+                "absent hardware feature is advertised in VENDOR/etc/permissions/extra-bluetooth.xml: "
+                "android.hardware.bluetooth",
+            ),
+            (
+                "bluetooth-feature-in-the-vendor-sysconfig",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/extra-bluetooth.xml": b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'
+                    }
+                },
+                "absent hardware feature is advertised in VENDOR/etc/sysconfig/extra-bluetooth.xml: "
+                "android.hardware.bluetooth_le",
+            ),
+            (
+                "bluetooth-feature-in-the-system-ext-sysconfig",
+                {
+                    "entries": {
+                        "SYSTEM_EXT/etc/sysconfig/extra-bluetooth.xml": b'<config><feature name="android.hardware.bluetooth"/></config>'
+                    }
+                },
+                "absent hardware feature is advertised in SYSTEM_EXT/etc/sysconfig/extra-bluetooth.xml: "
+                "android.hardware.bluetooth",
+            ),
+            (
+                "stock-bluetooth-feature-file-in-the-vendor-sysconfig",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/android.hardware.bluetooth_le.xml": b"<permissions/>"
                     }
                 },
                 "absent hardware feature declaration is forbidden",
@@ -15740,150 +16654,86 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         ):
             reject(label, options, reason)
 
-        # What the checks accept besides the baseline: the grant to every application domain by its
-        # own rule and not through the attribute, and the command's code preoptimized beside a jar
-        # that holds none.
-        system_ext_policy_entry = "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"
-        for label, options, appended in (
-            # The Bluetooth checks read what a file does, not what its bytes mention: a permission file that holds
-            # an override only in a comment, an override of a Settings page that needs no Bluetooth, the same
-            # class names under another package, an extra profile turned off, a profile that the stack's init
-            # script turns off and a truncated sysconfig file that declares another feature.
-            (
-                "bluetooth-override-only-in-a-comment",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/comment_only.xml": b'<permissions><!-- <component-override package="com.android.settings">'
-                        b'<component class="com.android.settings.Settings$BluetoothDashboardActivity" enabled="true"/>'
-                        b"</component-override> --></permissions>"
-                    }
-                },
-                b"",
-            ),
-            (
-                "bluetooth-unrelated-settings-override",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/wifi_settings.xml": bluetooth_settings_xml(
-                            ("com.android.settings.Settings$WifiSettingsActivity",), enabled="false"
-                        )
-                    }
-                },
-                b"",
-            ),
-            (
-                "bluetooth-settings-classes-of-another-package",
-                {
-                    "entries": {
-                        "SYSTEM_EXT/etc/sysconfig/other_package.xml": bluetooth_settings_xml(
-                            package="com.example.settings"
-                        )
-                    }
-                },
-                b"",
-            ),
-            (
-                "relative-class-name-of-another-settings-page",
-                {
-                    "entries": {
-                        "VENDOR/etc/permissions/wifi_settings.xml": bluetooth_settings_xml(
-                            (".Settings$WifiSettingsActivity",), enabled="false"
-                        )
-                    }
-                },
-                b"",
-            ),
-            (
-                "bluetooth-profile-turned-off-in-prop-default",
-                {
-                    "entries": {
-                        "SYSTEM/etc/prop.default": b"ro.secure=1\nro.debuggable=0\nbluetooth.profile.sap.server.enabled=false\n"
-                    }
-                },
-                b"",
-            ),
-            (
-                "bluetooth-extra-profile-turned-off",
-                {"vendor_property_variant": "bluetooth-profile-extra-off"},
-                b"",
-            ),
-            (
-                "bluetooth-gated-profile-in-a-property-file",
-                {"vendor_property_variant": "bluetooth-profile-gated-on"},
-                b"",
-            ),
-            (
-                "other-feature-with-the-version-first-in-a-truncated-sysconfig-file",
-                {
-                    "entries": {
-                        "VENDOR/etc/sysconfig/other.xml": b'<config><feature version="1" name="android.hardware.wifi"/><feature name="'
-                    }
-                },
-                b"",
-            ),
-            ("oldapp-per-domain-reads", {"oldswitch_variant": "per-domain-reads"}, b""),
-            # The order of a route's sources is no part of the route.
-            ("speaker-sources-reversed", {"audio_output_variant": "speaker-sources-reversed"}, b""),
-            ("oldapp-preoptimized-code", {"oldswitch_variant": "preopt-code"}, b""),
-            # The holder's right to listen on its own handoff socket, spelt with its own name as the target.
-            (
-                "sms-handoff-holder-listens-by-its-own-name",
-                {"sms_policy_variant": "handoff-holder-listens-by-its-own-name"},
-                b"",
-            ),
-            # The built text message application's manifest carries the <uses-sdk> the build injects, with the
-            # platform's levels as numbers (the baseline) or as codenames, and a maximum level.
-            ("sms-uses-sdk-codenames", {"sms_service_variant": "apk-uses-sdk-codenames"}, b""),
-            ("sms-uses-sdk-max", {"sms_service_variant": "apk-uses-sdk-max"}, b""),
-            # A byte that is no UTF-8 in a rule that no check looks at (a type of no check, a
-            # permission none compares) is no reason to refuse the policy: the checks decode what
-            # they compare, when they compare it.
-            (
-                "oldapp-unrelated-non-utf8-rule",
-                {},
-                b"(neverallow zz_unrelated foo (property_service (set \xff)))\n",
-            ),
-            # A swap is an LSE atomic by itself, and the boot images' segments may sit at other addresses than
-            # their file offsets, as ART's own do.
-            ("native-code-with-a-swap-only", {"native_words": (SWAP_WORD,)}, b""),
-            (
-                "boot-images-with-relocated-segments",
-                {
-                    "arm64_oat_options": {"relocation": 0x4000},
-                    "arm_oat_options": {"relocation": 0x2000},
-                },
-                b"",
-            ),
-            (
-                "odm-repeats-the-vendor-compiler-properties-with-blanks",
-                {
-                    "odm_properties": " dalvik.vm.isa.arm64.variant = cortex-a53 \n\tdalvik.vm.isa.arm64.features\t=\tlse,dotprod\n"
-                    "dalvik.vm.isa.arm.features =default\n"
-                },
-                b"",
-            ),
-            # Another partition may state the vendor's compiler properties with the vendor's own values.
-            (
-                "odm-repeats-the-vendor-compiler-properties",
-                {
-                    "odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a53\ndalvik.vm.isa.arm64.features=lse,dotprod\n"
-                    "dalvik.vm.isa.arm.features=default\n"
-                },
-                b"",
-            ),
-        ):
-            fixture = root / f"good-{label}.zip"
-            write_fixture(fixture, **options)
-            if appended:
-                with zipfile.ZipFile(fixture) as written:
-                    policy = written.read(system_ext_policy_entry)
-                adjust_archive(fixture, {system_ext_policy_entry: policy + appended})
-            result = run_in_process(tool, "--target-files", fixture, *kernel_options)
-            if result.returncode != 0:
-                fail(f"target-files verifier rejected the {label} fixture: {result.stdout}")
+        if first_only("accepted-variants"):
+            # What the checks accept besides the baseline: the grant to every application domain by its
+            # own rule and not through the attribute, and the command's code preoptimized beside a jar
+            # that holds none.
+            system_ext_policy_entry = "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"
+            for label, options, appended in (
+                ("oldapp-per-domain-reads", {"oldswitch_variant": "per-domain-reads"}, b""),
+                # The order of a route's sources is no part of the route.
+                (
+                    "speaker-sources-reversed",
+                    {"audio_output_variant": "speaker-sources-reversed"},
+                    b"",
+                ),
+                ("oldapp-preoptimized-code", {"oldswitch_variant": "preopt-code"}, b""),
+                # The holder's right to listen on its own handoff socket, spelt with its own name as the target.
+                (
+                    "sms-handoff-holder-listens-by-its-own-name",
+                    {"sms_policy_variant": "handoff-holder-listens-by-its-own-name"},
+                    b"",
+                ),
+                # The built text message application's manifest carries the <uses-sdk> the build injects, with the
+                # platform's levels as numbers (the baseline) or as codenames, and a maximum level.
+                ("sms-uses-sdk-codenames", {"sms_service_variant": "apk-uses-sdk-codenames"}, b""),
+                ("sms-uses-sdk-max", {"sms_service_variant": "apk-uses-sdk-max"}, b""),
+                # A byte that is no UTF-8 in a rule that no check looks at (a type of no check, a
+                # permission none compares) is no reason to refuse the policy: the checks decode what
+                # they compare, when they compare it.
+                (
+                    "oldapp-unrelated-non-utf8-rule",
+                    {},
+                    b"(neverallow zz_unrelated foo (property_service (set \xff)))\n",
+                ),
+                # A swap is an LSE atomic by itself, and the boot images' segments may sit at other addresses than
+                # their file offsets, as ART's own do.
+                ("native-code-with-a-swap-only", {"native_words": (SWAP_WORD,)}, b""),
+                (
+                    "boot-images-with-relocated-segments",
+                    {
+                        "arm64_oat_options": {"relocation": 0x4000},
+                        "arm_oat_options": {"relocation": 0x2000},
+                    },
+                    b"",
+                ),
+                (
+                    "odm-repeats-the-vendor-compiler-properties-with-blanks",
+                    {
+                        "odm_properties": " dalvik.vm.isa.arm64.variant = cortex-a53 \n\tdalvik.vm.isa.arm64.features\t=\tlse,dotprod\n"
+                        "dalvik.vm.isa.arm.features =default\n"
+                    },
+                    b"",
+                ),
+                # Another partition may state the vendor's compiler properties with the vendor's own values.
+                (
+                    "odm-repeats-the-vendor-compiler-properties",
+                    {
+                        "odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a53\ndalvik.vm.isa.arm64.features=lse,dotprod\n"
+                        "dalvik.vm.isa.arm.features=default\n"
+                    },
+                    b"",
+                ),
+            ):
+                fixture = root / f"good-{label}.zip"
+                write_fixture(fixture, **options)
+                if appended:
+                    with zipfile.ZipFile(fixture) as written:
+                        policy = written.read(system_ext_policy_entry)
+                    adjust_archive(fixture, {system_ext_policy_entry: policy + appended})
+                result = run_in_process(tool, "--target-files", fixture, *kernel_options)
+                if result.returncode != 0:
+                    fail(f"target-files verifier rejected the {label} fixture: {result.stdout}")
 
+        chosen = 0
         for index, case in enumerate(rejections.values()):
+            if index % shard_count != shard_index:
+                continue
+            chosen += 1
             label = "/".join(case["labels"])
+            if list_only:
+                print(f"target-files:{label}")
+                continue
             fixture = root / f"bad-{case['labels'][0]}.zip"
             write_fixture(fixture, **case["options"])
             signed_option = ("--signed",) if case["options"].get("signed") else ()
@@ -15916,6 +16766,14 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     )
             if label.startswith("speech-relay-compiled-"):
                 print(f"PASS rejected mutant {label}: {result.stdout.strip()}")
+        if not chosen:
+            fail(f"shard {shard_index}/{shard_count} selects none of {len(rejections)} rejections")
+        if list_only:
+            return
+        print(
+            f"target-files fixtures, shard {shard_index}/{shard_count}: {chosen} of "
+            f"{len(rejections)} rejection cases"
+        )
 
 
 def verify_net_setup_tool(android_root: Path) -> None:
@@ -15993,10 +16851,11 @@ def verify_erofs_board(android_root: Path) -> None:
         "0 .*\\.rc$",
         "0 .*\\.xml$",
         "0 .*bin/adbd$",
+        "0 .*bin/hw/android\\.hardware\\.security\\.keymint-service\\.nonsecure$",
     ]:
         fail(
             "erofs_apex_payload_hints.txt is not the rules that store init scripts, VINTF "
-            "fragments and the adb daemon uncompressed"
+            "fragments, the adb daemon and the non-secure KeyMint service uncompressed"
         )
 
 
@@ -17995,35 +18854,42 @@ def verify_reclaim_boot_apps(android_root: Path) -> None:
         text: str, listings: list[str]
     ) -> tuple[int, list[str], list[str], list[str], int]:
         """The script on stub tools. dumpsys answers each call with the next listing; cmd records the kill it is
-        asked for and log what the script says. A tool that ends a process and that the script has no business
-        with is a stub that records the call and fails, first in PATH, and the shell's own kill is a function: a
-        mutated script never runs the host's tools."""
+        asked for and log what the script says. The stubs are functions of the shell that sources the script, so
+        that a call costs no process. A tool that ends a process and that the script has no business with is a
+        stub that records the call and fails, first in PATH, and the shell's own kill is a function: a mutated
+        script never runs the host's tools."""
         with tempfile.TemporaryDirectory(prefix="reclaim-script-") as temporary:
             stubs = Path(temporary)
             calls = stubs / "calls"
             for number, answer in enumerate(listings, 1):
                 (stubs / f"lru.{number}").write_text(answer)
-            bodies = {
-                "dumpsys": (
-                    '[ "$*" = "activity lru" ] || exit 2\n'
-                    f'echo "dumpsys $*" >> {calls}\n'
-                    f"n=$(cat {stubs}/count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {stubs}/count\n"
-                    f"last={len(listings)}; [ $n -le $last ] || n=$last\n"
-                    f"cat {stubs}/lru.$n\n"
-                ),
-                "cmd": f'echo "cmd $*" >> {calls}\necho Killed\n',
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }
             for name in ("kill", "pkill", "killall", "pidof", "ps", "am", "toybox", "toolbox"):
-                bodies[name] = f'echo "FORBIDDEN {name} $*" >> {calls}\nexit 99\n'
-            for name, body in bodies.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
+                (stubs / name).write_text(
+                    f'#!/bin/sh\necho "FORBIDDEN {name} $*" >> {calls}\nexit 99\n'
+                )
                 (stubs / name).chmod(0o755)
-            wrapper = f'kill() {{ echo "FORBIDDEN kill $*" >> {calls}; return 99; }}; . "$1"'
+            # The stubs are functions: a call costs no process. dumpsys prints the listing with the shell's own
+            # read and counts its calls in a file, because the script calls it in a command substitution.
+            functions = f"""
+dumpsys() {{
+    [ "$*" = "activity lru" ] || return 2
+    echo "dumpsys $*" >> {calls}
+    stub_n=0
+    if [ -f {stubs}/count ]; then read -r stub_n < {stubs}/count; fi
+    stub_n=$((stub_n + 1))
+    echo $stub_n > {stubs}/count
+    [ $stub_n -le {len(listings)} ] || stub_n={len(listings)}
+    while IFS= read -r stub_row || [ -n "$stub_row" ]; do printf '%s\\n' "$stub_row"; done < {stubs}/lru.$stub_n
+}}
+cmd() {{ echo "cmd $*" >> {calls}; echo Killed; }}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+kill() {{ echo "FORBIDDEN kill $*" >> {calls}; return 99; }}
+. "$1"
+"""
             (stubs / "script.sh").write_text(text)
             result = subprocess.run(
-                ["/bin/sh", "-c", wrapper, "sh", str(stubs / "script.sh")],
+                ["/bin/sh", "-c", functions, "sh", str(stubs / "script.sh")],
                 env={"PATH": f"{stubs}:/usr/bin:/bin"},
                 capture_output=True,
                 text=True,
@@ -18238,27 +19104,38 @@ def verify_time_zone(android_root: Path) -> None:
             (properties / "ro.boot.kernarium.timezone").write_text((zone or "") + "\n")
             (properties / "persist.sys.timezone").write_text(current + "\n")
             (properties / marker).write_text(applied + "\n")
-            for name, body in {
-                "getprop": f'cat {properties}/"$1" 2>/dev/null || echo\n',
-                "setprop": f'echo "setprop $*" >> {calls}\necho "$2" > {properties}/"$1"\n',
-                "cmd": (
-                    f'echo "cmd $*" >> {calls}\n'
-                    'if [ "$1 $2 $3 $4" = "settings get global auto_time_zone" ]; then\n'
-                    f'    [ -z "{auto}" ] || echo "{auto}"\n'
-                    'elif [ "$1 $2" = "alarm set-timezone" ]; then\n'
-                    f'    case " {" ".join(known)} " in\n'
-                    f'        *" $3 "*) echo "$3" > {properties}/persist.sys.timezone ;;\n'
-                    "    esac\n"
-                    "else\n    exit 2\nfi\n"
-                ),
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
-                (stubs / name).chmod(0o755)
-            env = {"PATH": f"{stubs}:/usr/bin:/bin"}
+            # The stubs are functions of the shell that sources the script: a call costs no process.
+            functions = f"""
+getprop() {{
+    if [ -f {properties}/"$1" ]; then
+        IFS= read -r stub_value < {properties}/"$1"
+        printf '%s\\n' "$stub_value"
+    else
+        echo
+    fi
+}}
+setprop() {{ echo "setprop $*" >> {calls}; echo "$2" > {properties}/"$1"; }}
+cmd() {{
+    echo "cmd $*" >> {calls}
+    if [ "$1 $2 $3 $4" = "settings get global auto_time_zone" ]; then
+        [ -z "{auto}" ] || echo "{auto}"
+    elif [ "$1 $2" = "alarm set-timezone" ]; then
+        case " {" ".join(known)} " in
+            *" $3 "*) echo "$3" > {properties}/persist.sys.timezone ;;
+        esac
+    else
+        return 2
+    fi
+}}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+. "$1"
+"""
             result = subprocess.run(
-                ["/bin/sh", str(script)], env=env, capture_output=True, text=True
+                ["/bin/sh", "-c", functions, "sh", str(script)],
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
             )
             recorded = calls.read_text().splitlines() if calls.exists() else []
             return (
@@ -18275,12 +19152,14 @@ def verify_time_zone(android_root: Path) -> None:
         return [line for line in recorded if line.startswith("log ")]
 
     # A new guest (GMT, or no zone yet, and no marker) takes the host's zone once, with the setting
-    # on or unset, and records it; the script says so in one line.
+    # on or unset, and records it; the script says so in one line. A setting it can read ends its
+    # wait for the services at once.
     for current in ("GMT", ""):
         for auto in ("1", "null"):
             result, recorded, final, applied = run("Asia/Tokyo", auto, current)
             if (
                 result.returncode != 0
+                or any(line.startswith("sleep") for line in recorded)
                 or final != "Asia/Tokyo"
                 or applied != "Asia/Tokyo"
                 or sets(recorded) != ["cmd alarm set-timezone Asia/Tokyo"]
@@ -19848,6 +20727,9 @@ def verify_stale_build_properties(android_root: Path) -> None:
     real_find = shutil.which("find")
     if real_find is None:
         fail("the host has no find")
+    real_mktemp = shutil.which("mktemp")
+    if real_mktemp is None:
+        fail("the host has no mktemp")
     shims = {
         "timeout": "#!/bin/bash\n"
         'printf "%s\\n" "$*" >>"$SHIM_LOG"\n'
@@ -19862,6 +20744,19 @@ def verify_stale_build_properties(android_root: Path) -> None:
         '    exit "$SHIM_TIMEOUT_AFTER"\n'
         "fi\n"
         'UNDER_TIMEOUT=1 exec "$@"\n',
+        # A stand-in mktemp that makes the file and then, on its SHIM_MKTEMP_HANG_ON-th call, waits
+        # without printing the name: the window between mktemp's file and the shell's name for it.
+        "mktemp": "#!/bin/bash\n"
+        f'name=$({shlex.quote(real_mktemp)} "$@") || exit\n'
+        'if [[ -n "${SHIM_MKTEMP_HANG_ON:-}" ]]; then\n'
+        '    count=$(cat "$SHIM_MKTEMP_COUNT" 2>/dev/null || echo 0)\n'
+        '    echo $((count + 1)) >"$SHIM_MKTEMP_COUNT"\n'
+        "    if [[ $((count + 1)) -eq $SHIM_MKTEMP_HANG_ON ]]; then\n"
+        '        : >"$SHIM_MKTEMP_HUNG"\n'
+        "        exec sleep 60\n"
+        "    fi\n"
+        "fi\n"
+        'printf "%s\\n" "$name"\n',
         "find": "#!/bin/bash\n"
         '[[ -n "${UNDER_TIMEOUT:-}" ]] || { echo "find ran without a timeout" >&2; exit 97; }\n'
         "unset UNDER_TIMEOUT\n"
@@ -20212,6 +21107,48 @@ def verify_stale_build_properties(android_root: Path) -> None:
                 f"a link in the output directory is written through, or changes the scan: {result.stderr}"
             )
 
+        # An interrupt while the step is creating its scratch files, after mktemp made one and
+        # before the shell had its name, leaves no file behind: the first call or the second.
+        for hang_on in ("1", "2"):
+            root, out, product = build_tree(f"interrupted-creating-{hang_on}")
+            before = snapshot_tree(root)
+            hung = base / f"hung-{hang_on}"
+            process = subprocess.Popen(
+                command("remove_stale_build_properties", out, product, "26"),
+                env={
+                    **environment_base,
+                    "SHIM_MKTEMP_HANG_ON": hang_on,
+                    "SHIM_MKTEMP_COUNT": str(base / f"count-{hang_on}"),
+                    "SHIM_MKTEMP_HUNG": str(hung),
+                },
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                deadline = time.monotonic() + 30
+                while not hung.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not hung.exists() or len(scratch_files(root)) != int(hang_on):
+                    fail(
+                        f"the step does not wait in mktemp's call {hang_on} with that many "
+                        f"scratch files made: {scratch_files(root)}"
+                    )
+                os.killpg(process.pid, signal.SIGTERM)
+                deadline = time.monotonic() + 30
+                while scratch_files(root) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if scratch_files(root) or snapshot_tree(root) != before:
+                    fail(
+                        f"a step interrupted while mktemp's call {hang_on} made its file leaves "
+                        f"a scratch file behind, or changed the tree: {scratch_files(root)}"
+                    )
+            finally:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=30)
+
         # An interrupt during a listing ends the step and removes its scratch files.
         root, out, product = build_tree("interrupted")
         before = snapshot_tree(root)
@@ -20225,10 +21162,12 @@ def verify_stale_build_properties(android_root: Path) -> None:
             start_new_session=True,
         )
         try:
+            # The listing is running once the stand-in timeout has logged it, and both scratch
+            # files exist by then.
             deadline = time.monotonic() + 30
-            while len(scratch_files(root)) < 2 and time.monotonic() < deadline:
+            while not log.read_text().endswith("\n") and time.monotonic() < deadline:
                 time.sleep(0.05)
-            if len(scratch_files(root)) < 2:
+            if not log.read_text().endswith("\n") or len(scratch_files(root)) < 2:
                 fail("the step creates no scratch files while it lists")
             os.killpg(process.pid, signal.SIGTERM)
             deadline = time.monotonic() + 30
@@ -20637,9 +21576,6 @@ def verify_package_assertions(android_root: Path) -> None:
         "android.hardware.sensors-service.multihal",
         "android.hardware.sensors@2.1-impl.andarium",
         "android.hardware.thermal-service.andarium",
-        "android.hardware.bluetooth-service.andarium",
-        "kernarium_bluetooth.rc",
-        "kernarium_bluetooth_settings.xml",
         "kernarium_gamepad",
         "com.android.hardware.cas",
         "libclearkeycasplugin",
@@ -20656,6 +21592,7 @@ def verify_package_assertions(android_root: Path) -> None:
         "kernarium_wifi_network_script",
         "kernarium_reclaim_boot_apps_script",
         "kernarium_time_zone_script",
+        "kernarium_language_script",
         "kernarium_keyboard_default_script",
         "kernarium_safe_mode.rc",
     ):
@@ -20711,8 +21648,8 @@ def verify_safe_mode(android_root: Path) -> None:
     common = load_tool(android_root / "tools/release_common.py")
     if common.BOOT_OPTION_ENTRIES != {
         "safe_mode": verifier.SAFE_MODE_RC,
-        "bluetooth": verifier.BLUETOOTH_BINARY,
         "clipboard": verifier.CLIP_INIT_RC,
+        "biometric": verifier.FINGERPRINT_BINARY,
     }:
         fail("release_common names a boot option for another file than the verifier requires")
 
@@ -20821,32 +21758,50 @@ def verify_keyboard_default(android_root: Path) -> None:
             if stored is not None:
                 (state / "setting").write_text(stored + "\n")
             (state / "silent").write_text(f"{silent_reads}\n")
-            for name, body in {
-                "getprop": f'cat {properties}/"$1" 2>/dev/null || echo\n',
-                "setprop": f'echo "setprop $*" >> {calls}\necho "$2" > {properties}/"$1"\n',
-                "cmd": (
-                    f'echo "cmd $*" >> {calls}\n'
-                    'if [ "$1 $2 $3 $4" = "settings get secure show_ime_with_hard_keyboard" ]; then\n'
-                    f"    silent=$(cat {state}/silent)\n"
-                    '    if [ "$silent" -gt 0 ]; then\n'
-                    f"        echo $((silent - 1)) > {state}/silent\n"
-                    "        exit 1\n"
-                    "    fi\n"
-                    f"    if [ -f {state}/setting ]; then cat {state}/setting; else echo null; fi\n"
-                    'elif [ "$1 $2 $3 $4 $5" = "settings put secure show_ime_with_hard_keyboard $5" ]; then\n'
-                    + ("    :\n" if refuse else f'    echo "$5" > {state}/setting\n')
-                    + "else\n    exit 2\nfi\n"
-                ),
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
-                (stubs / name).chmod(0o755)
-            env = {"PATH": f"{stubs}:/usr/bin:/bin"}
+            # The stubs are functions of the shell that sources the script: a call costs no process. The
+            # state is in files, because the script calls the stubs in command substitutions.
+            put = f'echo "$5" > {state}/setting'
+            functions = f"""
+getprop() {{
+    if [ -f {properties}/"$1" ]; then
+        IFS= read -r stub_value < {properties}/"$1"
+        printf '%s\\n' "$stub_value"
+    else
+        echo
+    fi
+}}
+setprop() {{ echo "setprop $*" >> {calls}; echo "$2" > {properties}/"$1"; }}
+cmd() {{
+    echo "cmd $*" >> {calls}
+    if [ "$1 $2 $3 $4" = "settings get secure show_ime_with_hard_keyboard" ]; then
+        read -r stub_silent < {state}/silent
+        if [ "$stub_silent" -gt 0 ]; then
+            echo $((stub_silent - 1)) > {state}/silent
+            return 1
+        fi
+        if [ -f {state}/setting ]; then
+            IFS= read -r stub_value < {state}/setting
+            printf '%s\\n' "$stub_value"
+        else
+            echo null
+        fi
+    elif [ "$1 $2 $3 $4 $5" = "settings put secure show_ime_with_hard_keyboard $5" ]; then
+        {":" if refuse else put}
+    else
+        return 2
+    fi
+}}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+. "$1"
+"""
             result = None
             for _ in range(runs):
                 result = subprocess.run(
-                    ["/bin/sh", str(script)], env=env, capture_output=True, text=True
+                    ["/bin/sh", "-c", functions, "sh", str(script)],
+                    env={"PATH": "/usr/bin:/bin"},
+                    capture_output=True,
+                    text=True,
                 )
             assert result is not None
             recorded = calls.read_text().splitlines() if calls.exists() else []
@@ -20867,6 +21822,7 @@ def verify_keyboard_default(android_root: Path) -> None:
     result, recorded, final, marked = run("1")
     if (
         result.returncode != 0
+        or any(line.startswith("sleep") for line in recorded)
         or final != "0"
         or marked != "1"
         or puts(recorded) != ["cmd settings put secure show_ime_with_hard_keyboard 0"]
@@ -20880,6 +21836,7 @@ def verify_keyboard_default(android_root: Path) -> None:
         result, recorded, final, marked = run(stored)
         if (
             result.returncode != 0
+            or any(line.startswith("sleep") for line in recorded)
             or puts(recorded)
             or final != stored
             or marked != "1"
@@ -20959,6 +21916,10 @@ def verify_debugging_defaults(android_root: Path) -> None:
     # property list (read-only there), so the Cuttlefish topic drops it at its source on request.
     if "UML_ANDROID_KEEP_ADB_SECURE := true" not in product.splitlines():
         fail("lineage_andarium.mk must set UML_ANDROID_KEEP_ADB_SECURE := true")
+    # The inherited remote provisioning server and its remote-only rule leave the software KeyMint
+    # without an attestation key; the Cuttlefish topic drops both at their source on request.
+    if "UML_ANDROID_DISABLE_REMOTE_PROVISIONING := true" not in product.splitlines():
+        fail("lineage_andarium.mk must set UML_ANDROID_DISABLE_REMOTE_PROVISIONING := true")
     board = (android_root / "overlay/BoardConfig.mk").read_text()
     for number, line in enumerate(board.splitlines(), 1):
         if re.match(r"\s*PRODUCT_[A-Z_]*PROPERTIES\s*(:|\+|\?)?=", line):
@@ -20977,6 +21938,24 @@ def adb_secure_topic_problems(added: list[str]) -> list[str]:
         not in added
     ):
         problems.append("it does not filter ro.adb.secure out of PRODUCT_PRODUCT_PROPERTIES")
+    if "endif" not in added:
+        problems.append("the conditional is not closed")
+    return problems
+
+
+def remote_provisioning_topic_problems(added: list[str]) -> list[str]:
+    """What the Cuttlefish topic must add to shared/device.mk so
+    UML_ANDROID_DISABLE_REMOTE_PROVISIONING has a reader."""
+    problems = []
+    if "ifeq ($(UML_ANDROID_DISABLE_REMOTE_PROVISIONING),true)" not in added:
+        problems.append("the filter is not conditional on UML_ANDROID_DISABLE_REMOTE_PROVISIONING")
+    statement = " ".join(line.strip().rstrip("\\").strip() for line in added)
+    if (
+        "PRODUCT_PRODUCT_PROPERTIES := $(filter-out "
+        "remote_provisioning.hostname=% remote_provisioning.tee.rkp_only=%, "
+        "$(PRODUCT_PRODUCT_PROPERTIES))" not in statement
+    ):
+        problems.append("it does not filter the two properties out of PRODUCT_PRODUCT_PROPERTIES")
     if "endif" not in added:
         problems.append("the conditional is not closed")
     return problems
@@ -21033,6 +22012,38 @@ def verify_adb_secure_and_lunch_topics(android_root: Path) -> None:
         ("a conditional that is never closed", [line for line in added if line != "endif"]),
     ):
         if not adb_secure_topic_problems(edited):
+            fail(f"the Cuttlefish topic check accepts {label}")
+    drop = sorted(
+        (android_root / "patches/projects/p0001/series").glob(
+            "cuttlefish-let-a-product-drop-the-remote-provisioning-*.patch"
+        )
+    )
+    if len(drop) != 1:
+        fail(f"p0001 has {len(drop)} patches that drop the remote provisioning settings, not one")
+    added = [
+        line[1:]
+        for line in drop[0].read_text().splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    problems = remote_provisioning_topic_problems(added)
+    if problems:
+        fail(f"{drop[0].name}: " + "; ".join(problems))
+    for label, edited in (
+        (
+            "a filter that is always on",
+            [line for line in added if "UML_ANDROID_DISABLE_REMOTE_PROVISIONING)" not in line],
+        ),
+        (
+            "a filter that keeps the remote-only rule",
+            [line.replace("remote_provisioning.tee.rkp_only=%", "") for line in added],
+        ),
+        (
+            "a filter that keeps the server",
+            [line.replace("remote_provisioning.hostname=%", "") for line in added],
+        ),
+        ("a conditional that is never closed", [line for line in added if line != "endif"]),
+    ):
+        if not remote_provisioning_topic_problems(edited):
             fail(f"the Cuttlefish topic check accepts {label}")
     lunch = sorted(
         (android_root / "patches/projects/p0002/series").glob(
@@ -22363,106 +23374,187 @@ def main() -> None:
         default="all",
         help="run the target-files fixtures alone, everything else alone, or both",
     )
+    parser.add_argument(
+        "--shard",
+        action="append",
+        help="INDEX/COUNT: with --part target-files, run only the rejection cases whose place is "
+        "INDEX modulo COUNT (the first shard also runs the accepted archives); with --part verifiers, "
+        "run only the checks whose place is INDEX modulo COUNT. With --list it may repeat",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="print the check and case ids each --shard selects, without running them",
+    )
     args = parser.parse_args()
+    specs = args.shard or ["0/1"]
+    if len(specs) > 1 and not args.list:
+        parser.error("--shard repeats only with --list")
+    shards = []
+    for spec in specs:
+        try:
+            shard_index, shard_count = (int(part) for part in spec.split("/"))
+        except ValueError:
+            parser.error("--shard takes INDEX/COUNT")
+        if not 0 <= shard_index < shard_count:
+            parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
+        if args.part == "all" and (shard_index, shard_count) != (0, 1):
+            parser.error("--shard applies to --part target-files and --part verifiers")
+        shards.append((spec, shard_index, shard_count))
+
+    if not args.list:
+        run_part(args, *shards[0][1:])
+        return
+    for spec, shard_index, shard_count in shards:
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            run_part(args, shard_index, shard_count)
+        for line in listing.getvalue().splitlines():
+            print(spec, line)
+
+
+def run_part(args: argparse.Namespace, shard_index: int, shard_count: int) -> None:
+    """The checks or cases of --part that shard INDEX/COUNT holds, or with --list their ids."""
     root = args.source_root.resolve()
 
     android_root = root / "android/lineage-24"
     kernel_root = root / "kernel/mainline-6.18"
 
     if args.part == "target-files":
-        verify_target_files_fixtures(android_root / "tools/verify-target-files.py")
-        print("Android 17 target-files verifier fixtures passed")
+        verify_target_files_fixtures(
+            android_root / "tools/verify-target-files.py",
+            (shard_index, shard_count),
+            list_only=args.list,
+        )
+        if not args.list:
+            print("Android 17 target-files verifier fixtures passed")
         return
 
-    subprocess.run(
-        [
-            str(android_root / "tools/verify-aosp-patches.py"),
-            "--android-root",
-            str(android_root),
-        ],
-        check=True,
-    )
-    verify_kernel_elf_fixtures(android_root / "build/verify-kernel-elf.py")
-    if args.part == "all":
-        verify_target_files_fixtures(android_root / "tools/verify-target-files.py")
-    verify_hal_selections(android_root)
-    verify_net_setup_tool(android_root)
-    verify_erofs_board(android_root)
-    verify_userdata_grow(android_root)
-    verify_zram_fstab(android_root)
-    verify_product_identity(android_root)
-    verify_hardware_identity(android_root)
-    verify_compiler_target(android_root)
-    verify_host_cpu_name(root, android_root)
-    verify_pinner_overlay(android_root)
-    verify_wifi_network(android_root)
-    verify_secondary_zygote_topic(android_root)
-    verify_on_demand_zygote_topics(android_root)
-    verify_decoder_output_delay_topic(android_root)
-    verify_secure_element_topic(android_root)
-    verify_reclaim_boot_apps(android_root)
-    verify_sms_holder(android_root)
-    verify_time_zone(android_root)
-    verify_keyboard_default(android_root)
-    verify_safe_mode(android_root)
-    verify_default_wallpaper(android_root)
-    verify_setup_wizard_flow(android_root)
-    verify_launcher_layouts(android_root)
-    verify_overlay_sepolicy(android_root)
-    verify_speech_policy_source(android_root)
-    verify_lmkd_gpu_reclaim(android_root)
-    verify_network_stack_topic(android_root)
-    verify_wifi_tracker_topic(android_root)
-    verify_camerax_denylist_assertion(android_root)
-    verify_stale_build_properties(android_root)
-    verify_media_codecs_overlay(android_root)
-    verify_package_assertions(android_root)
-    verify_debugging_defaults(android_root)
-    verify_adb_secure_and_lunch_topics(android_root)
-    verify_pin_manifest(android_root / "tools/render-pin-manifest.py")
-    verify_initramfs_fixtures(android_root / "tools/verify-initramfs.py")
-    verify_boot_image_fixtures(android_root / "tools/boot-image.py")
-    verify_lineage_recovery_fixtures(
-        android_root / "tools/verify-lineage-recovery.py", android_root
-    )
-    verify_ubd_disk_fixtures(
-        android_root / "tools/ubd-disk.py",
-        android_root / "support/image/disk-policy.json",
-    )
-
-    scripts = list((android_root / "build").rglob("*.sh"))
-    scripts += list((android_root / "tools").rglob("*.py"))
-    forbidden_commands = re.compile(
-        r"(^|[;&|()\s])(ssh|scp|sftp|rsync|rsh)([;&|()\s]|$)", re.MULTILINE
-    )
-    forbidden_endpoint = re.compile(
-        r"(BUILDER_(HOST|USER|PORT)|SSH_|CREDENTIAL|PRIVATE_KEY|REMOTE_URI)"
-    )
-    for script in scripts:
-        text = script.read_text()
-        if forbidden_commands.search(text):
-            fail(f"tracked producer contains a transport command: {script}")
-        if forbidden_endpoint.search(text):
-            fail(f"tracked producer contains endpoint or credential state: {script}")
-        if "/home/build/" in text:
-            fail(f"tracked producer stores a builder-specific path: {script}")
-
-    tracked_policy_text = "\n".join(
-        path.read_text(errors="surrogateescape")
-        for path in (
-            android_root / "README.md",
-            android_root / "metadata/lineage.env",
-            kernel_root / "README.md",
-            root / "kernel/common/config/darwin-uml.fragment",
-            kernel_root / "config/android.fragment",
-            kernel_root / "patches/metadata.env",
+    # The checks of the verifiers part, in the order they ran as one; shard INDEX/COUNT runs the
+    # checks whose place is INDEX modulo COUNT, so that together the shards run every check once.
+    def producer_policy_scans() -> None:
+        scripts = list((android_root / "build").rglob("*.sh"))
+        scripts += list((android_root / "tools").rglob("*.py"))
+        forbidden_commands = re.compile(
+            r"(^|[;&|()\s])(ssh|scp|sftp|rsync|rsh)([;&|()\s]|$)", re.MULTILINE
         )
-    )
-    for token in ("BUILDER_ALIAS", "/home/build/", "BUILDER_HOST", "PRIVATE_KEY"):
-        if token in tracked_policy_text:
-            fail(f"tracked Android policy stores operator state: {token}")
+        forbidden_endpoint = re.compile(
+            r"(BUILDER_(HOST|USER|PORT)|SSH_|CREDENTIAL|PRIVATE_KEY|REMOTE_URI)"
+        )
+        for script in scripts:
+            text = script.read_text()
+            if forbidden_commands.search(text):
+                fail(f"tracked producer contains a transport command: {script}")
+            if forbidden_endpoint.search(text):
+                fail(f"tracked producer contains endpoint or credential state: {script}")
+            if "/home/build/" in text:
+                fail(f"tracked producer stores a builder-specific path: {script}")
 
-    print("Android 17 builder lane verifiers passed")
+        tracked_policy_text = "\n".join(
+            path.read_text(errors="surrogateescape")
+            for path in (
+                android_root / "README.md",
+                android_root / "metadata/lineage.env",
+                kernel_root / "README.md",
+                root / "kernel/common/config/darwin-uml.fragment",
+                kernel_root / "config/android.fragment",
+                kernel_root / "patches/metadata.env",
+            )
+        )
+        for token in ("BUILDER_ALIAS", "/home/build/", "BUILDER_HOST", "PRIVATE_KEY"):
+            if token in tracked_policy_text:
+                fail(f"tracked Android policy stores operator state: {token}")
+
+    checks = [
+        lambda: subprocess.run(
+            [
+                str(android_root / "tools/verify-aosp-patches.py"),
+                "--android-root",
+                str(android_root),
+            ],
+            check=True,
+        ),
+        lambda: verify_kernel_elf_fixtures(android_root / "build/verify-kernel-elf.py"),
+        *(
+            [lambda: verify_target_files_fixtures(android_root / "tools/verify-target-files.py")]
+            if args.part == "all" and not args.list
+            else []
+        ),
+        lambda: verify_hal_selections(android_root),
+        lambda: verify_net_setup_tool(android_root),
+        lambda: verify_erofs_board(android_root),
+        lambda: verify_userdata_grow(android_root),
+        lambda: verify_zram_fstab(android_root),
+        lambda: verify_product_identity(android_root),
+        lambda: verify_hardware_identity(android_root),
+        lambda: verify_compiler_target(android_root),
+        lambda: verify_host_cpu_name(root, android_root),
+        lambda: verify_pinner_overlay(android_root),
+        lambda: verify_wifi_network(android_root),
+        lambda: verify_secondary_zygote_topic(android_root),
+        lambda: verify_on_demand_zygote_topics(android_root),
+        lambda: verify_decoder_output_delay_topic(android_root),
+        lambda: verify_secure_element_topic(android_root),
+        lambda: verify_reclaim_boot_apps(android_root),
+        lambda: verify_sms_holder(android_root),
+        lambda: verify_time_zone(android_root),
+        lambda: verify_keyboard_default(android_root),
+        lambda: verify_safe_mode(android_root),
+        lambda: verify_default_wallpaper(android_root),
+        lambda: verify_setup_wizard_flow(android_root),
+        lambda: verify_launcher_layouts(android_root),
+        lambda: verify_overlay_sepolicy(android_root),
+        lambda: verify_speech_policy_source(android_root),
+        lambda: verify_lmkd_gpu_reclaim(android_root),
+        lambda: verify_network_stack_topic(android_root),
+        lambda: verify_wifi_tracker_topic(android_root),
+        lambda: verify_camerax_denylist_assertion(android_root),
+        lambda: verify_stale_build_properties(android_root),
+        lambda: verify_media_codecs_overlay(android_root),
+        lambda: verify_package_assertions(android_root),
+        lambda: verify_debugging_defaults(android_root),
+        lambda: verify_adb_secure_and_lunch_topics(android_root),
+        lambda: verify_pin_manifest(android_root / "tools/render-pin-manifest.py"),
+        lambda: verify_initramfs_fixtures(android_root / "tools/verify-initramfs.py"),
+        lambda: verify_boot_image_fixtures(android_root / "tools/boot-image.py"),
+        lambda: verify_lineage_recovery_fixtures(
+            android_root / "tools/verify-lineage-recovery.py", android_root
+        ),
+        lambda: verify_ubd_disk_fixtures(
+            android_root / "tools/ubd-disk.py", android_root / "support/image/disk-policy.json"
+        ),
+        producer_policy_scans,
+    ]
+    ran = 0
+    for place, check in enumerate(checks):
+        if place % shard_count == shard_index:
+            if args.list:
+                name = getattr(check, "__name__", "")
+                label = (
+                    f"verifiers:{place}:{name}"
+                    if name and name != "<lambda>"
+                    else f"verifiers:{place}"
+                )
+                print(label)
+            else:
+                check()
+            ran += 1
+    if not ran:
+        fail(f"shard {shard_index}/{shard_count} selects none of the {len(checks)} checks")
+    if args.list:
+        if args.part == "all":
+            verify_target_files_fixtures(
+                android_root / "tools/verify-target-files.py",
+                (0, 1),
+                list_only=True,
+            )
+        return
+
+    suffix = (
+        f" (shard {shard_index}/{shard_count} ran {ran} of {len(checks)} checks)"
+        if shard_count > 1
+        else ""
+    )
+    print(f"Android 17 builder lane verifiers passed{suffix}")
 
 
 if __name__ == "__main__":

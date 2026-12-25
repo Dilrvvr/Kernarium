@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:25:48 +0900
+Subject: [PATCH] JIT: add a small memory offset with one instruction
+
+A constant offset was loaded into a register and then added. Where the
+scaled offset or its negation fits an add immediate, emit that one
+instruction.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+index 02978af18db365131758ec477706ba9a9d93983e..c30ac078732f12cd087a41d2e0620bc310485f65 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+@@ -627,8 +627,16 @@ ARMEmitter::Register Arm64JITCore::ApplyMemOperand(IR::OpSize AccessSize, ARMEmi
+     if (Const == 0) {
+       return Base;
+     }
+-    LoadConstant(ARMEmitter::Size::i64Bit, Tmp, Const);
+-    add(ARMEmitter::Size::i64Bit, Tmp, Base, Tmp, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(OffsetScale));
++    // A small offset either way is one instruction. Base is a register the
++    // allocator gave out, never the one whose number means SP here.
++    if (const uint64_t Bytes = Const * OffsetScale; ARMEmitter::IsImmAddSub(Bytes)) {
++      add(ARMEmitter::Size::i64Bit, Tmp, Base, static_cast<uint32_t>(Bytes));
++    } else if (ARMEmitter::IsImmAddSub(0 - Bytes)) {
++      sub(ARMEmitter::Size::i64Bit, Tmp, Base, static_cast<uint32_t>(0 - Bytes));
++    } else {
++      LoadConstant(ARMEmitter::Size::i64Bit, Tmp, Const);
++      add(ARMEmitter::Size::i64Bit, Tmp, Base, Tmp, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(OffsetScale));
++    }
+   } else {
+     auto RegOffset = GetReg(Offset);
+     switch (OffsetType) {

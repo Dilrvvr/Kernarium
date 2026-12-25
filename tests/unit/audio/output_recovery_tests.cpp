@@ -13,14 +13,24 @@ using uml::audio::expiryAction;
 using uml::audio::ExpiryAction;
 using uml::audio::FailureAction;
 using uml::audio::failureAction;
-using uml::audio::HandbackAction;
+using uml::audio::FrontRetry;
+using uml::audio::guardsActivation;
 using uml::audio::handback;
+using uml::audio::HandbackAction;
+using uml::audio::heldPauseDue;
+using uml::audio::HeldPauseInputs;
+using uml::audio::HeldStartAction;
+using uml::audio::heldStartDone;
+using uml::audio::HeldStartReport;
+using uml::audio::maximumHeldStarts;
 using uml::audio::mayActivate;
-using uml::audio::MuteClock;
+using uml::audio::mayPrepareEngine;
 using uml::audio::mustReplaceEngine;
+using uml::audio::MuteClock;
 using uml::audio::PollAction;
 using uml::audio::pollAction;
 using uml::audio::PollInputs;
+using uml::audio::replaceEngineWhenSetUpAgain;
 using uml::audio::ResumeResult;
 using uml::audio::RouteWait;
 using uml::audio::WaitCause;
@@ -571,6 +581,445 @@ void anotherAppsSessionIsNotTaken()
         "an engine that did not start is not made a wait of by it");
 }
 
+// The engine pauses with held media only once the card it shows is paused,
+// and never while something else owns the engine or the queue.
+void onlyAConfirmedPausePausesTheEngine()
+{
+    constexpr HeldPauseInputs due {
+        .held = true, .confirmed = true, .running = true};
+    require(heldPauseDue(due), "a confirmed pause of held media pauses");
+    const auto but = [&](auto change) {
+        auto inputs = due;
+        change(inputs);
+        return heldPauseDue(inputs);
+    };
+    require(!but([](auto& in) { in.held = false; }),
+        "media the host does not hold plays on");
+    require(!but([](auto& in) { in.confirmed = false; }),
+        "a Pause the guest has not answered, or refused, pauses no engine");
+    require(!but([](auto& in) { in.running = false; }), "no stopped stream");
+    require(!but([](auto& in) { in.faulted = true; }), "no failed output");
+    require(!but([](auto& in) { in.muted = true; }), "the mute owns it");
+    require(!but([](auto& in) { in.interrupted = true; }),
+        "the interruption owns it");
+    require(!but([](auto& in) { in.resuming = true; }),
+        "a thread owns the engine");
+}
+
+// A start made when a hold ends plays only if nothing moved while it was made,
+// and whatever it found, the stream is left with something that goes on: a
+// player, an owner of the output, another start within the bound, a bounded
+// wait, or a failure.
+void aHeldStartPlaysOnlyWhatIsStillWanted()
+{
+    require(maximumHeldStarts == 3, "three starts, then the wait");
+    using Action = HeldStartAction;
+    for (const auto result : {ResumeResult::ready, ResumeResult::noRoute,
+             ResumeResult::sessionRefused, ResumeResult::superseded,
+             ResumeResult::engineFailed}) {
+        for (unsigned flags = 0; flags < 128U; ++flags) {
+            for (int starts = 0; starts <= maximumHeldStarts + 1; ++starts) {
+                const HeldStartReport r {
+                    .result = result,
+                    .interrupted = (flags & 1U) != 0,
+                    .paused = (flags & 2U) != 0,
+                    .cancelled = (flags & 4U) != 0,
+                    .heldAgain = (flags & 8U) != 0,
+                    .changed = (flags & 16U) != 0,
+                    .claimed = (flags & 32U) == 0,
+                    .raised = (flags & 64U) != 0,
+                    .starts = starts,
+                };
+                const auto action = heldStartDone(r);
+                const bool failed = result == ResumeResult::engineFailed;
+                const bool keeps = r.heldAgain && !r.raised &&
+                    !r.interrupted && !r.paused;
+                require((action == Action::fail) == (failed && !keeps),
+                    "an engine that would not start fails the output, except "
+                    "behind media paused again");
+                require(!failed || action == Action::fail ||
+                        action == Action::stay,
+                    "and behind that nothing else is done");
+                require((action != Action::again &&
+                            action != Action::followChange) ||
+                        starts < maximumHeldStarts,
+                    "another start is made only within the bound");
+                const bool owned =
+                    r.interrupted || r.paused || r.heldAgain;
+                require((action == Action::play) ==
+                        (result == ResumeResult::ready && !owned &&
+                            !r.cancelled && r.claimed && !r.changed),
+                    "only a start that found everything as it was decided on "
+                    "plays");
+                if (failed)
+                    continue;
+                if (r.interrupted) {
+                    require(action == Action::halt,
+                        "an interruption owns the output");
+                } else if (r.paused) {
+                    require(action == Action::applyPause,
+                        "a quiesced guest's output stops");
+                } else if (r.heldAgain) {
+                    require(action == Action::stay,
+                        "a second Pause or a stop keeps the media where it is");
+                } else if (result == ResumeResult::sessionRefused) {
+                    require(action == Action::waitForSession,
+                        "another app holds the session");
+                } else if (result == ResumeResult::noRoute) {
+                    require(action == Action::waitForRoute, "no route yet");
+                } else if (result == ResumeResult::superseded ||
+                    r.cancelled || !r.claimed) {
+                    require(action == (starts < maximumHeldStarts
+                                    ? Action::again
+                                    : Action::waitForSession),
+                        "a decision that moved is taken again, and not for "
+                        "ever");
+                } else if (r.changed) {
+                    require(action == (starts < maximumHeldStarts
+                                    ? Action::followChange
+                                    : Action::waitForRoute),
+                        "a change of the route is followed by another start, "
+                        "and a route that keeps moving is waited for");
+                }
+            }
+        }
+    }
+}
+
+
+// What the sink does when a wait ends: it reads where the wait began before it
+// ends it, leaves the debt that only a wait behind the screen owes, and says
+// what the wait awaited.
+void expire(RouteWait& wait, FrontRetry& retry)
+{
+    const bool wasBehind = wait.wasBehind();
+    const auto cause = wait.cause();
+    retry.failed(wasBehind, cause);
+    wait.end();
+}
+
+// A wait that began behind the screen remembers it for as long as it lasts, and
+// asking again, from anywhere, does not change where it began.
+void aWaitRemembersWhereItBegan()
+{
+    RouteWait wait;
+    require(!wait.wasBehind(), "no wait began anywhere");
+    wait.begin(origin, WaitCause::session, true);
+    wait.begin(origin + seconds(1), WaitCause::route, false);
+    require(wait.wasBehind(), "asking again in front does not move the beginning of the wait");
+    wait.end();
+    require(!wait.wasBehind(), "a wait that ended began nowhere");
+    wait.begin(origin + seconds(5), WaitCause::session);
+    require(!wait.wasBehind(), "a wait begins in front unless said");
+    wait.end();
+    wait.begin(origin + seconds(9), WaitCause::session, true);
+    wait.begin(origin + seconds(10), WaitCause::route, true);
+    require(wait.wasBehind() && wait.cause() == WaitCause::route, "and says what it awaits now");
+}
+
+// Behind the screen the app was suspended past the wait's deadline: the wait
+// ran out with no look, so the minutes of the suspension counted. Back in front
+// the output is asked for once more, and the wait that asks begins in front.
+void aSuspendedWaitIsAskedAgainOnceInFront()
+{
+    RouteWait wait;
+    FrontRetry retry;
+    wait.begin(origin, WaitCause::session, true);
+    // The thread did not run for twelve minutes: nothing looked at the wait.
+    const auto thawed = origin + minutes(12);
+    require(wait.expired(thawed), "the wait counted the suspension and ended");
+    expire(wait, retry);
+    require(retry.owed() && retry.cause() == WaitCause::session,
+        "the failure left a debt for the session it awaited");
+
+    // The first looks after the thaw find the app behind the screen still.
+    require(!retry.due(false, true, true, false) && retry.owed(),
+        "the sink asks nothing while the app is not in front");
+    require(!retry.due(false, true, true, false) && retry.owed(),
+        "and the debt waits");
+    // The mode says front.
+    require(retry.due(true, true, true, false), "in front it asks");
+    require(!retry.owed() && !retry.due(true, true, true, false),
+        "once");
+
+    // The wait it begins is a wait in front, with a full limit of its own.
+    wait.begin(thawed, retry.cause(), false, true);
+    require(wait.waiting() && !wait.wasBehind(), "it begins in front");
+    require(!wait.expired(thawed + RouteWait::limit - nanoseconds(1)) &&
+            wait.expired(thawed + RouteWait::limit),
+        "with the full limit");
+}
+
+// The asking is the mute's poll: it declines while another app plays, takes the
+// session when that app is quiet, and a wait that other app outlasts ends as a
+// failure that asks no more.
+void theRetryNeverTakesTheSoundFromAnotherApp()
+{
+    RouteWait wait;
+    FrontRetry retry;
+    wait.begin(origin, WaitCause::session, true);
+    const auto thawed = origin + minutes(2);
+    expire(wait, retry);
+    require(retry.due(true, true, true, false), "front: the retry is due");
+    wait.begin(thawed, retry.cause(), false, true);
+    auto at = thawed;
+    // The first look of the wait's poll finds another app playing.
+    const PollInputs playing {.running = true,
+        .muted = true,
+        .pollDue = true,
+        .otherAudioPlaying = true};
+    require(pollAction(playing) == PollAction::declined,
+        "another app that plays is not asked for the session");
+    int declined = 0;
+    while (!wait.expired(at)) {
+        require(pollAction({.running = true,
+                    .muted = true,
+                    .expired = wait.expired(at),
+                    .pollDue = true,
+                    .otherAudioPlaying = true}) == PollAction::declined,
+            "every poll of the wait declines");
+        wait.attempted();
+        ++declined;
+        at += seconds(1);
+    }
+    require(declined == 15, "for the wait's whole limit");
+    require(pollAction({.running = true,
+                .muted = true,
+                .expired = true,
+                .pollDue = true,
+                .otherAudioPlaying = true}) == PollAction::expire,
+        "and then the wait ends");
+    expire(wait, retry);
+    require(!retry.owed() && !retry.due(true, true, true, false),
+        "a wait that began in front owes nothing: no loop");
+
+    // The other app is quiet in the middle of a wait: the poll takes the session.
+    FrontRetry second;
+    RouteWait again;
+    again.begin(thawed, WaitCause::session, true);
+    expire(again, second);
+    require(second.due(true, true, true, false), "due again");
+    again.begin(at, second.cause(), false, true);
+    require(pollAction({.running = true,
+                .muted = true,
+                .pollDue = true,
+                .otherAudioPlaying = false}) == PollAction::attempt,
+        "the output is asked for as soon as no other app plays");
+}
+
+// An output whose route never comes back fails again after its one retry, and
+// stays failed until a change of the route or a start: each person's return to
+// the front owes nothing more.
+void aRouteThatNeverComesBackIsAskedOnce()
+{
+    RouteWait wait;
+    FrontRetry retry;
+    auto at = origin;
+    wait.begin(at, WaitCause::route, true);
+    at += RouteWait::limit;
+    require(wait.expired(at), "behind the screen the wait ended");
+    expire(wait, retry);
+    int asked = 0;
+    for (int fronts = 0; fronts < 5; ++fronts) {
+        // The app goes behind the screen and comes back.
+        require(!retry.due(false, true, true, false), "behind: no ask");
+        at += minutes(1);
+        if (retry.due(true, true, true, false)) {
+            ++asked;
+            wait.begin(at, retry.cause(), false, true);
+            at += RouteWait::limit;
+            require(wait.expired(at), "the route did not come back");
+            expire(wait, retry);
+        }
+    }
+    require(asked == 1, "the route was asked for once, not once a return");
+    require(expiryAction().keepRunning,
+        "the stream runs on, failed, as before");
+}
+
+// A wait that ended in front, any other failure, a stream that stopped and an
+// output that plays again owe nothing; something else that owns the output, or
+// a host that holds the guest, keeps the debt for later.
+void onlyAWaitBehindTheScreenLeavesADebt()
+{
+    RouteWait wait;
+    FrontRetry retry;
+    wait.begin(origin, WaitCause::restart, false);
+    expire(wait, retry);
+    require(!retry.owed() && !retry.due(true, true, true, false),
+        "a wait that ended in front owes nothing");
+
+    wait.begin(origin, WaitCause::restart, true);
+    expire(wait, retry);
+    retry.cleared();
+    require(!retry.due(true, true, true, false),
+        "another failure after it owes nothing");
+
+    wait.begin(origin, WaitCause::restart, true);
+    expire(wait, retry);
+    require(!retry.due(true, false, true, false) && !retry.owed(),
+        "a stream that stopped owes nothing");
+    wait.begin(origin, WaitCause::restart, true);
+    expire(wait, retry);
+    require(!retry.due(true, true, false, false) && !retry.owed(),
+        "an output that plays again owes nothing");
+
+    wait.begin(origin, WaitCause::restart, true);
+    expire(wait, retry);
+    require(!retry.due(true, true, true, true) && retry.owed(),
+        "an interruption, a mute or a thread taking the session owns the "
+        "output: the debt waits");
+    require(!retry.due(false, true, true, false) && retry.owed(),
+        "so does a host that holds the guest (the mode is not front)");
+    require(retry.due(true, true, true, false), "and is paid when it ends");
+}
+
+// Each output owes for itself, once, and one output's failure or retry leaves
+// the other alone.
+void twoOutputsAreAskedEachOnce()
+{
+    RouteWait firstWait;
+    RouteWait secondWait;
+    FrontRetry first;
+    FrontRetry second;
+    firstWait.begin(origin, WaitCause::session, true);
+    secondWait.begin(origin + seconds(2), WaitCause::route, true);
+    expire(firstWait, first);
+    require(!second.owed(), "the second output has not failed");
+    expire(secondWait, second);
+    require(first.cause() == WaitCause::session &&
+            second.cause() == WaitCause::route,
+        "each asks for what it waited for");
+
+    require(first.due(true, true, true, false), "the first asks");
+    require(!first.due(true, true, true, false), "once");
+    require(second.owed() && second.due(true, true, true, false),
+        "the second asks for itself");
+    require(!second.due(true, true, true, false), "once");
+
+    // The first output fails again in front; the second plays.
+    firstWait.begin(origin + minutes(1), first.cause(), false, true);
+    expire(firstWait, first);
+    require(!first.owed(), "a wait of the retry owes nothing");
+    FrontRetry third;
+    RouteWait thirdWait;
+    thirdWait.begin(origin, WaitCause::route, true);
+    expire(thirdWait, third);
+    require(!first.due(true, true, true, false) &&
+            third.due(true, true, true, false),
+        "a debt of another output is not paid by the first's look");
+}
+
+// The app leaves the front while a wait that began in front is under way, and the app is suspended past the
+// deadline: the wait was behind the screen at some time, so its expiry leaves the debt a wait that began there does.
+void aWaitThatLeftTheFrontOwesTheDebt() {
+    RouteWait wait;
+    FrontRetry retry;
+    wait.begin(origin, WaitCause::session, false);
+    wait.noticed(true);
+    require(!wait.wasBehind(), "in front throughout, it was never behind");
+    wait.noticed(false);
+    require(wait.wasBehind(), "the app left the front while the wait went on");
+    wait.noticed(true);
+    require(wait.wasBehind(), "and coming back does not undo it");
+    // The thread did not run for twelve minutes.
+    require(wait.expired(origin + minutes(12)));
+    expire(wait, retry);
+    require(retry.owed() && retry.cause() == WaitCause::session, "the expiry left a debt");
+    require(retry.due(true, true, true, false), "paid in front");
+
+    // A wait that ends does not carry it into the next one.
+    wait.begin(origin + minutes(20), WaitCause::route, false);
+    require(!wait.wasBehind(), "the next wait began in front");
+    // What is noticed with no wait under way is nothing.
+    wait.end();
+    wait.noticed(false);
+    wait.begin(origin + minutes(30), WaitCause::route, false);
+    require(!wait.wasBehind(), "a look at the mode with no wait is not remembered");
+}
+
+// The wait that pays the debt owes none, whatever the app does while it lasts: an output that cannot come back is
+// asked once.
+void theRetryWaitOwesNothingWhateverTheAppDoes() {
+    RouteWait wait;
+    FrontRetry retry;
+    wait.begin(origin, WaitCause::session, false, true);
+    require(wait.retrying() && !wait.wasBehind());
+    wait.noticed(false);
+    require(wait.retrying() && !wait.wasBehind(),
+        "the app left the front during the retry: the retry stays ineligible");
+    expire(wait, retry);
+    require(!retry.owed() && !retry.due(true, true, true, false), "no second retry");
+    require(!wait.retrying(), "a wait that ended is no retry");
+    wait.begin(origin + minutes(1), WaitCause::session, false);
+    require(!wait.retrying(), "and the next one begins as an ordinary wait");
+    // Asking again from anywhere does not make a running wait a retry, or the retry an ordinary wait.
+    wait.begin(origin + minutes(1) + seconds(1), WaitCause::route, false, true);
+    require(!wait.retrying(), "an ordinary wait stays one");
+    wait.end();
+    wait.begin(origin + minutes(2), WaitCause::route, false, true);
+    wait.begin(origin + minutes(2) + seconds(1), WaitCause::session, false, false);
+    require(wait.retrying(), "and a retry stays one");
+}
+
+// The retry's attempts have the guards of an attempt the system did not advise, on every stream: the front poll saw
+// quiet, and another app may have resumed while the attempt waited for the session. Streams with no cushion are the
+// ones whose ordinary waits have none.
+void theRetryIsGuardedOnEveryStream() {
+    for (const bool cushion : {false, true}) {
+        RouteWait wait;
+        wait.begin(origin, WaitCause::session, false, true);
+        // What the sink does with the attempt's result once it holds the session.
+        const auto afterTaking = [&](bool otherAppPlays) {
+            return handback(ResumeResult::ready, false, false,
+                guardsActivation(cushion, wait.retrying()) && otherAppPlays);
+        };
+        require(guardsActivation(cushion, wait.retrying()),
+            "the retry's attempt checks that no other app plays");
+        require(!mayActivate(guardsActivation(cushion, wait.retrying()), true) &&
+                mayActivate(guardsActivation(cushion, wait.retrying()), false),
+            "the session's own guard declines while another app plays");
+        require(afterTaking(true) == HandbackAction::stayMuted,
+            "another app that began to play meanwhile keeps the sound");
+        require(afterTaking(false) == HandbackAction::play, "and with none the output plays");
+        wait.end();
+        require(guardsActivation(cushion, wait.retrying()) == cushion,
+            "an ordinary wait is guarded as its stream always was");
+        require(afterTaking(true) == (cushion ? HandbackAction::stayMuted : HandbackAction::play));
+    }
+}
+
+// A change of the engine's configuration prepares the engine that is kept only while the output holds its session:
+// preparing may activate the session, which nothing would then give back.
+void anOutputThatHoldsNoSessionDoesNotPrepare() {
+    require(mayPrepareEngine(false, true), "with the session the engine is prepared");
+    require(!mayPrepareEngine(false, false), "without it nothing is prepared");
+    require(!mayPrepareEngine(true, false) && !mayPrepareEngine(true, true),
+        "a stale engine is never prepared again");
+}
+
+// Only a stream that is set up again, in front, on iOS, makes its engine stale: every other set up keeps the engine, and
+// whatever the set up does, an engine that is stale already stays so.
+void aStreamSetUpAgainInFrontOnIosReplacesItsEngine() {
+    for (int flags = 0; flags < 8; ++flags) {
+        const bool ios = (flags & 4) != 0;
+        const bool wasSetUp = (flags & 2) != 0;
+        const bool inFront = (flags & 1) != 0;
+        const bool replaces = replaceEngineWhenSetUpAgain(ios, wasSetUp, inFront);
+        require(replaces == (flags == 7), "iOS, a stream already set up, and the front mode are all needed");
+
+        EngineHealth fit;
+        if (replaces)
+            fit.invalidate();
+        require(fit.stale() == replaces, "the engine of a set up that does not replace it stays fit");
+        EngineHealth stale;
+        stale.invalidate();
+        if (replaces)
+            stale.invalidate();
+        require(stale.stale() && stale.mustReplace(true), "a stale engine stays stale, whatever the set up says");
+    }
+}
+
 } // namespace
 
 int main()
@@ -597,5 +1046,18 @@ int main()
     thePollEndsAnExpiredWaitBeforeItAsksAgain();
     aStartAfterAnExpiryWaitsAgain();
     anotherAppsSessionIsNotTaken();
+    onlyAConfirmedPausePausesTheEngine();
+    aHeldStartPlaysOnlyWhatIsStillWanted();
+    aWaitRemembersWhereItBegan();
+    aSuspendedWaitIsAskedAgainOnceInFront();
+    theRetryNeverTakesTheSoundFromAnotherApp();
+    aRouteThatNeverComesBackIsAskedOnce();
+    onlyAWaitBehindTheScreenLeavesADebt();
+    twoOutputsAreAskedEachOnce();
+    aWaitThatLeftTheFrontOwesTheDebt();
+    theRetryWaitOwesNothingWhateverTheAppDoes();
+    theRetryIsGuardedOnEveryStream();
+    anOutputThatHoldsNoSessionDoesNotPrepare();
+    aStreamSetUpAgainInFrontOnIosReplacesItsEngine();
     return 0;
 }

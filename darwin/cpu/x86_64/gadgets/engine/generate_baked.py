@@ -48,6 +48,11 @@ neither the flag record nor host flags: the next instruction writes the whole
 record before anything can read the first one's. The twins are a second group
 in the same file.
 
+SHL, SHR and SAR by an immediate and IMUL reg, reg at 32 and 64 bits take
+such twins too, beside their recorded entries, and a shift may also be the next
+instruction that replaces the flags. These are written to a third file
+(--late-output), a group behind the last handwritten one.
+
 A fused [base + displacement] entry whose base is RSP has a stack twin, which
 its table names in its place: the same prologue, then the stack's own TLB
 entry (`stack_fast`'s test, with the access's alignment folded in) before any
@@ -55,6 +60,16 @@ hashing, and on a hit the access and the entry's epilogue, a store's without
 its publication test. A misaligned access or another page branches into the
 ordinary entry just past its prologue, so the ordinary path is the fallback
 byte for byte. The stack twins are the same file's third group.
+
+A 32-bit program's address is 32 bits wide, and what 64-bit code left above
+bit 31 of a register is not part of it. A fused [base + displacement] entry
+that such a program can name, stack twins included, therefore has a second
+entry 16 bytes before it (common.inc's compat32_entry), which sums the base's
+low half and the displacement in 32 bits and runs into the entry past its own
+address arithmetic. Indexed addresses of such a program take their own address
+entries (`ea32`), its PUSH and POP their own 32-bit entries, and an access with
+no base register needs neither, its stream holding the whole address. These
+are the same file's fourth group.
 
 Every other entry keeps the ordinary family's semantics: the same lazy flag
 record, page-crossing test, translation, publication and overlap checks. Only
@@ -70,11 +85,15 @@ bases. `native_baked.hpp` declares the tables; keep the two in step.
 
 import argparse
 import contextlib
+import itertools
 import sys
 
 GPR = list(range(0, 128, 8))
 STACK_POINTER = 4 * 8
 BYTE = GPR + [1, 9, 17, 25]
+# The registers a 32-bit program names, and its byte registers: AL to BL and AH to BH.
+COMPAT32 = GPR[:8]
+COMPAT32_BYTE = GPR[:4] + [1, 9, 17, 25]
 BASES = GPR + ["none"]
 SCALES = [0, 1, 2, 3]
 WIDTHS = {  # width -> (load, store, host register prefix, store register prefix)
@@ -100,7 +119,6 @@ class Out:
         self.lines = []
         self.stack_lines = []
         self.target = self.lines
-        self.serial = 0
         self.count = 0
         self.stack_count = 0
 
@@ -116,16 +134,26 @@ class Out:
         finally:
             self.target = previous
 
-    def label(self, stem):
-        self.serial += 1
-        return f"Lx86_bk_{stem}_{self.serial}"
+    # Both files are assembled as one, so their labels share a numbering.
+    serials = itertools.count(1)
 
-    def gadget(self, name):
+    def label(self, stem):
+        return f"Lx86_bk_{stem}_{next(self.serials)}"
+
+    def gadget(self, name, compat32_base=None):
+        """Open the gadget `name`. With `compat32_base`, the offset of its base
+        register, its second entry comes first; returns the label that entry
+        joins the gadget at, for memory_prologue."""
         if self.target is self.stack_lines:
             self.stack_count += 1
         else:
             self.count += 1
+        join = None
+        if compat32_base is not None:
+            join = self.label("join")
+            self.emit(f"\tcompat32_entry {compat32_base}, {join}")
         self.emit(f"gadget b_{name}")
+        return join
 
     def table(self, name, entries):
         self.emit("\t.pushsection __DATA,__const")
@@ -141,6 +169,17 @@ class Out:
 
 def regs_for(width):
     return BYTE if width == 8 else GPR
+
+
+def second_base(base, width, value=None):
+    """The base whose fused entry has a second entry: one a 32-bit program can
+    name, at an operand width it has, with a value register of its own (of the
+    operand's width) when the entry names one. None for any other entry."""
+    if base not in COMPAT32 or width == 64:
+        return None
+    if value is not None and value not in (COMPAT32_BYTE if width == 8 else COMPAT32):
+        return None
+    return base
 
 
 def instr_for(op, width):
@@ -260,7 +299,7 @@ def finish_store(o, size, check=None, overlap_tail=None, settled=False):
         # A push has no word of its own to name the instruction, so its
         # publication leaves through the stack exit.
         o.emit(
-            "\tb Lx86_baked_stack_publish"
+            f"\tb Lx86_baked_stack_publish_{size}"
             if overlap_tail is not None
             else f"\tb Lx86_baked_publish_{size}"
         )
@@ -294,10 +333,11 @@ def normalize(o, width, reg):
     o.emit(f"\tnormalize_result {width}, {reg}")
 
 
-def memory_prologue(o, base):
+def memory_prologue(o, base, join=None):
     """Stream: the access word. A base-less access has the 64-bit address
     before it. Only the fault and overlap tails read the word's position and
-    length, so nothing on the way through takes them out."""
+    length, so nothing on the way through takes them out. A second entry joins
+    at `join`, once it has made x7 and left the access word in x23."""
     if base == "none":
         o.emit("\tldp x14, x23, [_stream], #16")
         o.emit("\tmov x7, x14")
@@ -309,6 +349,8 @@ def memory_prologue(o, base):
         o.emit("\tsxtw x14, w23")
         o.emit(f"\tldr x10, [_vcpu, #{base}]")
         o.emit("\tadd x7, x14, x10")
+    if join:
+        o.emit(f"{join}:")
     o.emit("\tmov x25, x7")
 
 
@@ -328,17 +370,18 @@ def stack_body(o, base):
     return body
 
 
-def stack_twin(o, entry, body, emit):
-    """The stack twin of `entry`, whose fallback is `body`; `emit(fall)` emits
-    its prologue and fast path, which branch to `fall` for the ordinary one.
-    Returns the name the entry's table holds."""
+def stack_twin(o, entry, body, emit, compat32_base=None):
+    """The stack twin of `entry`, whose fallback is `body`; `emit(fall, join)`
+    emits its prologue and fast path, which branch to `fall` for the ordinary
+    one. It has a second entry where `entry` does. Returns the name the entry's
+    table holds."""
     if body is None:
         return entry
     name = f"stack_{entry}"
     fall = o.label("stackfall")
     with o.stack_group():
-        o.gadget(name)
-        emit(fall)
+        join = o.gadget(name, compat32_base)
+        emit(fall, join)
         o.emit(f"{fall}:")
         o.emit(f"\tb {body}")
     return name
@@ -731,22 +774,33 @@ def loads(o):
     ]
     for name, source_width, ld, lr, cross, st, sr in families:
         values = regs_for(source_width) if name.startswith("move") else GPR
+        # The width of the register written, which a second entry asks about.
+        width = source_width if name.startswith("move") else int(name.rsplit("_", 1)[1])
         entries = []
         for v in values:
             for base in BASES:
                 entry = f"{name}_rm_{v}_{base}"
-                o.gadget(entry)
-                memory_prologue(o, base)
+                second = second_base(base, width, v)
+                join = o.gadget(entry, second)
+                memory_prologue(o, base, join)
                 body = stack_body(o, base)
                 load_body(o, source_width // 8, ld, lr, cross, st, sr, v)
 
                 def fast(
-                    fall, base=base, source_width=source_width, ld=ld, lr=lr, st=st, sr=sr, v=v
+                    fall,
+                    join,
+                    base=base,
+                    source_width=source_width,
+                    ld=ld,
+                    lr=lr,
+                    st=st,
+                    sr=sr,
+                    v=v,
                 ):
-                    memory_prologue(o, base)
+                    memory_prologue(o, base, join)
                     load_fast(o, source_width // 8, ld, lr, st, sr, v, fall)
 
-                entries.append(stack_twin(o, entry, body, fast))
+                entries.append(stack_twin(o, entry, body, fast, second))
         o.table(f"{name}_rm", entries)
         entries = []
         for v in values:
@@ -785,18 +839,19 @@ def stores(o):
         for v in values:
             for base in BASES:
                 entry = f"move_{width}_mr_{v}_{base}"
-                o.gadget(entry)
-                memory_prologue(o, base)
+                second = second_base(base, width, v)
+                join = o.gadget(entry, second)
+                memory_prologue(o, base, join)
                 o.emit(f"\t{ld} {hr}24, [_vcpu, #{v}]")
                 body = stack_body(o, base)
                 store_body(o, width // 8, st, hr)
 
-                def fast(fall, base=base, width=width, ld=ld, st=st, hr=hr, v=v):
-                    memory_prologue(o, base)
+                def fast(fall, join, base=base, width=width, ld=ld, st=st, hr=hr, v=v):
+                    memory_prologue(o, base, join)
                     o.emit(f"\t{ld} {hr}24, [_vcpu, #{v}]")
                     store_fast(o, width // 8, st, hr, fall)
 
-                entries.append(stack_twin(o, entry, body, fast))
+                entries.append(stack_twin(o, entry, body, fast, second))
         o.table(f"move_{width}_mr", entries)
         entries = []
         for v in values:
@@ -810,18 +865,19 @@ def stores(o):
         entries = []
         for base in BASES:
             entry = f"move_{width}_mi_{base}"
-            o.gadget(entry)
-            memory_prologue(o, base)
+            second = second_base(base, width)
+            join = o.gadget(entry, second)
+            memory_prologue(o, base, join)
             memory_immediate(o, "x24", base)
             body = stack_body(o, base)
             store_body(o, width // 8, st, hr)
 
-            def fast(fall, base=base, width=width, st=st, hr=hr):
-                memory_prologue(o, base)
+            def fast(fall, join, base=base, width=width, st=st, hr=hr):
+                memory_prologue(o, base, join)
                 memory_immediate(o, "x24", base)
                 store_fast(o, width // 8, st, hr, fall)
 
-            entries.append(stack_twin(o, entry, body, fast))
+            entries.append(stack_twin(o, entry, body, fast, second))
         o.table(f"move_{width}_mi", entries)
         entry = f"move_{width}_xmi"
         o.gadget(entry)
@@ -934,16 +990,17 @@ def memory_arith(o):
             for v in values:
                 for base in BASES:
                     entry = f"{op}_{width}_rm_{v}_{base}"
-                    o.gadget(entry)
-                    memory_prologue(o, base)
+                    second = second_base(base, width, v)
+                    join = o.gadget(entry, second)
+                    memory_prologue(o, base, join)
                     body = stack_body(o, base)
                     arith_source_body(o, op, width, v)
 
-                    def fast(fall, base=base, op=op, width=width, v=v):
-                        memory_prologue(o, base)
+                    def fast(fall, join, base=base, op=op, width=width, v=v):
+                        memory_prologue(o, base, join)
                         arith_source_body(o, op, width, v, fall)
 
-                    entries.append(stack_twin(o, entry, body, fast))
+                    entries.append(stack_twin(o, entry, body, fast, second))
             o.table(f"{op}_{width}_rm", entries)
             entries = []
             for v in values:
@@ -957,18 +1014,19 @@ def memory_arith(o):
             for v in values:
                 for base in BASES:
                     entry = f"{op}_{width}_mr_{v}_{base}"
-                    o.gadget(entry)
-                    memory_prologue(o, base)
+                    second = second_base(base, width, v)
+                    join = o.gadget(entry, second)
+                    memory_prologue(o, base, join)
                     o.emit(f"\t{ld} {hr}26, [_vcpu, #{v}]")
                     body = stack_body(o, base)
                     arith_destination_body(o, op, width)
 
-                    def fast(fall, base=base, op=op, width=width, ld=ld, hr=hr, v=v):
-                        memory_prologue(o, base)
+                    def fast(fall, join, base=base, op=op, width=width, ld=ld, hr=hr, v=v):
+                        memory_prologue(o, base, join)
                         o.emit(f"\t{ld} {hr}26, [_vcpu, #{v}]")
                         arith_destination_body(o, op, width, fall)
 
-                    entries.append(stack_twin(o, entry, body, fast))
+                    entries.append(stack_twin(o, entry, body, fast, second))
             o.table(f"{op}_{width}_mr", entries)
             entries = []
             for v in values:
@@ -982,18 +1040,19 @@ def memory_arith(o):
             entries = []
             for base in BASES:
                 entry = f"{op}_{width}_mi_{base}"
-                o.gadget(entry)
-                memory_prologue(o, base)
+                second = second_base(base, width)
+                join = o.gadget(entry, second)
+                memory_prologue(o, base, join)
                 memory_immediate(o, "x26", base)
                 body = stack_body(o, base)
                 arith_destination_body(o, op, width)
 
-                def fast(fall, base=base, op=op, width=width):
-                    memory_prologue(o, base)
+                def fast(fall, join, base=base, op=op, width=width):
+                    memory_prologue(o, base, join)
                     memory_immediate(o, "x26", base)
                     arith_destination_body(o, op, width, fall)
 
-                entries.append(stack_twin(o, entry, body, fast))
+                entries.append(stack_twin(o, entry, body, fast, second))
             o.table(f"{op}_{width}_mi", entries)
             entry = f"{op}_{width}_xmi"
             o.gadget(entry)
@@ -1032,7 +1091,68 @@ def lea(o):
         o.table(f"lea_{width}_x", entries)
 
 
-def stack_tails(o):
+def stack_calls(o, size):
+    """The miss, crossing and publication tails of a PUSH or POP of `size`
+    bytes."""
+    for write in (0, 1):
+        o.emit("\t.p2align 2")
+        o.emit(f"Lx86_baked_stack_miss_{write}_{size}:")
+        o.emit("\tmrs x9, nzcv")
+        o.emit("\tstr x9, [sp, #-16]!")
+        o.emit("\tmov x0, _context")
+        o.emit("\tmov x1, x7")
+        o.emit(f"\tmov w2, #{write}")
+        o.emit(f"\tmov w3, #{size}")
+        o.emit("\thelper_call uml_x86_64_gadget_tlb_miss")
+        o.emit("\tldr x9, [sp], #16")
+        o.emit("\tmsr nzcv, x9")
+        o.emit(f"\tcbz x0, Lx86_baked_stack_fault_{size}")
+        o.emit("\tmov x7, x0")
+        o.emit("\tbr x19")
+    o.emit("\t.p2align 2")
+    o.emit(f"Lx86_baked_stack_cross_load_{size}:")
+    o.emit("\tmrs x9, nzcv")
+    o.emit("\tstr x9, [sp, #-16]!")
+    o.emit("\tmov x0, _context")
+    o.emit("\tmov x1, x25")
+    o.emit(f"\tmov w2, #{size}")
+    o.emit("\thelper_call uml_x86_64_gadget_cross_page_load")
+    o.emit("\tldr x9, [sp], #16")
+    o.emit("\tmsr nzcv, x9")
+    o.emit(f"\tcbz x1, Lx86_baked_stack_fault_{size}")
+    o.emit("\tmov x11, x0")
+    o.emit("\tbr x19")
+    o.emit("\t.p2align 2")
+    o.emit(f"Lx86_baked_stack_cross_store_{size}:")
+    o.emit("\tmrs x9, nzcv")
+    o.emit("\tstr x9, [sp, #-16]!")
+    o.emit("\tmov x0, _context")
+    o.emit("\tmov x1, x25")
+    o.emit("\tmov x2, x24")
+    o.emit(f"\tmov w3, #{size}")
+    o.emit("\thelper_call uml_x86_64_gadget_cross_page_store")
+    o.emit("\tldr x9, [sp], #16")
+    o.emit("\tmsr nzcv, x9")
+    o.emit(f"\tcbz w0, Lx86_baked_stack_fault_{size}")
+    o.emit("\tbr x19")
+    # The publication of a push: a store through another address of its frame
+    # may have written into the running block, which then leaves as for an
+    # overlap at the push's own address.
+    o.emit("\t.p2align 2")
+    o.emit(f"Lx86_baked_stack_publish_{size}:")
+    o.emit("\tmrs x9, nzcv")
+    o.emit("\tstr x9, [sp, #-16]!")
+    o.emit("\tmov x0, _context")
+    o.emit("\tmov x1, x25")
+    o.emit(f"\tmov w2, #{size}")
+    o.emit("\thelper_call uml_x86_64_gadget_publish_code_write")
+    o.emit("\tldr x9, [sp], #16")
+    o.emit("\tmsr nzcv, x9")
+    o.emit(f"\tcbnz w0, Lx86_baked_stack_overlap_exit_{size}")
+    o.emit("\tbr x19")
+
+
+def stack_tails(o, size):
     """The tails of PUSH and POP, which carry no stream word. A fault or an
     overlap leaves with the stream pointer, which is past the instruction's
     gadget word; the runtime finds the instruction from it (program.cpp) and
@@ -1040,81 +1160,96 @@ def stack_tails(o):
     counterpart, ending in the stream-position exit."""
     o.emit("\tx86_marks_guest_memory")
     o.emit("\t.p2align 2")
-    o.emit("Lx86_baked_stack_fault:")
+    o.emit(f"Lx86_baked_stack_fault_{size}:")
     o.emit("\tstr _stream, [_context, #UML_X86_64_CONTEXT_EXCEPTION_STREAM]")
     o.emit("\tmov w0, #UML_X86_64_EVENT_STREAM_FAULT")
     o.emit("\tb uml_x86_64_gadget_leave")
-    for write in (0, 1):
-        o.emit("\t.p2align 2")
-        o.emit(f"Lx86_baked_stack_miss_{write}_8:")
-        o.emit("\tmrs x9, nzcv")
-        o.emit("\tstr x9, [sp, #-16]!")
-        o.emit("\tmov x0, _context")
-        o.emit("\tmov x1, x7")
-        o.emit(f"\tmov w2, #{write}")
-        o.emit("\tmov w3, #8")
-        o.emit("\thelper_call uml_x86_64_gadget_tlb_miss")
-        o.emit("\tldr x9, [sp], #16")
-        o.emit("\tmsr nzcv, x9")
-        o.emit("\tcbz x0, Lx86_baked_stack_fault")
-        o.emit("\tmov x7, x0")
-        o.emit("\tbr x19")
-    o.emit("\t.p2align 2")
-    o.emit("Lx86_baked_stack_cross_load:")
-    o.emit("\tmrs x9, nzcv")
-    o.emit("\tstr x9, [sp, #-16]!")
-    o.emit("\tmov x0, _context")
-    o.emit("\tmov x1, x25")
-    o.emit("\tmov w2, #8")
-    o.emit("\thelper_call uml_x86_64_gadget_cross_page_load")
-    o.emit("\tldr x9, [sp], #16")
-    o.emit("\tmsr nzcv, x9")
-    o.emit("\tcbz x1, Lx86_baked_stack_fault")
-    o.emit("\tmov x11, x0")
-    o.emit("\tbr x19")
-    o.emit("\t.p2align 2")
-    o.emit("Lx86_baked_stack_cross_store:")
-    o.emit("\tmrs x9, nzcv")
-    o.emit("\tstr x9, [sp, #-16]!")
-    o.emit("\tmov x0, _context")
-    o.emit("\tmov x1, x25")
-    o.emit("\tmov x2, x24")
-    o.emit("\tmov w3, #8")
-    o.emit("\thelper_call uml_x86_64_gadget_cross_page_store")
-    o.emit("\tldr x9, [sp], #16")
-    o.emit("\tmsr nzcv, x9")
-    o.emit("\tcbz w0, Lx86_baked_stack_fault")
-    o.emit("\tbr x19")
-    # The publication of a push: a store through another address of its frame
-    # may have written into the running block, which then leaves as for an
-    # overlap at the push's own address.
-    o.emit("\t.p2align 2")
-    o.emit("Lx86_baked_stack_publish:")
-    o.emit("\tmrs x9, nzcv")
-    o.emit("\tstr x9, [sp, #-16]!")
-    o.emit("\tmov x0, _context")
-    o.emit("\tmov x1, x25")
-    o.emit("\tmov w2, #8")
-    o.emit("\thelper_call uml_x86_64_gadget_publish_code_write")
-    o.emit("\tldr x9, [sp], #16")
-    o.emit("\tmsr nzcv, x9")
-    o.emit("\tcbnz w0, Lx86_baked_stack_overlap_exit")
-    o.emit("\tbr x19")
+    stack_calls(o, size)
     # The store landed inside the running block: it retires and the run
     # leaves for the instruction after it, which the runtime names.
     o.emit("\t.p2align 2")
-    o.emit("Lx86_baked_stack_overlap:")
+    o.emit(f"Lx86_baked_stack_overlap_{size}:")
     o.emit("\tldrb w8, [_context, #UML_X86_64_CONTEXT_WRITE_CODE]")
-    o.emit("\tcbnz w8, Lx86_baked_stack_overlap_exit")
+    o.emit(f"\tcbnz w8, Lx86_baked_stack_overlap_exit_{size}")
     o.emit("\tmov x0, _context")
     o.emit("\tmov x1, x25")
     o.emit("\thelper_call uml_x86_64_gadget_invalidate_code")
-    o.emit("Lx86_baked_stack_overlap_exit:")
+    o.emit(f"Lx86_baked_stack_overlap_exit_{size}:")
     o.emit("\tstr _stream, [_context, #UML_X86_64_CONTEXT_EXCEPTION_STREAM]")
     o.emit("\tadd _executed, _executed, #1")
     o.emit("\tx86_memory_order_boundary")
     o.emit("\tmov w0, #UML_X86_64_EVENT_STREAM_RETIRED")
     o.emit("\tb uml_x86_64_gadget_leave")
+
+
+def push_pop_entries(o, size, registers):
+    """PUSH and POP of a register at `size` bytes: 8 with a 64-bit stack
+    pointer, 4 with a 32-bit program's ESP, whose result is zero-extended."""
+    bits = size * 8
+    host = "x" if size == 8 else "w"
+    entries = []
+    for d in registers:
+        entry = f"push_{bits}_r_{d}"
+        o.gadget(entry)
+        o.emit(f"\tldr {host}24, [_vcpu, #{d}]")
+        o.emit("\tldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
+        o.emit(f"\tsub x25, x25, #{size}")
+        if size == 4:
+            o.emit("\tmov w25, w25")
+        o.emit("\tmov x7, x25")
+        crossed, done = o.label("pushcross"), o.label("pushdone")
+        slow, check = o.label("pushslow"), o.label("pushcheck")
+        page_cross(o, size, crossed)
+        # The stack page's own entry first. A plain page owes no publication;
+        # the write may still land in the block that is running, so the fast
+        # path joins the epilogue at its overlap test.
+        o.emit(f"\tstack_fast 1, {slow}")
+        o.emit(f"\tstr {host}24, [x7]")
+        o.emit("\tstr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
+        o.emit(f"\tb {check}")
+        o.emit(f"{slow}:")
+        translate(o, True, size, record_stack=True, miss="Lx86_baked_stack_miss")
+        o.emit(f"\tstr {host}24, [x7]")
+        o.emit(f"{done}:")
+        o.emit("\tstr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
+        finish_store(o, size, check, f"Lx86_baked_stack_overlap_{size}")
+        # No stream word holds the publication flag; a crossing store reaches
+        # the epilogue without a translation to settle it, so it starts clear.
+        o.emit(f"{crossed}:")
+        o.emit("\tand x23, x23, #~(1 << 60)")
+        o.emit(f"\tadr x19, {done}")
+        o.emit(f"\tb Lx86_baked_stack_cross_store_{size}")
+        entries.append(entry)
+    o.table(f"push_{bits}_r", entries)
+    entries = []
+    for d in registers:
+        entry = f"pop_{bits}_r_{d}"
+        o.gadget(entry)
+        o.emit("\tldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
+        if size == 4:
+            o.emit("\tmov w25, w25")
+        o.emit("\tmov x7, x25")
+        crossed, done, slow = o.label("popcross"), o.label("popdone"), o.label("popslow")
+        page_cross(o, size, crossed)
+        o.emit(f"\tstack_fast 0, {slow}")
+        o.emit(f"\tldr {host}11, [x7]")
+        o.emit(f"\tb {done}")
+        o.emit(f"{slow}:")
+        translate(o, False, size, record_stack=True, miss="Lx86_baked_stack_miss")
+        o.emit(f"\tldr {host}11, [x7]")
+        o.emit(f"{done}:")
+        o.emit(f"\tadd x9, x25, #{size}")
+        if size == 4:
+            o.emit("\tmov w9, w9")
+        o.emit("\tstr x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
+        o.emit(f"\tstr x11, [_vcpu, #{d}]")
+        o.emit("\tretire_and_next")
+        o.emit(f"{crossed}:")
+        o.emit(f"\tadr x19, {done}")
+        o.emit(f"\tb Lx86_baked_stack_cross_load_{size}")
+        entries.append(entry)
+    o.table(f"pop_{bits}_r", entries)
+    stack_tails(o, size)
 
 
 def push_pop(o):
@@ -1123,63 +1258,37 @@ def push_pop(o):
     leaves with the stream pointer and the runtime recovers the instruction
     from it. Only a block's own stream holds these; a stream built from part
     of a block takes the ordinary bank."""
+    push_pop_entries(o, 8, GPR)
+
+
+def addresses32(o):
+    """The indexed address of a 32-bit program: the base, the scaled index and
+    the displacement summed in 32 bits, left in x7 for the access entry behind
+    it with the access word in x23."""
     entries = []
-    for d in GPR:
-        entry = f"push_64_r_{d}"
-        o.gadget(entry)
-        o.emit(f"\tldr x24, [_vcpu, #{d}]")
-        o.emit("\tldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
-        o.emit("\tsub x25, x25, #8")
-        o.emit("\tmov x7, x25")
-        crossed, done = o.label("pushcross"), o.label("pushdone")
-        slow, check = o.label("pushslow"), o.label("pushcheck")
-        page_cross(o, 8, crossed)
-        # The stack page's own entry first. A plain page owes no publication;
-        # the write may still land in the block that is running, so the fast
-        # path joins the epilogue at its overlap test.
-        o.emit(f"\tstack_fast 1, {slow}")
-        o.emit("\tstr x24, [x7]")
-        o.emit("\tstr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
-        o.emit(f"\tb {check}")
-        o.emit(f"{slow}:")
-        translate(o, True, 8, record_stack=True, miss="Lx86_baked_stack_miss")
-        o.emit("\tstr x24, [x7]")
-        o.emit(f"{done}:")
-        o.emit("\tstr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
-        finish_store(o, 8, check, "Lx86_baked_stack_overlap")
-        # No stream word holds the publication flag; a crossing store reaches
-        # the epilogue without a translation to settle it, so it starts clear.
-        o.emit(f"{crossed}:")
-        o.emit("\tand x23, x23, #~(1 << 60)")
-        o.emit(f"\tadr x19, {done}")
-        o.emit("\tb Lx86_baked_stack_cross_store")
-        entries.append(entry)
-    o.table("push_64_r", entries)
-    entries = []
-    for d in GPR:
-        entry = f"pop_64_r_{d}"
-        o.gadget(entry)
-        o.emit("\tldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
-        o.emit("\tmov x7, x25")
-        crossed, done, slow = o.label("popcross"), o.label("popdone"), o.label("popslow")
-        page_cross(o, 8, crossed)
-        o.emit(f"\tstack_fast 0, {slow}")
-        o.emit("\tldr x11, [x7]")
-        o.emit(f"\tb {done}")
-        o.emit(f"{slow}:")
-        translate(o, False, 8, record_stack=True, miss="Lx86_baked_stack_miss")
-        o.emit("\tldr x11, [x7]")
-        o.emit(f"{done}:")
-        o.emit("\tadd x9, x25, #8")
-        o.emit("\tstr x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]")
-        o.emit(f"\tstr x11, [_vcpu, #{d}]")
-        o.emit("\tretire_and_next")
-        o.emit(f"{crossed}:")
-        o.emit(f"\tadr x19, {done}")
-        o.emit("\tb Lx86_baked_stack_cross_load")
-        entries.append(entry)
-    o.table("pop_64_r", entries)
-    stack_tails(o)
+    for base in COMPAT32 + ["none"]:
+        for index in COMPAT32:
+            for scale in SCALES:
+                name = f"ea32_{base}_{index}_{scale}"
+                o.gadget(name)
+                o.emit("\tldr x23, [_stream], #8")
+                o.emit(f"\tldr w13, [_vcpu, #{index}]")
+                if base == "none":
+                    o.emit(f"\tadd w7, w23, w13, lsl #{scale}")
+                else:
+                    o.emit(f"\tldr w10, [_vcpu, #{base}]")
+                    o.emit(f"\tadd w7, w10, w13, lsl #{scale}")
+                    o.emit("\tadd w7, w7, w23")
+                o.emit("\tnext_gadget")
+                entries.append(name)
+    o.table("ea32", entries)
+
+
+def compat32(o):
+    """What a 32-bit program takes besides the second entries: its indexed
+    addresses, and its PUSH and POP, which move a 32-bit ESP."""
+    addresses32(o)
+    push_pop_entries(o, 4, COMPAT32)
 
 
 # x86 condition code -> the host condition a subtraction's NZCV answers it with; parity has none.
@@ -1287,10 +1396,62 @@ def unrecorded(o):
             o.table(f"{op}_{width}_ri_unrecorded", entries)
 
 
+# name -> (host instruction, deferred flag operation)
+SHIFTS = {"shl": ("lsl", 8), "shr": ("lsr", 9), "sar": ("asr", 10)}
+
+
+def shift_multiply(o):
+    """SHL, SHR and SAR reg, imm and IMUL reg, reg at 32 and 64 bits, each with
+    a twin without the flags, for an instruction whose flags the next one
+    replaces. A shift takes its count, masked and nonzero, as its stream word;
+    the record is the ordinary gadget's, and so is IMUL's override. Tables are
+    indexed by the destination, IMUL's by destination times sixteen plus
+    source."""
+    for width in (32, 64):
+        ld, st, hr, sr = WIDTHS[width]
+        for suffix in ("", "_unrecorded"):
+            for op, (host, flagop) in SHIFTS.items():
+                entries = []
+                for d in GPR:
+                    name = f"{op}_{width}_ri{suffix}_{d}"
+                    o.gadget(name)
+                    o.emit("\tldr x12, [_stream], #8")
+                    o.emit(f"\t{ld} {hr}11, [_vcpu, #{d}]")
+                    o.emit(f"\t{host} {hr}13, {hr}11, {hr}12")
+                    o.emit(f"\t{st} {sr}13, [_vcpu, #{d}]")
+                    if not suffix:
+                        record(o, flagop, width)
+                    o.emit("\tretire_and_next")
+                    entries.append(name)
+                o.table(f"{op}_{width}_ri{suffix}", entries)
+            entries = []
+            for d in GPR:
+                for s in GPR:
+                    name = f"imul_{width}_rr{suffix}_{d}_{s}"
+                    o.gadget(name)
+                    if suffix:
+                        o.emit(f"\t{ld} {hr}11, [_vcpu, #{d}]")
+                        o.emit(f"\t{ld} {hr}12, [_vcpu, #{s}]")
+                        o.emit(f"\tmul {hr}13, {hr}11, {hr}12")
+                        o.emit(f"\t{st} {sr}13, [_vcpu, #{d}]")
+                    else:
+                        o.emit(f"\t{ld} {hr}24, [_vcpu, #{d}]")
+                        o.emit(f"\t{ld} {hr}15, [_vcpu, #{s}]")
+                        o.emit(f"\tmultiply_compute 1, {width}")
+                        if width == 32:
+                            o.emit("\tmov w27, w27")
+                        o.emit(f"\t{st} {sr}27, [_vcpu, #{d}]")
+                        o.emit("\tmultiply_flags")
+                    o.emit("\tretire_and_next")
+                    entries.append(name)
+            o.table(f"imul_{width}_rr{suffix}", entries)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", required=True)
     parser.add_argument("--tail-output", required=True)
+    parser.add_argument("--late-output", required=True)
     options = parser.parse_args()
     o = Out()
     o.emit("/* SPDX-License-Identifier: GPL-2.0-or-later */")
@@ -1326,8 +1487,22 @@ def main():
     t.emit("\tgadget_group baked_stack")
     t.lines.extend(o.stack_lines)
     t.emit(f"/* {o.stack_count} stack twins */")
+    stacked = t.count
+    t.emit("\tgadget_group baked_compat32")
+    compat32(t)
+    t.emit(f"/* {t.count - stacked} entries for 32-bit programs */")
     with open(options.tail_output, "w") as output:
         output.write("\n".join(t.lines) + "\n")
+    # The families behind the narrow address group.
+    late = Out()
+    late.emit("/* SPDX-License-Identifier: GPL-2.0-or-later */")
+    late.emit("/* Generated by generate_baked.py; do not edit. */")
+    for family in (shift_multiply,):
+        late.emit(f"\tgadget_group baked_{family.__name__}")
+        family(late)
+    late.emit(f"/* {late.count} baked entries */")
+    with open(options.late_output, "w") as output:
+        output.write("\n".join(late.lines) + "\n")
     return 0
 
 

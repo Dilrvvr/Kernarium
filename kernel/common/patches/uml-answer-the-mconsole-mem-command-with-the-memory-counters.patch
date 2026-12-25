@@ -39,7 +39,7 @@ index c7f19b031a125fd7d8ab4d022559350f1c45cbac..e536d3afedf1cb73b2cb97186f87775e
  
  extern int mconsole_get_request(int fd, struct mc_request *req);
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index 5fc5a60835ab307a691943899b6c53893ab2762d..6ff80357a47ff93f6459f0a4515610e695d59f7a 100644
+index 61bdb5da86d679cc983ad3b6788630cecc7ac829..0c490d484903a1b23fb1e0d2a26259ffacc28156 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -126,6 +126,25 @@ void mconsole_log(struct mc_request *req)
@@ -77,7 +77,7 @@ index 5fc5a60835ab307a691943899b6c53893ab2762d..6ff80357a47ff93f6459f0a4515610e6
  	periodically, no longer, or all of the cold cache now\n\
  "
 diff --git a/arch/um/drivers/mconsole_user.c b/arch/um/drivers/mconsole_user.c
-index 27c38f2f26f4ba841d48b565ba754744a5c2be2c..6ead5ac46da71436c324b8579e0b853d52964616 100644
+index fa495349ed1541298fac0d2dac3c63729f4b976b..9915778205001f827ca2c58f1ace8a1195321277 100644
 --- a/arch/um/drivers/mconsole_user.c
 +++ b/arch/um/drivers/mconsole_user.c
 @@ -34,6 +34,7 @@ static struct mconsole_command commands[] = {

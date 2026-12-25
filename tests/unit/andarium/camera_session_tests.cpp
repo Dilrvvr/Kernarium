@@ -149,6 +149,28 @@ void check_the_reopening_of_a_cameras_streams()
 
 } // namespace
 
+// What a reconfiguration must not unlearn: the stamps of the camera's frames belong to the opened session, so the
+// sources a reconfiguration makes meet its one clock and a session opened afterwards does not.
+void check_what_the_camera_taught_the_session_is_kept()
+{
+    SessionHealth health;
+    const auto clock = health.clock();
+    require(clock && !clock->offset(), "no frame was stamped yet");
+    const auto first = clock->stamp(1'000, 5'000'000, [] { return std::int64_t{5'000'000}; });
+    require(first == 5'001'000 && clock->offset() == 5'000'000, "the first frame's offset is kept");
+    // The sources a reconfiguration makes measure the clocks again, a little differently; the session's stays, and so does
+    // the order of its stamps.
+    require(health.clock() == clock, "every source of the session meets the same clock");
+    const auto second = health.clock()->stamp(2'000, 5'000'400, [] { return std::int64_t{5'000'400}; });
+    require(second == 5'002'000, "a later source stamps with the kept offset");
+    // A camera opened again is a new session with its own.
+    SessionHealth reopened;
+    require(reopened.clock() != clock && !reopened.clock()->offset(), "a session opened afterwards has its own clock");
+    // The loss of a session and what it keeps do not touch each other.
+    health.latch_lost();
+    require(health.clock()->offset() == 5'000'000, "a session that is over keeps its offset");
+}
+
 int main()
 {
     check_which_streams_feed_an_encoder();
@@ -157,5 +179,6 @@ int main()
     check_the_state_of_a_session_that_is_over_is_the_sessions();
     check_the_announcement_is_made_once_under_concurrent_callers();
     check_the_reopening_of_a_cameras_streams();
+    check_what_the_camera_taught_the_session_is_kept();
     return 0;
 }

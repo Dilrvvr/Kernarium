@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Build the service against platform signatures and exercise its state machine on a JVM."""
 
+import concurrent.futures
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
-from jdk_requirement import find_jdk
+from jdk_requirement import require_jdk
 from speech_platform_stubs import write_stubs
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +25,7 @@ CHECKPOINT_TEST = HERE / "speech/SpeechCheckpointTest.java"
 WIRE_TEST = HERE / "speech/SpeechWireTest.java"
 SESSION_TEST = HERE / "speech/SpeechSessionTest.java"
 ABOUT_TEST = HERE / "speech/SpeechAboutTest.java"
+VOICE_DATA_TEST = HERE / "speech/SpeechVoiceDataTest.java"
 MUTANT_COMPILER = HERE / "speech/CompileSpeechMutants.java"
 FIXTURE = HERE / "speech/espeak-locales.txt"
 WIRE_FIXTURE = HERE.parents[2] / "tests/unit/andarium/fixtures/speech-golden-frames.txt"
@@ -43,6 +45,8 @@ SERVICE_SOURCE = "SpeechService.java"
 CHUNKS_SOURCE = "SpeechChunks.java"
 VOICES_SOURCE = "SpeechVoices.java"
 ABOUT_SOURCE = "SpeechAboutActivity.java"
+VOICE_DATA_SOURCE = "SpeechVoiceDataActivity.java"
+SAMPLE_TEXT_SOURCE = "SpeechSampleTextActivity.java"
 FILE_RANGE_SOURCE = "FileRangeForwarder.java"
 FILE_RANGE_PATCH = (
     OVERLAY.parent
@@ -181,6 +185,37 @@ MUTANTS = {
         "SpeechCheckpoint.java",
         "MARKER_MARGIN_MILLIS = 100",
         "MARKER_MARGIN_MILLIS = 0",
+    ),
+    "skip the first words of a shared position": (
+        "SpeechCheckpoint.java",
+        "offset = Math.min(offset, marker.start());",
+        "offset = offset == Long.MAX_VALUE ? marker.start() : Math.max(offset, marker.start());",
+    ),
+    "skip a word placed after the one that follows it": (
+        "SpeechCheckpoint.java",
+        "marker.sample() >= reached",
+        "marker.sample() == reached",
+    ),
+    "start of audio taken as no position": (
+        "SpeechCheckpoint.java",
+        "offset = Math.min(offset, marker.start());",
+        "offset = offset == 0 || offset == Long.MAX_VALUE\n"
+        "                        ? marker.start() : Math.min(offset, marker.start());",
+    ),
+    "one word per position holds the resume point": (
+        "SpeechCheckpoint.java",
+        "            moved = false;\n"
+        "            for (var marker : markers) {\n"
+        "                if (marker.start() < offset",
+        "            moved = false;\n"
+        "            var seen = new java.util.HashSet<Long>();\n"
+        "            for (var marker : markers) {\n"
+        "                if (seen.add(marker.sample()) && marker.start() < offset",
+    ),
+    "resume inside a word": (
+        "SpeechCheckpoint.java",
+        "marker.start() < offset && offset < marker.end()",
+        "false",
     ),
     "inner readiness gates the host": (
         ENGINE_SOURCE,
@@ -443,6 +478,73 @@ MUTANTS = {
         "UserHandle.myUserId() == UserHandle.USER_SYSTEM",
         "false",
     ),
+    "voice data check does not pass": (
+        VOICE_DATA_SOURCE,
+        "TextToSpeech.Engine.CHECK_VOICE_DATA_PASS",
+        "0",
+    ),
+    "voice data check lists no host voice": (
+        VOICE_DATA_SOURCE,
+        "SpeechVoices.checkNames(SpeechService.offeredHostVoices(), askedLanguage())",
+        "SpeechVoices.checkNames(java.util.List.of(), askedLanguage())",
+    ),
+    "voice data check names no country": (
+        "SpeechVoices.java",
+        'language + "-" + locale.getISO3Country()',
+        "language",
+    ),
+    "voice data check lists no language Settings asks about": (
+        VOICE_DATA_SOURCE,
+        "SpeechVoices.checkNames(SpeechService.offeredHostVoices(), askedLanguage())",
+        "SpeechVoices.checkNames(SpeechService.offeredHostVoices(), null)",
+    ),
+    "voice data check asks about the system's language only": (
+        VOICE_DATA_SOURCE,
+        "new TtsEngines(this).getLocalePrefForEngine(getPackageName())",
+        "SpeechAndroidText.systemLocale()",
+    ),
+    "voice data check asks about no language where the framework cannot say": (
+        VOICE_DATA_SOURCE,
+        "return SpeechAndroidText.systemLocale();",
+        "return Locale.US;",
+    ),
+    "voice data check lists a language nothing serves": (
+        "SpeechVoices.java",
+        "!= -2) { // LANG_NOT_SUPPORTED",
+        "!= 99) { // LANG_NOT_SUPPORTED",
+    ),
+    "voice data check names the asked language without its country": (
+        "SpeechVoices.java",
+        'name += "-" + asked.getISO3Country();',
+        'name += "";',
+    ),
+    "voice data check names the asked language without its variant": (
+        "SpeechVoices.java",
+        'name += "-" + asked.getVariant();',
+        'name += "";',
+    ),
+    "voice data check reports a voice it lacks": (
+        VOICE_DATA_SOURCE,
+        "new ArrayList<>()));",
+        'new ArrayList<>(java.util.List.of("eng"))));',
+    ),
+    "voice data check does not finish": (VOICE_DATA_SOURCE, "        finish();\n", ""),
+    "sample text request does not finish": (SAMPLE_TEXT_SOURCE, "        finish();\n", ""),
+    "sample text request serves every language": (
+        SAMPLE_TEXT_SOURCE,
+        "setResult(SpeechVoices.availability(",
+        "setResult(0 * SpeechVoices.availability(",
+    ),
+    "sample text request ignores the host's voices": (
+        SAMPLE_TEXT_SOURCE,
+        "SpeechService.offeredHostVoices()",
+        "java.util.List.of()",
+    ),
+    "sample text request sends a text of its own": (
+        SAMPLE_TEXT_SOURCE,
+        "new Intent());",
+        'new Intent().putExtra("sampleText", "A sample."));',
+    ),
     "paragraph declares no language": (ABOUT_SOURCE, "text.setSpan(", "if (false) text.setSpan("),
     "language covers part of the paragraph": (
         ABOUT_SOURCE,
@@ -450,6 +552,21 @@ MUTANTS = {
         "0, 1, Spanned",
     ),
 }
+
+
+# These change the names the check lists, which the voice data test reads.
+VOICE_DATA_NAME_MUTANTS = (
+    "voice data check names no country",
+    "voice data check lists a language nothing serves",
+    "voice data check names the asked language without its country",
+    "voice data check names the asked language without its variant",
+)
+
+# These two are caught where the host offers voices, in the service's test.
+HOST_VOICE_MUTANTS = (
+    "voice data check lists no host voice",
+    "sample text request ignores the host's voices",
+)
 
 
 def manifest() -> None:
@@ -465,7 +582,7 @@ def manifest() -> None:
         ANDROID + "allowBackup": "false",
         ANDROID + "supportsRtl": "true",
     }
-    service, page = list(app)
+    service, voice_data, sample_text, page = list(app)
     assert service.tag == "service"
     assert service.attrib == {
         ANDROID + "name": ".SpeechService",
@@ -479,6 +596,24 @@ def manifest() -> None:
         ANDROID + "name": "android.speech.tts",
         ANDROID + "resource": "@xml/tts_engine",
     }
+    # Settings' Text-to-speech page asks the engine for its voices and for a sample to play.
+    for activity, name, action in (
+        (voice_data, ".SpeechVoiceDataActivity", "android.speech.tts.engine.CHECK_TTS_DATA"),
+        (sample_text, ".SpeechSampleTextActivity", "android.speech.tts.engine.GET_SAMPLE_TEXT"),
+    ):
+        assert activity.tag == "activity"
+        assert activity.attrib == {
+            ANDROID + "name": name,
+            ANDROID + "exported": "true",
+            ANDROID + "directBootAware": "true",
+            ANDROID + "theme": "@android:style/Theme.NoDisplay",
+        }
+        (filt,) = list(activity)
+        assert filt.tag == "intent-filter" and not filt.attrib
+        assert [(child.tag, child.get(ANDROID + "name")) for child in filt] == [
+            ("action", action),
+            ("category", "android.intent.category.DEFAULT"),
+        ]
     assert page.tag == "activity" and not list(page)
     assert page.attrib == {
         ANDROID + "name": ".SpeechAboutActivity",
@@ -562,6 +697,7 @@ def run(tools: dict[str, str], root: Path) -> None:
             WIRE_TEST,
             SESSION_TEST,
             ABOUT_TEST,
+            VOICE_DATA_TEST,
         ],
         check=True,
         timeout=20,
@@ -574,12 +710,23 @@ def run(tools: dict[str, str], root: Path) -> None:
     java_wire = [java[0], "-Djava.locale.useOldISOCodes=true", *java[1:]]
     session_entry = ["android.kernarium.speech.SpeechSessionTest", WIRE_FIXTURE]
     about_entry = ["android.kernarium.speech.SpeechAboutTest"]
-    subprocess.run([*java, classes, *entry], check=True, timeout=12)
-    subprocess.run([*java, classes, *language_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *checkpoint_entry], check=True, timeout=8)
-    subprocess.run([*java_wire, classes, *wire_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *session_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *about_entry], check=True, timeout=8)
+    voice_data_entry = ["android.kernarium.speech.SpeechVoiceDataTest"]
+    # The seven unmutated tests are independent JVM runs; four run at once.
+    runs = [
+        (java, entry, 12),
+        (java, language_entry, 8),
+        (java, checkpoint_entry, 8),
+        (java_wire, wire_entry, 8),
+        (java, session_entry, 8),
+        (java, about_entry, 8),
+        (java, voice_data_entry, 8),
+    ]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for _ in pool.map(
+            lambda run: subprocess.run([*run[0], classes, *run[1]], check=True, timeout=run[2]),
+            runs,
+        ):
+            pass
     targets = {
         "SpeechCheckpoint.java": checkpoint_entry,
         "SpeechText.java": language_entry,
@@ -587,6 +734,8 @@ def run(tools: dict[str, str], root: Path) -> None:
         "SpeechWire.java": wire_entry,
         "SpeechSession.java": session_entry,
         ABOUT_SOURCE: about_entry,
+        VOICE_DATA_SOURCE: voice_data_entry,
+        SAMPLE_TEXT_SOURCE: voice_data_entry,
     }
 
     mutants = {}
@@ -606,7 +755,9 @@ def run(tools: dict[str, str], root: Path) -> None:
         check=True,
         timeout=45,
     )
-    for label, mutant in mutants.items():
+
+    def reject(item: tuple[str, Path]) -> str:
+        label, mutant = item
         voice_ranking = label in (
             "drop exact voice priority",
             "drop voice script priority",
@@ -615,6 +766,10 @@ def run(tools: dict[str, str], root: Path) -> None:
         target = (
             language_entry
             if voice_ranking or label == "language cut exposes markup"
+            else voice_data_entry
+            if label in VOICE_DATA_NAME_MUTANTS
+            else entry
+            if label in HOST_VOICE_MUTANTS
             else targets.get(mutant.name, entry)
         )
         vm = java_wire if target is wire_entry else java
@@ -631,14 +786,17 @@ def run(tools: dict[str, str], root: Path) -> None:
             and "engine did not reach terminal boundary" not in result.stderr
         ):
             raise ValueError(f"mutant {label!r} failed before the stop barrier: {result.stderr}")
-        print(f"PASS rejected mutant: {label}", flush=True)
+        return label
+
+    # Each mutant runs in a JVM of its own and none depends on another, so four run at once.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for label in pool.map(reject, mutants.items()):
+            print(f"PASS rejected mutant: {label}", flush=True)
 
 
 def main() -> int:
+    tools = require_jdk("speech engine")
     try:
-        tools = find_jdk("speech engine", 17)
-        if tools is None:
-            return 77
         manifest()
         engine_page()
         assert all("elapsedRealtime" not in path.read_text() for path in JAVA.glob("*.java"))

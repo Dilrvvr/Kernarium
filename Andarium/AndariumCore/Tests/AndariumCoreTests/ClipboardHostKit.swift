@@ -5,6 +5,16 @@ import Foundation
 import Testing
 @testable import AndariumCore
 
+extension ClipboardHost {
+    /// The application's look at the pasteboard, and whether the offer is due by it.
+    func pasteOfferDue() -> Bool {
+        guard let fake = env as? FakeClipboardEnvironment else { return false }
+        let found = fake.look()
+        lookedAtPasteboard(count: found.count)
+        return pasteOfferDue(count: found.count, hasStrings: found.hasStrings)
+    }
+}
+
 /// What the clipboard host's tests share: a host that is Live, connected and
 /// eligible, the keys of the Cmd-V chord, and the key list a paste leaves.
 @MainActor
@@ -53,12 +63,18 @@ struct ClipboardKit {
         _ = keyUp(usage)
     }
 
+    /// `paste(_:)`, and the answer of the read it asks for.
+    func paste() {
+        host.paste()
+        env.deliver()
+    }
+
     /// The Cmd-V chord as UIKit delivers it, without the release: Command down,
     /// V down (passed up), then `paste(_:)`.
     func pressCmdV(pump: Bool = true) {
         _ = keyDown(Self.command)
         _ = keyDown(Self.v)
-        host.paste()
+        paste()
         if pump { rig.pump() }
     }
 

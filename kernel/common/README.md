@@ -92,6 +92,12 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
 - Ptrace syscall conventions match native arm64 (`PTRACE_SET_SYSCALL_INFO`,
   `NT_ARM_SYSTEM_CALL`, x7/r12 entry/exit; `guest-ptrace-syscall-args-*`), while
   the x86_64 slice keeps x86 conventions.
+- On every slice a system call number is an `int` and -1 alone is no call: any
+  other number without a call returns `ENOSYS`, and a call runs and restarts by
+  the low half of its number.
+- Only a pending signal restarts a call: without one, an `-ERESTART*` result
+  that a tracer or a seccomp filter gave it reaches the program. On arm64 a
+  call's number reads -1 once nothing can restart it.
 - Arm64 tasks see `paca` and `pacg`. The four address keys stay disabled.
   Exec draws a generic key, children inherit it, and `PR_PAC_RESET_KEYS`
   can replace it. `PR_PAC_GET_ENABLED_KEYS` returns zero and
@@ -149,7 +155,7 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   otherwise 32-bit ELFs return `ENOEXEC`, `PER_LINUX32` returns `EINVAL`, and
   AArch32 entries are fatal. `abi.cp15_barrier` maps to
   `DARWIN_UML_DISPATCH_A32_CP15BEN`, `abi.swp` (default 0; Android sets 1)
-  controls SWP/SWPB emulation, `SETEND` is always UNDEFINED, and `PER_LINUX32`
+  controls SWP/SWPB emulation, `SETEND BE` is always UNDEFINED, and `PER_LINUX32`
   reports `armv8l`.
 
 ## Scheduling and interrupts
@@ -158,17 +164,33 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   boundaries (`cond_resched()`, `schedule()`, retry/TLB walks). Idle vCPUs wait
   in one `kevent()` with a critical one-shot deadline timer, never blocking
   with pending IPIs (`kernel-darwin-ipi-drain`).
+- The timer poll, the idle wait, and IRQ dispatch read the sleep-inclusive
+  Darwin continuous clock and compare it only with deadlines made from it
+  (`kernel-darwin-ipi-drain`). The guest's clocksource and scheduler clock
+  stay on `CLOCK_MONOTONIC`, which follows the host's rate adjustment because
+  a guest has no NTP; the persistent wall clock uses `CLOCK_REALTIME`.
 - Host descriptor events are dispatched by one CPU at a time under a
   non-blocking token: CPU0 normally dispatches (and skips sleeping if its
   pre-idle dispatch handled an event, `kernel-darwin-irq-edge`), while another
   online CPU takes over if CPU0 has not dispatched for two ticks
   (`guest-irq-takeover`). `uml-irq-notify` wakes idle CPUs without taking
   CPU-held locks.
+- The dispatch queue is registered and polled through `kevent64()` alone, and
+  the poll that CPU0 makes on both sides of an idle wait passes
+  `KEVENT_FLAG_IMMEDIATE`, so an empty question returns at once. A queue keeps
+  the call flavour of its first use, and the other queues stay on `kevent()`.
+  An event that is pending, arrives between the question and the wait, or
+  arrives during the wait is handled, and a timer that falls due in between is
+  not slept on (`kernel-darwin-irq-edge`, `kernel-darwin-idle-dispatch`). A
+  poll that fails is reported once; one that is interrupted is asked again.
 - Sleeping uaccess retries faults until refused or dying, and futex updates are
   atomic against native userspace on other vCPUs (`guest-futex-atomic`).
 
 ## Block devices and filesystems
 
+- CRC32 and CRC32C, which check ext4 and btrfs, use the arm64 CRC32
+  instructions on every slice without probing: every supported host is Armv8.1
+  or later (`guest-kernel-crc32c`).
 - Releasing ext4 inode preallocation allocates no memory, and index/extent-status
   inserts use non-failing atomic allocations (`guest-ext4-prealloc-reclaim`).
 - Direct UBD images advertise discard ranges up to 128 MiB as host hole punches
@@ -237,6 +259,13 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
     lists `XBGR2101010` and `ABGR2101010`. The connector refuses HDR metadata
     other than static type 1 with an EOTF of 0 to 3
     ([`gpu/README.md`](gpu/README.md#colour-description-virtio_gpu_f_uml_color)).
+  - With `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`, a DRM file whose Virgl context
+    names no rings has its own fence timeline for its `EXECBUFFER` fences, so
+    a client's fence is not signalled with, or after, another client's earlier
+    one; a submission that takes another file's fence as an input waits for it
+    in the ioctl, and a Venus context keeps its rings
+    ([`gpu/README.md`](gpu/README.md#virgl-fence-timelines-virtio_gpu_f_uml_virgl_ctx_fence);
+    `guest-virtgpu-fence-timeline`).
   - Pre-context handles attach on context creation; the primary plane accepts
     XRGB8888 and ARGB8888 (plus additional 32-bit RGB orders on
     [Android](../mainline-6.18/README.md#android-product)).
@@ -254,6 +283,13 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   suspend entry boundary (`suspended, synced` when `sync_on_suspend` ran,
   `suspended, not synced` when disabled, or `suspended` when answered by a
   guest-initiated suspend).
+- With `mconsole.fd=<descriptor>` mconsole serves the connected Unix datagram
+  socket that the host passes in and opens none of its own, and sends no
+  notification: it greets with identifier 0, and each request (protocol 3)
+  carries a non-zero identifier that its reply echoes. A request that is not
+  whole, or carries no identifier, is dropped; one of another version is
+  refused. A kernel without the parameter serves the path console (protocol 2).
+  Neither end opens or closes a socket per request, which a Darwin host needs.
 - Mconsole commands: `mem` replies `total=<n> available=<n> free=<n>` in bytes;
   `sync` runs asynchronously on its own work item and replies `synced in <n> ms`
   after writeback returns (independent of SysRq); `sysrq`/`stack` stream kernel
@@ -263,6 +299,9 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   (`darwin_net_kern.guest_wake=0` disables it); Virtio input is not a wake
   source (the host sends an explicit wake with forwarded keys). `virt_wifi`
   stays associated across suspend via wake-on-WLAN.
+- A client that closes while its reply is being sent leaves `ECONNRESET` on
+  the console socket. It is no wake, and it does not cost the next reply
+  (`kernel-darwin-irq-edge`, `kernel-darwin-mconsole-suspend`).
 - A wake request arriving during or queued ahead of a host-requested suspend
   cancels it (`Suspend failed: -16`), and `-EBUSY` retries up to three times
   (assuming `CONFIG_PREEMPT_NONE=y`; `guest-suspend-holds`,

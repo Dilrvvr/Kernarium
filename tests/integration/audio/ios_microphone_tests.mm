@@ -11,11 +11,15 @@
 // the session for the Simulator and runs it.
 //
 // Nothing here opens a real input or can show a permission prompt: the
-// engine's start and stop, its input node's format and tap, and the session's
+// engine's start and stop, its input node's format, and the session's
 // category and activation are hooked, as the sink test hooks the session, and
 // the hooked session reports the category, mode and options it was given, so
-// that the tests count how often the category is set. The real microphone is
-// checked by hand (see the audio README).
+// that the tests count how often the category is set. The engine's input node
+// is connected to a sink node as it is in use, and the block that sink node
+// was made with is what the tests feed in place of the system's real-time
+// thread. The microphone opens and closes on a queue of its own, so what a
+// call asked for is seen once the counts have stopped moving (settle()). The
+// real microphone is checked by hand (see the audio README).
 
 #include "audio_session.hpp"
 #include "capture_ring.hpp"
@@ -26,8 +30,10 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -35,6 +41,8 @@
 #include <thread>
 
 namespace {
+
+using namespace std::chrono_literals;
 
 int failures = 0;
 
@@ -93,6 +101,21 @@ AVAudioEngine* __weak startedEngine {};
 // observer does not stop that.
 void (^routeChangeCallback)(NSNotification*) = nil;
 
+// Whether the engine's input node was connected to a sink node, how often,
+// and the block the last sink node was made with.
+std::atomic<int> sinkConnections {};
+std::atomic<int> otherConnections {};
+AVAudioSinkNodeReceiverBlock sinkReceiver = nil;
+
+void noteConnection(AVAudioNode* from, AVAudioNode* to)
+{
+    if ([from isKindOfClass:[AVAudioInputNode class]] &&
+        [to isKindOfClass:[AVAudioSinkNode class]])
+        ++sinkConnections;
+    else
+        ++otherConnections;
+}
+
 void changeSession(NSString* category, NSString* mode, NSUInteger options)
 {
     sessionCategory = category;
@@ -128,8 +151,47 @@ struct Counts final {
     bool operator==(const Counts&) const = default;
 };
 
+// The microphone opens and closes on a queue of its own, a moment after the
+// call that asked: what was asked has happened once the counts have stopped
+// moving for a while, or the bound has passed.
+void settle()
+{
+    using std::chrono::steady_clock;
+    const auto deadline = steady_clock::now() + 10s;
+    auto last = Counts::now();
+    int lastCategoryCalls = categoryCalls.load();
+    auto quietSince = steady_clock::now();
+    while (steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(5ms);
+        const auto now = Counts::now();
+        const int calls = categoryCalls.load();
+        if (!(now == last) || calls != lastCategoryCalls) {
+            last = now;
+            lastCategoryCalls = calls;
+            quietSince = steady_clock::now();
+        } else if (steady_clock::now() - quietSince >= 150ms) {
+            return;
+        }
+    }
+}
+
+// What another app does to the session, and what the microphone has made of
+// it by the time the next line looks.
+void beginInterruption()
+{
+    postInterruptionBegan();
+    settle();
+}
+
+void endInterruption(bool shouldResume)
+{
+    postInterruptionEnded(shouldResume);
+    settle();
+}
+
 [[nodiscard]] Counts since(const Counts& before)
 {
+    settle();
     const auto now = Counts::now();
     return {now.starts - before.starts, now.stops - before.stops,
         now.activations - before.activations,
@@ -266,24 +328,54 @@ void installHooks()
         imp_implementationWithBlock(^AVAudioFormat*(id, AVAudioNodeBus) {
           return format;
         }));
-#ifdef UML_AUDIO_LEGACY_SESSION
-    // Before iOS 27 the only tap call is the one that raises on failure.
-    Method tap = class_getInstanceMethod([AVAudioInputNode class],
-        @selector(installTapOnBus:bufferSize:format:block:));
-    method_setImplementation(tap, imp_implementationWithBlock(
-        ^(id, AVAudioNodeBus, AVAudioFrameCount, AVAudioFormat*,
-            AVAudioNodeTapBlock) {}));
-#else
-    Method tap = class_getInstanceMethod([AVAudioInputNode class],
-        @selector(installTapOnBus:bufferSize:format:error:block:));
-    method_setImplementation(tap, imp_implementationWithBlock(
-        ^BOOL(id, AVAudioNodeBus, AVAudioFrameCount, AVAudioFormat*,
-            NSError* __autoreleasing*, AVAudioNodeTapBlock) { return YES; }));
-#endif
-    Method untap = class_getInstanceMethod(
-        [AVAudioInputNode class], @selector(removeTapOnBus:));
-    method_setImplementation(untap,
-        imp_implementationWithBlock(^(id, AVAudioNodeBus) {}));
+    // The engine's input node is connected to the microphone's sink node, and
+    // the sink node's block is kept: it is what the system's real-time thread
+    // calls with each cycle's samples.
+    if (Method connect = class_getInstanceMethod([AVAudioEngine class],
+            @selector(connect:to:format:error:))) {
+        using Connect = BOOL (*)(id, SEL, AVAudioNode*, AVAudioNode*,
+            AVAudioFormat*, NSError* __autoreleasing*);
+        static const auto connectOriginal =
+            reinterpret_cast<Connect>(method_getImplementation(connect));
+        method_setImplementation(connect, imp_implementationWithBlock(
+            ^BOOL(id engine, AVAudioNode* from, AVAudioNode* to,
+                AVAudioFormat* format, NSError* __autoreleasing* error) {
+              noteConnection(from, to);
+              return connectOriginal(engine,
+                  @selector(connect:to:format:error:), from, to, format, error);
+            }));
+    }
+    {
+        Method connect = class_getInstanceMethod([AVAudioEngine class],
+            @selector(connect:to:format:));
+        using Connect = void (*)(
+            id, SEL, AVAudioNode*, AVAudioNode*, AVAudioFormat*);
+        static const auto connectOriginal =
+            reinterpret_cast<Connect>(method_getImplementation(connect));
+        method_setImplementation(connect, imp_implementationWithBlock(
+            ^(id engine, AVAudioNode* from, AVAudioNode* to,
+                AVAudioFormat* format) {
+              noteConnection(from, to);
+              // An iOS 26 Simulator raises here for the format given above:
+              // no input hardware stands behind the node.
+              @try {
+                  connectOriginal(
+                      engine, @selector(connect:to:format:), from, to, format);
+              } @catch (NSException*) {
+              }
+            }));
+    }
+    Method receiver = class_getInstanceMethod(
+        [AVAudioSinkNode class], @selector(initWithReceiverBlock:));
+    using Receiver = id (*)(id, SEL, AVAudioSinkNodeReceiverBlock);
+    static const auto receiverOriginal =
+        reinterpret_cast<Receiver>(method_getImplementation(receiver));
+    method_setImplementation(receiver, imp_implementationWithBlock(
+        ^id(id node, AVAudioSinkNodeReceiverBlock block) {
+          sinkReceiver = [block copy];
+          return receiverOriginal(
+              node, @selector(initWithReceiverBlock:), block);
+        }));
 }
 
 // A guest that records, as the capture source starts it.
@@ -294,8 +386,18 @@ struct Recording final {
     {
     }
 
-    [[nodiscard]] bool start() { return input->start(1, ring); }
-    void stop() { input->stop(); }
+    [[nodiscard]] bool start()
+    {
+        const bool started = input->start(1, ring);
+        settle();
+        return started;
+    }
+
+    void stop()
+    {
+        input->stop();
+        settle();
+    }
 
     std::unique_ptr<uml::audio::MicrophoneInput> input;
     uml::audio::CaptureRing ring;
@@ -350,14 +452,14 @@ void interruptionStopsTheMicrophone()
     Recording recording;
     check(recording.start(), "the microphone starts before the interruption");
     auto before = Counts::now();
-    postInterruptionBegan();
+    beginInterruption();
     auto seen = since(before);
     check(seen.stops == 1 && seen.deactivations == 1 && seen.starts == 0 &&
             seen.activations == 0,
         "an interruption stops the engine and releases the session",
         seen.text());
     before = Counts::now();
-    postInterruptionBegan();
+    beginInterruption();
     seen = since(before);
     check(seen == Counts {}, "a second interruption does nothing more",
         seen.text());
@@ -369,25 +471,25 @@ void adviceToResumeStartsIt()
     otherAudioPlaying = false;
     Recording recording;
     check(recording.start(), "the microphone starts before the interruption");
-    postInterruptionBegan();
+    beginInterruption();
     auto before = Counts::now();
-    postInterruptionEnded(true);
+    endInterruption(true);
     auto seen = since(before);
     check(seen.starts == 1 && seen.activations == 1,
         "a recommendation to resume starts the microphone again",
         seen.text());
     before = Counts::now();
-    postInterruptionEnded(true);
+    endInterruption(true);
     seen = since(before);
     check(seen == Counts {},
         "a recommendation while the microphone runs changes nothing",
         seen.text());
 
     // The system's advice settles it, whatever the hint says.
-    postInterruptionBegan();
+    beginInterruption();
     otherAudioPlaying = true;
     before = Counts::now();
-    postInterruptionEnded(true);
+    endInterruption(true);
     seen = since(before);
     check(seen.starts == 1 && seen.activations == 1,
         "a recommendation to resume starts it while another app plays too",
@@ -401,10 +503,10 @@ void noAdviceWhileAnotherAppPlays()
     otherAudioPlaying = false;
     Recording recording;
     check(recording.start(), "the microphone starts before the interruption");
-    postInterruptionBegan();
+    beginInterruption();
     otherAudioPlaying = true;
     auto before = Counts::now();
-    postInterruptionEnded(false);
+    endInterruption(false);
     auto seen = since(before);
     check(seen == Counts {},
         "a recommendation not to resume while another app plays starts "
@@ -421,7 +523,7 @@ void noAdviceWhileAnotherAppPlays()
     // It stays closed until the next recommendation to resume.
     otherAudioPlaying = false;
     before = Counts::now();
-    postInterruptionEnded(true);
+    endInterruption(true);
     seen = since(before);
     check(seen.starts == 1 && seen.activations == 1,
         "the next recommendation to resume starts it", seen.text());
@@ -432,9 +534,9 @@ void noAdviceWhileNoAppPlays()
     otherAudioPlaying = false;
     Recording recording;
     check(recording.start(), "the microphone starts before the interruption");
-    postInterruptionBegan();
+    beginInterruption();
     auto before = Counts::now();
-    postInterruptionEnded(false);
+    endInterruption(false);
     auto seen = since(before);
     check(seen.starts == 1 && seen.activations == 1,
         "a recommendation not to resume starts the microphone when no other "
@@ -442,7 +544,7 @@ void noAdviceWhileNoAppPlays()
         seen.text());
 
 #ifndef UML_AUDIO_LEGACY_SESSION
-    postInterruptionBegan();
+    beginInterruption();
     before = Counts::now();
     postRecommendationWithoutContext();
     seen = since(before);
@@ -456,14 +558,56 @@ void guestRestartsRecording()
     otherAudioPlaying = false;
     Recording recording;
     check(recording.start(), "the microphone starts before the interruption");
-    postInterruptionBegan();
+    beginInterruption();
     otherAudioPlaying = true;
-    postInterruptionEnded(false);
+    endInterruption(false);
     const auto before = Counts::now();
     check(recording.start(), "the guest's next recording starts it again");
     const auto seen = since(before);
     check(seen.starts == 1 && seen.activations == 1,
         "the engine starts once for it", seen.text());
+    otherAudioPlaying = false;
+}
+
+// A camera's standby opened the microphone, an interruption closed it, and
+// nothing ended the interruption. The guest's recording starts on it: that
+// opens it, which an ordinary revive does not, and a recording that starts on
+// a microphone that runs changes nothing.
+void aRecordingStartedOnAnInterruptedMicrophoneOpensIt()
+{
+    otherAudioPlaying = false;
+    Recording recording;
+    check(recording.start(), "the microphone is open before the guest records");
+    beginInterruption();
+    otherAudioPlaying = true;
+    auto before = Counts::now();
+    recording.input->revive();
+    auto seen = since(before);
+    check(seen == Counts {},
+        "an ordinary revive opens nothing during an interruption",
+        seen.text());
+    before = Counts::now();
+    recording.input->recordingStarted();
+    seen = since(before);
+    check(seen.starts == 1 && seen.activations == 1,
+        "a recording that starts opens it, with no advice and another app "
+        "playing",
+        seen.text());
+    before = Counts::now();
+    recording.input->recordingStarted();
+    seen = since(before);
+    check(seen == Counts {},
+        "a recording that starts on a microphone that runs changes nothing",
+        seen.text());
+
+    // An interruption that begins after the recording closes it again, and
+    // revive leaves it so.
+    beginInterruption();
+    before = Counts::now();
+    recording.input->revive();
+    seen = since(before);
+    check(seen == Counts {}, "a later interruption holds it against revive",
+        seen.text());
     otherAudioPlaying = false;
 }
 
@@ -473,12 +617,12 @@ void stoppedAndDestroyedMicrophones()
     {
         Recording recording;
         check(recording.start(), "the microphone starts before it is stopped");
-        postInterruptionBegan();
+        beginInterruption();
         recording.stop();
         const auto before = Counts::now();
-        postInterruptionEnded(true);
-        postInterruptionBegan();
-        postInterruptionEnded(false);
+        endInterruption(true);
+        beginInterruption();
+        endInterruption(false);
         const auto seen = since(before);
         check(seen == Counts {},
             "a microphone the guest stopped stays stopped", seen.text());
@@ -486,12 +630,12 @@ void stoppedAndDestroyedMicrophones()
     {
         Recording recording;
         check(recording.start(), "the microphone starts before it is destroyed");
-        postInterruptionBegan();
+        beginInterruption();
         recording.input.reset();
         const auto before = Counts::now();
-        postInterruptionEnded(true);
-        postInterruptionBegan();
-        postInterruptionEnded(false);
+        endInterruption(true);
+        beginInterruption();
+        endInterruption(false);
         const auto seen = since(before);
         check(seen == Counts {},
             "notifications for a destroyed microphone do nothing",
@@ -625,7 +769,15 @@ void aSessionChangedBehindItsBackIsSetAgain()
     setsOnceAfter("a media-services reset is set again once",
         AVAudioSessionCategorySoloAmbient, AVAudioSessionModeDefault, 0);
     setsOnceAfter("another mode is set again once",
-        AVAudioSessionCategoryPlayback, AVAudioSessionModeMoviePlayback, 0);
+        AVAudioSessionCategoryPlayback, AVAudioSessionModeSpokenAudio, 0);
+    // The picture-in-picture window's mode is one the output plays in.
+    changeSession(AVAudioSessionCategoryPlayback,
+        AVAudioSessionModeMoviePlayback, 0);
+    const int beforeMovie = categoryCalls.load();
+    (void)uml::audio::session::acquire(Client::playback);
+    check(categoryCalls.load() == beforeMovie,
+        "the window's movie mode is kept",
+        "calls " + std::to_string(categoryCalls.load() - beforeMovie));
     setsOnceAfter("other options are set again once",
         AVAudioSessionCategoryPlayback, AVAudioSessionModeDefault,
         AVAudioSessionCategoryOptionMixWithOthers);
@@ -675,6 +827,7 @@ void refusedBluetoothOptionsAreAskedAgainWhenTheMicrophoneIsBuiltAgain()
     [[NSNotificationCenter defaultCenter]
         postNotificationName:AVAudioEngineConfigurationChangeNotification
                       object:engine];
+    settle();
     check(categoryCalls.load() == before + 1 && startedEngine != engine,
         "a route change asks for the headset options again, once, and "
         "keeps the category it holds",
@@ -685,6 +838,7 @@ void refusedBluetoothOptionsAreAskedAgainWhenTheMicrophoneIsBuiltAgain()
     [[NSNotificationCenter defaultCenter]
         postNotificationName:AVAudioEngineConfigurationChangeNotification
                       object:startedEngine];
+    settle();
     const NSUInteger bluetooth =
         AVAudioSessionCategoryOptionAllowBluetoothHFP |
         AVAudioSessionCategoryOptionBluetoothHighQualityRecording;
@@ -944,7 +1098,7 @@ void aRouteChangeThatBeganBeforeAnInterruptionStartsNothing()
     check(entered != nil, "the microphone listens for its engine's route");
 
     otherAudioPlaying = true;
-    postInterruptionBegan();
+    beginInterruption();
     auto before = Counts::now();
     entered(nil);
     auto seen = since(before);
@@ -955,7 +1109,8 @@ void aRouteChangeThatBeganBeforeAnInterruptionStartsNothing()
 
     // The interruption ends and the microphone opens a new engine; a route
     // change that was entered for the old one does not touch the new one.
-    postInterruptionEnded(true);
+    endInterruption(true);
+    settle();
     AVAudioEngine* const resumed = startedEngine;
     before = Counts::now();
     entered(nil);
@@ -1000,14 +1155,14 @@ void aRebuildThatCannotTakeTheSessionIsTriedAgain()
         "a microphone that runs is left alone", since(before).text());
 
     // Interrupted: the system's advice decides, not a retry.
-    postInterruptionBegan();
+    beginInterruption();
     before = Counts::now();
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     recording.input->revive();
     check(since(before) == Counts {},
         "an interrupted microphone waits for the advice, not a retry",
         since(before).text());
-    postInterruptionEnded(true);
+    endInterruption(true);
     check(since(before).starts == 1, "the advice opens it again",
         since(before).text());
 
@@ -1027,10 +1182,10 @@ void aRefusedReopenAfterTheAdviceIsTriedAgain()
     otherAudioPlaying = false;
     Recording recording;
     check(recording.start(), "the microphone starts before the interruption");
-    postInterruptionBegan();
+    beginInterruption();
     auto before = Counts::now();
     activationsToFail = 1;
-    postInterruptionEnded(true);
+    endInterruption(true);
     auto seen = since(before);
     check(seen.starts == 0 && seen.activations == 0,
         "a reopen the system refuses leaves no engine", seen.text());
@@ -1041,6 +1196,56 @@ void aRefusedReopenAfterTheAdviceIsTriedAgain()
     check(seen.starts == 1 && seen.activations == 1,
         "the microphone opens again once the system allows it", seen.text());
     recording.stop();
+}
+
+// The sink node's block is what the system's real-time thread calls with each
+// cycle: what it is given reaches the capture ring through the relay and the
+// gate, and once the guest has stopped recording nothing more does, whatever
+// the system still delivers.
+void theSinkNodeFeedsTheRingAndStopIsFinal()
+{
+    otherAudioPlaying = false;
+    Recording recording;
+    const int connected = sinkConnections.load();
+    const int others = otherConnections.load();
+    check(recording.start(), "the microphone starts before it is fed");
+    check(sinkConnections.load() == connected + 1 &&
+            otherConnections.load() == others,
+        "its input node is connected to a sink node and to nothing else",
+        std::to_string(sinkConnections.load() - connected) + " sink connections");
+    check(sinkReceiver != nil, "the sink node was made with a block to feed");
+    if (sinkReceiver == nil)
+        return;
+
+    // Eighty milliseconds of one channel at the input's 48 kHz, as eight cycles.
+    constexpr AVAudioFrameCount frames = 480;
+    const auto feed = [&](int cycles) {
+        std::array<float, frames> samples;
+        samples.fill(0.25F);
+        AudioBufferList list {};
+        list.mNumberBuffers = 1;
+        list.mBuffers[0] = {1, sizeof samples, samples.data()};
+        const AudioTimeStamp stamp {};
+        for (int cycle = 0; cycle < cycles; ++cycle)
+            (void)sinkReceiver(&stamp, frames, &list);
+    };
+    feed(8);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (recording.ring.size() == 0 &&
+        std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    const auto held = recording.ring.size();
+    check(held > 0 && held <= 8 * frames * sizeof(std::int16_t),
+        "what the sink node is given reaches the capture ring, converted",
+        std::to_string(held) + " bytes");
+
+    recording.stop();
+    const auto stopped = recording.ring.size();
+    feed(8);
+    std::this_thread::sleep_for(300ms);
+    check(recording.ring.size() == stopped,
+        "after the guest stopped recording nothing more reaches the ring",
+        std::to_string(recording.ring.size() - stopped) + " bytes");
 }
 
 #ifndef UML_AUDIO_LEGACY_SESSION
@@ -1080,6 +1285,7 @@ int main()
         noAdviceWhileAnotherAppPlays();
         noAdviceWhileNoAppPlays();
         guestRestartsRecording();
+        aRecordingStartedOnAnInterruptedMicrophoneOpensIt();
         stoppedAndDestroyedMicrophones();
         sessionAllowsTheHeadsetMicrophone();
         refusedBluetoothOptionsFallBack();
@@ -1092,6 +1298,7 @@ int main()
         refusedBluetoothOptionsAreAskedAgainWhenTheMicrophoneIsBuiltAgain();
         aChangeBetweenTheSetAndTheReadingIsNotRemembered();
         aChangeBetweenTwoReadingsIsCaught();
+        theSinkNodeFeedsTheRingAndStopIsFinal();
 #ifndef UML_AUDIO_LEGACY_SESSION
         deprecatedNotificationIsIgnored();
 #endif

@@ -73,7 +73,7 @@ struct Readout {
     /// What VoiceOver says for it.
     static let unknownSpoken = String(localized: "no reading yet")
 
-    var cpuText: String { cpu.map { "\($0)%" } ?? Self.unknown }
+    var cpuText: String { cpu.map { MeterWords.percent($0) } ?? Self.unknown }
     var fpsText: String { fps.map { "\($0) fps" } ?? Self.unknown }
     /// The frame rate under a title that states the unit.
     var fpsNumber: String { fps.map { "\($0)" } ?? Self.unknown }
@@ -113,7 +113,7 @@ struct Readout {
     func spoken(memoryMiB: Int, recovery: Bool, jit: Bool? = nil) -> String {
         let none = Self.unknownSpoken
         var parts = [
-            String(localized: "CPU \(cpu.map { "\($0)%" } ?? none)"),
+            String(localized: "CPU \(cpu.map { MeterWords.percent($0) } ?? none)"),
             String(localized: "memory \(memoryUsedBytes.map { MeterWords.spoken(Formats.size(bytes: $0), of: Formats.size(mib: memoryMiB)) } ?? none)"),
             String(localized: "graphics memory \(vram.map { MeterWords.spoken(Formats.size(bytes: $0.used), of: Formats.size(bytes: $0.budget)) } ?? none)"),
         ]
@@ -143,9 +143,6 @@ enum StatsPlacement {
     static let height = HudPlacement.capsuleHeight
     /// A notice's distance below the capsule, and below another notice.
     static let noticeGap = HudPlacement.noticeGap
-    /// The first notice's distance below the top safe-area edge while the
-    /// capsule is hidden.
-    static let noticeTopAlone = HudPlacement.noticeTopAlone
 
     /// The capsule's distance below the top safe-area edge.
     static func capsuleTop(lift: CGFloat = 0) -> CGFloat {

@@ -1,0 +1,160 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The Plasma desktop session of kernarium-desktop.service, started from a virtual terminal.
+set -eu
+# The graphics are the guest's Vulkan driver, as in the gaming session.
+if [ -f /usr/share/uml-vulkan/guest-runtime.json ]; then
+    export MESA_LOADER_DRIVER_OVERRIDE=zink
+    export GALLIUM_DRIVER=zink
+fi
+# The language the person chose in Steam: the client's registry file says it. The client's own start keeps
+# it for the system's locale file, and a person who switches to the desktop before that start has not
+# made it yet, so it is read here too. With no choice, the image's locale file stands.
+if [ -r /etc/locale.conf ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . /etc/locale.conf
+    set +a
+fi
+chosen=$(python3 -B /usr/local/libexec/kernarium_system.py --client-locale "$HOME/.steam/registry.vdf") || chosen=
+case $chosen in
+LANG=?*)
+    LANG=${chosen#LANG=}
+    export LANG
+    ;;
+esac
+# Plasma starts with the language of its own settings file when it has one, whatever the environment says,
+# and writes that file at its first start. The desktop speaks the language Steam has now.
+if [ -n "${LANG:-}" ]; then
+    kwriteconfig6 --file plasma-localerc --group Formats --key LANG "$LANG" || true
+    kwriteconfig6 --file plasma-localerc --group Translations --key LANGUAGE --delete || true
+fi
+# The lock screen of an account without a password stays up after its Unlock button, so nothing offers it:
+# the menus (the restrictions in /etc/xdg/kdeglobals) and the shortcut.
+kwriteconfig6 --file kglobalshortcutsrc --group ksmserver --key "Lock Session" \
+    "$(printf 'none,Meta+L\tCtrl+Alt+L,Lock Session')" || true
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_DESKTOP=KDE
+export XDG_DATA_DIRS="$HOME/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+# A Flatpak app's own graphics stack cannot show a GTK 4 window through the default renderer (the
+# window stays transparent and still takes the pointer), and shows it through Vulkan. A renderer the
+# person chose stays.
+overrides="$HOME/.local/share/flatpak/overrides/global"
+if ! grep -qs '^GSK_RENDERER=' "$overrides"; then
+    flatpak override --user --env=GSK_RENDERER=vulkan || true
+fi
+# Steam's own client does not run here, and the launchers on the desktop folder are the image's, put there
+# once: a person who deletes one does not get it back. The marker that says they were put there is written
+# only when both are, so a start that could not place them (a full disk, a failing copy) places them at the
+# next one; each is copied beside its place and renamed into it, and one that is there is never replaced. A
+# desktop without its icons is still a desktop: nothing here stops the session.
+applications=${KERNARIUM_APPLICATIONS:-/usr/share/applications}
+marker="$HOME/.config/kernarium-desktop-launchers"
+place_launchers() {
+    mkdir -p "$HOME/Desktop" "$HOME/.config" || return 1
+    for launcher in kernarium-bazaar kernarium-return-to-gaming; do
+        target="$HOME/Desktop/$launcher.desktop"
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            continue
+        fi
+        staged="$HOME/Desktop/.$launcher.desktop.new"
+        rm -f "$staged"
+        if ! install -m 0755 "$applications/$launcher.desktop" "$staged" || ! mv -n "$staged" "$target"; then
+            rm -f "$staged"
+            return 1
+        fi
+    done
+    touch "$marker" || return 1
+}
+if [ ! -e "$marker" ] && ! place_launchers; then
+    echo "kernarium-desktop-session: the launchers were not placed on the desktop folder; the next start tries again" >&2
+fi
+# A copy that an earlier image put there, and that is still byte for byte what that image shipped, is the image's
+# to refresh (the launchers learn a language, a name or an icon); one the person changed, or replaced by a link,
+# is not touched, and one the person deleted is not put back. The digests are of the earlier launchers.
+earlier_launcher() {
+    case "$1 $2" in
+    "kernarium-bazaar e642b0374f13983513e52db369d80c64724637816c6d687084f27f2190a75114" | \
+        "kernarium-return-to-gaming 0fb01955c8a4e8801c8a05d2b5c0752e1504ec1df5d2c8f702353478b6692f62") return 0 ;;
+    esac
+    return 1
+}
+refresh_launchers() {
+    for launcher in kernarium-bazaar kernarium-return-to-gaming; do
+        target="$HOME/Desktop/$launcher.desktop"
+        if [ -L "$target" ] || [ ! -f "$target" ]; then
+            continue
+        fi
+        sum=$(sha256sum "$target" 2>/dev/null) || continue
+        earlier_launcher "$launcher" "${sum%% *}" || continue
+        staged="$HOME/Desktop/.$launcher.desktop.new"
+        rm -f "$staged"
+        if ! install -m 0755 "$applications/$launcher.desktop" "$staged" || ! mv -f "$staged" "$target"; then
+            rm -f "$staged"
+            return 1
+        fi
+    done
+}
+if ! refresh_launchers; then
+    echo "kernarium-desktop-session: an earlier launcher on the desktop folder was not refreshed; the next start tries again" >&2
+fi
+
+# An application can lock the screen (`loginctl lock-session` reaches the locker through logind), and the lock
+# screen of an account without a password stays up after its Unlock button. The locker sets the session's
+# LockedHint while it is up, and this session's own login session is unlocked a few times for each lock, and
+# again for the next. Anything else is not touched: the session must be this user's, as logind says, and the
+# one this process runs in. A screen that stays locked ends the session, and the unit then starts Steam.
+uid=$(id -u)
+unlock_tries=${KERNARIUM_UNLOCK_TRIES:-5}
+locked_limit=${KERNARIUM_LOCKED_LIMIT:-30}
+own_session_locked() {
+    case ${XDG_SESSION_ID:-} in '' | *[!0-9A-Za-z]*) return 1 ;; esac
+    state=$(loginctl show-session "$XDG_SESSION_ID" --property=User --property=LockedHint 2>/dev/null) || return 1
+    printf '%s\n' "$state" | grep -qx "User=$uid" || return 1
+    printf '%s\n' "$state" | grep -qx "LockedHint=yes"
+}
+# The desktop lasts as long as its session manager. KWin restarts itself after a crash, but the session
+# manager and the shell do not come back, and the screen stays black: that ends the session, and the unit
+# then starts Steam. A session whose manager never appears is ended too.
+poll=${KERNARIUM_DESKTOP_POLL:-3}
+# The runtime directory outlives a desktop session; what an earlier one's "Return to Gaming Mode" left there
+# (kernarium-desktop-return) is not this one's.
+rm -f "${XDG_RUNTIME_DIR:-/tmp}/kernarium-return-pending-installing" \
+    "${XDG_RUNTIME_DIR:-/tmp}/kernarium-return-pending-unanswered"
+dbus-run-session -- startplasma-wayland &
+session=$!
+terminate() { kill "$session" 2>/dev/null || true; }
+trap terminate TERM INT HUP
+seen=0
+absent=0
+locked=0
+while kill -0 "$session" 2>/dev/null; do
+    sleep "$poll" &
+    wait "$!" || true
+    if own_session_locked; then
+        locked=$((locked + 1))
+        if [ "$locked" -le "$unlock_tries" ]; then
+            loginctl unlock-session "$XDG_SESSION_ID" >/dev/null 2>&1 || true
+        elif [ "$locked" -ge "$locked_limit" ]; then
+            echo "kernarium-desktop-session: the screen stays locked; ending the session" >&2
+            terminate
+            break
+        fi
+    else
+        locked=0
+    fi
+    if pgrep -u "$uid" -x ksmserver >/dev/null 2>&1; then
+        seen=1
+        absent=0
+        continue
+    fi
+    absent=$((absent + 1))
+    if [ "$seen" = 1 ]; then limit=5; else limit=60; fi
+    if [ "$absent" -ge "$limit" ]; then
+        echo "kernarium-desktop-session: the session manager is gone; ending the session" >&2
+        terminate
+        break
+    fi
+done
+wait "$session"

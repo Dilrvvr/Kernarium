@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import AndariumCore
 import Foundation
 import SwiftUI
 
@@ -13,6 +14,13 @@ enum ClipboardNotice: Equatable {
 
     /// How long a notice stays.
     static let lingerFor = Duration.seconds(4)
+}
+
+/// The notice that leads to Settings: iOS asked about a copy that went through, or this run's copies no longer go by
+/// themselves.
+enum ClipboardSettingsNotice: Equatable {
+    case asked
+    case stopped
 }
 
 extension ClipboardWords {
@@ -60,10 +68,59 @@ extension AppModel {
     /// The run is over, or its clipboard is gone: nothing shows, and no offer is up.
     func endClipboardNotice() {
         endClipboardOffer()
+        clipboardSettingsNotice = nil
+        clipboardResumesReads = nil
         heldClipboardNotice = nil
         clipboardNoticeExpiry?.cancel()
         clipboardNoticeExpiry = nil
         clipboardNotice = nil
+    }
+}
+
+/// The notice over the session about the reads, in the shape of the location notice: Open Settings, where the setting
+/// is, and Not now. It stays until the person answers it or the run ends. That this run's copies no longer go by
+/// themselves comes once in a run; that iOS asked comes once for each time the switch is turned on.
+struct ClipboardSettingsNoticeBanner: View {
+    let kind: ClipboardSettingsNotice
+    let openSettings: () -> Void
+    let notNow: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: kind == .stopped ? "exclamationmark.triangle.fill" : "doc.on.clipboard")
+                .font(.title3)
+                .foregroundStyle(kind == .stopped ? Color.orange : Color.accentColor)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ClipboardWords.settingsNoticeTitle(kind))
+                        .noticeTitleText()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(ClipboardWords.accessMessage.keepingTogether)
+                        .noticeBodyText()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button(NetworkWords.settingsLabel, action: openSettings)
+                        .noticePrimaryButton(first: true)
+                        .accessibilityHint(NetworkWords.settingsHint)
+                        .accessibilityIdentifier("clipboard-notice-settings")
+                    Button(action: notNow) { Text(LocationNoticeWords.notNow).noticeButtonWords() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("clipboard-notice-not-now")
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: 480, alignment: .leading)
+        .noticeBacking()
+        .padding(.horizontal, 24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(kind == .stopped ? "clipboard-notice-stopped" : "clipboard-notice-asked")
+        .turnedSlot(.clipboardStop)
     }
 }
 
@@ -89,5 +146,6 @@ struct ClipboardNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(kind == .failed ? "clipboard-notice-failed" : "clipboard-notice-sent")
+        .turnedSlot(.clipboardNotice)
     }
 }

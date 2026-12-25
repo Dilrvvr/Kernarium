@@ -512,7 +512,7 @@ against their parent on the workloads their mechanism reaches.
 | X103 | Carry an x86-64 link's first entry in its pair | Accepted, G290 on x86. Holding the target entry and trailing stream directly in the link pair removed indirection and branches without moving gadgets, speeding probes and single-core Geekbench. Work that does not block the branch need not be removed. |
 | X104 | Predict x86-64 returns with a return ring | Rejected. Pushing to a return ring helped on M1 Ultra (shortening table-lookup chains) but regressed predictable calls on M4 due to the extra call-site stores. Price added stores on the deciding microarchitecture before adopting a gain from an older core. |
 | X105 | Index the x86-64 software TLB by the page number's low bits and key a translation by its last byte | Accepted. Direct low-bit indexing keeps neighboring pages apart so last-byte keying folds the page-crossing check onto the miss path, speeding memory probes and single-core Geekbench at the trade-off of aliasing power-of-two stride multiples. Judge an index on the layouts it aliases, not only census hit rate. |
-| X106 | Skip an x86-64 flag record the next instruction replaces | Accepted. In long64 baked mode, register-only ALU ops immediately followed by a flag-overwriting ALU/CMP/TEST skip writing deferred and host flags, speeding integer loops and Clang. Price an exact safety rule from a dynamic census rather than a static proxy. |
+| X106 | Skip an x86-64 flag record the next instruction replaces | Accepted. In the baked bank, in either mode, register-only ALU ops immediately followed by a flag-overwriting ALU/CMP/TEST skip writing deferred and host flags, speeding integer loops and Clang. Price an exact safety rule from a dynamic census rather than a static proxy. |
 | X107 | Precharge x86-64 retirement at each link follow | Rejected. Per-instruction retirement adds retire in the shadow of indirect dispatch, whereas precharging and refunding taken branches regressed branch-heavy code. Do not move free in-body work onto branch paths. |
 | X108 | Join an x86-64 register CMP or TEST to the conditional branch after it | Accepted. Fusing register CMP/TEST with its inline conditional branch removes a dispatch and sped branch probes and Clang. Pad controls must preserve surrounding C++ layout as well as gadgets, and controls must not share blocks with code the candidate transforms. |
 | X109 | Link x86-64 LOOP, LOOPcc and JRCXZ | Rejected from the census. They always leave the stream, but Geekbench 6 single-core (180 G instructions) and a Clang build (5.9 G) executed none: compilers do not emit them, and a linked form would add text and a builder case for no workload. |
@@ -588,6 +588,7 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Trim a guest GL context that has gone idle | Accepted, no cost to a submitting context. A Zink context keeps completed batch states and their resources until its next batch, and glthread keeps a deleted texture's last reference until the next fence, so an idle guest held up to five full-screen heaps. One second after the last command the renderer flushes and `eglTrimContextMESA` resets completed states: release idle state by explicit trim. |
 | Offer ETC and ASTC to the guest on a desktop GL host | Accepted. virglrenderer listed them only for a GLES host, so guest Mesa decoded every ETC or ASTC texture to RGBA8 at four or more times its size. Its ASTC sRGB entries also carried the linear formats' numbers. |
 | Bound the commands a layered compressed texture's zero fill queues | Rejected; not merged. Chunking and waiting between zero-fill batches did not shrink driver staging slabs and left more retained state, failing sequences the unbounded fill passed. Judge a bound against accepted sequences, not only the failure shape it targets. |
+| Skip the pipeline libraries on KosmicKrisp that no draw uses | Rejected; not merged. Leaving out Zink's graphics-pipeline-library precompile and the KosmicKrisp precompile's unused fragment outputs cut the Metal shader cache's index by 4 percent against a 35 percent aim and left the compile waits no better: most cache entries are stage functions that draws do compile, so a cache-size lever must target those variants, not dead libraries. |
 
 ## Guest timer policy
 
@@ -596,20 +597,10 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Enable high-resolution timers on the mainline kernels | Accepted; Android already had them. One-millisecond sleeps became twice as accurate with host CPU neutral; the 100 Hz tick policy, not timer resolution, bounds host wakeups. |
 | Skip the idle exit's IPI pipe drain when the wait found the pipe empty | Accepted in narrow form. Skipping the drain when the wait reports the pipe unreadable removes an unnecessary `poll()`, while keeping the drain when a pending vector exists avoids leaving a stale byte that immediately wakes the next wait. |
 | Wait for idle with one `kevent()` per virtual CPU | Accepted. Folding the critical one-shot deadline timer into the idle `kevent()` (with CPU0's notification wake moved to a user event) replaced multi-call `pselect()` setup/teardown while preserving non-coalesced wake deadlines. |
-
-Reading the continuous Mach clock was expected to reduce timer-poll cost.
-Rejected after the cheaper read sped up signal and copy workloads while
-slowing a tight syscall loop on the JIT. That loss was G302's shared
-lifecycle lock, which the faster path reached more often. Compare
-whole-workload latency on both engines, including the slowest worker, when
-changing a hot clock read.
-
-Skipping timer-poll clock reads while a deadline was distant was expected
-to speed up syscall-heavy workloads. Rejected after the gate cut clock
-reads and sped up signal delivery and large cross-process reads but missed
-the required improvement on the tight syscall loop. Its multi-vCPU loss
-was also G302's lock. Measure syscall latency on both engines and at
-multiple vCPU counts when reducing work at a checkpoint.
+| Spin through idle to shorten cross-CPU handoffs | Measured. Faster wakes had little effect on Android cold starts. Scroll frame times fell as host clock speed rose. Compare spin budgets at similar clock speeds and include idle power. |
+| Request immediate return for descriptor checks around idle | Accepted. CPU0 checks the dispatch queue on both sides of the idle wait. Using `KEVENT_FLAG_IMMEDIATE` with `kevent64()` made empty checks far cheaper. That shortened pinned cross-CPU pipe, futex and Binder round trips and roughly halved idle wake-ups on both engines; a pair of secondary CPUs, the control, did not move. One guard got worse: a `getppid` loop on the Android gadget engine read a few percent slower in two full campaigns. Its path runs the same instructions as before, and the changed code runs once per timer tick, not per call. Linux and the Android JIT engine did not get worse, and the same code placed differently moved the loop by up to 2 percent. Judge a syscall-loop guard by its instructions and a placement control before blaming the change. App starts and unpinned Binder calls were unchanged, so judge the change on pinned handoffs. A kqueue keeps the API flavour of its first use, so only the dispatch queue moved to `kevent64()`. |
+| Read the continuous Mach clock for the timer poll | Carried for the poll, the idle wait and IRQ dispatch only. The earlier form also served the guest's clocksource and scheduler clock; the guest has no NTP, so its time then ran at the host's unadjusted rate and drifted from the host's. A rate-unadjusted clock may drive only values the guest hands over as delays and compares with that same clock. At four vCPUs on both engines it made the syscall, signal, cross-process read and file rows 5 to 11 percent faster where it decided, no row slower, with timer latency inside the one-millisecond bound. The first measured loss, on a tight syscall loop, was G302's shared lifecycle lock; compare whole-workload latency on both engines, including the slowest vCPU, when changing a hot clock read. |
+| Skip timer-poll clock reads while a deadline is distant | Not carried. On top of the new clock it made the syscall-bound rows another 1 to 4 percent faster and the JIT's memory row 9 percent faster, no row slower, and timer latency under a compute-bound guest stayed inside the bound at four vCPUs on both engines; one vCPU on the gadget engine could not be measured, because the Android root setup there outlasts the harness. A count of skipped checkpoints still bounds no time: a dispatch of a product without a JIT runs tens of thousands of instructions between checkpoints, so the skips can pass a deadline by far more than the gate's millisecond, and the four-vCPU probe did not show it. A skip bounded by elapsed time is the form to try. Judge a skip by the time it can add, and measure compute-bound guests on both engines at one and several vCPUs. |
 
 ## Kernel frame pointers
 
@@ -713,6 +704,10 @@ per guest byte and buffer restarts both fell.
 | Enter the miss path through a stub that each code buffer shares, and name the faulting instruction from the unit's RIP entries instead of storing its address at every access | Accepted, most of the saving. Only an exit pays to read the entries, so a miss that resumes costs nothing new. A cold path beyond a short address's reach needs a RIP entry of its own, which only a unit over a megabyte exercises. |
 | Share the budget exit of a unit's entry, and load the linker's address from the frame | Accepted. Code that no hot path runs is the cheap place to save. |
 | Judge the saving by compilations as well as bytes | Measured. Buffer restarts fell with the bytes, but compilations per instruction while navigating did not clearly fall, since the largest programs still fill the buffer; a smaller translation is not yet a faster one. |
+| Shorten every plain access: check the page span inside the tag comparison, keep the software TLB below the thread state, address with one instruction, add a small offset with one | Accepted. Most of a hot unit is the same few instructions at every access, and shortening them showed in guest programs, not only in a synthetic loop. |
+| Keep the instruction budget in a host register, and name the running unit only on the way into the host | Accepted. Work that every unit repeats for a reader that seldom comes belongs on the reader's path. |
+| Translate with fewer allocations and no clock reads: recycled cold sites and free lists | Accepted. The translator's own bookkeeping was a visible part of its work and bought the guest nothing. |
+| Look the TLB up once for a run of accesses near one base | Prototype only. It saves more on hot code and costs more cold code and translation, so it is judged on a game, not on a loop. |
 
 ## x86-64 JIT register cache
 
@@ -732,6 +727,50 @@ boundary, as FEXCore does outside embedding, was rejected: the upper halves
 of vector registers and the MMX registers stayed in the cache and were lost
 when an instruction faulted or exited, as at a floating-point mode change.
 The flush belongs at the start of every instruction.
+
+Carry-less products and AES rounds on 256-bit registers still stored the upper
+half of each result the moment it was written. Deferring the store of a
+register-only 256-bit instruction to the end of the block, and letting an AES
+round take its input in place, gave carry-less chains a couple of percent and
+left AES rounds level on a core whose AES units bound the loop. The 128-bit
+forms must not defer: their per-instruction zero store is cheaper than a vector
+zero followed by a paired store, and deferring them ran about a percent slower.
+Instructions with a memory operand still publish first, because a fault or an
+exit has to see the halves; deferring them needs those paths to publish. One
+row, a ghash step with its data and key in registers, ran about a percent
+slower with a shorter block and fewer stores; the cause is not found.
+Splitting the scaled time-stamp counter from the counter's own read ran a few
+percent faster for both reads. RDTSCP stays several times slower than
+LFENCE then RDTSC because the ordered read waits for the pipeline, which is
+the hardware's cost and not the lowering's.
+Two RDTSC reads in a row returned the same value, because the host counter
+ticks every few dozen nanoseconds and a guest reads it every few, so a program
+that compares one read with the next saw a counter that did not run. Keeping
+the last value in the frame of the vCPU's cached address space and returning
+the larger of the scaled counter and that value plus one makes each read
+through that frame exceed the one before it, and a repeat within a tick
+already reaches the next tick's value at a scale of zero. The price is a
+dependent store and load per read, paid in full by a chain of back-to-back
+reads. The larger value comes from a subtraction and a mask: a compare and a
+select wrote the host flags, which a load that faulted before the guest's next
+flag write then saved in place of the guest's. A chain of back-to-back reads
+costs three fifths more than it did, the compare-and-select form having cost a
+fifth more; reads with work between them are level. Letting a read take the
+value the read before it computed in its translated block, in place of
+loading it again, gained nothing on a chain and ran up to 1.4 percent slower
+on a burst of eight reads, so it was dropped: the cost is the dependent steps
+from one value to the next, not the reload. Folding the mask into a
+shifted operand of the AND, to shorten the dependent steps from four to three,
+did not move the chain: the shifted operand seems to cost the cycle of the
+instruction it replaces. Only fewer dependent cycles would help, and the one
+instruction that gives the larger of two values exists only on newer hosts,
+so the code would differ by host. The gadget engine read the same counter and
+repeated values as often, so a program that compared back-to-back reads saw a
+counter that did not run. It keeps the last value in the vCPU's state, a
+compare and a select where the JIT needs none because its flags are the
+guest's. The new field also moves the C++ text after the gadget region, and one
+unrelated 128-bit carry-less row ran six percent slower; a build with the same
+layout and no extra work reproduces that row, so it is placement, not the read.
 
 ## AArch32 gadget engine
 
@@ -805,8 +844,9 @@ Any guest code change previously emptied the executor's whole link context, tear
 | Attempt | Disposition and lesson |
 | --- | --- |
 | Deactivate only the link records whose guest bytes a changed range covers, and keep the epoch, the sites and the table entries; take the whole context apart when the history cannot name the change | Accepted. Testing link-record extents against ranged code-change history keeps trained sites and unaffected chains intact while falling back to a full wipe on whole-space flushes or history overflow. |
-| Index the active records by page, so a change walks the records of its pages | Not built. Ranged-change walks were a negligible share of boot CPU, while the remaining wipes came from whole-space kernel-written frames that history cannot localize without per-frame holder tracking. |
+| Index the active records by page, so a change walks the records of its pages | Accepted for the v2 JIT's units, together with the fetched page in the frame's holder word. While a code synchronization by a frame's holder named the whole space, ranged walks were too rare to matter; once it names pages, a process that makes code publishes one for nearly every line it flushes, and walking every unit for each was slower than the wipe it replaced. |
 | Bump the epoch and carry the surviving records into it | Not built. It resets every site's cells at every change, which the wipe does and which costs a miss per indirect branch; keeping the epoch costs the activation a load of the record. |
+| After an IC IVAU that published, publish the further pages of the guest's flush loop in one call, in the entry loop both arm64 engines share | Accepted. A publication names a page, so the IC IVAUs of its other lines repeat it, each at the price of a block and a return to the entry loop. Only the four words IC IVAU, ADD, CMP, B.LO are taken, with a step no longer than a page; the guest's own ADD, CMP and branch finish the loop, so no flag or register has to be reconstructed. |
 
 ## JIT cold code per process
 
@@ -814,7 +854,7 @@ Exec-heavy workloads (such as LTP `zram01`) cost the arm64 and x86-64 JITs sever
 
 | Attempt | Disposition and lesson |
 | --- | --- |
-| Cheapen the arm64 JIT's cold path: reuse compiler buffers, shrink blocks, keep the literal pool out of the invalidated range | Not pursued: the arm64 JIT runs only on macOS, and an optimization that helps only macOS does not stay. It could not close a fourfold gap; code generation and instruction-cache maintenance bound a block's cost from below. |
+| Cheapen the arm64 JIT's cold path: reuse compiler buffers, shrink blocks, keep the literal pool out of the invalidated range | Not pursued: the arm64 JIT runs only on macOS, and an optimization that helps only macOS does not stay. It could not close a fourfold gap; code generation and instruction-cache maintenance bound a block's cost from below. The premise no longer holds since the JIT runs on iOS: the AArch32 compiler's cold code was later shared and its translation made cheaper ([AArch32 JIT: code size](#aarch32-jit-code-size)). |
 | Share position-independent translations across processes, keyed by the code's backing page | Not pursued, for the same reason. It is the only reuse that survives exec and ASLR, since the private cache is keyed by the address space and the shared tier by guest PC. |
 | Start each arm64 address space on the gadget engine, as x86's `--jit-tier` does | Not pursued, for the same reason. Exclusives on memory that a gadget process and a JIT process share would need a monitor both engines honour. |
 | Reconsider the three rows above when the JIT reached iOS development builds, with an Android guest on an iPad mini 6 and on a Mac (2 vCPUs, 1.5 GiB) | Measured; the premise changed, the disposition did not. Multi-process Android working sets outgrow affordable private JIT caches, causing continuous arena resets and recompilation; the Mac shared tier saved compilation work but not arena capacity. |
@@ -898,6 +938,7 @@ not; a timed result is a separate run on a quiet host and on the phone.
 | Store a legacy block unlinked when a link table is full in a v2 executor, instead of recycling the whole cache | Accepted, as the contract the v2 geometry already stated and no executor kept. The geometry trims the legacy link tables because "a legacy block that finds the records full leaves unlinked", but the AArch32 entry and the legacy A64 entry recycled the cache at a full table, long before the arena was half full, and the AArch32 entry's diagnostics did not count the recycle at all. With a quarter of the legacy records a 32-bit application's cold launch recycled about half as often and took a fifth less time. The direct-link funding of a record for every 800 bytes of arena then kept an Android boot and nine application launches from reaching the table, so on that funding the change moved no boot count and stood as the guard against the table being the reason for a recycle. A record leaves only with the whole table, because generated code holds its address, so a block stored unlinked stayed so until the arena recycled the cache: superseded by the recycle after warm entries into such blocks (next row). Count a recycle by its cause on every path, or a table that recycles looks like an arena that was full. |
 | Recycle the AArch32 cache once warm entries into blocks that a full link table left unlinked come to a few million, instead of keeping it until the arena fills | Accepted. A table that fills in a long multi-vCPU run holds the records of code that has stopped running, while the code that runs now is stored unlinked and goes back to the dispatcher on every warm jump: single-core sub-scores of a 32-bit CPU benchmark fell several-fold inside a multi-vCPU run and not on one vCPU. A count of entries, not the first full table, keeps the gain of running unlinked for code that is soon done with. Entries into blocks that have records, and tables that hold none, count for nothing. A recycle costs translating the live code again, and a boot and a launch fill tables too, so size the count against that cost and not against how soon a long run reaches it. Measure a full table on a long run as well as on a launch: the trial that accepted unlinked blocks timed launches, which end before the steady cost shows. |
 | Hold more of the guest's registers in host registers across a unit: promote registers now kept in frame slots (guest x18 and x23-x29) | Stopped at the count, nothing built. A count over single-core Geekbench workloads and an Android boot found 11% to 14% of executed guest instructions touch a frame-held register, and frame accesses estimated at 2.6% to 4.5% of host instructions in the two compression workloads (derived from the access count and the host instructions per guest instruction of linked runs, not measured). Promoting each unit's own two hottest registers removes 74% to 80% of the accesses, but a fixed pair removes only 20% to 30%, because the hot register differs by workload; and a promotion pays an entry load and an exit store per unit entry, as much as the whole saving where dispatches average under two accesses (Clang, the Android boot). The ceiling is a few percent of host instructions, under the 10% bar for a design. No integer host register is free, so a promotion takes scratch or a pinned guest register or uses SIMD registers, which are free only in a unit that holds no vectors. Count the share of executed host instructions a design could remove before designing it. |
+| Share one memory check for each code slab among the straddles of its runs: a member of a run that crosses a page end calls the slab's entry for its direction and span, which probes the TLB and returns, instead of an inline probe and a stub word for each member | Accepted. The compiled code of a recorded game's units is about 6% smaller, the same units and sites as before, because the probe and its stub words were most of what a straddle added to a run. A first form that named the member's record by number, pushed two registers and left by an indirect branch to the member's label ran loops that cross a page end on every access about three times slower: the dependent loads for the record and the indirect branch, with one landing for every member of the slab, were the cost, not the probe words saved. Calling and returning with the guest's link register spilled to the frame, and finding the record only on a miss, by the word the call returned to, brought those loops to about 50% slower for the four instructions a member now adds, on about one such access in a thousand guest instructions, and loops that never cross are unchanged. Weigh the size of code against the crossing path, not only the average: a copy loop that crosses on each access decides it, so run a crossing loop beside the size count before building a shared form, and keep table reads and indirect branches off its hit path. In a scripted minute of a game, the executors' arenas filled about 5% more slowly than stock before the game began and both ended the minute full; load times, frame times and CPU stayed within a few percent either way, so a replay of that length shows the size change only in how full the arenas are. |
 
 ## AArch32 JIT: floating-point environment
 
@@ -922,7 +963,7 @@ decode, an execute, a return to the executor and a re-entry.
 | Inline loads with register-offset writeback whose destination is the offset | Accepted. The form was 99% of Horizon Detection's library exits; the load goes to a scratch register and the destination is written last, as the pseudocode orders it. Count exits by form before choosing what to lower. |
 | Lower the parallel add and subtract forms to the vector unit | Accepted. UADD8 and UQSUB8 (glibc's string kernels) were 91% of Speech Recognition's library exits. Nothing may set the host's QC flag (the guest's FPSCR.QC), so unsigned saturating forms use UMAX/UMIN and GE comes from a widening add. Re-measure at the tip once the larger bottleneck is gone. |
 | Run a conditional data-processing instruction on both arms and select with CSEL | Accepted. A comparison selecting one of two values is a data-dependent branch over a short body, which mispredicts; hardware ARM executes it either way. Flag-setting forms, register-controlled shifts, loads, stores and the PC keep the branch. |
-| Keep a page-crossing Advanced SIMD load in the translation | Accepted. A cold path probes both pages and reads through the host mapping when they are adjacent, or from a 64-byte staging copy; stores still take the library, which orders them. |
+| Keep a page-crossing Advanced SIMD load in the translation | Accepted. A cold path probes both pages and reads through the host mapping when they are adjacent, or from a 64-byte staging copy; stores still take the library, which orders them. The routine that translations share now does this itself, and for scalar loads of up to eight bytes too, which had left for the library at every crossing: a loop that crosses on each load runs many times faster, and no site grows. |
 | Fuse an exclusive run that leaves on a conditional branch | Accepted, targeted. The compare-and-swap that gives up on a mismatch and the try-lock did not fuse, so every pass took the helper twice; few workloads gain. |
 
 ## AArch32 JIT: memory access
@@ -966,6 +1007,7 @@ translation.
 | Write the fifteen kept registers back by one subroutine called with `bl` | Accepted. Every exit that returns to the executor wrote them with its own eight stores. A link never reaches the subroutine, so the hot path pays nothing. An earlier shared in-block tail was dropped for the host instructions it added to every exit; a subroutine costs a call on exits that already leave the chain. |
 | Enter and leave a translation through shared frame routines | Accepted. A translation begins with a three-word jump to one of two enter routines (the second also loads the kept registers) and its exits jump to one leave routine, so the frame's words are no longer in each block. A translation compiled for an SME host mode keeps its inline frame. |
 | Share what is left of the branch tail | Not built. Its shared part, the flush and the epilogue, was already shared by the two rows above. |
+| Shorten the first translation of 32-bit code, the extra time of a 32-bit app's start under the JIT: move the TLB refill, the slow-helper call and the unlinked-exit return of every translation that keeps registers into one static routine behind a short record per site (sites with changed vector registers too), classify each memory site once, and build the JIT and the decoder with thin LTO | Accepted. A launch's translated code shrank by more than a third and translating it took under three quarters of the time, so a 32-bit app's start and `dex2oat32` got shorter. A shared routine is not free for running code: an access that misses the TLB and is served by the displaced translation takes a longer front-end path than code of its own, and a taken branch more on that path was more than half of what a loop of conflict misses lost. Keep the served path straight; instruction counts do not show it. A copy of the routine in each slab of the code arena, which a site calls with one `BL` and no veneer, took back most of the rest of that loss. A T32 loop of page-crossing loads, which left for the library on every turn either way, stayed a few percent slower than on inline paths until the routine served the load. No per-block prologue for kept translations and a cache of decoded rows were each worth about a hundredth of translation time at most and were not built. |
 
 ## AArch32 JIT: candidates not built
 
@@ -1018,6 +1060,7 @@ Single-core Geekbench 5 armv7 gadget runs compared against the native armv7/aarc
 | G248 | Run a conditional VMOV between VFP registers as a select | Accepted, small. A conditional VMOV of D registers went behind a skip like any other conditional instruction; FCSEL copies the bits without raising anything, so the select needs no environment. |
 | G249 | Let an A32 block hold all 64 instructions | Accepted, small. The translator stopped every block five instructions short of its window so a started IT block could complete, which only T32 needs; an A32 block holds 64, a bound (`a32::block_limit`) that gadget words carrying a position may rely on. |
 | G250 | Fuse the dependent VMUL and VADD chains of Gaussian Blur and Machine Learning | Not built. The quad-register VMUL and VADD gadgets are over a third of Gaussian Blur's samples and each reloads the register the one before stored; a pair gadget saves a dispatch and a reload but needs one per pairing of operations and shapes. |
+| G304 | Run the one VMUL.F32 and VADD.F32 pair of Gaussian Blur's inner loop as one gadget | Accepted, small. G250 saw a gadget per pairing and shape; this one is two exact words (`VMUL.F32 q15,q15,q11` then `VADD.F32 q14,q14,q15`) that the builder turns into one gadget, which hands the product to the add's own range guard in a register so the add still picks its own floating-point environment. Gaussian Blur gained about half a percent and a 32-bit app's cold start stayed level; the pair is about 1.4 in 100 vector operations there and absent from Machine Learning. A recognised pair pays only as often as it occurs. |
 
 ## AArch32 gadget stream size
 
@@ -1095,9 +1138,34 @@ it lost to the store at equal memory charge. A shared tier pays only with
 full-size private buffers and linked code. The store already removes the
 repeated translation work.
 
+## x86-64 JIT code pool
+
+Each address space had a code buffer of its own on every vCPU, thrown away
+whole when full, and an engine kept few spaces. One pool per vCPU that all its
+spaces share, in the same memory, should translate far less again.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| One pool per vCPU for all its spaces, with more spaces kept than hold lookup tables | Accepted. The few spaces, not only the code size, cost a program of many processes much of its speed, and a pool keeps more of them without code memory. |
+| Drop the whole pool when it is full | Rejected. It translates nearly as little, but all of the running code comes back at once, and a game-like loop kept its long frames. |
+| Give up one segment at a time, the oldest | Accepted, with another segment while most new units are ones just given up: a loop a little longer than the pool otherwise translates all of itself on every round. Random alone is worse where the pool nearly holds the program. |
+| Start the pool small and double it while it refills within a second of the thread's CPU time | Accepted. A program that never fills it keeps its footprint. |
+| Push the guest's return address with a linked branch and return through it | Accepted. Calls of units with one entry pushed zeros, so no return found its entry and every one was mispredicted by the host. |
+
 ## Guest user-memory synchronization
 
 Cache single-slot direct verdicts by mapping epoch and reuse the native space
 on each thread to avoid shared lock contention. Accepted, with larger copy and
 signal gains on the phone than on the Mac. Cache only locally owned direct
 slots so that one writer guard can invalidate verdicts before slot changes.
+
+## x86-64 gadget shifts, multiplications and shuffles
+
+Scalar pixel blending in a guest library spent much of its time in the general
+shift and `IMUL` gadgets, and the shuffles rebuilt their table indices on every
+execution. Register-baked immediate shifts and register multiplies, with twins
+that skip flags the next instruction replaces, were accepted: they are common
+enough in ordinary programs, not only in pixel loops, to repay their code.
+Computing the shuffle indices at translation was accepted as well and shows
+only in code that shuffles. Both `IMUL` widths stay, as each is the busy one in
+some programs.

@@ -25,10 +25,34 @@ capped (`fex_engine.cpp`) so unbalanced calls cannot leave the call-return stack
 ## Selection
 
 On the macOS x86-64 product, `--execution-engine jit` selects the JIT (gadgets
-are default) and fails if the build or host lacks writable JIT memory,
-`FEAT_LSE` or `FEAT_LSE2`. On an iOS device the JIT memory is the
+are default) and fails if the host lacks `FEAT_LSE` or `FEAT_LSE2` or the
+budget below has no plan. On an iOS device the JIT memory is the
 debugger-prepared region, so the JIT is available only once a debugger has
 prepared it. The arm64 product builds the engine only for unit tests.
+
+## Sizes on macOS
+
+The macOS x86-64 product runs the JIT by an iOS device's rules: the budget of
+the device's process limit and vCPU count, the same plan and translated store,
+and the same dropping and starting over. It writes its code through a `MAP_JIT`
+window, not the device's region. The cache's figures are therefore a device's;
+speed is not. A run states its plan at start on both systems.
+
+`--jit-device=<name>` chooses the device
+([`x86_jit_device.hpp`](../../../runtime/x86_jit_device.hpp)); `ipad-mini-8` is
+the default, and `--memory-limit=` states another limit when no name is given.
+A launch without `ncpus=` takes the device's count, at most the host's.
+`--jit-cache-budget=` replaces the derived budget.
+
+It differs from a device in these ways, none of which changes a figure for a
+guest of 2 GiB or more:
+
+- The code is written through a window, so there is no region, no debugger and
+  no cost per page of retiring written pages. Writing a block through an alias
+  and running it takes page faults on a Mac and none on a device.
+- The guest's RAM, the GPU budget and the gadget cache are the Mac's unless
+  `--memory-limit=` states a limit.
+- The host is a Mac: its cores and caches, and no jetsam.
 
 ## Tiered execution
 
@@ -55,7 +79,9 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   checks write access in operand order before it is copied, so it reports
   every fault as a write, at the first page it cannot write; a locked bit
   operation probes the whole operand that holds its bit before it changes a
-  byte.
+  byte. An ordered access across a granule within one page copies between
+  that buffer and the page through the software TLB, so it asks about code
+  only when the entry is filled or its store owes a publication.
 - The engine registers each frame and acquires a settled
   [page-registry hold](../code_page_registry.hpp) before decoding. It
   declines a fetch when a hold is unavailable. An unsettled page-registry
@@ -66,24 +92,35 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   self-modification.
 - Mapping and code-change histories sync on entry. A whole-page code change
   can be skipped when the space's page index is complete and has no entry
-  for the page. `CPUID` and `IRET` end the run (`serialized`) to pick up
-  cross-vCPU code changes, while `SERIALIZE` raises `#UD`.
+  for the page. A space further behind than the code history names ranges
+  drops the held pages the history marks as changed since (the marks reserve
+  64 KiB per guest address space, resident once written), and everything
+  when it cannot tell or more than half of them, or more than 1024, changed.
+  `CPUID` and `IRET`
+  end the run (`serialized`) to pick up cross-vCPU code changes, while
+  `SERIALIZE` raises `#UD`.
 - Without guard-page signal handlers, FEXCore code buffers check bounds and
   restart compilation at twice the size on overrun.
 - FEXCore writes executable memory only through the owner's `writable_alias`,
-  so the engine runs on the owner's region route, where one blessed region
-  stays read-execute for good. The `-region` variant of every `x86-64-jit-*`
-  and `x86-64-tier-switch-*` test links the region test owner and prepares one
-  region before `main`.
-- `FexEngineOptions::code_buffer_bytes` fixes the size of every code buffer:
-  it never grows, a compile that finds it full drops the space's translations
-  and starts the buffer over in place, a unit too large for the empty buffer is
-  compiled again from fewer instructions, and only an instruction that does not
-  fit stops the process (`x86-64-jit-code-buffer-wrap`,
-  `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`). A fixed buffer is
-  one thread's: a second thread on a context is refused. A buffer no longer
-  than a branch reaches starts with the stubs its units' cold paths share,
-  which take part of its size and stay when it starts over.
+  which is the code's own address on a `MAP_JIT` window and the second mapping
+  on a region, where the region stays read-execute for good.
+  `UML_X86_JIT_MACOS_REGION=ON` gives the macOS product the region, prepared
+  without a debugger, so that a Mac runs the device's route. The `-region` variant of every `x86-64-jit-*` and
+  `x86-64-tier-switch-*` test prepares one region before `main` on the macOS
+  product's own owner; the tests that prepare it themselves take the owner's
+  region test hooks.
+- All spaces of an engine put their translations into one pool
+  (`FexEngineOptions::code_pool_bytes`) of 128 KiB segments. A full pool gives
+  one segment up and only its units are lost, with every branch and predicted
+  return into them undone: the oldest segment, or another while the units given
+  up come straight back. It starts at 4 MiB and doubles while it fills within
+  a second of the vCPU thread's CPU time, up to its size. A unit too long for a
+  segment is compiled again from fewer instructions, and only an instruction
+  that does not fit stops the process. Spaces beyond the awake ones give back
+  their software TLB and lookup cache and keep their code. Without a pool size
+  and off a debugger-prepared region, FEXCore gives each space its own buffer
+  (`x86-64-jit-pool`, `x86-64-jit-code-buffer-wrap`,
+  `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`).
 
 ## Translated code store
 
@@ -93,10 +130,40 @@ a match for every byte the decoder observed. A placed unit participates in
 the ordinary mapping and code invalidation paths.
 
 Funding starts at 272 MiB and requires at least 70% of the class's
-executable capacity to remain. The iOS device charges the store and
-per-carrier scratch before sizing its prepared executable region. macOS
-funds the store beside FEXCore's existing native cache. Code-map recording
-compiles each destination directly so every page digest is represented.
+executable capacity to remain. The iOS device and the macOS product charge the
+store and per-carrier scratch before sizing the engines' code pools. Code-map
+recording compiles each destination directly so every page digest is
+represented.
+
+With a folder and a 32-byte key (`--x86-code-cache=DIR` with
+`--x86-code-cache-key-fd=N`) the store also keeps units in files there for
+later starts of the same build (`translated_code_files.cpp`). The emulator reads
+the key from that inherited descriptor once, closes it, and keeps the key for
+its in-process restarts. The files are data, never mapped executable: a unit is
+copied out, matched against the guest's bytes and used only when its keyed tag
+verifies over that copy, at every use, and anything else is a miss. The build's
+image UUID enters the tag keys, so a new build removes the old files. Writing
+stops at 256 MiB; once half full only a unit translated a second time is
+written, and an open removes the files that served least recently. What the
+file tier keeps in memory (index, write buffers, filter and records, 14 MiB at
+the most) comes out of the store's memory, so the funding above does not
+change. A measurement may set 512 or 1024 MiB at launch
+(`translated_code_files_config.hpp`), which takes 22 or 38 MiB of the store's
+memory. The folder is a cache: each file stands alone, so what the system
+removes while the application is not running is a miss, and a write that keeps
+failing, as on a full disk, ends writing for the run. The writer makes
+`translated.opened` in the folder before it reads anything there, and ending
+the store waits for the writer at most 10 s. Without both options there is no
+file tier.
+
+## Counts for the session record
+
+Each engine counts what it compiles, places, evicts, gives up, loses and keeps
+when it drops only changed pages, outside translated code, and times one store
+request in 64
+([`x86_jit_figures.hpp`](../../../platform/x86_jit_figures.hpp)). The
+[session record](../../../runtime/session_record.hpp) reads them at its
+checkpoints.
 
 ## State at every exit
 

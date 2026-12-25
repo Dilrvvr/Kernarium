@@ -8,12 +8,16 @@
 #include "gpu_cache_reclaim.hpp"
 #include "gpu_memory_figures.hpp"
 #include "host_gpu_memory.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "protocol.hpp"
+#include "reclaim_gate.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +42,14 @@ epoxy_resolver_failure_handler_t epoxy_set_resolver_failure_handler(
 
 namespace uml::gpu {
 namespace {
+
+// The device edits the scanout mask of the Virgl2 capset where protocol.hpp
+// says it is.
+static_assert(
+    offsetof(virgl_caps_v2, scanout) == protocol::virgl2CapsetScanoutMaskOffset);
+static_assert(
+    sizeof(virgl_supported_format_mask) == protocol::virglFormatMaskBytes);
+static_assert(protocol::virglFormatR10G10B10A2 == VIRGL_FORMAT_R10G10B10A2_UNORM);
 
 // A renderer fence normally retires in milliseconds. A finite wait prevents a
 // malformed guest command or a lost emulator callback from hanging the whole
@@ -76,6 +88,7 @@ constexpr auto defaultIdleTrim = std::chrono::milliseconds(1000);
 std::atomic_bool missingGlEntryPoint;
 std::atomic_bool rendererInstanceActive;
 std::atomic<std::uint64_t> deviceMemoryLimit;
+std::atomic_bool rayTracingAllowed;
 // The pool the renderer and the host GPU driver charge the guest's device
 // memory to. virgl_renderer_init() keeps its address until cleanup, and a
 // renderer replaces it only once the one before has been cleaned up.
@@ -99,9 +112,17 @@ FreedMemoryWatch guestFrees;
 // from any thread must not meet a renderer that is going.
 std::mutex deviceMemoryReadMutex;
 bool deviceMemoryReadable;
-/* The gate of the guest's requests is closed (setBackgroundHeld); guarded
- * by deviceMemoryReadMutex. */
-bool deviceMemoryBackgroundHeld;
+/* Held while the gate of the guest's requests is closed (setBackgroundHeld);
+ * a change of deviceMemoryReadable is made between its reclaims too. */
+ReclaimGate deviceMemoryReclaimGate;
+
+void setDeviceMemoryReadable(bool readable) noexcept
+{
+    deviceMemoryReclaimGate.between([readable] {
+        std::lock_guard lock(deviceMemoryReadMutex);
+        deviceMemoryReadable = readable;
+    });
+}
 
 #if !UML_GPU_SOFTWARE_RENDERER
 std::uint64_t deviceMemoryPoolUsage(void* data) noexcept
@@ -290,8 +311,32 @@ void VirglRenderer::setDeviceMemoryLimit(std::uint64_t bytes) noexcept
     deviceMemoryLimit.store(bytes, std::memory_order_release);
 }
 
+void VirglRenderer::setRayTracingAllowed(bool allowed) noexcept
+{
+    rayTracingAllowed.store(allowed, std::memory_order_release);
+}
+
+namespace {
+
+/*
+ * The driver decides once for each device it creates whether to advertise ray
+ * tracing, and the host GL driver's device is the first it creates, so the
+ * host's answer is stated before the provider exists and withdrawn with the
+ * renderer.
+ */
+std::unique_ptr<HostGlProvider> makeProvider()
+{
+#if !UML_GPU_SOFTWARE_RENDERER
+    virgl_renderer_set_ray_tracing_allowed(
+        rayTracingAllowed.load(std::memory_order_acquire));
+#endif
+    return std::make_unique<HostGlProvider>();
+}
+
+} // namespace
+
 VirglRenderer::VirglRenderer()
-    : provider_(std::make_unique<HostGlProvider>())
+    : provider_(makeProvider())
     , idleContexts_(idleTrimInterval().value_or(defaultIdleTrim))
     , idleTrimEnabled_(idleTrimInterval().has_value())
 {
@@ -437,10 +482,12 @@ VirglRenderer::VirglRenderer()
                 std::to_string(checkedResult));
         }
         initialized = true;
-        if (deviceMemoryPool) {
-            std::lock_guard lock(deviceMemoryReadMutex);
-            deviceMemoryReadable = true;
-        }
+        uml::platform::graphicsWaitFigures().setRingFiguresSource(
+            &VirglRenderer::readVenusRingFigures);
+        uml::platform::graphicsWaitFigures().setEndingContextsSource(
+            &VirglRenderer::readVenusEndingContexts);
+        if (deviceMemoryPool)
+            setDeviceMemoryReadable(true);
         try {
             /* The renderer's own context is where a resource is made and
              * transferred when the guest names no context of its own. */
@@ -449,25 +496,34 @@ VirglRenderer::VirglRenderer()
             // A context that is not tracked is never trimmed; that is all.
         }
         if (deviceMemoryPool) {
-            /* A refused reservation first frees what the host GL driver
-             * caches, and has Metal give back the footprint of the heaps that
-             * were freed. The hook reaches this renderer's provider, so it is
-             * cleared before the provider goes. */
+            /* A refused reservation first frees what the host drivers cache:
+             * the GL driver's caches and the command storage the Vulkan
+             * devices have left idle, and has Metal give back the footprint
+             * of what was freed. The hook reaches this renderer's provider,
+             * so it is cleared before the provider goes. */
             guestFrees.reset();
             deviceMemoryPool->setReclaim(
                 [provider = provider_.get()]() -> std::uint64_t {
-                    const std::uint64_t released =
+                    const std::uint64_t glReleased =
                         provider->releaseCachedMemory();
+                    /* The Vulkan side answers in bytes: all of its storage
+                     * counts as one here. */
+                    const std::uint64_t vulkanReleased =
+                        virgl_renderer_release_cached_vulkan_memory() != 0
+                        ? 1U
+                        : 0U;
                     /* The decision that follows reads the footprint at once,
-                     * so when something was freed the retire is given the
-                     * moment it takes; a refusal with nothing to give back
-                     * fails at once. */
+                     * so when a heap may have been freed the retire is given
+                     * the moment it takes; a refusal with nothing to give
+                     * back fails at once. Command storage is no heap and is
+                     * out of the footprint when its release returns: it has
+                     * nothing to wait for. */
                     const bool freed = guestFrees.freedSinceLastCall(
-                        released, virgl_renderer_get_resident_heap_memory());
+                        glReleased, virgl_renderer_get_resident_heap_memory());
                     uml::platform::retireFreedGpuMemory(
                         freed ? std::chrono::milliseconds {10}
                               : std::chrono::milliseconds {});
-                    return released;
+                    return glReleased + vulkanReleased;
                 });
         }
         if (capabilityReportEnabled()) {
@@ -478,16 +534,19 @@ VirglRenderer::VirglRenderer()
             reportCapset(venusCapsetId, capset(venusCapsetId));
         }
     } catch (...) {
-        {
-            std::lock_guard lock(deviceMemoryReadMutex);
-            deviceMemoryReadable = false;
-        }
+        setDeviceMemoryReadable(false);
         if (deviceMemoryPool) {
             deviceMemoryPool->setReclaim({});
             uml::platform::publishGpuCacheReclaimer(nullptr);
         }
-        if (initialized)
+        if (initialized) {
+            uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
+            uml::platform::graphicsWaitFigures().setEndingContextsSource(nullptr);
             virgl_renderer_cleanup(this);
+        }
+#if !UML_GPU_SOFTWARE_RENDERER
+        virgl_renderer_set_ray_tracing_allowed(false);
+#endif
         rendererInstanceActive.store(false, std::memory_order_release);
         throw;
     }
@@ -541,22 +600,47 @@ std::optional<VirglRenderer::DeviceMemory> VirglRenderer::deviceMemory() noexcep
 
 void VirglRenderer::setBackgroundHeld(bool held) noexcept
 {
-    std::lock_guard lock(deviceMemoryReadMutex);
-    deviceMemoryBackgroundHeld = held;
+    deviceMemoryReclaimGate.setHeld(held);
 }
 
 bool VirglRenderer::backgroundHeld() noexcept
 {
-    std::lock_guard lock(deviceMemoryReadMutex);
-    return deviceMemoryBackgroundHeld;
+    return deviceMemoryReclaimGate.held();
 }
 
 std::uint64_t VirglRenderer::reclaimCachedMemory() noexcept
 {
-    std::lock_guard lock(deviceMemoryReadMutex);
-    if (!deviceMemoryReadable || !deviceMemoryPool || deviceMemoryBackgroundHeld)
+    return deviceMemoryReclaimGate.run([]() -> std::uint64_t {
+        if (!deviceMemoryReadable || !deviceMemoryPool)
+            return 0;
+        return deviceMemoryPool->reclaim();
+    });
+}
+
+std::size_t VirglRenderer::readVenusRingFigures(
+    uml::platform::GraphicsRingFigures* out, std::size_t max) noexcept
+{
+    if (out == nullptr || max == 0)
         return 0;
-    return deviceMemoryPool->reclaim();
+    std::array<virgl_venus_ring_figures, VIRGL_VENUS_RING_FIGURES_MAX> rings;
+    const std::size_t count = virgl_renderer_get_venus_ring_figures(
+        rings.data(), static_cast<std::uint32_t>(std::min(max, rings.size())));
+    for (std::size_t i = 0; i < count; ++i) {
+        out[i] = uml::platform::GraphicsRingFigures {
+            .context = rings[i].ctx_id,
+            .ring = rings[i].ring_id,
+            .commandSeqno = rings[i].command_seqno,
+            .commandStartNs = rings[i].command_start_ns,
+            .longCommandNs = rings[i].long_command_ns,
+            .longCommands = rings[i].long_commands,
+        };
+    }
+    return count;
+}
+
+std::uint32_t VirglRenderer::readVenusEndingContexts() noexcept
+{
+    return virgl_renderer_get_venus_ending_contexts();
 }
 
 VirglRenderer::~VirglRenderer()
@@ -566,18 +650,25 @@ VirglRenderer::~VirglRenderer()
     setMemoryRefusalObserver(nullptr, nullptr);
     setMemoryAccountObserver(nullptr, nullptr);
     setMemoryWaitObserver(nullptr, nullptr, nullptr);
-    {
-        // A reader of the pool's figures that is inside the pool finishes
-        // first, and none starts after this.
-        std::lock_guard lock(deviceMemoryReadMutex);
-        deviceMemoryReadable = false;
-    }
+    // A reader of the pool's figures or a reclaim that is inside the pool
+    // finishes first, and none starts after this.
+    setDeviceMemoryReadable(false);
     if (deviceMemoryPool)
         deviceMemoryPool->setReclaim({});
+    uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
+    uml::platform::graphicsWaitFigures().setEndingContextsSource(nullptr);
+    // A context the cleanup destroys ends its worker in the cleanup, and a
+    // Venus device waits for its queues' work there: that wait has a bound,
+    // which holds until the render server's threads have ended.
+    setVenusTeardownDeadline(venusTeardownLimit);
     virgl_renderer_cleanup(this);
+    setVenusTeardownDeadline(std::chrono::milliseconds::zero());
     /* The pool is the renderer's: nothing the cleanup left can reach it, and
      * the guest that comes after this one starts with nothing reserved. */
     virgl_renderer_set_device_memory_pool(nullptr);
+#if !UML_GPU_SOFTWARE_RENDERER
+    virgl_renderer_set_ray_tracing_allowed(false);
+#endif
     if (deviceMemoryPool) {
         uml::platform::publishGpuCacheReclaimer(nullptr);
         uml::platform::publishGpuMemoryBudget(0);
@@ -642,6 +733,12 @@ int VirglRenderer::createContext(
 
     if ((flags & VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK) ==
         venusCapsetId) {
+        try {
+            idleContexts_.addVulkan(
+                contextId, ContextIdleTracker::Clock::now());
+        } catch (...) {
+            // An untracked context costs the release of its storage.
+        }
         return 0;
     }
 
@@ -943,9 +1040,26 @@ int VirglRenderer::resourceMetalTexture(
     std::uint32_t resourceId,
     NativeTexture& texture) noexcept
 {
+    return metalTexture(resourceId, texture, false);
+}
+
+int VirglRenderer::resourceMetalTextureWaiting(
+    std::uint32_t resourceId,
+    NativeTexture& texture) noexcept
+{
+    return metalTexture(resourceId, texture, true);
+}
+
+int VirglRenderer::metalTexture(
+    std::uint32_t resourceId,
+    NativeTexture& texture,
+    bool wait) noexcept
+{
     texture = {};
     virgl_renderer_resource_info_ext information {};
     information.version = VIRGL_RENDERER_RESOURCE_INFO_EXT_VERSION;
+    if (wait)
+        information.flags = VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT;
     const int result = virgl_renderer_resource_get_info_ext(
         static_cast<int>(resourceId), &information);
     const int checkedResult = checkGlDispatchResult(result);
@@ -1345,6 +1459,68 @@ void VirglRenderer::noteContextActivity(std::uint32_t contextId) noexcept
     }
 }
 
+void VirglRenderer::noteFencesAnswered() noexcept
+{
+    try {
+        idleContexts_.fencesAnswered(ContextIdleTracker::Clock::now());
+    } catch (...) {
+    }
+}
+
+int VirglRenderer::quiesce(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    const int result =
+        virgl_renderer_quiesce(static_cast<unsigned>(bounded.count()));
+    if (checkGlDispatchResult(0) != 0)
+        return EIO;
+    return result;
+}
+
+int VirglRenderer::quiesceVenus(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    const int result =
+        virgl_renderer_quiesce_venus(static_cast<unsigned>(bounded.count()));
+    if (checkGlDispatchResult(0) != 0 ||
+        fenceCallbackFailed_.load(std::memory_order_acquire)) {
+        return EIO;
+    }
+    return result;
+}
+
+int VirglRenderer::stopVenusForExit(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    return virgl_renderer_stop_venus(static_cast<unsigned>(bounded.count()));
+}
+
+void VirglRenderer::setVenusTeardownDeadline(
+    std::chrono::milliseconds limit) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        limit, std::chrono::milliseconds::zero(), longest);
+    virgl_renderer_set_venus_teardown_deadline(
+        static_cast<unsigned>(bounded.count()));
+}
+
+int VirglRenderer::waitContextTeardown(
+    std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    return virgl_renderer_wait_context_teardown(
+        static_cast<unsigned>(bounded.count()));
+}
+
 void VirglRenderer::noteResourceReleased() noexcept
 {
     try {
@@ -1376,6 +1552,14 @@ void VirglRenderer::trimIdleContexts() noexcept
             // A missing GL entry point is reported through the next call that
             // checks; trimming has no result to carry it.
             (void)checkGlDispatchResult(0);
+        }
+        /* A Vulkan context has nothing of its own to trim. A quiet one has
+         * the Vulkan devices give back the command storage they keep for
+         * reuse, which frees only what a second has not touched: a device
+         * that is recording is not disturbed. */
+        if (idleContexts_.takeVulkanIdle(now) &&
+            virgl_renderer_release_cached_vulkan_memory() != 0) {
+            uml::platform::retireFreedGpuMemory();
         }
         // The contexts have released what a destroyed context's resources
         // held; the driver's caches keep it until they are asked, and no

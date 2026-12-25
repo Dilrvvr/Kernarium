@@ -17,6 +17,7 @@
 #include "session_record.hpp"
 #include "stall_record.hpp"
 #include "stall_watch.hpp"
+#include "stall_watch_testing.hpp"
 #include "thread_fence.hpp"
 #include "thread_nap.hpp"
 
@@ -41,6 +42,7 @@
 #include <sys/event.h>
 #include <sys/resource.h>
 #include <sys/select.h>
+#include <thread>
 #include <time.h>
 #include <unistd.h>
 
@@ -129,6 +131,8 @@ struct Carrier final {
 	bool reports{};
 	/* Not a carrier at all: this name. */
 	const char *other_name{};
+	/* The waits a periodic carrier has ended. */
+	mutable std::atomic<std::size_t> waits{0};
 };
 
 void *carrier_main(void *argument)
@@ -181,6 +185,30 @@ void idle_until_stopped(const Carrier &carrier)
 	}
 }
 
+/* A watch that sleeps wakes for a carrier that stays out of its idle wait, or
+ * asleep past its time, for carrier_arm_ms, as a loaded host can make one.
+ * The periodic carriers count each time they were held up for half of that,
+ * so that what two of them add up to is counted too. */
+constexpr std::uint64_t held_up_ns = uml::runtime::carrier_arm_ms * 1'000'000ULL / 2;
+std::atomic<std::size_t> carriers_held_up{0};
+
+/* One wait of `period_ms` of a periodic carrier. `woke_ns`: when its last one
+ * ended, 0 before its first. */
+template <class Wait>
+void periodic_wait(const Carrier &carrier, long period_ms, std::uint64_t &woke_ns,
+	Wait wait)
+{
+	const std::uint64_t entered_ns = uml::runtime::stall_clock_ns();
+	if (woke_ns != 0 && entered_ns - woke_ns >= held_up_ns)
+		carriers_held_up.fetch_add(1);
+	wait();
+	woke_ns = uml::runtime::stall_clock_ns();
+	if (woke_ns - entered_ns >=
+	    static_cast<std::uint64_t>(period_ms) * 1'000'000ULL + held_up_ns)
+		carriers_held_up.fetch_add(1);
+	carrier.waits.fetch_add(1);
+}
+
 /* The idle wait of a vCPU that wakes now and then: `period_ms` at a time. */
 void blink_until_stopped(const Carrier &carrier, long period_ms)
 {
@@ -189,9 +217,12 @@ void blink_until_stopped(const Carrier &carrier, long period_ms)
 	const auto wait = reinterpret_cast<Pselect>(
 		uml::runtime::kernel_wait_import("_pselect$DARWIN_EXTSN"));
 	require(wait != nullptr);
+	std::uint64_t woke_ns = 0;
 	while (!carrier.stop.load(std::memory_order_acquire)) {
 		const timespec period{period_ms / 1000, (period_ms % 1000) * 1000L * 1000L};
-		(void)wait(0, nullptr, nullptr, nullptr, &period, nullptr);
+		periodic_wait(carrier, period_ms, woke_ns, [&] {
+			(void)wait(0, nullptr, nullptr, nullptr, &period, nullptr);
+		});
 	}
 }
 
@@ -209,6 +240,7 @@ void kevent_idle_until_stopped(const Carrier &carrier, long period_ms,
 	require(wait != nullptr);
 	const int queue = kqueue();
 	require(queue >= 0);
+	std::uint64_t woke_ns = 0;
 	while (!carrier.stop.load(std::memory_order_acquire)) {
 		struct kevent timer;
 		if (kernel_shape)
@@ -218,7 +250,9 @@ void kevent_idle_until_stopped(const Carrier &carrier, long period_ms,
 			EV_SET(&timer, 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_USECONDS,
 				period_ms * 1000, nullptr);
 		struct kevent result[2];
-		(void)wait(queue, &timer, 1, result, 2, nullptr);
+		periodic_wait(carrier, period_ms, woke_ns, [&] {
+			(void)wait(queue, &timer, 1, result, 2, nullptr);
+		});
 	}
 	close(queue);
 }
@@ -376,10 +410,68 @@ unsigned long header_count(const std::string &slot, const std::string &word)
 		std::strtoul(slot.c_str() + at + word.size() + 2, nullptr, 10);
 }
 
+/* A host made slow on purpose, which the tests that must not depend on the
+ * host's speed run under as well: the test's own polling naps are longer by
+ * `test_ms`, and the watch takes `watch_ms` longer after every look. */
+struct Load final {
+	static inline std::atomic<unsigned> test_ms{0};
+	static inline std::atomic<unsigned> watch_ms{0};
+};
+
 void sleep_ms(unsigned milliseconds)
 {
 	nap(milliseconds * 1000U);
 }
+
+/* A nap between two polls, which the artificial load stretches. */
+void poll_nap_ms(unsigned milliseconds)
+{
+	sleep_ms(milliseconds + Load::test_ms.load());
+}
+
+/* What the watch says of its looks: the hook of the watch's test variant
+ * records, for each, when it began on the watch's own clock and the process's
+ * CPU time as it ended. The tests read the watch's timeline from this and not
+ * from their own clock, which a loaded host delays. Only the watch's thread
+ * writes. */
+struct LookRecord final {
+	uml::runtime::testing::StallWatchLook look;
+	std::uint64_t cpu_ns;
+};
+
+struct Looks final {
+	static constexpr std::size_t capacity = 1U << 15;
+	static inline LookRecord records[capacity];
+	static inline std::atomic<std::size_t> count{0};
+
+	static void record(const uml::runtime::testing::StallWatchLook &look, void *)
+	{
+		const std::size_t at = count.load(std::memory_order_relaxed);
+		if (at < capacity) {
+			records[at] = {look, process_cpu_ns()};
+			count.store(at + 1, std::memory_order_release);
+		}
+		if (const unsigned delay = Load::watch_ms.load())
+			sleep_ms(delay);
+	}
+
+	static void begin()
+	{
+		count.store(0, std::memory_order_release);
+		uml::runtime::testing::set_stall_watch_look_hook(&record, nullptr);
+	}
+
+	static void end()
+	{
+		uml::runtime::testing::set_stall_watch_look_hook(nullptr, nullptr);
+	}
+
+	/* The looks made so far. */
+	[[nodiscard]] static std::size_t made()
+	{
+		return count.load(std::memory_order_acquire);
+	}
+};
 
 void a_stalled_carrier_is_recorded_and_idle_ones_are_not()
 {
@@ -513,10 +605,12 @@ struct Session final {
 		Thermal::level = 0;
 		Thermal::processors = 6;
 		Thermal::notice = nullptr;
+		Looks::begin();
 	}
 
 	~Session()
 	{
+		Looks::end();
 		uml::runtime::reset_session_record();
 	}
 
@@ -556,7 +650,7 @@ unsigned long looks_after(const std::string &path, int thermal_level)
 			return header_count(slot, "idle") + header_count(slot, "unmarked");
 		require(milliseconds_since(began) < 5000,
 			"a change of the thermal state was not recorded:\n" + slot);
-		sleep_ms(5);
+		poll_nap_ms(5);
 	}
 }
 
@@ -592,8 +686,70 @@ void wait_until_the_watch_sleeps()
 	const auto began = std::chrono::steady_clock::now();
 	while (!the_watch_is_asleep()) {
 		require(milliseconds_since(began) < 60000, "the watch did not go to sleep");
-		sleep_ms(5);
+		poll_nap_ms(5);
 	}
+}
+
+/* Returns once the watch has made `count` looks, however long a loaded host
+ * takes; a watch that went to sleep short of them never will, and fails the
+ * test at once. */
+void wait_for_looks(std::size_t count, const char *what)
+{
+	const auto began = std::chrono::steady_clock::now();
+	while (Looks::made() < count) {
+		require(!the_watch_is_asleep(), std::string{what} + ": the watch went to sleep after " +
+			std::to_string(Looks::made()) + " looks");
+		require(milliseconds_since(began) < 60000, std::string{what} +
+			": the watch made " + std::to_string(Looks::made()) + " looks");
+		poll_nap_ms(5);
+	}
+}
+
+/* A watch asleep: where its looks and the carriers' hold-ups stood then. */
+struct Asleep final {
+	std::size_t looks;
+	std::size_t held_up;
+};
+
+Asleep wait_for_a_sleeping_watch()
+{
+	const auto began = std::chrono::steady_clock::now();
+	for (;;) {
+		wait_until_the_watch_sleeps();
+		const Asleep asleep{Looks::made(), carriers_held_up.load()};
+		/* A wake that was due for a hold-up counted by now shows in this
+		 * time, and the reading is made again. */
+		sleep_ms(2 * uml::runtime::carrier_arm_ms);
+		if (the_watch_is_asleep() && Looks::made() == asleep.looks)
+			return asleep;
+		require(milliseconds_since(began) < 60000, "the watch did not stay asleep");
+	}
+}
+
+/* Since `asleep` the watch has looked only if a periodic carrier was held up,
+ * and has woken no more often than one was: a look although each came back in
+ * time is the watch's fault, one for a late carrier is its work. Each carrier
+ * ends one more wait first, so that one held up just now has counted it. */
+void require_no_look_without_cause(const Asleep &asleep,
+	std::initializer_list<const Carrier *> carriers, const char *what)
+{
+	const std::size_t made = Looks::made();
+	for (const Carrier *carrier : carriers) {
+		const std::size_t waits = carrier->waits.load();
+		const auto began = std::chrono::steady_clock::now();
+		while (carrier->waits.load() == waits) {
+			require(milliseconds_since(began) < 60000, "a carrier stopped waking");
+			poll_nap_ms(5);
+		}
+	}
+	std::size_t wakes = 0;
+	for (std::size_t index = asleep.looks; index < made; ++index)
+		wakes += Looks::records[index].look.after_sleep ? 1 : 0;
+	const std::size_t held_up = carriers_held_up.load() - asleep.held_up;
+	require(made == asleep.looks || (wakes != 0 && wakes <= held_up),
+		std::string{what} + ": " + std::to_string(made - asleep.looks) +
+		" looks after " + std::to_string(wakes) + " wakes, the carriers held up " +
+		std::to_string(held_up) + " times");
 }
 
 void the_watch_sleeps_while_every_carrier_is_idle()
@@ -617,15 +773,16 @@ void the_watch_sleeps_while_every_carrier_is_idle()
 	auto watch = uml::runtime::start_stall_watch(std::make_unique<Thermal>());
 	require(watch != nullptr, "a watch without a record");
 	/* Two quiet looks, and it sleeps. */
-	wait_until_the_watch_sleeps();
-	const unsigned long first = looks_after(session.path, 1);
-	require(first >= 2, "the watch made no look at the idle carriers");
-	/* A second of carriers waking every 30 and 45 ms: no look at all. */
+	const Asleep asleep = wait_for_a_sleeping_watch();
+	require(asleep.looks >= 2, "the watch made no look at the idle carriers");
+	(void)looks_after(session.path, 1);
+	/* A second of carriers waking every 30 and 45 ms: no look at all, unless
+	 * the host holds one of them up. */
 	sleep_ms(1000);
 	Thermal::processors = 4;
-	const unsigned long second = looks_after(session.path, 2);
-	require(second == first, "the watch looked at carriers that were idle: " +
-		std::to_string(first) + " then " + std::to_string(second));
+	(void)looks_after(session.path, 2);
+	require_no_look_without_cause(asleep, {&idle0, &idle1},
+		"the watch looked at carriers that were idle");
 	const std::string slot = stall_slot(session.path);
 	require(slot.find("\npower ") != std::string::npos,
 		"a change that woke the watch was not recorded:\n" + slot);
@@ -650,6 +807,7 @@ void the_watch_sleeps_while_every_carrier_is_idle()
 /* The kernel's own idle wait, a kevent whose deadline is in its change list,
  * is an idle wait to the watch as pselect is: it sleeps through carriers
  * that wake now and then. */
+
 void the_watch_sleeps_while_carriers_wait_in_the_kernels_kevent()
 {
 	Session session{"uml-stall-kevent.XXXXXX"};
@@ -659,13 +817,15 @@ void the_watch_sleeps_while_carriers_wait_in_the_kernels_kevent()
 	start(idle1, 1, [&] { kevent_idle_until_stopped(idle1, 45, true); }, true);
 	auto watch = uml::runtime::start_stall_watch(std::make_unique<Thermal>());
 	require(watch != nullptr, "a watch without a record");
-	sleep_ms(800);
-	const unsigned long first = looks_after(session.path, 1);
-	require(first >= 2, "the watch made no look at the idle carriers");
+	/* However long a loaded host takes to give it its two quiet looks. */
+	const Asleep asleep = wait_for_a_sleeping_watch();
+	require(asleep.looks >= 2, "the watch made no look at the idle carriers");
+	/* A notice of the host is recorded by a watch that sleeps, with no look. */
+	(void)looks_after(session.path, 1);
 	sleep_ms(1000);
-	const unsigned long second = looks_after(session.path, 2);
-	require(second == first, "the watch looked at carriers in the kernel's "
-		"kevent wait: " + std::to_string(first) + " then " + std::to_string(second));
+	(void)looks_after(session.path, 2);
+	require_no_look_without_cause(asleep, {&idle0, &idle1},
+		"the watch looked at carriers in the kernel's kevent wait");
 	require(vcpu_events(stall_slot(session.path)) == 0, "idle carriers stalled");
 	watch.reset();
 	for (Carrier *carrier : {&idle0, &idle1})
@@ -676,6 +836,7 @@ void the_watch_sleeps_while_carriers_wait_in_the_kernels_kevent()
 
 /* A timer of any other shape is not read: the carrier stays counted outside
  * its wait and the watch keeps sampling it. */
+
 void a_timer_of_another_shape_keeps_the_watch_looking()
 {
 	Session session{"uml-stall-shape.XXXXXX"};
@@ -683,12 +844,9 @@ void a_timer_of_another_shape_keeps_the_watch_looking()
 	start(idle0, 0, [&] { kevent_idle_until_stopped(idle0, 30, false); }, true);
 	auto watch = uml::runtime::start_stall_watch(std::make_unique<Thermal>());
 	require(watch != nullptr);
-	sleep_ms(500);
-	const unsigned long first = looks_after(session.path, 1);
-	sleep_ms(1000);
-	const unsigned long second = looks_after(session.path, 2);
-	require(second >= first + 12, "the watch slept for a timer it cannot read: " +
-		std::to_string(first) + " then " + std::to_string(second));
+	/* The watch sleeps after two quiet looks; one that keeps looking makes
+	 * many more, however long a loaded host takes. */
+	wait_for_looks(14, "the watch slept for a timer it cannot read");
 	watch.reset();
 	idle0.stop.store(true, std::memory_order_release);
 	require(pthread_join(idle0.thread, nullptr) == 0);
@@ -701,19 +859,17 @@ void a_carrier_that_reports_nothing_keeps_the_watch_looking()
 	start(idle0, 0, [&] { blink_until_stopped(idle0, 30); }, false);
 	auto watch = uml::runtime::start_stall_watch(std::make_unique<Thermal>());
 	require(watch != nullptr);
-	sleep_ms(500);
-	const unsigned long first = looks_after(session.path, 1);
-	sleep_ms(1000);
-	const unsigned long second = looks_after(session.path, 2);
-	/* 20 looks a second, as before the watch learned to sleep. */
-	require(second >= first + 12, "the watch slept for a carrier it cannot hear: " +
-		std::to_string(first) + " then " + std::to_string(second));
+	wait_for_looks(14, "the watch slept for a carrier it cannot hear");
 	watch.reset();
 	idle0.stop.store(true, std::memory_order_release);
 	require(pthread_join(idle0.thread, nullptr) == 0);
 }
 
-void a_wedge_after_a_wake_is_found_within_a_quarter_of_a_second()
+
+/* One go at the scenario: false when the host let the spinner have too little
+ * of a core for the figure to tell the span since the wake from the sleep
+ * before it. */
+bool a_wedge_after_a_wake_in_one_attempt()
 {
 	Session session{"uml-stall-wedge.XXXXXX"};
 	int wake[2];
@@ -735,7 +891,8 @@ void a_wedge_after_a_wake_is_found_within_a_quarter_of_a_second()
 		}
 	});
 	/* Idle until the host wakes it, then waits on a device service that does not
-	 * answer. */
+	 * answer, and says when it began to, by the watch's clock. */
+	std::atomic<std::uint64_t> wedged_ns{0};
 	start(wedger, 2, [&] {
 		while (!wedger.stop.load(std::memory_order_acquire)) {
 			idle_until_readable(wake[0]);
@@ -743,65 +900,104 @@ void a_wedge_after_a_wake_is_found_within_a_quarter_of_a_second()
 			(void)!read(wake[0], &byte, 1);
 			if (wedger.stop.load(std::memory_order_acquire))
 				break;
+			wedged_ns.store(uml::runtime::stall_clock_ns(), std::memory_order_release);
 			wait_for_a_device_service(answer[0]);
 			(void)!read(answer[0], &byte, 1);
 		}
 	}, true);
 	auto watch = uml::runtime::start_stall_watch(std::make_unique<Thermal>());
 	require(watch != nullptr);
-	/* Longer than the five seconds an event looks back over. */
-	sleep_ms(5600);
-	/* The wedger's own event is the one that is timed: an unrelated starvation
-	 * of the idle carrier on a loaded host is not. */
-	const std::uint64_t cpu_at_wake = process_cpu_ns();
-	const auto woken = std::chrono::steady_clock::now();
+	/* The watch sleeps for longer than the five seconds an event looks back
+	 * over, by its own clock. */
+	wait_until_the_watch_sleeps();
+	for (;;) {
+		const std::uint64_t last_look = Looks::records[Looks::made() - 1].look.at_ns;
+		if (uml::runtime::stall_clock_ns() - last_look >= 5'500'000'000ULL)
+			break;
+		poll_nap_ms(20);
+	}
+	const std::size_t looks_before = Looks::made();
+	const std::uint64_t woke_ns = uml::runtime::stall_clock_ns();
 	spinning.store(true, std::memory_order_release);
 	require(write(wake[1], "w", 1) == 1);
-	double found = -1;
+	/* The bound only ends a watch that never finds it. */
 	std::string slot;
 	std::string line;
-	std::uint64_t cpu_at_found = 0;
-	while (milliseconds_since(woken) < 5000) {
+	const auto began = std::chrono::steady_clock::now();
+	for (;;) {
 		slot = stall_slot(session.path);
 		line = event_of_carrier(slot, 2, 'a');
-		if (!line.empty()) {
-			found = milliseconds_since(woken);
-			cpu_at_found = process_cpu_ns();
+		if (!line.empty())
 			break;
-		}
-		sleep_ms(5);
+		require(milliseconds_since(began) < 60000,
+			"a wedge after a wake was never found:\n" + slot);
+		poll_nap_ms(5);
 	}
 	spinning.store(false, std::memory_order_release);
-	require(found >= 0, "a wedge after a wake was never found:\n" + slot);
-	std::printf("a wedge after a wake was recorded %.0f ms after the wake\n", found);
-	/* The timer 50 ms after the wake, then the 100 ms a stall must last. */
-	require(found >= 100, "a wedge was recorded before it had lasted 100 ms: " +
-		std::to_string(found) + " ms");
-	require(found <= 250, "a wedge after a wake was found late: " +
-		std::to_string(found) + " ms");
+	/* What the watch did, on its own clock: the look that began after the
+	 * sleep, and the look that opened this event ("stall SEQ ..."). */
+	const std::size_t total = Looks::made();
+	std::size_t woken = total;
+	for (std::size_t index = looks_before; index < total && woken == total; ++index)
+		if (Looks::records[index].look.after_sleep)
+			woken = index;
+	require(woken < total, "the watch made no look after its sleep");
+	const unsigned long sequence = std::strtoul(line.c_str() + line.find(' ') + 1, nullptr, 10);
+	std::size_t opened = total;
+	for (std::size_t index = woken; index < total && opened == total; ++index)
+		if (Looks::records[index].look.events >= sequence)
+			opened = index;
+	require(opened < total, "no look of the watch opened the wedger's event:\n" + line);
+	const LookRecord &first = Looks::records[woken];
+	const LookRecord &found = Looks::records[opened];
+	const std::int64_t wedged = static_cast<std::int64_t>(wedged_ns.load(std::memory_order_acquire));
+	require(wedged >= static_cast<std::int64_t>(woke_ns), "the wedger waited before it was woken");
+	const double found_ms = static_cast<double>(found.look.at_ns - woke_ns) / 1e6;
+	const double lasted_ms = static_cast<double>(static_cast<std::int64_t>(found.look.at_ns) - wedged) / 1e6;
+	std::printf("a wedge after a wake was recorded %.0f ms after the wake, %.0f ms after "
+		"it began\n", found_ms, lasted_ms);
+	/* A stall must last 100 ms, by the watch's looks. */
+	require(lasted_ms >= 100, "a wedge was recorded before it had lasted 100 ms: " +
+		std::to_string(lasted_ms) + " ms");
+	/* The timer 50 ms after the wake, then the 100 ms a stall must last, and
+	 * the looks that see them every 50 ms: the bound grows with the gaps the
+	 * watch itself made between its looks, which a loaded host stretches. */
+	double longest_gap_ms = 50;
+	for (std::size_t index = woken + 1; index <= opened; ++index)
+		longest_gap_ms = std::max(longest_gap_ms,
+			static_cast<double>(Looks::records[index].look.at_ns -
+				Looks::records[index - 1].look.at_ns) / 1e6);
+	const double bound_ms = 250 + 3 * std::max(0.0, longest_gap_ms - 55);
+	require(lasted_ms <= bound_ms, "a wedge after a wake was found late: " +
+		std::to_string(lasted_ms) + " ms after it began, not within " +
+		std::to_string(bound_ms) + " (the watch's longest gap between looks was " +
+		std::to_string(longest_gap_ms) + " ms)");
+	require(first.look.sampled, "the watch did not sample the process at its first look after the sleep");
 	require(line.find("+ ") != std::string::npos,
 		"the wedger's event has ended:\n" + line);
 	/* The watch slept, yet the event says what the process was doing in the
 	 * seconds before it: since the wake, when the watch first looked, and not
 	 * over the sleep. The spinner used a core from the wake and none during
-	 * the sleep, so the figure is the process's use over the span the test
-	 * measures from the wake, within a factor of two (and a couple of
+	 * the sleep, so the figure is the process's use over the span from the
+	 * look after the sleep to the look that opened the event, which the hook
+	 * read at the watch's own looks, within a factor of two (and a couple of
 	 * hundredths of a core for the rounding of two small figures). A figure
 	 * of nothing, and the sleep's average, which is the spinner's use over
 	 * five seconds of a nap, both fail it. */
 	const long before = cores_before_of(line);
-	const double measured = static_cast<double>(cpu_at_found - cpu_at_wake) /
-		1'000'000.0 / found * 100.0;
+	const double span_ms = static_cast<double>(found.look.at_ns - first.look.at_ns) / 1e6;
+	const double measured = static_cast<double>(found.cpu_ns - first.cpu_ns) / 1e6 / span_ms * 100.0;
 	const std::string figures = "the process's use before the event is " +
-		std::to_string(before) + " hundredths of a core; measured over the "
-		"wake to the event: " + std::to_string(measured) + "\n" + line;
+		std::to_string(before) + " hundredths of a core; measured from the look after the "
+		"sleep to the look that opened it: " + std::to_string(measured) + "\n" + line;
 	std::printf("the process's use before that event: %ld hundredths of a "
-		"core, measured from the wake: %.0f\n", before, measured);
-	/* A host too loaded to let the spinner run says nothing: run it alone. */
-	require(measured >= 20, "the spinner did not get a fifth of a core, rerun "
-		"this test alone: " + figures);
-	require(before >= 0 && before * 2.0 + 2.0 >= measured &&
-		before <= measured * 2.0 + 2.0, figures);
+		"core, measured from the first look after the wake: %.0f\n", before, measured);
+	/* A host too loaded to let the spinner run says nothing: the caller runs
+	 * the scenario again. */
+	const bool conclusive = measured >= 20;
+	if (conclusive)
+		require(before >= 0 && before * 2.0 + 2.0 >= measured &&
+			before <= measured * 2.0 + 2.0, figures);
 
 	spinner.stop.store(true, std::memory_order_release);
 	wedger.stop.store(true, std::memory_order_release);
@@ -813,6 +1009,15 @@ void a_wedge_after_a_wake_is_found_within_a_quarter_of_a_second()
 		require(pthread_join(carrier->thread, nullptr) == 0);
 	for (const int descriptor : {wake[0], wake[1], answer[0], answer[1]})
 		close(descriptor);
+	return conclusive;
+}
+
+void a_wedge_after_a_wake_is_found_within_a_quarter_of_a_second()
+{
+	for (unsigned attempt = 0; attempt < 4; ++attempt)
+		if (a_wedge_after_a_wake_in_one_attempt())
+			return;
+	require(false, "the host gave the spinner less than a fifth of a core in four attempts");
 }
 
 /* A carrier that wakes after a sleep of seconds has used a sliver of them,
@@ -852,79 +1057,102 @@ void a_two_second_idle_is_no_starvation()
 
 /* A carrier is due to wake, and the system does not run it: it never clears
  * its idle mark, and the watch hears of it 50 ms after its deadline. */
+
 void a_carrier_that_is_due_and_does_not_run_wakes_the_watch()
 {
 	Session session{"uml-stall-due.XXXXXX"};
-	using Steady = std::chrono::steady_clock;
-	constexpr auto limit_ms = std::chrono::milliseconds{1500};
+	constexpr std::uint64_t limit_ns = 3'000'000'000ULL;
+	constexpr std::uint64_t timer_ns = 50'000'000ULL;
 	Carrier due;
+	int release[2];
+	require(pipe(release) == 0);
 	std::atomic<bool> waiting{false};
-	std::atomic<Steady::rep> entered{0};
+	std::atomic<std::uint64_t> entered_ns{0};
 	start(due, 0, [&] {
 		const uml::platform::ScopedHostWait mark{uml::platform::HostWait::idle};
-		const timespec limit{1, 500L * 1000L * 1000L};
+		const timespec limit{3, 0};
 		const uml::runtime::CarrierIdle idle{&limit,
 			uml::runtime::CarrierIdle::Limit::relative};
-		entered = Steady::now().time_since_epoch().count();
+		entered_ns.store(uml::runtime::stall_clock_ns(), std::memory_order_release);
 		waiting = true;
-		/* Held well past the deadline: the carrier is blocked, not due and
-		 * running. */
-		sleep_ms(3500);
+		/* Held until the test lets it go, well past the deadline: the carrier
+		 * is blocked, not due and running. */
+		pollfd entry{release[0], POLLIN, 0};
+		(void)poll(&entry, 1, -1);
 	}, true);
 	/* The carrier is in its wait before the watch exists: the watch sets the
 	 * timer for it as it goes to sleep. */
 	while (!waiting.load())
 		sleep_ms(1);
-	const Steady::time_point deadline{Steady::duration{entered.load()} + limit_ms};
+	const std::uint64_t deadline_ns = entered_ns.load(std::memory_order_acquire) + limit_ns;
 	auto watch = uml::runtime::start_stall_watch(std::make_unique<Thermal>());
 	require(watch != nullptr);
-	sleep_ms(600);
-	const unsigned long before = looks_after(session.path, 1);
+	/* However long a loaded host takes to give the watch its two quiet looks,
+	 * short of the carrier's deadline. */
+	wait_until_the_watch_sleeps();
+	require(uml::runtime::stall_clock_ns() + 100'000'000ULL < deadline_ns,
+		"the watch went to sleep too late for the carrier's deadline");
+	(void)looks_after(session.path, 1);
+	const std::size_t before = Looks::made();
 	sleep_ms(400);
-	const unsigned long still = looks_after(session.path, 2);
+	(void)looks_after(session.path, 2);
+	const std::size_t still = Looks::made();
+	require(uml::runtime::stall_clock_ns() < deadline_ns,
+		"the test was held past the carrier's deadline");
 	require(still == before, "the watch looked before the carrier was due");
 
-	/* The first look past the deadline comes with the timer, 50 ms on. The
-	 * watch is poked to write its slot (each poke is a reading of the host's
-	 * state, no look), and the looks it counts are read from the slot. */
-	int level = 1;
-	unsigned long counted = still;
-	double first_look_ms = -1;
-	while (Steady::now() < deadline + std::chrono::milliseconds{1000}) {
-		counted = looks_after(session.path, level);
-		level = level == 1 ? 2 : 1;
-		if (counted > still) {
-			first_look_ms = std::chrono::duration<double, std::milli>(
-				Steady::now() - deadline).count();
-			break;
-		}
-		sleep_ms(2);
+	/* How late the host wakes a sleeper at the time the watch's timer is due:
+	 * a thread that sleeps to the timer's time and says when it woke. */
+	std::atomic<std::uint64_t> reference_ns{0};
+	std::thread reference{[&] {
+		const std::uint64_t target = deadline_ns + timer_ns;
+		const std::uint64_t now = uml::runtime::stall_clock_ns();
+		if (target > now)
+			nap(static_cast<unsigned>((target - now) / 1000U));
+		reference_ns.store(uml::runtime::stall_clock_ns(), std::memory_order_release);
+	}};
+	/* The first look past the deadline comes with the timer, 50 ms on. */
+	const auto began = std::chrono::steady_clock::now();
+	while (Looks::made() <= still) {
+		require(milliseconds_since(began) < 60000,
+			"the watch did not look for a carrier past its deadline");
+		poll_nap_ms(2);
 	}
-	std::printf("the first look past the deadline was %.0f ms after it\n",
-		first_look_ms);
-	require(first_look_ms >= 0,
-		"the watch did not look for a carrier past its deadline");
-	require(first_look_ms >= 40 && first_look_ms <= 300,
+	reference.join();
+	const LookRecord &first = Looks::records[still];
+	const double first_look_ms = static_cast<double>(
+		static_cast<std::int64_t>(first.look.at_ns) -
+		static_cast<std::int64_t>(deadline_ns)) / 1e6;
+	const double host_late_ms = static_cast<double>(
+		static_cast<std::int64_t>(reference_ns.load(std::memory_order_acquire)) -
+		static_cast<std::int64_t>(deadline_ns + timer_ns)) / 1e6;
+	std::printf("the first look past the deadline was %.0f ms after it, a sleeper woke "
+		"%.0f ms late\n", first_look_ms, host_late_ms);
+	require(first.look.after_sleep, "the first look past the deadline is not the first "
+		"after the sleep");
+	/* The watch's own clock, and the lateness of the host's timers at the time. */
+	require(first_look_ms >= 40 && first_look_ms <= 300 + std::max(0.0, host_late_ms),
 		"the first look past the deadline came " + std::to_string(first_look_ms) +
-		" ms after it, not within 40 to 300 ms");
+		" ms after it, not within 40 to " + std::to_string(300 + std::max(0.0, host_late_ms)) +
+		" ms (a sleeper woke " + std::to_string(host_late_ms) + " ms late)");
 
-	/* And then it sleeps again: the carrier is still blocked in its wait, and a
-	 * deadline the watch has looked past must not wake it again. */
+	/* And then it sleeps again after two looks, the first of which measures
+	 * nothing, counted afresh and not carried over from before the sleep: the
+	 * carrier is still blocked in its wait, and a deadline the watch has looked
+	 * past must not wake it again. */
+	wait_until_the_watch_sleeps();
+	const std::size_t counted = Looks::made();
+	require(counted - still == 2, "the watch made " + std::to_string(counted - still) +
+		" looks after its wake, not two");
 	sleep_ms(400);
-	const unsigned long later = looks_after(session.path, level);
-	require(Steady::now() < deadline + std::chrono::milliseconds{1900},
-		"the test ran past the carrier's hold");
-	require(later - counted <= 2,
-		"the watch looked " + std::to_string(later - counted) +
-		" more times in 400 ms while the carrier stayed blocked, "
-		"first look " + std::to_string(first_look_ms) + " ms past the deadline");
-	/* Two looks after a wake, the first of which measures nothing, before it
-	 * sleeps: counted afresh, not carried over from before the sleep. */
-	require(later - still >= 2,
-		"the watch slept after " + std::to_string(later - still) +
-		" look after its wake, not two");
+	require(Looks::made() == counted, "the watch looked " +
+		std::to_string(Looks::made() - counted) + " more times in 400 ms while the carrier "
+		"stayed blocked");
+	require(write(release[1], "r", 1) == 1);
 	watch.reset();
 	require(pthread_join(due.thread, nullptr) == 0);
+	close(release[0]);
+	close(release[1]);
 }
 
 /* A change of the host's state that no notice announced (the process was
@@ -1045,6 +1273,19 @@ void no_session_means_no_watch()
 
 } // namespace
 
+/* A test again on a host made slow on purpose: the test's own polling naps
+ * longer by `test_ms` and the watch by `watch_ms` after every look. A test that
+ * reads the watch's own timeline passes as it did; one that reads its own clock
+ * for what the watch did fails. */
+void under_load(void (*test)(), unsigned test_ms, unsigned watch_ms)
+{
+	Load::test_ms = test_ms;
+	Load::watch_ms = watch_ms;
+	test();
+	Load::test_ms = 0;
+	Load::watch_ms = 0;
+}
+
 int main()
 {
 	no_session_means_no_watch();
@@ -1054,11 +1295,14 @@ int main()
 	a_hold_of_the_threads_is_no_stall(true);
 	the_watch_sleeps_while_every_carrier_is_idle();
 	the_watch_sleeps_while_carriers_wait_in_the_kernels_kevent();
+	under_load(the_watch_sleeps_while_carriers_wait_in_the_kernels_kevent, 400, 1500);
 	a_timer_of_another_shape_keeps_the_watch_looking();
 	a_carrier_that_reports_nothing_keeps_the_watch_looking();
 	a_wedge_after_a_wake_is_found_within_a_quarter_of_a_second();
+	under_load(a_wedge_after_a_wake_is_found_within_a_quarter_of_a_second, 400, 100);
 	a_two_second_idle_is_no_starvation();
 	a_carrier_that_is_due_and_does_not_run_wakes_the_watch();
+	under_load(a_carrier_that_is_due_and_does_not_run_wakes_the_watch, 400, 0);
 	a_requested_reading_records_a_change_no_notice_announced();
 	every_wedge_among_waking_carriers_is_found();
 	std::puts("stall watch tests passed");

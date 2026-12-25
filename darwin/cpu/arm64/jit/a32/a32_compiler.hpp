@@ -200,6 +200,8 @@ private:
     bool memory_site : 1 {};
     bool direct_slow : 1 {};
     bool unconverted_site : 1 {};
+    /* The site's call of the shared cold routine serves the edge. */
+    bool emitted : 1 {};
     std::uint64_t target{};
     /* A rollback that a predecessor's registers survive (a fused run that
      * may be linked to): the hosts that hold the registers the run
@@ -237,6 +239,10 @@ private:
      * them itself: the cold path leaves the host pointer in x9 and zero in
      * x8. */
     bool fold{};
+    /* The index in cold_ of the slow edge that also is the fault's, or
+     * none. */
+    std::uint16_t edge{no_edge};
+    static constexpr std::uint16_t no_edge = 0xffff;
   };
 
   /* An Advanced SIMD load whose span crosses a page: the cold path probes
@@ -296,7 +302,7 @@ private:
   void decode_block(const Request &request);
   void emit_block();
   Flow emit_instruction();
-  Flow emit_guarded(unsigned condition);
+  Flow emit_guarded(unsigned condition, OpInfo info);
   /* Whether the block goes on past the instruction, which leaves by a side
    * exit when it is taken: a conditional branch forward (continues_past), or
    * back to anywhere but the block's own first instruction, which the host
@@ -306,8 +312,8 @@ private:
    * result only where the condition holds: a data-processing instruction
    * (or MOVW) that leaves the host flags alone (it sets none and shifts by
    * no register) and does not write the PC. */
-  [[nodiscard]] bool can_predicate() const;
-  [[nodiscard]] Flow emit_side_exit_branch();
+  [[nodiscard]] bool can_predicate(OpInfo info) const;
+  [[nodiscard]] Flow emit_side_exit_branch(Op op);
   /* The same test as a side exit's, branching to `rollback` when the
    * branch is taken: the exit of a fused exclusive run (emits no cold path). */
   void emit_run_exit_branch(Arm64Emitter::Label rollback);
@@ -318,8 +324,8 @@ private:
    * bindings that say they are there. */
   void load_kept_gprs();
   [[nodiscard]] Flow emit_loop_branch();
-  Flow emit_predicated(unsigned condition);
-  [[nodiscard]] Flow emit_operation();
+  Flow emit_predicated(unsigned condition, OpInfo info);
+  [[nodiscard]] Flow emit_operation(OpInfo info);
   void emit_cold_paths();
   void emit_slow_helper(const ColdPath &cold);
   /* The words that the cold paths of one translation share: the call of the
@@ -432,6 +438,16 @@ private:
   /* x1 takes the page number of `address` and x0 the TLB entry's address. */
   void emit_tlb_index(unsigned address);
   void emit_translation_cold(const TranslationColdPath &path);
+  /* The site's cold paths as a call of the shared cold routine; false where
+   * the edge holds something the routine does not store. */
+  [[nodiscard]] bool emit_shared_site(const TranslationColdPath &path);
+  [[nodiscard]] bool shares_cold_path(const ColdPath &cold) const noexcept;
+  [[nodiscard]] std::uint32_t cold_record_flags(const ColdPath &cold) const;
+  /* The vector slots of `mask` that hold a guest register, and the record's
+   * words that list them. */
+  [[nodiscard]] std::uint32_t
+  bound_vector_slots(std::uint32_t mask) const noexcept;
+  void emit_cold_record_vectors(std::uint32_t mask);
   void emit_crossing_cold(const CrossingColdPath &path);
 #if UML_JIT_MEASUREMENT
   /* Where a translation compiled to count links counts what it executes
@@ -521,10 +537,10 @@ private:
    * slot, or the block leaves: every exit and every cold path writes the dirty
    * shadows into their Q registers first (flush_d_shadows_for_exit, which
    * the vector flush calls), from the shadows the translation held where the
-   * path was made. A write to Q n retires the shadow. begin_d_shadows()
+   * path was made. A write to Q n retires the shadow. begin_shadows()
    * classifies the instruction about to be translated: it leaves the shadows
    * alone, writes them back and forgets them, or may use and make them. */
-  void begin_d_shadows();
+  void begin_shadows(Op op);
   void forget_d_shadows();
   /* Retires the shadow of D n, writing it back first when the instruction
    * goes on to read the other half of Q n. */
@@ -548,9 +564,10 @@ private:
    * S register that was read from its lane or written keeps a copy in the
    * low lane of one of them, which the next read takes instead of the lane.
    * The Q register still takes every write, so an exit, a link or a cold
-   * path never needs a shadow. begin_s_shadows() classifies the instruction
+   * path never needs a shadow. begin_shadows() classifies the instruction
    * about to be translated: it keeps, forgets or may use the shadows. */
-  void begin_s_shadows();
+  void begin_vector_s_shadows();
+  void begin_vector_d_shadows();
   void forget_s_shadows() noexcept;
   void forget_s_shadow(unsigned s) noexcept;
   /* The host register of S n's shadow, which the instruction reads, or -1

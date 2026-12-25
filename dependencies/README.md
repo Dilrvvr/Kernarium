@@ -131,7 +131,7 @@ tests run in `check-gpu`. Runtime behaviour is owned by
 [`../docs/graphics.md`](../docs/graphics.md#kosmickrisp-driver-contracts).
 KosmicKrisp's prebuilt device-kernel SPIR-V is regenerated on the pinned arm64
 Debian host via [`kosmickrisp-spirv/generate.py`](kosmickrisp-spirv/generate.py)
-and checked by `dependency-kosmickrisp-spirv`; amend regenerated blobs into the
+and checked by the `dependency-kosmickrisp-spirv` shards; amend regenerated blobs into the
 embed topic and re-export the series.
 
 ## Patch maintenance
@@ -178,6 +178,9 @@ gettext, GNU libtool, gperf, and groff. Beyond those:
   `-DPython3_EXECUTABLE=<python>`.
 - Configure a Git identity with a real email address (patch export rejects
   host-derived placeholders). `check-tooling` also needs `autopoint`.
+- `check-unit`, `check-tooling`, `check-integration` and `check-all` need a JDK
+  17 or newer for their Java tooling tests: `$JAVA_HOME/bin` when `JAVA_HOME`
+  is set, else that of the first `javac` on `PATH`.
 - Apple GPU builds require Xcode's Metal Toolchain
   (`xcodebuild -downloadComponent MetalToolchain`).
 - `.build/gpu-tools-venv` (optional) provides Meson, Mako, PyYAML, and

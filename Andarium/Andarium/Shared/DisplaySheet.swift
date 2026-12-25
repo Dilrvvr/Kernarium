@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 
 /// What Home's Display row and its sheet say of their own. The sheet's parts
-/// keep their words (`ScreenAreaWords`, `ResolutionWords`, `HighRefreshWords`).
+/// keep their words (`ScreenAreaWords`, `ResolutionWords`, `HighRefreshWords`, `WideColourWords`).
 enum DisplayWords {
     static let title = String(localized: "Display")
     static let change = String(localized: "Change")
@@ -57,7 +57,8 @@ struct DisplayRow: View {
                 title: DisplayWords.change, identifier: "home-display-change",
                 accessibilityName: DisplayWords.changeAccessibility,
                 inputLabels: [DisplayWords.change, DisplayWords.changeAccessibility],
-                isEnabled: model.resolutionChoices.hasChoice || model.offersScreenArea || model.highRefreshOffered,
+                isEnabled: model.resolutionChoices.hasChoice || model.offersScreenArea || model.highRefreshOffered
+                    || model.wideColourOffered,
                 action: { model.sheet = .display }
             )
         )
@@ -83,8 +84,10 @@ struct PresentedDisplaySheet: View {
         DisplaySheet(voiceOver: voiceOver)
             .environment(model)
             .foldSheet(model, fullHeight: voiceOver)
-            .onReceive(NotificationCenter.default.publisher(
-                for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: UIAccessibility.voiceOverStatusDidChangeNotification)
+            ) { _ in
                 voiceOver = model.voiceOverRunning()
             }
             // A change between reading it in `init` and listening above is not heard.
@@ -98,11 +101,37 @@ enum HighRefreshWords {
     static let note = String(localized: "Smoother motion, more battery use.")
 }
 
+/// What the sheet's "Wide color" section says: the heading, the switch's name, the note under it, and the
+/// reason it gives when the switch cannot be changed. The reason takes the note's place, so that one short line
+/// is read in every state.
+enum WideColourWords {
+    static let heading = String(localized: "Color")
+    static let title = String(localized: "Wide color")
+    static let note = String(localized: "Rich colors, smooth gradients.")
+    static let screenReason = String(localized: "This screen only shows standard colors.")
+    /// The release that cannot do it says what Whole screen says of the same cause.
+    static let releaseReason = ScreenAreaWords.unavailable
+    static let simulatorReason = String(localized: "Not available in the iOS Simulator.")
+
+    /// The line under the switch: the note, or why it is dimmed.
+    static func line(unavailable: WideColour.Unavailable?) -> String {
+        switch unavailable {
+        case nil: note
+        // The sheet draws no section in a version without it or on an iPad app on a Mac, so the line is never read there.
+        case .version?, .host?, .screen?: screenReason
+        case .release?: releaseReason
+        case .simulator?: simulatorReason
+        }
+    }
+}
+
 /// Change on the Display row: the screen area's choices for the display, each
 /// with a picture of where Android goes and a line, then every resolution, the
 /// sharpest first, with its pixels for the area ticked and its density, then
 /// "120 Hz" where the screen can show it at the display those choices give
-/// (`AppModel.highRefreshOffered(displaySize:)`). One Save keeps what was
+/// (`AppModel.highRefreshOffered(displaySize:)`), then, in a version that offers it, "Wide color", a switch
+/// that is dimmed with its reason where the release, the screen or the host cannot show it
+/// (`AppModel.wideColourUnavailable`). One Save keeps what was
 /// changed and nothing else; all take effect when the guest next starts (the
 /// sheet opens from Home, which shows only while no guest runs).
 struct DisplaySheet: View {
@@ -121,6 +150,8 @@ struct DisplaySheet: View {
     @State private var resolution: GuestDisplayScale?
     /// The "120 Hz" switch as picked; nil until it is touched.
     @State private var highRefresh: Bool?
+    /// The "Wide color" switch as picked; nil until it is touched.
+    @State private var wideColour: Bool?
     @State private var detent = PresentationDetent.large
     /// VoiceOver has run with the sheet up.
     @State private var voiceOverRan = false
@@ -155,7 +186,20 @@ struct DisplaySheet: View {
     /// A switch that is not drawn (the ticked choices give a display that cannot show 120 Hz, or the screen changed
     /// under the sheet) keeps what it was: what was switched before the row went is not written.
     private var highRefreshChanged: Bool { highRefreshOffered && shownHighRefresh != model.highRefreshOn }
-    private var changed: Bool { areaChanged || resolutionChanged || highRefreshChanged }
+    /// The "Wide color" switch as the sheet shows it: the pick where it can be changed, else the stored choice.
+    /// A touch made before the screen changed comes back when the window returns to a screen that shows it.
+    private var shownWideColour: Bool {
+        model.wideColourOffered ? wideColour ?? model.wideColourOn : model.wideColourOn
+    }
+    /// A switch that is dimmed (the screen the window moved to cannot show it) changes nothing: what was picked
+    /// before is not written, and the stored choice stays for the screen that can.
+    /// Whether the "Color" section is drawn: not in a version that does not offer wide color, and not on an iPad
+    /// app on a Mac or a Vision Pro, which has none to offer, as it has no "120 Hz" row.
+    private var showsWideColour: Bool { ![.version, .host].contains(model.wideColourUnavailable) }
+    private var wideColourChanged: Bool {
+        model.wideColourOffered && (wideColour ?? model.wideColourOn) != model.wideColourOn
+    }
+    private var changed: Bool { areaChanged || resolutionChanged || highRefreshChanged || wideColourChanged }
 
     var body: some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
@@ -163,7 +207,8 @@ struct DisplaySheet: View {
         // An iPad's sheet keeps the whole screen once VoiceOver ran with it up, as a phone's stays at full height.
         let page = voiceOver || (isPad && voiceOverRan)
         let height = Self.height(
-            areas: areas.count, resolutions: model.resolutionChoices.count, highRefresh: highRefreshOffered)
+            areas: areas.count, resolutions: model.resolutionChoices.count, highRefresh: highRefreshOffered,
+            wideColour: showsWideColour)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -178,6 +223,11 @@ struct DisplaySheet: View {
                         group { highRefreshRow() }
                             .padding(.top, 6)
                     }
+                    if showsWideColour {
+                        heading(WideColourWords.heading)
+                            .padding(.top, 14)
+                        group { wideColourRow() }
+                    }
                     Text(DisplayWords.footer)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -188,6 +238,8 @@ struct DisplaySheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            // The sheet goes on below its first screen on a phone: the bar flashes once as it opens.
+            .scrollIndicatorsFlash(onAppear: true)
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(DisplayWords.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -227,19 +279,25 @@ struct DisplaySheet: View {
         let choices = model.resolutionChoices
         let picked = resolutionChanged ? choices.scale(at: shownResolution) : nil
         let refresh = highRefreshChanged ? shownHighRefresh : nil
+        let colour = wideColourChanged ? shownWideColour : nil
         if let area, let baseline, let stored = ScreenArea.stored(picked: area, opened: baseline) {
             model.setScreenArea(stored)
         }
         if let picked { model.chooseResolution(picked) }
         if let refresh { model.setHighRefresh(refresh) }
+        if let colour { model.setWideColour(colour) }
     }
 
     /// The bar and the margins are 72 points, a heading 30, a screen area's row 84 and a resolution's 61, the
-    /// "120 Hz" row and its gap 66, and the footer with the bottom margin 50.
-    private static func height(areas: Int, resolutions: Int, highRefresh: Bool) -> CGFloat {
+    /// "120 Hz" row and its gap 66, the "Wide color" section (a heading 30 and its gap 14, and a row with its
+    /// note 66) 110, and the footer with the bottom margin 50, at the default text size; the sum grows with the
+    /// text size, to the cap.
+    private static func height(areas: Int, resolutions: Int, highRefresh: Bool, wideColour: Bool) -> CGFloat {
         let areaPart: CGFloat = areas > 0 ? 30 + CGFloat(areas) * 84 + 14 + 8 : 0
         let refreshPart: CGFloat = highRefresh ? 66 : 0
-        return min(72 + areaPart + 30 + CGFloat(resolutions) * 61 + refreshPart + 50, 820)
+        let colourPart: CGFloat = wideColour ? 110 : 0
+        let content = 72 + areaPart + 30 + CGFloat(resolutions) * 61 + refreshPart + colourPart + 50
+        return min(UIFontMetrics.default.scaledValue(for: content), 820)
     }
 
     private func heading(_ text: String) -> some View {
@@ -275,7 +333,8 @@ struct DisplaySheet: View {
             .disabled(!available)
             .accessibilityLabel(
                 "\(ScreenAreaWords.name(of: choice)), "
-                    + (available ? ScreenAreaWords.line(of: choice, on: display) : ScreenAreaWords.unavailable))
+                    + (available ? ScreenAreaWords.line(of: choice, on: display) : ScreenAreaWords.unavailable)
+            )
             // Voice Control matches what is drawn: "Tap Safe area" finds the row.
             .accessibilityInputLabels([ScreenAreaWords.name(of: choice)])
             .accessibilityAddTraits(choice == shown ? .isSelected : [])
@@ -283,7 +342,9 @@ struct DisplaySheet: View {
         }
     }
 
-    private func areaRow(_ choice: ScreenArea, on display: ScreenAreaDisplay, available: Bool, selected: Bool) -> some View {
+    private func areaRow(_ choice: ScreenArea, on display: ScreenAreaDisplay, available: Bool, selected: Bool)
+        -> some View
+    {
         // A row that cannot be picked has its picture and name dimmed, and not the line that says why.
         let dimmed = available ? 1.0 : 0.25
         return HStack(spacing: 16) {
@@ -321,6 +382,28 @@ struct DisplaySheet: View {
         .accessibilityInputLabels([HighRefreshWords.title])
     }
 
+    // MARK: Wide color
+
+    /// The switch is a pick like the others: Save keeps it, Cancel drops it. Where it cannot be changed it is
+    /// dimmed, shows the choice that is kept, and says why in the note's place.
+    private func wideColourRow() -> some View {
+        let unavailable = model.wideColourUnavailable
+        return OptionRow(
+            title: WideColourWords.title, symbol: "paintpalette",
+            detail: WideColourWords.line(unavailable: unavailable),
+            dimmed: unavailable != nil
+        ) {
+            Toggle(WideColourWords.title, isOn: Binding(get: { shownWideColour }, set: { wideColour = $0 }))
+                .labelsHidden()
+                .disabled(unavailable != nil)
+                .accessibilityIdentifier("display-wide-colour")
+        }
+        // The row is one accessibility element: dimmed as a whole, it is read as dimmed with its reason.
+        .disabled(unavailable != nil)
+        // Voice Control matches the name alone, as it is on the screen.
+        .accessibilityInputLabels([WideColourWords.title])
+    }
+
     // MARK: The resolution
 
     private func resolutionRows() -> some View {
@@ -334,12 +417,16 @@ struct DisplaySheet: View {
             let layout = model.resolutionLayout(of: choices.scale(at: index), points: points)
             let dotsPerInch = GuestDisplayLayout.dotsPerInch(
                 factor: choices.scale(at: index).resolved(nativeScale: choices.nativeScale) ?? 1)
-            Button { resolution = choices.scale(at: index) } label: {
-                resolutionRow(layout: layout, dotsPerInch: dotsPerInch, end: choices.end(at: index), selected: index == chosen)
+            Button {
+                resolution = choices.scale(at: index)
+            } label: {
+                resolutionRow(
+                    layout: layout, dotsPerInch: dotsPerInch, end: choices.end(at: index), selected: index == chosen)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(
-                ResolutionWords.spokenChoice(layout: layout, dotsPerInch: dotsPerInch, end: choices.end(at: index)))
+                ResolutionWords.spokenChoice(layout: layout, dotsPerInch: dotsPerInch, end: choices.end(at: index))
+            )
             .accessibilityAddTraits(index == chosen ? .isSelected : [])
             .accessibilityIdentifier("resolution-choice-\(index)")
         }

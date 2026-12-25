@@ -77,8 +77,12 @@ nonisolated struct GamepadReading: Equatable, Sendable {
             guard let button = state.buttons[element.name] else { continue }
             buttons[element] = Button(pressed: button.pressedInput.isPressed, value: button.pressedInput.value)
         }
-        if let stick = state.dpads[.leftThumbstick] { leftStick = GamepadStick(x: stick.xAxis.value, y: stick.yAxis.value) }
-        if let stick = state.dpads[.rightThumbstick] { rightStick = GamepadStick(x: stick.xAxis.value, y: stick.yAxis.value) }
+        if let stick = state.dpads[.leftThumbstick] {
+            leftStick = GamepadStick(x: stick.xAxis.value, y: stick.yAxis.value)
+        }
+        if let stick = state.dpads[.rightThumbstick] {
+            rightStick = GamepadStick(x: stick.xAxis.value, y: stick.yAxis.value)
+        }
         if let pad = state.dpads[.directionPad] {
             if pad.up.isPressed { directions.insert(.up) }
             if pad.down.isPressed { directions.insert(.down) }
@@ -209,7 +213,8 @@ nonisolated final class GameControllerEngines: HapticEngineSource, @unchecked Se
 
     func engine(for target: HapticTarget) throws -> CHHapticEngine {
         guard let (slot, locality) = target.controller, let resolve = lock.withLock({ resolver }),
-            let haptics = resolve(slot)?.haptics, let engine = haptics.createEngine(withLocality: Self.locality(locality))
+            let haptics = resolve(slot)?.haptics,
+            let engine = haptics.createEngine(withLocality: Self.locality(locality))
         else { throw CHHapticError(.notSupported) }
         // As the device's own engine (`DeviceHapticEngines`): haptics only, and
         // idle between tones.
@@ -341,6 +346,11 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
     /// of the controller queue that began in an earlier count reads states
     /// from before that transition, and `drain` does not pass them on.
     private var epoch: UInt64 = 0
+    /// Who has the Home button (`GamepadHomeClaim`), under `lock`.
+    private var homeClaim = GamepadHomeClaim()
+    private var homePressed: (@Sendable () -> Void)?
+    private var controllersChanged: (@Sendable (Bool) -> Void)?
+    private var kindsChanged: (@Sendable ([GamepadControllerKind]) -> Void)?
     private var observers: [NSObjectProtocol] = []
     private var batteryTimer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "guest-game-controllers", qos: .userInteractive)
@@ -425,13 +435,55 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
     /// connected to again.
     func restart() { session.restart() }
 
+    /// The application claims Home for a question on its screen (or gives it
+    /// back): a press that begins while it is claimed is not the guest's, and
+    /// `pressed` is called on the main queue for it, once. A claim made with
+    /// no handler takes presses and tells nobody.
+    func claimHome(_ claimed: Bool, pressed: (@Sendable () -> Void)? = nil) {
+        lock.withLock {
+            homeClaim.setClaimed(claimed)
+            homePressed = claimed ? pressed : nil
+        }
+    }
+
+    /// Whether a controller is connected, said on the main queue whenever that changes.
+    func onControllersChanged(_ handler: (@Sendable (Bool) -> Void)?) {
+        lock.withLock { controllersChanged = handler }
+    }
+
+    var hasControllers: Bool { !table.isEmpty }
+
+    /// Which controllers are connected, said on the main queue now and whenever that changes.
+    func onControllerKindsChanged(_ handler: (@Sendable ([GamepadControllerKind]) -> Void)?) {
+        lock.withLock { kindsChanged = handler }
+        announceControllers()
+    }
+
+    private var controllerKinds: [GamepadControllerKind] {
+        table.all.map {
+            GamepadControllerKind(name: $0.controller.vendorName ?? "", category: $0.controller.productCategory)
+        }
+    }
+
+    private func announceControllers() {
+        let (handler, kindsHandler) = lock.withLock { (controllersChanged, kindsChanged) }
+        let present = hasControllers
+        if let handler { DispatchQueue.main.async { handler(present) } }
+        if let kindsHandler {
+            let kinds = controllerKinds
+            DispatchQueue.main.async { kindsHandler(kinds) }
+        }
+    }
+
     // MARK: Looking
 
     private func startLooking() {
-        let connect = center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] note in
+        let connect = center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) {
+            [weak self] note in
             if let controller = note.object as? GCController { self?.attach(controller) }
         }
-        let disconnect = center.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) { [weak self] note in
+        let disconnect = center.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) {
+            [weak self] note in
             if let controller = note.object as? GCController { self?.detach(controller) }
         }
         lock.withLock { observers = [connect, disconnect] }
@@ -463,7 +515,8 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
         let name = controller.vendorName ?? ""
         let family = GamepadInputMapper.family(productCategory: controller.productCategory, name: name)
         let description = GamepadController(
-            id: entry.id, family: family, name: name, elements: GamepadInputMapper.elements(of: controller.physicalInputProfile),
+            id: entry.id, family: family, name: name,
+            elements: GamepadInputMapper.elements(of: controller.physicalInputProfile),
             haptics: GamepadInputMapper.haptics(controller.haptics?.supportedLocalities))
         let live = controller.input
         live.queue = queue
@@ -477,8 +530,12 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
             guard let self, let live = input as? GCControllerLiveInput else { return }
             drain(live, id: id)
         }
+        // iOS calls the handler as an empty queue fills: states that it queued
+        // before there was a handler would never be read, nor any after them.
+        queue.async { [weak self] in self?.drain(live, id: id) }
         log("controller \(id) connected: \(name), \(family)")
         scheduleBatteryReads()
+        announceControllers()
     }
 
     /// A controller is gone: its device, its input handler and its slot.
@@ -489,13 +546,16 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
         // the controller next, or the host application might use it itself.
         if takesSystemGestures { Self.setSystemGestures(.enabled, on: controller) }
         session.disconnect(id: entry.id)
+        lock.withLock { homeClaim.forget(controller: entry.id) }
         log("controller \(entry.id) disconnected")
         if table.isEmpty { cancelBatteryReads() }
+        announceControllers()
     }
 
     /// What iOS does with the buttons it keeps for its own gestures on a
     /// controller: Home, Menu, Options and Share.
-    private static func setSystemGestures(_ state: GCControllerElement.SystemGestureState, on controller: GCController) {
+    private static func setSystemGestures(_ state: GCControllerElement.SystemGestureState, on controller: GCController)
+    {
         for element in [GamepadReading.Element.home, .menu, .options, .share] {
             controller.physicalInputProfile.buttons[element.name.rawValue]?.preferredSystemGestureState = state
         }
@@ -516,7 +576,9 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
         while let state = readState(live) {
             lock.withLock {
                 guard epoch == read else { return }
-                session.submit(state, for: id)
+                let routed = homeClaim.route(state, controller: id)
+                session.submit(routed.state, for: id)
+                if routed.pressed, let handler = homePressed { DispatchQueue.main.async(execute: handler) }
             }
         }
     }

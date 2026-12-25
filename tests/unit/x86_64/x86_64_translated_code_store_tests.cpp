@@ -71,6 +71,8 @@ void proof_and_mode()
 	page[31] ^= 1;
 	request.mode = 1ULL << 32;
 	require(!store.lookup(request, page, copy, unit, placement), "mode mismatch reused code");
+	request.mode = 1;
+	require(!store.lookup(request, page, copy, unit, placement), "32-bit code got 64-bit code");
 	request.mode = 0;
 	request.config.Words[2] = 1;
 	require(!store.lookup(request, page, copy, unit, placement), "configuration mismatch reused code");
@@ -93,6 +95,24 @@ void proof_and_mode()
 	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
 	require(store.lookup(request, page, copy, unit, placement) && unit.Bytes.size() == 1 &&
 		unit.Bytes.front().Offset == 31, "capture reuse retained the previous decode");
+	request.mode = 0;
+	require(!store.lookup(request, page, copy, unit, placement), "64-bit code got 32-bit code");
+	/* A unit FEX could not place again is not kept: one without the shared
+	 * stubs, or entered outside its code. */
+	request = {0x5010, 0, {}};
+	store.compiled(request, page, reads, {4, false, {}, code}, recorded);
+	store.compiled(request, page, reads, {64, true, {}, code}, recorded);
+	store.compiled(request, page, reads, {6, true, {}, code}, recorded);
+	require(!store.lookup(request, page, copy, unit, placement), "a unit that cannot be placed was kept");
+	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
+	require(store.lookup(request, page, copy, unit, placement), "a unit that can be placed was not kept");
+	/* One that observed no byte would be served to any page. */
+	StoreReadRecord nothing;
+	nothing.Observe(4, 7);
+	nothing.Read.reset();
+	request = {0x6020, 0, {}};
+	store.compiled(request, page, nothing, {4, true, {}, code}, recorded);
+	require(!store.lookup(request, page, copy, unit, placement), "a unit with nothing to prove was kept");
 	std::puts("translated store proof, mode and configuration passed");
 }
 
@@ -195,17 +215,17 @@ void geometry()
 	const auto stock = jit::plan_jit_cache(400 * mib, 6, 256 * mib, false);
 	const auto many = jit::plan_jit_cache(272 * mib, 32, 256 * mib);
 	const auto many_stock = jit::plan_jit_cache(272 * mib, 32, 256 * mib, false);
-	require(small.geometry.code_buffer_bytes == 4640 * kib && small.store_bytes == 0,
+	require(small.geometry.code_share_bytes == 4640 * kib && small.store_bytes == 0,
 		"small class paid for the store");
-	require(below_floor.store_bytes == 0 && funded.geometry.code_buffer_bytes == 5616 * kib &&
+	require(below_floor.store_bytes == 0 && funded.geometry.code_share_bytes == 5616 * kib &&
 		funded.store_bytes == 64 * mib + 768 * kib, "the first funded class changed");
-	require(phone.geometry.code_buffer_bytes == 9392 * kib && phone.geometry.spaces_per_executor == 4 &&
+	require(phone.geometry.code_share_bytes == 9392 * kib && phone.geometry.awake_spaces_per_executor == 4 &&
 		phone.geometry.lookup_l1_entries == 32768 && phone.store_bytes == 64 * mib + 768 * kib,
 		"400 MiB class changed geometry");
-	require(stock.store_bytes == 0 && stock.geometry.code_buffer_bytes == 11408 * kib,
+	require(stock.store_bytes == 0 && stock.geometry.code_share_bytes == 11408 * kib,
 		"stock geometry did not keep the full budget");
 	require(many.store_bytes == 0 && many.geometry == many_stock.geometry &&
-		many_stock.geometry.executable_bytes() == 154 * mib,
+		many_stock.geometry.executable_bytes() == 122 * mib,
 		"32 carriers at the funding floor paid for the store below 70% executable room");
 	require(phone.geometry.total_bytes() + phone.store_bytes <= 400 * mib,
 		"the phone geometry overspent its class");

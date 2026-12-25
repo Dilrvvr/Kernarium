@@ -58,15 +58,27 @@ private prefix on `PKG_CONFIG_PATH`: the pinned `venus-protocol` checkout, and t
 ## Relocatable guest runtime
 
 `build-runtime.py` builds the runtime's components from the generated series in
-the Debian root whose libraries they link, with no network. It gives Mesa the
-pinned Venus protocol build's paired generated headers and pkg-config metadata,
-and installs only the Wayland protocol XML and pkg-config metadata from
-`archives.tsv` in a private build-only prefix. Mesa generates its own protocol
-bindings with the Debian scanner. The builder then runs
+the Debian or Arch root whose libraries they link, with no network. It gives
+Mesa the pinned Venus protocol build's paired generated headers and pkg-config
+metadata, and installs only the Wayland protocol XML and pkg-config metadata
+from `archives.tsv` in a private build-only prefix. Mesa generates its own
+protocol bindings with the root's scanner. The builder then runs
 `stage-runtime.py`, which stages an architecture's guest runtime and receipt
 (without CTS or image identity) against a target distribution base root.
 `install-runtime.py` authenticates every file before modifying a target image,
 removes other ICD manifests so software drivers cannot mask Venus failures,
 refuses unresolved dynamic dependencies, and writes
 `/usr/share/uml-vulkan/guest-runtime.json`. `architecture_profile()` in
-`seal-in-vm.py` owns the per-architecture layout.
+`seal-in-vm.py` owns the per-architecture layout: `--layout debian` (the
+default) keeps libraries in the multiarch `usr/lib/<triplet>` and reads the
+root's dpkg database, `--layout arch` keeps them in `usr/lib` and reads
+pacman's. The receipt's architecture records an Arch layout, which
+`install-runtime.py` follows and refuses to install under another.
+
+An Arch amd64 root also carries an i386 runtime for 32-bit programs, built from
+the same sources and series with `gcc -m32` (`--architecture i386 --layout
+arch`) into `usr/lib32`, with its own receipt and
+`/usr/share/uml-vulkan/guest-runtime-i386.json`. It has no Vulkan loader of its
+own, the image supplies `lib32-vulkan-icd-loader`, and it leaves `usr/share` to
+the amd64 runtime, so `install-runtime.py` installs it after that one and only
+if those files are byte for byte what its build made.

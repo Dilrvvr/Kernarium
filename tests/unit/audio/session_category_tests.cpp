@@ -9,6 +9,7 @@ namespace {
 
 using uml::audio::session::Category;
 using uml::audio::session::categoryPlan;
+using uml::audio::session::idlePlan;
 using uml::testing::require;
 namespace option = uml::audio::session::option;
 
@@ -29,6 +30,26 @@ void playbackOnlyKeepsA2dp()
         require(plan.options == 0,
             "playback alone sets no option: no hands-free, no recording");
     }
+}
+
+// Mixing is the one thing the application's word changes, and only for
+// playback alone: a recording mixes either way.
+void playbackMixesExactlyWithTheLevel()
+{
+    for (const bool bluetoothInput : {true, false}) {
+        const auto mixing = categoryPlan(false, bluetoothInput, true);
+        require(mixing.category == Category::playback &&
+                mixing.options == option::mixWithOthers,
+            "playback with the level mixes, and sets nothing else");
+        require(categoryPlan(false, bluetoothInput, false) ==
+                categoryPlan(false, bluetoothInput),
+            "playback without the level is the plan it was");
+        require(categoryPlan(true, bluetoothInput, true) ==
+                categoryPlan(true, bluetoothInput, false),
+            "a recording's plan does not depend on the level");
+    }
+    require(idlePlan() == categoryPlan(false, true, true),
+        "the idle plan is what a client that mixes would ask for");
 }
 
 // While the guest records, a Bluetooth headset may be the input: the
@@ -74,6 +95,20 @@ void recordingWithoutBluetoothInputKeepsTheBuiltInMicrophone()
         "the fallback does not ask for high-quality recording");
 }
 
+// What a session left in play-and-record with no client is set to: playback, so
+// that nothing that activates it again reaches a headset's hands-free profile,
+// and mixing, so that another app's audio goes on.
+void idleIsPlaybackThatMixes()
+{
+    const auto plan = idlePlan();
+    require(plan.category == Category::playback,
+        "idle uses the playback category");
+    require(plan.options == option::mixWithOthers,
+        "idle mixes with other audio and allows nothing else");
+    require(plan != categoryPlan(false),
+        "idle is not the plan of a client's playback, which does not mix");
+}
+
 // The bits are the SDK's AVAudioSessionCategoryOptions values (audio_session.mm
 // checks each at compile time), so the whole mask is what the system receives.
 void masksAreTheSystemsValues()
@@ -89,9 +124,11 @@ void masksAreTheSystemsValues()
 int main()
 {
     playbackOnlyKeepsA2dp();
+    playbackMixesExactlyWithTheLevel();
     recordingAllowsTheHeadsetMicrophone();
     recordingKeepsTheRestOfTheConfiguration();
     recordingWithoutBluetoothInputKeepsTheBuiltInMicrophone();
+    idleIsPlaybackThatMixes();
     masksAreTheSystemsValues();
     return 0;
 }

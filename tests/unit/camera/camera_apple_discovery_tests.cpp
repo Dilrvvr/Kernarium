@@ -6,6 +6,7 @@
 #include "frame_bytes.hpp"
 #include "require.hpp"
 
+#include <algorithm>
 #include <set>
 #include <string>
 
@@ -65,8 +66,7 @@ int main()
     require(!camera->hostModel().empty());
     // The system's camera states the working storage its photo pipeline holds, which the reserve counts.
     require(camera->stillWorkingBytesPerPixel() == systemCameraStillWorkingBytesPerPixel, "the system camera's working storage");
-    require(camera->turnedStillWorkingBytesPerPixel() == systemCameraTurnedStillWorkingBytesPerPixel,
-            "and the encoder's, for a still it turns half around");
+    require(camera->turnedStillWorkingBytesPerPixel() == 0, "and no encoder's: a Mac's camera takes every still as the system's own file");
     std::set<std::string> identifiers;
     for (const auto& info : cameras) {
         require(!info.identifier.empty() && identifiers.insert(info.identifier).second);
@@ -118,7 +118,15 @@ int main()
                 "a published camera's zoom range is [1, maximum]");
         if (described.anchor) {
             const float advised = described.info.captureFormats[*described.anchor].recommendedZoomMaximum;
-            if (advised > 0) require(described.info.zoomMaximum == advised, "a camera zooms up to the system's recommendation");
+            // A camera whose array the device made smaller than the sensor's zooms only as far as that array honours.
+            const auto& platform = cameras[described.platformIndex];
+            const bool fitted = described.info.pixelArrayWidth != platform.pixelArrayWidth ||
+                described.info.pixelArrayHeight != platform.pixelArrayHeight;
+            const float honoured = fitted ? uml::camera::maximumZoomOfPixelArray(described.info.pixelArrayWidth, described.info.pixelArrayHeight)
+                                          : advised;
+            if (advised > 0)
+                require(described.info.zoomMaximum == std::min(advised, std::max(honoured, described.info.zoomMinimum)),
+                        "a camera zooms up to the system's recommendation, or as far as its fitted array honours");
             else require(described.info.zoomMaximum <= cameras[described.platformIndex].zoomMaximum,
                          "a camera with no recommendation zooms no further than the device does");
         }

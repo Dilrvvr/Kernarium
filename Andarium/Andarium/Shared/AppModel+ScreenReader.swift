@@ -22,7 +22,7 @@ protocol ScreenReaderStandIn: AnyObject {
 /// action: the switch in Settings or Turn On on the card.
 extension AppModel {
     /// Whether the session offers the screen reader: a normal run, whose
-    /// Android the runtime's adb channel reaches. Recovery has none.
+    /// Android the runtime's adb channel reaches. Recovery runs no Android.
     var offersScreenReader: Bool {
         guard capabilities.screenReader, case .running(.normal) = phase else { return false }
         return true
@@ -60,6 +60,28 @@ extension AppModel {
             && session.reader.canChange(channelBusy: screenReaderChannelBusy, choices: screenReaderChoices)
     }
 
+    /// VoiceOver's action that switches Android's screen reader, on Android's
+    /// screen and on the Settings key: which way, and its name; nil where the
+    /// switch would not take, and without VoiceOver, so that Switch Control
+    /// lists none.
+    var screenReaderAction: (turningOn: Bool, name: String)? {
+        guard voiceOverIsOn, screenReaderCanChange else { return nil }
+        let on = !session.reader.isOn
+        return (on, ScreenReaderWords.actionName(turningOn: on))
+    }
+
+    /// That action: the switch in Settings, pressed from where the person is,
+    /// which says that the change is under way as the line under the switch
+    /// shows it.
+    func switchScreenReaderFromAction(_ on: Bool) {
+        let words = on ? ScreenReaderWords.turningOn : ScreenReaderWords.turningOff
+        guard session.reader.changing == nil else {
+            if session.reader.changing == on { announce(words) }
+            return
+        }
+        setScreenReader(on, saying: words)
+    }
+
     // MARK: Reading
 
     /// Reads Android's state, so the switch and the display show what Android's
@@ -81,6 +103,7 @@ extension AppModel {
         }
         guard session === current, offersScreenReader else { return }
         if reader.apply(read: answer, ticket) {
+            updateOutputMix()
             if let answer { rememberScreenReader(answer, previous: previous) }
             evaluateScreenReaderCard()
         }
@@ -100,7 +123,9 @@ extension AppModel {
             // that was turned on in its place; it is told again once it runs by
             // itself.
             if noticed.lastReaders.isEmpty { noticed.lastReaders = choices.lastReaders }
-            if state.otherReaderIsOn, !state.talkBackIsOn, choices.lastReaders.contains(where: state.enabledServices.contains) {
+            if state.otherReaderIsOn, !state.talkBackIsOn,
+                choices.lastReaders.contains(where: state.enabledServices.contains)
+            {
                 reader.recordedMissed = false
             }
         }
@@ -139,8 +164,27 @@ extension AppModel {
             startScreenReaderWatch()
         } else {
             session.reader.stop()
-            session.reader.card = nil
+            session.reader.dropCard()
+            // Nothing is being spoken: a change that waits, for its words or
+            // out the hand-over, goes on.
+            session.reader.endWait?()
         }
+        updateOutputMix()
+    }
+
+    /// Whether the guest's playback is to mix with other audio has been
+    /// decided again (`AudioOutputMix`); the runtime is told when it changed.
+    /// Every change of its inputs calls this, the hand-over's before
+    /// Android's reader is turned on.
+    func updateOutputMix() {
+        guard let driver else { return }
+        let reader = session.reader
+        let mix = AudioOutputMix(
+            voiceOver: voiceOverRunning(), reader: reader.isOn, handingOver: reader.handingOver,
+            mediaPlays: driver.androidMediaPlays)
+        guard mix != toldOutputMix, toldOutputMix != nil || mix == .on else { return }
+        toldOutputMix = mix
+        driver.setAudioOutputMix(mix)
     }
 
     /// The first thing a run does about the screen reader: nothing without
@@ -167,7 +211,15 @@ extension AppModel {
     /// that writes it. A reader whose package is gone is forgotten: from the
     /// switch TalkBack is turned on instead; from the card (`fromCard`),
     /// which offered that reader, nothing is, and the card asks about TalkBack.
-    func setScreenReader(_ on: Bool, fromCard: Bool = false) {
+    ///
+    /// VoiceOver and Android's reader do not speak at once: what VoiceOver has
+    /// to say, `words` and the news that the reader is on, comes before the
+    /// change (`speakBeforeChange`), and that it is off after the reader's own
+    /// last words. A turn-on that VoiceOver was told of makes the display the
+    /// touch area (`ScreenReaderSession.handingOver`) and waits `handOverWait`
+    /// more; VoiceOver turned off ends that wait, and the display takes
+    /// touches again at once.
+    func setScreenReader(_ on: Bool, fromCard: Bool = false, saying words: String? = nil) {
         guard offersScreenReader, spacePause == nil, !screenReaderChannelBusy else { return }
         let current = session
         let reader = current.reader
@@ -180,7 +232,7 @@ extension AppModel {
         // A screen reader that is on and cannot be told from the other
         // services is turned off in Android's own page.
         guard state.isOn != on,
-              !(state.isOn && state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders))
+            !(state.isOn && state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders))
         else { return }
         let talkBack = [state.installedService ?? ScreenReader.services[0]]
         // The services the change is about: the ones to turn on, or the other
@@ -203,6 +255,29 @@ extension AppModel {
         // waits for Android.
         reader.run { [weak self] in
             guard let self, session === current, !Task.isCancelled else { return }
+            let told = await speakBeforeChange(turningOn: on, words, in: reader)
+            guard session === current, !Task.isCancelled else { return }
+            // VoiceOver lands on the direct-touch area and iOS says how to use
+            // it, and reports no end of that: the display is the area first,
+            // so that Android's reader does not speak over it.
+            if on, told != .nothing, voiceOverRunning() {
+                reader.beginHandOver()
+                updateOutputMix()
+                await waitOutHandOver(in: reader)
+                guard session === current, !Task.isCancelled else { return }
+                // VoiceOver was turned off: the person was told that Android's
+                // reader is on, so it is turned on, with no card left.
+                if !voiceOverRunning() {
+                    reader.dropCard()
+                    reader.endHandOver()
+                    updateOutputMix()
+                }
+            }
+            // What the press was checked for may have changed while VoiceOver spoke.
+            if let reason = reasonNotToChangeScreenReader {
+                failScreenReader(reader, turningOn: on, reason: reason)
+                return
+            }
             do {
                 var removed = services
                 var after: ScreenReaderState
@@ -215,6 +290,8 @@ extension AppModel {
                         // Nothing was turned on: the card goes on, asking about
                         // TalkBack now.
                         reader.finishChange(state)
+                        reader.restoreHandOverCard()
+                        updateOutputMix()
                         announce(screenReaderCardTitle)
                         return
                     }
@@ -247,13 +324,15 @@ extension AppModel {
                 // A reader that is on and cannot be told from the other
                 // services is left to Android's own page; what this change
                 // took out is gone.
-                let leftOn = !on && after.isOn && !after.talkBackIsOn
+                let leftOn =
+                    !on && after.isOn && !after.talkBackIsOn
                     && removed.allSatisfy { !after.enabledServices.contains($0) }
                 // Android shows what was asked, its list and its switch in
                 // agreement; the command ended well otherwise too, and a
                 // half-made change is not one.
                 guard (after.isOn == on || leftOn), after.isConsistent else {
                     reader.finishChange(after)
+                    updateOutputMix()
                     // The reader on record did not bind: the next turn-on is
                     // TalkBack's, so that a person who cannot see is not left
                     // asking for it.
@@ -265,33 +344,117 @@ extension AppModel {
                     // still has TalkBack.
                     let didntStart = missed && after.bootCompleted && after.isInstalled
                     failScreenReader(
-                        reader, turningOn: on, reason: didntStart ? ScreenReaderWords.didntStart : ScreenReaderWords.notReady)
+                        reader, turningOn: on,
+                        reason: didntStart ? ScreenReaderWords.didntStart : ScreenReaderWords.notReady)
                     return
                 }
+                // Before the display becomes a direct-touch element, where VoiceOver lands.
+                if on, told == .heard { reader.keepDisplayQuiet(for: handOverQuiet) }
                 reader.finishChange(after)
+                updateOutputMix()
                 // What a turn-on made is the reader in use, or TalkBack; a turn-off
                 // leaves nothing to learn that a later reading would not.
                 if on { rememberScreenReader(after) }
                 if on {
-                    // The way back is said with the news, once. While the run's
-                    // start sentence is spoken it is not said over it: the
-                    // sentence's end reads again, and says it as at a start.
-                    if !reader.runStartAnnouncing {
+                    // The way back is said with the news, once: before the change,
+                    // or, where VoiceOver was off then, now. While the run's start
+                    // sentence is spoken it is not said over it: the sentence's
+                    // end reads again, and says it as at a start.
+                    if told != .nothing {
+                        reader.toldOn = true
+                    } else if !reader.runStartAnnouncing {
                         reader.toldOn = true
                         announce(ScreenReaderWords.announcement(on: true, edge: session.keysEdge), highPriority: true)
                     }
-                } else if leftOn {
-                    announce(ScreenReaderWords.turnOffInAndroid)
-                } else {
-                    announce(ScreenReaderWords.announcement(on: false, edge: session.keysEdge))
                 }
                 evaluateScreenReaderCard()
+                guard !on else { return }
+                if voiceOverRunning() {
+                    try? await Task.sleep(for: handBackPause)
+                    // Another change, or Android, has made it untrue meanwhile.
+                    guard session === current, !Task.isCancelled, reader.changing == nil, reader.isOn == after.isOn
+                    else { return }
+                }
+                announce(
+                    leftOn
+                        ? ScreenReaderWords.turnOffInAndroid
+                        : ScreenReaderWords.announcement(on: false, edge: session.keysEdge))
             } catch {
                 guard session === current, !Task.isCancelled, !(error is CancellationError) else { return }
                 failScreenReader(reader, turningOn: on, reason: error.localizedDescription)
                 await refreshScreenReader()
             }
         }
+    }
+
+    /// Why a change that waited for VoiceOver cannot be made any more, in Settings' words; nil where it can.
+    private var reasonNotToChangeScreenReader: String? {
+        if screenReaderChannelBusy { return ScreenReaderWords.waitsForTransfer }
+        return offersScreenReader && spacePause == nil ? nil : ScreenReaderWords.notReady
+    }
+
+    /// What VoiceOver was told before a change.
+    private enum ToldBeforeChange {
+        /// Nothing: VoiceOver is off, or the change has no words to go before it.
+        case nothing
+        /// The words were given to VoiceOver, which did not say that it spoke them to their end.
+        case said
+        /// The words were spoken to their end.
+        case heard
+    }
+
+    /// Says what comes before a change, each to its end: `words`, then, before a turn-on, that Android's reader is on
+    /// and how to come back. The reader speaks its first words a few seconds after the change, and its last ones as it
+    /// goes, so VoiceOver has finished by then. The run's start sentence is not cut off: it is waited for first.
+    private func speakBeforeChange(
+        turningOn on: Bool, _ words: String?, in reader: ScreenReaderSession
+    ) async -> ToldBeforeChange {
+        guard voiceOverRunning(), on || words != nil else { return .nothing }
+        if reader.runStartAnnouncing {
+            for await announcing in Observations({ reader.runStartAnnouncing }) where !announcing { break }
+        }
+        let news = on ? ScreenReaderWords.announcement(on: true, edge: session.keysEdge) : nil
+        let deadline = ContinuousClock.now + handOverBound
+        var told = ToldBeforeChange.nothing
+        for text in [words, news].compactMap(\.self) {
+            // Turned off meanwhile, VoiceOver has not been told the rest.
+            guard voiceOverRunning(), !Task.isCancelled else { return .nothing }
+            told = await speakToEnd(text, by: deadline, in: reader) ? .heard : .said
+        }
+        return told
+    }
+
+    /// Says `text` at high priority and waits until VoiceOver reports its end, until `deadline` at most; it does not
+    /// wait on once VoiceOver is turned off or the session ends. Returns whether it was spoken to its end.
+    private func speakToEnd(
+        _ text: String, by deadline: ContinuousClock.Instant, in reader: ScreenReaderSession
+    ) async -> Bool {
+        let (ends, end) = AsyncStream<Bool>.makeStream()
+        reader.endWait = { end.yield(false) }
+        defer { reader.endWait = nil }
+        handOverAnnouncer(text) { end.yield($0) }
+        let limit = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            end.yield(false)
+        }
+        defer { limit.cancel() }
+        for await heard in ends { return heard }
+        return false
+    }
+
+    /// Waits `handOverWait`, or until VoiceOver is turned off or the session
+    /// ends.
+    private func waitOutHandOver(in reader: ScreenReaderSession) async {
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        reader.endWait = { end.yield() }
+        defer { reader.endWait = nil }
+        let wait = handOverWait
+        let limit = Task {
+            try? await Task.sleep(for: wait)
+            end.yield()
+        }
+        defer { limit.cancel() }
+        for await _ in ends { return }
     }
 
     /// A fresh read of Android's state, through the runtime or, in the
@@ -316,6 +479,7 @@ extension AppModel {
 
     private func failScreenReader(_ reader: ScreenReaderSession, turningOn on: Bool, reason: String) {
         reader.failChange(turningOn: on, reason: reason)
+        updateOutputMix()
         announce(ScreenReaderWords.changeFailure(turningOn: on, reason: reason))
     }
 
@@ -323,6 +487,8 @@ extension AppModel {
     /// that arrives after the session ended is not the next session's.
     func openAccessibilitySettings() {
         guard offersScreenReader, spacePause == nil, let driver else { return }
+        // The page is where VoiceOver goes next, not the key that opened Settings.
+        settingsOpensPageOnDisplay()
         let current = session
         current.reader.run { [weak self] in
             guard let self, session === current, !Task.isCancelled else { return }
@@ -350,7 +516,8 @@ extension AppModel {
         // Before Android has booted its settings say nothing of a reader.
         guard let state = reader.state, state.bootCompleted else { return }
         // The card waits for the run's start sentence: its focus would cut it.
-        let canShow = spacePause == nil && busy == nil && sheet == nil && reader.settingsOpen == 0
+        let canShow =
+            spacePause == nil && busy == nil && sheet == nil && reader.settingsOpen == 0
             && reader.card == nil && !reader.runStartAnnouncing
         if state.isOn {
             if reader.card == .ask { reader.card = nil }
@@ -376,12 +543,31 @@ extension AppModel {
     }
 
     private func present(_ card: ScreenReaderSession.Card, in reader: ScreenReaderSession) {
+        displayCovered()
         reader.card = card
         reader.cardFailure = nil
         if card == .unavailable { reader.toldMissing = true }
         // VoiceOver lands on the card's title and reads on from it: the card
         // takes the focus once it is on screen (`ScreenReaderCard`), where a
         // screen change posted now would find the display still first.
+    }
+
+    /// VoiceOver's "Power menu" on a Power key while Android's screen reader is off: Android's menu would open with
+    /// nothing that reads it, so the card that offers the reader comes instead, whatever was answered to it before,
+    /// and the action is used again once the reader is on. Says whether it took the menu's place; in every other case
+    /// the menu opens as ever.
+    func offerScreenReaderForPowerMenu() -> Bool {
+        let reader = session.reader
+        guard voiceOverRunning(), offersScreenReader, let state = reader.state, state.bootCompleted,
+            state.isInstalled, !state.isOn
+        else { return false }
+        if reader.changing == true {
+            announce(ScreenReaderWords.turningOn)
+            return true
+        }
+        guard spacePause == nil, busy == nil, sheet == nil, reader.settingsOpen == 0 else { return false }
+        present(.ask, in: reader)
+        return true
     }
 
     /// Turn On on the card; the card goes when the screen reader is on, and
@@ -430,7 +616,16 @@ extension AppModel {
     /// for the sentence: VoiceOver does not speak it.
     func announceRunStart(_ phase: Phase) {
         VoiceOver.screenChanged()
-        guard let words = RootView.spoken(phase), voiceOverRunning() else { return }
+        guard let words = RootView.spoken(phase, keyBar: keyBarApplies), voiceOverRunning() else { return }
+        holdForRunSentence(words)
+    }
+
+    /// Says one of the run's two sentences (the run's start, and the key bar's coming up in a run under
+    /// way) at high priority and holds back what would cut it: the card that asks about Android's screen
+    /// reader, the news that it is on, Android's alert, and the display's focus, until the sentence's
+    /// end is reported or `runStartBound` passes. Each sentence has its own hold; a later one replaces
+    /// an earlier one's.
+    func holdForRunSentence(_ words: String) {
         let current = session
         let reader = current.reader
         reader.runStartGeneration += 1
@@ -440,7 +635,8 @@ extension AppModel {
         // off meanwhile) does not keep an ended session alive.
         let release: @MainActor () -> Void = { [weak self, weak current, weak reader] in
             guard let self, let current, let reader, current === self.session, !reader.ended,
-                  reader.runStartAnnouncing, reader.runStartGeneration == generation else { return }
+                reader.runStartAnnouncing, reader.runStartGeneration == generation
+            else { return }
             reader.runStartAnnouncing = false
             evaluateScreenReaderCard()
         }
@@ -452,14 +648,26 @@ extension AppModel {
         }
     }
 
-    /// Whether VoiceOver's focus may go to the display's direct-touch element:
-    /// the run shows it with nothing over it, and the sentence of the run's
-    /// start has been spoken.
-    var displayMayTakeFocus: Bool {
+    /// The run shows Android's screen with nothing over it (Settings' sheet counts until it starts to go) and
+    /// no text message bar is open, and the sentence of the run's start has been spoken: the display's
+    /// direct-touch element is where VoiceOver's focus goes as it appears or as the cover goes.
+    var displayUncovered: Bool {
         guard case .running = phase else { return false }
+        return !session.reader.runStartAnnouncing && !guestPictureUnderModal && !session.textMessage.isOpen
+    }
+
+    /// Whether VoiceOver's focus may go to the display's direct-touch element: the display is uncovered
+    /// and the focus is not being taken to the bar's Settings key (`KeyBarFocusReturn`).
+    var displayMayTakeFocus: Bool { displayUncovered && !session.reader.focusKeptOnKeyBar }
+
+    /// VoiceOver turned off: nothing is being spoken, so nothing waits for it.
+    func endRunSentenceHold() {
         let reader = session.reader
-        return !reader.runStartAnnouncing && reader.card == nil && reader.settingsOpen == 0
-            && busy == nil && sheet == nil && spacePause == nil && alert == nil
+        reader.runStartGeneration += 1
+        if reader.runStartAnnouncing {
+            reader.runStartAnnouncing = false
+            evaluateScreenReaderCard()
+        }
     }
 
     /// What VoiceOver is told of its own accord (`announcer` is a test's). At
@@ -499,6 +707,7 @@ extension AppModel {
     func settingsOpened() -> ScreenReaderSession {
         let reader = session.reader
         reader.settingsOpen += 1
+        displayCovered()
         return reader
     }
 

@@ -5,16 +5,19 @@
  * it, where one blessed executable region is a fixed budget and every FEXCore
  * structure must fit the process's cache budget (runtime/guest_memory_budget.hpp,
  * x86_jit_cache_budget). The budget is one whole-process figure; each vCPU's
- * engine takes an equal share, which holds at most
- * `spaces_per_executor` address-space contexts, each with a code buffer of a
- * fixed size that starts over in place when it fills, a software TLB, a
- * lookup cache of a bounded first level and the metadata of its translations.
- * Every figure the derivation takes is a named limit below, and the engine
- * enforces each one (fex_engine.hpp: FexEngineOptions).
+ * engine takes an equal share, which holds one pool of translated code that
+ * all its address-space contexts share and give up a segment at a time, and
+ * for each context a software TLB and a lookup cache of a bounded first
+ * level, which only the most recently run keep. Every figure the derivation
+ * takes is a named limit below, and the engine enforces each one
+ * (fex_engine.hpp: FexEngineOptions).
  *
- * The macOS engine keeps FEXCore's own sizes. On macOS the same plan
- * determines whether to fund a separate translated-code store. */
+ * The iOS device takes the region and the macOS x86-64 product takes the same
+ * plan on its write window. Any other build that keeps a window (the unit
+ * trees') runs FEXCore's own sizes and takes from the plan only whether to
+ * fund a translated-code store. */
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -30,62 +33,70 @@ inline constexpr std::size_t executable_granule_bytes = 16U * 1024U;
  * kernel's CONFIG_NR_CPUS. */
 inline constexpr unsigned maximum_executors = 64;
 
-/* The address-space contexts one vCPU's engine keeps translations for: the
- * most it holds at once, and the fewest a budget too small for the most is
- * divided into. An engine that needs one more releases the least recently
- * used. */
-inline constexpr std::size_t maximum_spaces_per_executor = 4;
-inline constexpr std::size_t minimum_spaces_per_executor = 2;
+/* The address-space contexts one vCPU's engine keeps: `awake` of them, the
+ * most recently run, hold their software TLB and lookup cache, and the engine
+ * keeps kept_spaces_per_awake_space times as many translations. A budget too
+ * small for the most is divided into the fewest; one that needs a context more
+ * releases the least recently used. */
+inline constexpr std::size_t maximum_awake_spaces_per_executor = 4;
+inline constexpr std::size_t minimum_awake_spaces_per_executor = 2;
+inline constexpr std::size_t kept_spaces_per_awake_space = 3;
 
-/* The bytes of one context's code buffer, a multiple of the granule: the
- * least that is worth a context and the most a buffer takes however large the
- * budget (FEXCore reaches every block of a buffer with a direct branch). The
- * derivation prefers the most spaces whose buffers are each at least
- * preferred_code_buffer_bytes. */
-inline constexpr std::size_t minimum_code_buffer_bytes = 512U * 1024U;
-inline constexpr std::size_t preferred_code_buffer_bytes = 2U * 1024U * 1024U;
-inline constexpr std::size_t maximum_code_buffer_bytes = 32U * 1024U * 1024U;
+/* The bytes of code that one awake context stands for, a multiple of the
+ * granule: the least that is worth a context and the most it takes however
+ * large the budget. A vCPU's pool and its tables take what the code and block
+ * metadata of its awake contexts would, share by share. The derivation prefers
+ * the most awake contexts whose shares are each at least
+ * preferred_code_share_bytes. */
+inline constexpr std::size_t minimum_code_share_bytes = 512U * 1024U;
+inline constexpr std::size_t preferred_code_share_bytes = 2U * 1024U * 1024U;
+inline constexpr std::size_t maximum_code_share_bytes = 32U * 1024U * 1024U;
 
-/* What a context holds beside its code buffer, charged to the budget: the
+/* The segment of a pool, the unit the engine gives up; FEXCore's branches
+ * reach from any place of the longest pool to any other. */
+inline constexpr std::size_t code_pool_segment_bytes = 128U * 1024U;
+
+/* What a context holds beside its code, charged to the budget: the
  * dispatcher FEXCore emits for it (executable, whole granules), its software
- * TLB (FEXCore::Core::EMBEDDER_TLB_BITS entries, all dirty), the resident part
- * of its call-return stack and its lookup cache's first level. */
+ * TLB (FEXCore::Core::EMBEDDER_TLB_BITS entries, all dirty) and its lookup
+ * cache's first level. The call-return stack is the engine's, one for all of
+ * them. */
 inline constexpr std::size_t dispatcher_bytes = 32U * 1024U;
 inline constexpr std::size_t software_tlb_bytes = 512U * 1024U;
 inline constexpr std::size_t call_return_resident_bytes = 32U * 1024U;
 inline constexpr std::size_t lookup_entry_bytes = 16;
 
 /* The first level of the lookup cache holds a power of two entries, from
- * FEXCore's smallest to a cap, and is sized from the code buffer: about one
- * entry for every code_bytes_per_lookup_entry bytes of it. The cap is what the
- * largest buffer asks for, so it never binds (a static_assert in
+ * FEXCore's smallest to a cap, and is sized from the context's code share:
+ * about one entry for every code_bytes_per_lookup_entry bytes of it. The cap
+ * is what the largest share asks for, so it never binds (a static_assert in
  * jit_cache_geometry.cpp ties the two). */
 inline constexpr std::size_t minimum_lookup_l1_entries = 8U * 1024U;
 inline constexpr std::size_t maximum_lookup_l1_entries = 128U * 1024U;
 inline constexpr std::size_t code_bytes_per_lookup_entry = 256;
 
-/* The metadata FEXCore keeps for the translations of a buffer (the block
- * list and links) is charged as 1 / this much of the buffer. */
+/* The block metadata of a context's translations (the block list and links) is
+ * charged as 1 / this much of its code; a pool keeps it in its own tables. */
 inline constexpr std::size_t code_metadata_divisor = 8;
 
 /* The guest pages a context holds code for are counted in its address space's
  * registry (cpu/x86_64/code_page_registry.hpp). The registry's fixed storage,
  * its membership bits and counts, is charged to every context; its entries
- * and the context's own set of the pages it counted are charged for the most
- * pages a context may count, one for every code_bytes_per_tracked_page of its
- * code buffer, each at tracked_page_entry_bytes. A context that counts more
- * drops everything it translated at the next dispatch, and so does one whose
- * buffer started over, so the entries do not outlive the translations
- * (fex_engine.hpp, FexEngine::code_page_storage). */
+ * and the contexts' own sets of the pages they counted are charged for the
+ * most pages the contexts of an engine may count together, one for every
+ * code_bytes_per_tracked_page of its pool, each at tracked_page_entry_bytes.
+ * An engine that counts more drops everything its largest context translated
+ * at the next dispatch (fex_engine.hpp, FexEngine::code_page_storage). */
 inline constexpr std::size_t code_page_registry_bytes = 288U * 1024U;
 inline constexpr std::size_t code_bytes_per_tracked_page = 512;
 inline constexpr std::size_t tracked_page_entry_bytes = 128;
 
-/* The most pages a context with a code buffer of `buffer_bytes` counts. */
+/* The most pages the contexts of an engine with a pool of `pool_bytes` count
+ * together. */
 [[nodiscard]] constexpr std::size_t maximum_tracked_pages_for(
-	std::size_t buffer_bytes) noexcept
+	std::size_t pool_bytes) noexcept
 {
-	return buffer_bytes / code_bytes_per_tracked_page;
+	return pool_bytes / code_bytes_per_tracked_page;
 }
 
 /* The most one vCPU's engine takes whatever the budget: the arm64 JIT's
@@ -97,39 +108,46 @@ inline constexpr std::size_t default_cache_budget_per_executor =
 struct JitCacheGeometry final {
 	unsigned executors{};
 	std::size_t spaces_per_executor{};
-	std::size_t code_buffer_bytes{};
+	std::size_t awake_spaces_per_executor{};
+	/* What one awake context's code would take by itself; the pool and its
+	 * tables take no more than the awake contexts' shares. */
+	std::size_t code_share_bytes{};
+	std::size_t code_pool_bytes{};
 	std::size_t lookup_l1_entries{};
 
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
 	[[nodiscard]] bool valid() const noexcept;
 
-	/* The executable memory one context keeps: its code buffer and its
+	/* The executable memory one engine keeps: its pool and each context's
 	 * dispatcher, each in whole granules. */
-	[[nodiscard]] std::size_t executable_bytes_per_space() const noexcept;
-	/* Every byte one context holds, executable or not, that the budget is
+	[[nodiscard]] std::size_t executable_bytes_per_executor() const noexcept;
+	/* Every byte one engine holds, executable or not, that the budget is
 	 * charged for. */
-	[[nodiscard]] std::size_t retained_bytes_per_space() const noexcept;
-	/* The region the process must prepare: every context of every engine. */
+	[[nodiscard]] std::size_t retained_bytes_per_executor() const noexcept;
+	/* The region the process must prepare: every engine's. */
 	[[nodiscard]] std::size_t executable_bytes() const noexcept;
 	/* What the geometry charges the budget: at most the budget it was
 	 * derived from. */
 	[[nodiscard]] std::size_t total_bytes() const noexcept;
 };
 
-/* The first-level lookup cache's entries for a code buffer of `buffer_bytes`. */
-[[nodiscard]] std::size_t lookup_l1_entries_for(std::size_t buffer_bytes) noexcept;
+/* The first-level lookup cache's entries for a code share of `share_bytes`. */
+[[nodiscard]] std::size_t lookup_l1_entries_for(std::size_t share_bytes) noexcept;
 
 /* The geometry of the whole-process budget `total_bytes` over `executors`
  * engines, each taking at most `per_executor_bytes`: invalid where the budget
- * leaves an engine too little for the fewest spaces of the least buffers. A
- * pure function of its arguments, bounded by the executable-region
- * ceiling. */
+ * leaves an engine too little for the fewest awake spaces of the least shares.
+ * The pool and its tables take no more than the code and block metadata of
+ * those shares, and the whole no more than that many contexts of that much
+ * code each. A pure function of its arguments, bounded by the
+ * executable-region ceiling. */
 [[nodiscard]] JitCacheGeometry derive_jit_cache_geometry(
 	std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
 
 class TranslatedCodeStore;
+struct TranslatedFilesConfig;
 
 struct JitCachePlan final {
 	JitCacheGeometry geometry;
@@ -156,17 +174,27 @@ struct JitCommittedBudget final {
 	std::size_t observer_bytes{};
 };
 
-/* A prepared region fixes native geometry across runs. On macOS the
- * launch plan normally selects only whether to fund a translated store. */
+/* The figures a budget gives, as one line: the budget, the address spaces and
+ * code buffers it takes, the executable region, the lookup cache, the pages a
+ * space may track and the translated store. A run on the region route states
+ * it at its start, on every system. */
+[[nodiscard]] std::array<char, 256> describe_jit_cache(
+	const JitCommittedBudget &budget) noexcept;
+
+/* A prepared region fixes native geometry across runs. A window that takes the
+ * plan of its budget (`bounded_mac`, the macOS x86-64 product) fixes it for a
+ * run; any other macOS window keeps FEXCore's sizing and the launch plan
+ * selects only whether to fund a translated store. */
 class JitCacheRegistry final {
 public:
 	explicit JitCacheRegistry(bool region_route, bool bounded_mac = false) noexcept;
 	~JitCacheRegistry();
 
 	/* Publishes the whole-process budget over executors, each taking at
-	 * most per_executor_bytes. On the prepared-region route the first
-	 * valid budget wins and only an identical repeat succeeds. Native
-	 * macOS records only whether this launch funds a store. */
+	 * most per_executor_bytes. On the prepared-region route, and on a
+	 * window that takes the plan, the first valid budget wins and only an
+	 * identical repeat succeeds; a window's budget lasts one run. Any other
+	 * window records only whether this launch funds a store. */
 	[[nodiscard]] bool publish(std::size_t total_bytes, unsigned executors,
 		std::size_t per_executor_bytes) noexcept;
 	/* Whether publish would succeed, without publishing. */
@@ -180,11 +208,16 @@ public:
 	/* A region-route budget appears only when its region is ready. */
 	[[nodiscard]] std::optional<JitCommittedBudget> committed() const noexcept;
 	/* An engine acquires before creating its first context and releases
-	 * when it ends. The region admits at most the committed executor
-	 * count and admits none before commitment. Native macOS admits all. */
+	 * when it ends. The region, and a window that takes the plan, admit at
+	 * most the committed executor count; the region admits none before
+	 * commitment. Any other window admits all. */
 	[[nodiscard]] bool acquire() noexcept;
 	void release() noexcept;
 	void end_run() noexcept;
+	/* Where the next run's store keeps translations across app starts
+	 * (translated_code_files.hpp); null keeps none. It applies to a store
+	 * not yet made and is dropped with the run. */
+	void set_code_files(std::unique_ptr<TranslatedFilesConfig> files) noexcept;
 	/* An admitted executor keeps this borrow until it returns its slot. */
 	[[nodiscard]] TranslatedCodeStore *store() noexcept;
 
@@ -198,6 +231,7 @@ private:
 	bool store_retiring_{};
 	bool store_attempted_{};
 	unsigned live_executors_{};
+	std::unique_ptr<TranslatedFilesConfig> code_files_;
 	std::unique_ptr<TranslatedCodeStore> store_;
 };
 
@@ -205,9 +239,10 @@ private:
  * memory owner. */
 [[nodiscard]] JitCacheRegistry &process_jit_cache_registry() noexcept;
 
-/* Publishes before engines exist. On the prepared-region route the first
- * valid budget wins, and engine sizing and admission wait for the region
- * commit. On native macOS this selects store funding alone. */
+/* Publishes before engines exist. On the prepared-region route and on a
+ * window that takes the plan, the first valid budget wins; on the region,
+ * engine sizing and admission also wait for the commit. On any other window
+ * this selects store funding alone. */
 [[nodiscard]] bool set_jit_cache_budget(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
 /* Whether set_jit_cache_budget would succeed without publishing. */

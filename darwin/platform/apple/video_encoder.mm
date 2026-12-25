@@ -4,6 +4,7 @@
 #include "video_encoder_internal.hpp"
 #include "video_encoder_levels.hpp"
 #include "descriptor.hpp"
+#include "dispatch_queue_wait.hpp"
 #if UML_VIDEO_ENCODER_TESTING
 #include "video_encoder_testing.hpp"
 #endif
@@ -19,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -54,6 +56,8 @@ constexpr unsigned kPoolSlack = 4;                  // VideoToolbox releases a b
 constexpr std::uint64_t kDefaultBitrate = 2'000'000;
 constexpr unsigned kDefaultQuality = 50;
 constexpr unsigned kDefaultJpegQuality = 85;
+// How long an encoder that ends waits for a drain still inside VideoToolbox.
+constexpr std::chrono::milliseconds kDrainEndWait {2000};
 constexpr unsigned kDrainWaitMilliseconds = 5000;
 constexpr std::int32_t kNoKeyFrameInterval = std::numeric_limits<std::int32_t>::max();
 
@@ -750,9 +754,14 @@ public:
             retireGeneration(false);
             teardownSession();
             // A drain in progress holds the session and the shared state it
-            // needs; waiting for it keeps its VideoToolbox call from outliving
-            // the object that started it.
-            dispatch_sync(drainQueue_, ^{});
+            // needs (its block touches nothing else of this object); waiting
+            // for it keeps its VideoToolbox call from outliving the object
+            // that started it. A hardware encoder that does not answer ends
+            // the wait at its bound: the process ends with the call.
+            if (!::uml::platform::apple::wait_for_queue(drainQueue_, kDrainEndWait)) {
+                std::fputs("Video encoder: a drain was still in VideoToolbox when the "
+                           "encoder ended; it is not waited for\n", stderr);
+            }
         }
     }
 

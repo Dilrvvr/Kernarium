@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace uml::cpu::arm64::detail {
 
@@ -219,6 +220,8 @@ template<typename Entry, bool PollCallback, typename Executor>
 	 * taken here stays the right one for every block. */
 	auto &unmapped_note = unmapped_code_note();
 	unmapped_note.clear();
+	auto &published = published_code_address();
+	published = no_published_code;
 	try {
 		for (;;) {
 			if (interrupt_pending())
@@ -261,6 +264,15 @@ template<typename Entry, bool PollCallback, typename Executor>
 					--retired;
 				return finish(ExitReason::memory_fault, retired, named,
 					::uml::memory::MemoryAccess::read);
+			}
+			/* A block that ended at an IC IVAU of a flush loop: the
+			 * other pages of the range are published at once. */
+			if (published != no_published_code) [[unlikely]] {
+				const auto address =
+					std::exchange(published, no_published_code);
+				if (!request.single_step)
+					fuse_code_synchronization(
+						request.cpu, memory, address);
 			}
 			if (executor.preempted())
 				return finish(ExitReason::interrupt, retired);

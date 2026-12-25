@@ -509,21 +509,14 @@ struct InstanceFileTests {
     /// real installation's values belong in a test.
     private static let identityContent = Data(
         #"{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}"#.utf8)
-    /// And the Bluetooth values it keeps in the file beside that one.
-    private static let bluetoothContent = Data(
-        (#"{"bluetooth_address": "0a:51:62:73:84:95", "bluetooth_salt": ""#
-            + String(repeating: "ab", count: 32)
-            + #"", "schema": 1, "serialno": "0123456789abcdef"}"#).utf8)
 
     @Test func theInstallationIdentityGoesThroughUpdatesRetriesAndRestoresUntouched() throws {
         let (files, root, _) = try started()
         defer { try? FileManager.default.removeItem(at: root) }
         try Self.identityContent.write(to: files.identity)
-        try Self.bluetoothContent.write(to: files.bluetooth)
         let manager = FileManager.default
         func unchanged(_ step: String) throws {
             #expect(try Data(contentsOf: files.identity) == Self.identityContent, "\(step)")
-            #expect(try Data(contentsOf: files.bluetooth) == Self.bluetoothContent, "\(step)")
         }
 
         let second = release("rel-b", build: 200)
@@ -542,7 +535,7 @@ struct InstanceFileTests {
         #expect(boot.action == .boot)
         try files.apply(boot, release: second)
         try unchanged("a boot")
-        #expect(manager.fileExists(atPath: files.identity.path) && manager.fileExists(atPath: files.bluetooth.path))
+        #expect(manager.fileExists(atPath: files.identity.path))
     }
 
     @Test func resetAndANewDataDiskEndTheInstallationIdentity() throws {
@@ -551,21 +544,20 @@ struct InstanceFileTests {
         let manager = FileManager.default
         let leftovers = [
             files.directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-123"),
-            files.directory.appendingPathComponent(InstanceFiles.bluetoothFile + ".tmp-124-0a1b2c3d"),
+            files.directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-124-0a1b2c3d"),
         ]
         func write() throws {
             try Self.identityContent.write(to: files.identity)
-            try Self.bluetoothContent.write(to: files.bluetooth)
             for leftover in leftovers { try Data("half".utf8).write(to: leftover) }
         }
         func gone(_ step: String) {
-            for file in [files.identity, files.bluetooth] + leftovers {
+            for file in [files.identity] + leftovers {
                 #expect(!manager.fileExists(atPath: file.path), "\(step): \(file.lastPathComponent)")
             }
         }
         try write()
 
-        // An erase and the tooling's reset delete both files and what a crash left of a write of either.
+        // An erase and the tooling's reset delete the file and what a crash left of a write of it.
         let reset = try files.decide(for: first, flags: InstanceFlags(reset: true))
         #expect(reset.action == .reset)
         try files.apply(reset, release: first)
@@ -991,6 +983,169 @@ struct UnsignedProofInstanceTests {
         // A signed release over it is refused by the word, not by the ID: the ID of the proof says nothing.
         let renamed = release("rel-c", build: 400, sha: otherSHA)
         #expect(try files.decide(for: renamed).action == .refuseConflict)
+    }
+}
+
+/// The marker of a guest that is still to get its default speech engine
+/// (`SpeechDefaultWrite`): a new guest has it, one an earlier version made
+/// never does, and taking it is what allows the write.
+struct SpeechDefaultMarkerTests {
+    private struct Refused: Error {}
+
+    @Test func aGuestOwesItsDefaultFromSetUpUntilTheMarkerIsTaken() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        let first = release()
+        try files.apply(files.decide(for: first), release: first)
+        try files.oweSpeechDefault()
+        // The first start makes the data disk by the decision Set Up took: the marker stays.
+        try files.apply(files.decide(for: first), release: first)
+        #expect(files.speechDefaultPending)
+        // Nor do a boot and a clean end take it: the engine can be set at a later start.
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        try files.booted(release: first)
+        try files.complete(release: first)
+        #expect(files.speechDefaultPending)
+        try files.takeSpeechDefault()
+        #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        #expect(throws: (any Error).self) { try files.takeSpeechDefault() }
+    }
+
+    @Test func noStartMakesAGuestOweOne() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        let first = release("rel-a", build: 100, sha: String(repeating: "c", count: 64))
+        // A guest an earlier version set up, at its first start and after.
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        #expect(!files.speechDefaultPending)
+        // Nor does an update of its system, or a disk made anew.
+        let newer = release()
+        try files.apply(files.decide(for: newer), release: newer)
+        #expect(!files.speechDefaultPending)
+        try files.apply(files.decide(for: newer, flags: InstanceFlags(reset: true)), release: newer)
+        #expect(!files.speechDefaultPending)
+    }
+
+    @Test func everyVersionsEraseTakesTheMarker() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        try files.oweSpeechDefault()
+        try files.removeAll()
+        #expect(!files.speechDefaultPending)
+        // An earlier version's erase and new data disk delete what starts like the identity file.
+        #expect(InstanceFiles.speechDefaultMarker.hasPrefix(InstanceFiles.identityFile))
+    }
+
+    @Test func aMarkerThatIsNotSurelyGoneIsNotTaken() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try InstanceFiles(directory: root).oweSpeechDefault()
+        var refusing = SnapshotFileOperations.live
+        refusing.remove = { _ in throw Refused() }
+        #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: refusing).takeSpeechDefault() }
+        #expect(InstanceFiles(directory: root).speechDefaultPending)
+        var unflushed = SnapshotFileOperations.live
+        unflushed.flush = { _ in throw Refused() }
+        #expect(throws: Refused.self) { try InstanceFiles(directory: root, io: unflushed).takeSpeechDefault() }
+    }
+}
+
+/// The hint that Android's speech engine paired in an earlier run (`InstanceFiles.speechUsedMarker`): a run reads
+/// it once, a pairing writes it, and what replaces the data or deletes the guest takes it away.
+struct SpeechUsedMarkerTests {
+    private struct Refused: Error {}
+
+    @Test func aRunReadsTheHintOnceAndAPairingWritesItAgain() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        // A guest whose Android never paired has none.
+        #expect(!files.speechUsedBefore && !files.takeSpeechUsed())
+        files.noteSpeechUsed()
+        #expect(files.speechUsedBefore)
+        // The run that reads it takes it away, and its own pairing renews it.
+        #expect(files.takeSpeechUsed() && !files.speechUsedBefore)
+        // A run without a pairing leaves none for the next.
+        #expect(!files.takeSpeechUsed())
+        files.noteSpeechUsed()
+        files.noteSpeechUsed()
+        #expect(try Data(contentsOf: files.speechUsed).isEmpty)
+    }
+
+    @Test func aHintThatCannotBeRemovedCountsForNothingSoItNeverRepeatsAndNoteIsBestEffort() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        InstanceFiles(directory: root).noteSpeechUsed()
+        var refusing = SnapshotFileOperations.live
+        refusing.remove = { _ in throw Refused() }
+        refusing.write = { _, _ in throw Refused() }
+        let files = InstanceFiles(directory: root, io: refusing)
+        // The file stays, and no start counts it, so none loads the engine for it however often it comes back.
+        for _ in 0..<3 { #expect(!files.takeSpeechUsed()) }
+        #expect(files.speechUsedBefore)
+        // Forgetting is best effort too, and so is a write that fails: nothing is thrown.
+        files.forgetSpeechUsed()
+        #expect(files.speechUsedBefore)
+        try FileManager.default.removeItem(at: files.speechUsed)
+        files.noteSpeechUsed()
+        #expect(!files.speechUsedBefore)
+    }
+
+    @Test func forgettingTheHintLeavesNoneUntilAPairingWritesItAgain() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        files.noteSpeechUsed()
+        files.forgetSpeechUsed()
+        #expect(!files.speechUsedBefore && !files.takeSpeechUsed())
+        files.forgetSpeechUsed()
+        files.noteSpeechUsed()
+        #expect(files.takeSpeechUsed())
+    }
+
+    @Test func anEraseAndANewDataDiskTakeTheHintAndAnUpdateKeepsIt() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        // The identity's prefix is what every version's erase and new data disk delete by.
+        #expect(InstanceFiles.speechUsedMarker.hasPrefix(InstanceFiles.identityFile))
+        let first = release()
+        try files.apply(files.decide(for: first), release: first)
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        files.noteSpeechUsed()
+        let newer = release("rel-b", build: 200)
+        try files.apply(files.decide(for: newer), release: newer)
+        #expect(files.speechUsedBefore)
+        try files.apply(files.decide(for: newer, flags: InstanceFlags(reset: true)), release: newer)
+        #expect(!files.speechUsedBefore)
+        files.noteSpeechUsed()
+        try files.removeAll()
+        #expect(!files.speechUsedBefore)
+    }
+
+    @Test func aRestoreOfAnUpdatesSnapshotTakesTheHint() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root.appendingPathComponent("Guest"))
+        let first = release("rel-a", build: 100, sha: String(repeating: "a", count: 64))
+        try files.apply(files.decide(for: first), release: first)
+        try Data("android data".utf8).write(to: files.data)
+        let second = release("rel-b", build: 200)
+        try files.apply(try files.decide(for: second), release: second)
+        files.noteSpeechUsed()
+        let restore = try files.decide(for: second, flags: InstanceFlags(restoreSnapshot: true))
+        try files.apply(restore, release: second)
+        #expect(!files.speechUsedBefore)
     }
 }
 

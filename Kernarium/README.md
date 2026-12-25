@@ -35,11 +35,62 @@ FEX, and no other framework carries FEXCore or the x86-64 engine
 `package-ios-frameworks.sh --runtimes x86_64` packages it. Framework names remain
 stable across patch releases and kernel commits, and each carries its kernel
 ELF in signed Mach-O `__TEXT`
-([architecture](../docs/architecture.md#memory-and-executable-code)). Packaging
-bundles each runtime's dSYM in its XCFramework (enriched with kernel ELF
-symbols by `scripts/kernel-dsym-symbols.py`) and strips the framework binary
-with `strip -S` so build-host debug-map paths do not ship while keeping the
-matching UUID.
+([architecture](../docs/architecture.md#memory-and-executable-code)). Its
+`Info.plist` records that kernel's full release (`KernariumKernelRelease`), from
+the accepted bundle's manifest; applications name the kernel from it.
+Packaging refuses a runtime that records another release than the kernel it
+embeds, and `scripts/check-embedded-artifacts.py` holds the record to the
+accepted bundle: a Release archive runs it for both runtimes (the "Check
+embedded artifacts" build phase) and stops on a kernel that is not the
+accepted one or is behind its patch series. Packaging bundles each runtime's
+dSYM in its XCFramework (enriched with kernel ELF symbols by
+`scripts/kernel-dsym-symbols.py`) and strips the framework binary with
+`strip -S` so build-host debug-map paths do not ship while keeping the matching
+UUID.
+
+For a device, `scripts/package-ios-frameworks.sh` builds from the commit. It
+resolves `HEAD` once, clones it into a folder of the run's own under `.build/`,
+configures and builds the device runtimes there, publishes the frameworks and
+removes the folder, so every device package is a full compile of its runtimes.
+From the checkout it takes only the ignored inputs it links into that folder
+(`.build/dependencies`, `.build/kernel`, `.build/android`, `.build/rootfs`),
+never a build tree.
+It refuses runtime inputs with uncommitted changes and names them;
+`--ignore-uncommitted` packages the commit without them, into a package no
+application build takes. The XCFrameworks replace the output folder as a whole,
+so packaging refuses a folder that holds anything else, or that is or lies above
+the checkout or the home folder.
+`--configure-arg -DNAME=VALUE` configures the device runtimes with a value of
+the developer's own, such as another kernel. Simulator slices come from the
+checkout's incremental Simulator trees.
+
+Each device slice records in `PackagedFrom.json` the executable's UUID and
+platform, a digest of the content of the runtime inputs of that runtime's
+family (`scripts/packaged_runtime.py` lists them: a runtime embeds its own
+accepted kernel, and only the x86-64 runtime links FEX), the commit, digests
+of the ignored inputs, the names given with `--configure-arg` and whether
+`--ignore-uncommitted` was used, never a file name. Packaging publishes nothing
+when the build changes a file of the commit, when the run is killed outright
+(its folder then stays under `.build/`), or when the checkout is not a Git work
+tree of its own. A device build of Andarium or Deckarium, an archive included,
+runs
+`scripts/check-packaged-runtime.py` on the frameworks it embeds (the "Check
+packaged runtime" build phase). It fails on a framework whose executable is not
+the one recorded, whose inputs now hold other content (a change, committed or
+not, a deletion, a move or a rename counts; a file only touched, or a change
+that was changed back, does not), or that has no record, and names the command
+that packages again. It also fails on a runtime packaged with
+`--ignore-uncommitted` or recorded in an older format, and an archive on one
+packaged with `--configure-arg`. A build that is not an archive may otherwise go
+on with
+`PACKAGED_RUNTIME_OVERRIDE='<id> <why>'`. The failure prints the id, which
+covers those frameworks, the current inputs and the findings, so a later change
+needs a new one; the reason is required, the build log carries the finding, and
+an archive never takes it, nor does any build for `--ignore-uncommitted` or an
+unreadable record. The check does not prove that nobody replaced a
+framework by hand with another file that keeps its executable's UUID, nor that
+a dependency prefix is current beyond what packaging verified. Simulator and
+test builds are not checked, and neither are Kernarium's own.
 
 Kernarium executes one run per launch on the `uml-launcher` thread, leaving the
 main thread to UIKit and MetalKit. Guest-initiated restarts reboot inside the
@@ -66,9 +117,10 @@ response; neither application currently registers a callback.
 ## Audio background and activity
 
 The runtime API exposes background audio mode (`set_audio_background`),
-paused-media state (`set_audio_media_paused`), media cushion controls
-(`set_audio_cushion`, `audio_cushion_command`), and audio activity
-notifications/queries (`set_audio_activity_callback`, `get_audio_activity`).
+paused-media state (`set_audio_media_paused`), how the output shares the audio
+session (`set_audio_output_mix`), media cushion controls (`set_audio_cushion`,
+`audio_cushion_command`), and audio activity notifications/queries
+(`set_audio_activity_callback`, `get_audio_activity`, `get_audio_heard`).
 Kernarium sets none of these and keeps its mixing session; the device contract
 is in [`../darwin/device/audio/README.md`](../darwin/device/audio/README.md#background).
 
@@ -90,6 +142,17 @@ grows the Android data disk to the requested capacity (never shrinking it) and
 attaches exactly the system and data disks
 ([static disk contract](../android/lineage-24/README.md#static-disk-and-boot-contract)).
 
+An Android run that cannot prepare its disks or its boot says why where a
+person can act on it:
+`KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` (the host has no room for
+the data disk), `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE` (the data
+disk cannot be used), `KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY`
+(the live cameras would hold the whole GPU budget),
+`KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE` (root was asked for and the
+release's root boot image cannot be booted) and
+`KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED` (the release or the embedded kernel
+is missing or damaged).
+
 ## Guest boot
 
 A Linux run boots the embedded base ramdisk
@@ -98,6 +161,14 @@ per-run `/init` and `/boot.env` segment written to the temp directory and
 removed on exit. `/init` mounts the read-only rootfs on `ubd0` beneath a fresh
 sparse ext4 overlay (`kernarium-overlay.ext4`) on `ubd1` and switches root into
 `/sbin/init` (`graphical.target`).
+
+A run on the x86-64 JIT keeps its translations across app starts when the boot
+request states an absolute folder and a 32-byte key (runtime API 72,
+`x86_translation_directory` and `x86_translation_key`). The application owns
+both: it keeps the folder out of backups and the key in storage only it reads,
+and deletes them with the data they came from. The files are a cache, and a
+run that opens the folder marks it
+([x86-64 JIT](../darwin/cpu/x86_64/jit/README.md#translated-code-store)).
 
 The runtime edits no image and types nothing on the console: accounts, groups,
 display-manager policy, and networking belong to the image (carried by KDE,
@@ -162,12 +233,27 @@ automation variants instead:
   `KERNARIUM_ANDROID_ADB_AUTH=0`, and only when `KERNARIUM_HOST_FORWARD` is
   unset or loopback-only (because disabling auth grants an unauthenticated
   shell; the user network gives the guest no path to host loopback,
-  [`darwin/README.md`](../darwin/README.md#user-network)).
+  [`darwin/README.md`](../darwin/README.md#user-network)). Only this variant
+  also reads `KERNARIUM_LOCAL_DISCOVERY`, a comma-separated list of DNS
+  service types for which the guest's local discovery is on.
 
 Every Simulator runtime (and never a device runtime, enforced by packaging and
 Andarium's archive check) reads `KERNARIUM_AUDIO_OUTPUT=null|host` so Simulator
 test runs stay silent (`scripts/run-ios-simulator-tests.sh` and Xcode test
 schemes set `null`).
+
+To time first shader compiles, build Kernarium or Andarium with
+`SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) COLD_METAL_CACHE'` and set
+`KERNARIUM_COLD_METAL_CACHE=1` for the launch, which then removes the
+application's [Metal shader cache](../docs/graphics.md#metal-shader-cache),
+whatever its size. Debug builds read the setting too; release builds do not
+carry it.
+
+`prepare_graphics_programs` of the runtime API takes a release's recording of
+the graphics programs Android draws and that release's id, and prepares them on
+a background thread while the application is in front; a run does not wait for
+it
+([`darwin/device/gpu/README.md`](../darwin/device/gpu/README.md#prepared-graphics-programs)).
 
 The runtime alone owns Android launcher kernel arguments (release command-line
 files may not set them): ADB channel/key (`android_adb_public_key`; vsock-only
@@ -178,9 +264,15 @@ per-installation identity
 ([`darwin/device/block/README.md#installation-identity`](../darwin/device/block/README.md#installation-identity)),
 AOT disable (`android_aot_disabled`), root/safe-mode boot selection
 ([`darwin/device/block/README.md#boot-selection`](../darwin/device/block/README.md#boot-selection),
-[Android](../android/lineage-24/README.md#root-files)), and display edges
+[Android](../android/lineage-24/README.md#root-files)), display edges
 (`android_display_edges` / `set_android_display_edges`, validated via
-`uml::android::checkDisplayEdges`, invalid values dropped with a log line).
+`uml::android::checkDisplayEdges`, invalid values dropped with a log line), and
+the language a new Android's Setup Wizard starts in (`android_language`, API 68,
+validated via `uml::android::validLanguageTag`, an invalid tag dropped with a
+log line; [Android](../android/lineage-24/README.md#language) owns what the
+guest does with it). The `androidboot.kernarium.wide_colour=` argument is the
+host-feature table's alone and the colour test launcher's, and is reserved
+too, so no command-line file turns wide colour on.
 See `Kernarium/Runtime/KernariumRuntime.h` for request fields and defaults;
 Kernarium sends none of the Andarium-only options.
 
@@ -198,6 +290,11 @@ Kernarium attaches:
 - Android-only Virtio battery reflecting host battery;
 - SLiRP networking from the verified iOS prefix, recording DNS/DHCP/TCP counts
   and app network notices (`set_network_notice`) in the session record;
+- Android-only local discovery: `set_local_discovery` (runtime API 73;
+  `kernarium_runtime_loader_set_local_discovery`) names the DNS service types
+  by which the guest's apps find devices on the local network
+  ([`darwin/README.md`](../darwin/README.md#user-network)); no list, the
+  default, keeps the guest's multicast on the virtual link;
 - Virtio vsock ([`darwin/device/vsock`](../darwin/device/vsock/README.md)) for
   host-initiated streams (`connect_vsock`);
 - Android-only Virtio GNSS
@@ -217,6 +314,12 @@ Kernarium attaches:
   runtime answers `-ENODEV` and Kernarium uses none of them;
 - Virtio-GPU Metal framebuffer and `ttyS0` mirrored to a terminal view.
 
+A hardware keyboard types into the guest from launch while the guest runs and
+the framebuffer is in front, with no keyboard button pressed; Settings, the
+serial console and a guest paused for space take the keys away
+(`GuestKeyFocus`). The text path reaches the guest as the English letters,
+digits and symbols `LinuxKeyboard` maps.
+
 Point mode maps safe-area points at 160 DPI; Retina multiplies geometry and DPI
 by `nativeScale`. Hosts short on hibernation space quiesce resident via
 `quiesce_resident` ([architecture](../docs/architecture.md#hibernation)).
@@ -229,6 +332,25 @@ Shader cache policies are in
 [`graphics.md`](../docs/graphics.md#metal-shader-cache). Kernarium supports
 only a single scene (one guest per process) and follows window geometry,
 tiling, Slide Over, Full Screen Apps, and rotation.
+
+### Guest display capture
+
+`capture_guest_frame` (runtime API 66; `kernarium_runtime_loader_capture_guest_frame`)
+asks the guest's display for a PNG of its newest frame and answers through a
+callback that runs once, on a runtime thread and never inside the call (it may
+begin before the call has returned to its caller). The call only queues the
+capture, so the main thread may make it. The geometry is `SCANOUT` (the frame
+as the guest drew it) or `PRESENTED` (the picture the display view shows, at
+its drawable's size); the PNG carries the frame's encoding, which the capture
+also states. `bit_depth` is the depth of the file's codes: 8 is an 8-bit PNG,
+10 is a 16-bit PNG whose samples are the codes scaled by 65535 / 1023 (a
+reader finds a code again by `(1023 * v + 32767) / 65535`); only a `SCANOUT`
+capture of a frame the display shows at ten bits is 10, and a `PRESENTED`
+picture is always 8. A capture nothing completes ends as `FAILED` after
+fifteen seconds, one made before the previous capture's file is written is
+`BUSY`, and one made while the guest's GPU is held is `GPU_HELD`. Andarium's
+Send feedback screenshot is this picture. The display's contract is in
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#capture).
 
 ### Display refresh rate
 
@@ -249,6 +371,24 @@ under screen/EDID/Low Power Mode ceilings and bounded drawable waits
 in `Info.plist` permits >60 Hz on iPhone. Guest behavior is in
 [`android/lineage-24/README.md`](../android/lineage-24/README.md).
 
+### Display wide colour
+
+With `KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR` (API 69) the runtime decides
+once at boot whether to grant wide colour (`NativeDisplay::grantedWideColour`):
+the boot view's own screen must have a Display P3 gamut, and it is never the
+iOS Simulator, macOS or an iPad app on a Mac or a Vision Pro. When granted, the
+run's display states the P3 gamut and offers the 10-bit formats together
+(`InProcessGpuOptions::wideColour`,
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#colour-description)), and
+each Android boot receives `androidboot.kernarium.wide_colour=1`; a Recovery
+boot never does (`hostfeatures::forBoot` takes the bit away like the
+biometric one), so a run that starts in Recovery has wide colour once it goes
+on to Android. When refused, the bit is dropped with a log line and the run's
+display is the sRGB display it has always been, byte for byte. The decision is the run's: the glass shows Display
+P3 frames on any screen (the system maps the gamut for one that cannot show
+it), so a window that moves to a standard screen while Android runs keeps its
+10-bit pictures and needs no restart.
+
 ### Microphone
 
 The Microphone setting is off by default (guest records silence, no prompt).
@@ -262,7 +402,10 @@ recording under the `audio` background mode
 
 Kernarium syncs the guest on focus loss, quiesces on background/termination,
 and resumes on foregrounding
-([architecture](../docs/architecture.md#guest-lifecycle), `GuestSettle`). Keys
+([architecture](../docs/architecture.md#guest-lifecycle), `GuestSettle`). The
+termination edge quiesces the guest and then settles the host's GPU and video
+work (`settle_for_termination`, runtime API 70, at most 1.5 s of the edge's
+wait; the [exit drain](../darwin/device/gpu/README.md#leaving-the-process)). Keys
 and game-controller buttons (`wake_for_input`) wake a self-suspended guest;
 touches do not. Every host-initiated stop routes through
 `EmulatorLauncher.stop()`, requesting a bounded guest sync off the main actor
@@ -335,9 +478,30 @@ the host and sees its heartbeat advance. Status reports the time since the
 last inferred human approval for that device.
 Reload the watch with no manual start in flight.
 
-Script options live in each script's `--help` or header. Two non-obvious rules:
-`package-ios-frameworks.sh` overwrites one shared output directory, so re-run
-the full set after `--runtimes android` before building Kernarium; and
-`audio-interrupter.py build` signs using
+The automation host looks which application is in front and then presses, and
+a switch between the two sends that press to the other application: never put
+anything into its `keys`, `type` or `key` that must not appear in another
+application.
+
+XCTest waits, before an event and after it, up to a minute each time, for the
+application it is asked of to be idle, which one that draws or animates all the
+time never is. The host therefore makes taps, drags and keys through the
+system, at the same place on the screen. `type`, `launch`, `activate`,
+`terminate` and an element that has to be scrolled into view still ask the
+application: they are answered at their bound, `ping` is answered meanwhile,
+and the commands behind them are not run until XCTest returns.
+No alert or card is answered on the way to an event: the host replaces a private
+XCTest getter for that, and sends nothing where the getter is missing.
+
+Script options live in each script's `--help` or header. Three non-obvious
+rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
+re-run the full set after `--runtimes android` before building Kernarium;
+for a device it packages the preset's GPU prefix or the one
+`KERNARIUM_DEVICE_GPU_PREFIX` names, for the Simulator the prefix its runtime
+trees were configured with (`-DUML_APPLE_GPU_DEPENDENCY_PREFIX`), which
+`KERNARIUM_SIMULATOR_GPU_PREFIX` may only repeat, and it fails on a runtime
+whose build did not record that prefix as the one it linked (a configure alone
+relinks nothing: build the tree again); and `audio-interrupter.py build` signs
+using
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.

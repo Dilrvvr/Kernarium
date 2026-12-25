@@ -93,19 +93,20 @@ final class WhatsNewModel {
 
 extension WhatsNewCatalog {
     /// The files of entries that only some builds bundle, next to
-    /// `WhatsNew.json` (`WhatsNewAddition`): the JIT's, which the AltStore
-    /// configuration leaves out.
-    nonisolated static let additionNames = ["WhatsNewJIT"]
+    /// `WhatsNew.json` (`WhatsNewAddition`): the background modes' and the
+    /// JIT's, which the AltStore configuration leaves out. They are set in this
+    /// order, which gives the entries the place they have in a build with both.
+    nonisolated static let additionNames = ["WhatsNewBackground", "WhatsNewJIT"]
 
     /// The notes as the application bundles them (`Shared/WhatsNew.json` and
-    /// the addition files this build has); none if the file is missing or
-    /// unreadable.
+    /// the addition files this build has), without an entry whose requirement
+    /// the build does not know; none if the file is missing or unreadable.
     nonisolated static func load(from bundle: Bundle = .main) -> [WhatsNewRelease] {
         guard let url = bundle.url(forResource: "WhatsNew", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let additions = try? additionNames.compactMap({ bundle.url(forResource: $0, withExtension: "json") })
                   .map({ try Data(contentsOf: $0) }),
-              let releases = try? decode(data, additions: additions)
+              let releases = try? decode(data, additions: additions, leavingOutUnknown: true)
         else {
             assertionFailure("WhatsNew.json is missing or unreadable")
             return []

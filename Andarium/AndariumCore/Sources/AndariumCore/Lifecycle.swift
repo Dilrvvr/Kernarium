@@ -80,8 +80,8 @@ public struct Lifecycle: Equatable, Sendable {
         guard phase == .home else { return .relaunchRequired }
         guard host.runsGuestGraphics else { return .needsNewerChip }
         guard guest != nil else { return .noGuest }
-        guard host.hasRoom(for: Limits.startReserveBytes) else {
-            return .lowSpace(neededBytes: Limits.startReserveBytes, freeBytes: host.freeStorageBytes)
+        guard host.hasRoom(for: plan.startReserveBytes) else {
+            return .lowSpace(neededBytes: plan.startReserveBytes, freeBytes: host.freeStorageBytes)
         }
         switch plan {
         case .blocked(let reason):
@@ -158,10 +158,16 @@ public struct RunEnd: Equatable, Sendable {
     /// written to the guest by a run, so what the start changed beforehand
     /// (the root choices) is put back.
     public var beforeRuntime: Bool
+    /// What the start met, where it is known and the failure screen says
+    /// something of its own for it (`EndCard`).
+    public var cause: StartCause?
+    /// This end paused Root for the next start (`RootFallbackRule`). The
+    /// model says it, which knows what the run's record says.
+    public var rootPaused: Bool
 
     public init(
         result: Int32, restartedInALoop: Bool = false, startFailure: String? = nil, stoppedByUser: Bool = false,
-        memoryRefusedMiB: Int? = nil, beforeRuntime: Bool = false
+        memoryRefusedMiB: Int? = nil, beforeRuntime: Bool = false, cause: StartCause? = nil, rootPaused: Bool = false
     ) {
         self.result = result
         self.restartedInALoop = restartedInALoop
@@ -169,6 +175,8 @@ public struct RunEnd: Equatable, Sendable {
         self.stoppedByUser = stoppedByUser
         self.memoryRefusedMiB = memoryRefusedMiB
         self.beforeRuntime = beforeRuntime
+        self.cause = cause
+        self.rootPaused = rootPaused
     }
 
     public var poweredOff: Bool { result == 0 && !restartedInALoop && startFailure == nil }
@@ -197,7 +205,7 @@ public struct RunEnd: Equatable, Sendable {
             String(localized: "it could not start (\(startFailure))", bundle: .module)
         } else if let memoryRefusedMiB {
             String(
-                localized: "it could not start (this device could not give it \(Formats.size(mib: memoryRefusedMiB)) of memory)",
+                localized: "it could not start (this device could not give it \(Formats.size(mib: memoryRefusedMiB, in: nil)) of memory)",
                 bundle: .module)
         } else if stoppedByUser {
             String(localized: "it was stopped from the boot screen", bundle: .module)

@@ -10,16 +10,70 @@
             "value" : "إغلاق Andarium ثم فتحه من StikDebug باستخدام «universal script»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe Andarium und öffne es dann über StikDebug mit dem Skript „universal script“."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cierra Andarium y vuelve a abrirlo desde StikDebug con el «universal script»."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermez Andarium, puis ouvrez l’app depuis StikDebug avec le script « universal script »."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumを閉じてから、universal scriptを使ってStikDebugから開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium을 종료한 다음 StikDebug에서 universal script를 사용하여 여십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij Andarium, a następnie otwórz je z aplikacji StikDebug, używając skryptu „universal script”."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feche o Andarium e abra-o pelo StikDebug com o “universal script”."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте Andarium, затем откройте его из StikDebug со сценарием «universal script»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’u kapatın, sonra StikDebug’dan “universal script” ile açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрийте Andarium, а тоді відкрийте його зі StikDebug за допомогою скрипта «universal script»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đóng Andarium rồi mở từ StikDebug bằng “universal script”."
           }
         },
         "zh-Hans" : {
@@ -36,6 +90,184 @@
         }
       }
     },
+    "Close and reopen %@, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: a debugger was attached but JIT could not be prepared, and only a new process can try again, which here means closing the app that runs Andarium and opening it again. %@ is the name of the app that runs Andarium (for example LiveContainer); it is a name and stays as it is. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يُرجى إغلاق ⁨%@⁩ وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe %@ und öffne es erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir %@, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermez puis rouvrez %@, ouvrez Andarium à l’intérieur, puis touchez « Activer JIT »."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij i ponownie otwórz aplikację %@, otwórz w niej Andarium, a następnie stuknij we Włącz JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feche e reabra o app %@, abra o Andarium dentro dele e toque em Ativar JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте и снова откройте %@, откройте там Andarium, затем нажмите «Включить JIT»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ uygulamasını kapatıp yeniden açın, içinde Andarium’u açın, sonra “JIT’i aç” düğmesine dokunun."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрийте й знову відкрийте %@, відкрийте всередині Andarium, а тоді торкніть «Увімкнути JIT»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đóng rồi mở lại %@, mở Andarium trong đó, sau đó chạm vào Bật JIT."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开%@，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開%@，在其中打開Andarium，然後點一下「開啟JIT」。"
+          }
+        }
+      }
+    },
+    "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: a debugger was attached but JIT could not be prepared, and only a new process can try again, which here means closing the app that runs Andarium and opening it again. Used where the name of the app that runs Andarium cannot be read, so it says the app that runs Andarium. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يُرجى إغلاق التطبيق الذي يشغّل Andarium وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe die App, in der Andarium läuft, und öffne sie erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir la app que ejecuta Andarium, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermez puis rouvrez l’app qui exécute Andarium, ouvrez Andarium à l’intérieur, puis touchez « Activer JIT »."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumを実行しているアプリを閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium을 실행하는 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij i ponownie otwórz aplikację, w której działa Andarium, otwórz w niej Andarium, a następnie stuknij we Włącz JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feche e reabra o app que executa o Andarium, abra o Andarium dentro dele e toque em Ativar JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте и снова откройте приложение, в котором работает Andarium, откройте там Andarium, затем нажмите «Включить JIT»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’u çalıştıran uygulamayı kapatıp yeniden açın, içinde Andarium’u açın, sonra “JIT’i aç” düğmesine dokunun."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрийте й знову відкрийте програму, яка запускає Andarium, відкрийте в ній Andarium, а тоді торкніть «Увімкнути JIT»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đóng rồi mở lại ứng dụng đang chạy Andarium, mở Andarium trong đó, sau đó chạm vào Bật JIT."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开运行Andarium的应用，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開執行Andarium的應用程式，在其中打開Andarium，然後點一下「開啟JIT」。"
+          }
+        }
+      }
+    },
     "JIT is experimental: faster at heavy work, but apps may start more slowly." : {
       "comment" : "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it. JIT is a name and stays as it is.",
       "localizations" : {
@@ -45,16 +277,70 @@
             "value" : "‏JIT تجريبي: أسرع في المهام الثقيلة، لكن قد يستغرق بدء التطبيقات وقتًا أطول."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT ist experimentell: schneller bei rechenintensiven Aufgaben, aber Apps starten eventuell langsamer."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT es experimental. Acelera las tareas exigentes, aunque las apps pueden tardar más en abrirse."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT est expérimental : plus rapide pour les tâches lourdes, mais les apps peuvent démarrer plus lentement."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITは実験的な機能です。負荷の高い処理は速くなりますが、アプリの起動が遅くなることがあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT는 실험적인 기능입니다. 부하가 큰 작업은 더 빨라지지만 앱이 더 느리게 시작될 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT to funkcja eksperymentalna: przyspiesza wymagające zadania, ale aplikacje mogą uruchamiać się wolniej."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O JIT é experimental: mais rápido em tarefas pesadas, mas os apps podem demorar mais para iniciar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT — экспериментальная функция: тяжелые задачи выполняются быстрее, но приложения могут запускаться медленнее."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT deneyseldir: Ağır işlerde daha hızlıdır ama uygulamalar daha yavaş başlayabilir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT — експериментальна функція: складні завдання виконуються швидше, але програми можуть запускатися повільніше."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT đang trong giai đoạn thử nghiệm: xử lý tác vụ nặng nhanh hơn nhưng ứng dụng có thể khởi động chậm hơn."
           }
         },
         "zh-Hans" : {
@@ -80,16 +366,70 @@
             "value" : "‏JIT معطّل"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT ist deaktiviert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT está desactivado"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT est désactivé"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITはオフです"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 꺼져 있음"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT jest wyłączony"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O JIT está desativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT выключен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT kapalı"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT вимкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT đang tắt"
           }
         },
         "zh-Hans" : {
@@ -115,16 +455,70 @@
             "value" : "‏JIT مفعّل"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT ist aktiviert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT está activado"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT est activé"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITはオンです"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 켜져 있음"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT jest włączony"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O JIT está ativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT включен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT açık"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT увімкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT đang bật"
           }
         },
         "zh-Hans" : {
@@ -150,16 +544,70 @@
             "value" : "‏JIT معطّل"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT deaktiviert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT desactivado"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT désactivé"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITオフ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 꺼짐"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT wyłączony"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT desativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT выключен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT kapalı"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT вимкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT tắt"
           }
         },
         "zh-Hans" : {
@@ -185,16 +633,70 @@
             "value" : "‏JIT مفعّل"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT aktiviert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT activado"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT activé"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITオン"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 켜짐"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT włączony"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT ativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT включен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT açık"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT увімкнено"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT bật"
           }
         },
         "zh-Hans" : {
@@ -220,16 +722,70 @@
             "value" : "يتم الفتح عند جاهزية JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird geöffnet, sobald JIT bereit ist."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se abrirá cuando JIT esté listo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S’ouvrira une fois JIT prêt."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITの準備ができたら開きます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 준비되면 열립니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otworzy się, gdy JIT będzie gotowy."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre assim que o JIT estiver pronto."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откроется, когда JIT будет готов."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT hazır olunca açılır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкриється, коли JIT буде готовий."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sẽ mở khi JIT sẵn sàng."
           }
         },
         "zh-Hans" : {
@@ -255,16 +811,70 @@
             "value" : "يفتح ملاحظات JIT على GitHub."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffnet die Hinweise zu JIT auf GitHub."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abre las notas sobre JIT en GitHub."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvre sur GitHub les notes sur JIT."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "GitHubでJITの説明を開きます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub에서 JIT 안내를 엽니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwiera informacje o JIT na GitHubie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre as notas sobre JIT no GitHub."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывает заметки о JIT на GitHub."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT notlarını GitHub’da açar."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкриває нотатки про JIT на GitHub."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mở ghi chú về JIT trên GitHub."
           }
         },
         "zh-Hans" : {
@@ -290,16 +900,70 @@
             "value" : "جارٍ تحضير JIT"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT wird vorbereitet"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Preparando JIT"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation de JIT"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITを準備中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 준비 중"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przygotowuję JIT"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparando JIT"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подготовка JIT"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT hazırlanıyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підготовка JIT"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chuẩn bị JIT"
           }
         },
         "zh-Hans" : {
@@ -325,16 +989,70 @@
             "value" : "الأداء أبطأ بدون JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läuft ohne JIT langsamer."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Funciona más lento sin JIT."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fonctionne plus lentement sans JIT."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITなしでは動作が遅くなります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 없이는 더 느리게 실행됩니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bez JIT działa wolniej."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funciona mais devagar sem JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без JIT работает медленнее."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT olmadan daha yavaş çalışır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без JIT працює повільніше."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chạy chậm hơn khi không có JIT."
           }
         },
         "zh-Hans" : {
@@ -360,16 +1078,70 @@
             "value" : "بدء بدون JIT"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne JIT starten"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Iniciar sin JIT"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Démarrer sans JIT"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITなしで起動"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 없이 시작"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uruchom bez JIT"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciar sem JIT"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запустить без JIT"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT olmadan başlat"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запустити без JIT"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khởi động không có JIT"
           }
         },
         "zh-Hans" : {
@@ -395,16 +1167,70 @@
             "value" : "بدء بدون JIT؟"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne JIT starten?"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "¿Iniciar sin JIT?"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Démarrer sans JIT ?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITなしで起動しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 없이 시작하겠습니까?"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uruchomić bez JIT?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciar sem JIT?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запустить без JIT?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT olmadan başlatılsın mı?"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запустити без JIT?"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khởi động không có JIT?"
           }
         },
         "zh-Hans" : {
@@ -430,16 +1256,70 @@
             "value" : "تعذر على StikDebug تحضير JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug konnte JIT nicht vorbereiten."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebug no pudo preparar JIT."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug n’a pas pu préparer JIT."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugはJITを準備できませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug에서 JIT를 준비할 수 없습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacja StikDebug nie mogła przygotować JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O StikDebug não conseguiu preparar o JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug не удалось подготовить JIT."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug, JIT’i hazırlayamadı."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug не вдалося підготувати JIT."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug không thể chuẩn bị JIT."
           }
         },
         "zh-Hans" : {
@@ -465,16 +1345,70 @@
             "value" : "لم يستجب StikDebug. يُرجى إعادة المحاولة."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug hat nicht reagiert. Versuche es erneut."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebug no respondió. Inténtalo de nuevo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug n’a pas répondu. Réessayez."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugが応答しませんでした。もう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug가 응답하지 않았습니다. 다시 시도하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacja StikDebug nie odpowiedziała. Spróbuj ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O StikDebug não respondeu. Tente novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug не ответил. Повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug yanıt vermedi. Yeniden deneyin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug не відповів. Спробуйте ще раз."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug không phản hồi. Hãy thử lại."
           }
         },
         "zh-Hans" : {
@@ -500,16 +1434,70 @@
             "value" : "انقطع اتصال StikDebug قبل أن يصبح JIT جاهزًا."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug hat die Verbindung getrennt, bevor JIT bereit war."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebug se desconectó antes de que JIT estuviera listo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug s’est déconnecté avant que JIT ne soit prêt."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITの準備ができる前にStikDebugが切断されました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 준비되기 전에 StikDebug의 연결이 끊어졌습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacja StikDebug rozłączyła się, zanim JIT był gotowy."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O StikDebug se desconectou antes de o JIT ficar pronto."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug отключился раньше, чем JIT был готов."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug bağlantısı JIT hazır olmadan kesildi."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug відʼєднався, перш ніж JIT був готовий."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug đã ngắt kết nối trước khi JIT sẵn sàng."
           }
         },
         "zh-Hans" : {
@@ -526,6 +1514,95 @@
         }
       }
     },
+    "Tap Turn on JIT, then confirm in StikDebug." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium, so StikDebug's list holds that app and not Andarium: the button Turn on JIT is just below, and StikDebug asks the person to confirm. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يُرجى الضغط على «تشغيل JIT»، ثم التأكيد في StikDebug."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippe auf „JIT aktivieren“ und bestätige dann in StikDebug."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toca Activar JIT y confírmalo en StikDebug."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez « Activer JIT », puis confirmez dans StikDebug."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“JITをオンにする”をタップしてから、StikDebugで承認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘JIT 켜기’를 탭한 다음 StikDebug에서 확인하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stuknij we Włącz JIT, a następnie potwierdź w aplikacji StikDebug."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toque em Ativar JIT e confirme no StikDebug."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нажмите «Включить JIT», затем подтвердите в StikDebug."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“JIT’i aç” düğmesine dokunun, sonra StikDebug’da onaylayın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Торкніть «Увімкнути JIT», а тоді підтвердьте в StikDebug."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy chạm vào Bật JIT, sau đó xác nhận trong StikDebug."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请轻点“打开JIT”，然后在StikDebug中确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請點一下「開啟JIT」，然後在StikDebug中確認。"
+          }
+        }
+      }
+    },
     "The CPU or memory changed after JIT was prepared." : {
       "comment" : "Why the boot screen asks about JIT: the virtual machine's CPU or memory no longer fits the prepared JIT. JIT is a name and stays as it is.",
       "localizations" : {
@@ -535,16 +1612,70 @@
             "value" : "تم تغيير CPU أو الذاكرة بعد تحضير JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert, nachdem JIT vorbereitet war."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "La CPU o la memoria cambiaron después de preparar JIT."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le CPU ou la mémoire ont changé après la préparation de JIT."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITの準備後にCPUまたはメモリが変更されました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT를 준비한 후 CPU 또는 메모리가 변경되었습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Po przygotowaniu JIT zmieniono ustawienia CPU lub pamięci."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A CPU ou a memória mudou depois que o JIT foi preparado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились после подготовки JIT."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT hazırlandıktan sonra CPU veya bellek değişti."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Налаштування процесора або памʼяті змінено після підготовки JIT."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi sau khi JIT được chuẩn bị."
           }
         },
         "zh-Hans" : {
@@ -570,16 +1701,70 @@
             "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق Andarium ثم فتحه من StikDebug."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert. Schließe Andarium und öffne es dann über StikDebug."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cambió la configuración de CPU o memoria. Cierra Andarium y vuelve a abrirlo desde StikDebug."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le CPU ou la mémoire ont changé. Fermez Andarium, puis ouvrez l’app depuis StikDebug."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "CPUまたはメモリが変更されました。Andariumを閉じてから、StikDebugから開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU 또는 메모리가 변경되었습니다. Andarium을 종료한 다음 StikDebug에서 여십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zmieniono ustawienia CPU lub pamięci. Zamknij Andarium, a następnie otwórz je z aplikacji StikDebug."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A CPU ou a memória mudou. Feche o Andarium e abra-o pelo StikDebug."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились. Закройте Andarium, затем откройте его из StikDebug."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU veya bellek değişti. Andarium’u kapatın, sonra StikDebug’dan açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Налаштування процесора або памʼяті змінено. Закрийте Andarium, а тоді відкрийте його зі StikDebug."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi. Hãy đóng Andarium rồi mở lại từ StikDebug."
           }
         },
         "zh-Hans" : {
@@ -596,6 +1781,184 @@
         }
       }
     },
+    "The CPU or memory changed. Close and reopen %@, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: the virtual machine's CPU or memory changed after JIT was prepared, and only a new process can prepare it again, which here means closing the app that runs Andarium and opening it again. %@ is the name of the app that runs Andarium (for example LiveContainer); it is a name and stays as it is. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق ⁨%@⁩ وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert. Schließe %@ und öffne es erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambió la configuración de CPU o memoria. Cierra y vuelve a abrir %@, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le CPU ou la mémoire ont changé. Fermez puis rouvrez %@, ouvrez Andarium à l’intérieur, puis touchez « Activer JIT »."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPUまたはメモリが変更されました。%@を閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU 또는 메모리가 변경되었습니다. %@ 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zmieniono ustawienia CPU lub pamięci. Zamknij i ponownie otwórz aplikację %@, otwórz w niej Andarium, a następnie stuknij we Włącz JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A CPU ou a memória mudou. Feche e reabra o app %@, abra o Andarium dentro dele e toque em Ativar JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились. Закройте и снова откройте %@, откройте там Andarium, затем нажмите «Включить JIT»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU veya bellek değişti. %@ uygulamasını kapatıp yeniden açın, içinde Andarium’u açın, sonra “JIT’i aç” düğmesine dokunun."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Налаштування процесора або памʼяті змінено. Закрийте й знову відкрийте %@, відкрийте всередині Andarium, а тоді торкніть «Увімкнути JIT»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi. Hãy đóng rồi mở lại %@, mở Andarium trong đó, sau đó chạm vào Bật JIT."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或内存已更改。请关闭并重新打开%@，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或記憶體已更改。請關閉並重新打開%@，在其中打開Andarium，然後點一下「開啟JIT」。"
+          }
+        }
+      }
+    },
+    "The CPU or memory changed. Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: the virtual machine's CPU or memory changed after JIT was prepared, and only a new process can prepare it again, which here means closing the app that runs Andarium and opening it again. Used where the name of the app that runs Andarium cannot be read, so it says the app that runs Andarium. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق التطبيق الذي يشغّل Andarium وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert. Schließe die App, in der Andarium läuft, und öffne sie erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambió la configuración de CPU o memoria. Cierra y vuelve a abrir la app que ejecuta Andarium, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le CPU ou la mémoire ont changé. Fermez puis rouvrez l’app qui exécute Andarium, ouvrez Andarium à l’intérieur, puis touchez « Activer JIT »."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPUまたはメモリが変更されました。Andariumを実行しているアプリを閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU 또는 메모리가 변경되었습니다. Andarium을 실행하는 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zmieniono ustawienia CPU lub pamięci. Zamknij i ponownie otwórz aplikację, w której działa Andarium, otwórz w niej Andarium, a następnie stuknij we Włącz JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A CPU ou a memória mudou. Feche e reabra o app que executa o Andarium, abra o Andarium dentro dele e toque em Ativar JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились. Закройте и снова откройте приложение, в котором работает Andarium, откройте там Andarium, затем нажмите «Включить JIT»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU veya bellek değişti. Andarium’u çalıştıran uygulamayı kapatıp yeniden açın, içinde Andarium’u açın, sonra “JIT’i aç” düğmesine dokunun."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Налаштування процесора або памʼяті змінено. Закрийте й знову відкрийте програму, яка запускає Andarium, відкрийте в ній Andarium, а тоді торкніть «Увімкнути JIT»."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU hoặc bộ nhớ đã thay đổi. Hãy đóng rồi mở lại ứng dụng đang chạy Andarium, mở Andarium trong đó, sau đó chạm vào Bật JIT."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或内存已更改。请关闭并重新打开运行Andarium的应用，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或記憶體已更改。請關閉並重新打開執行Andarium的應用程式，在其中打開Andarium，然後點一下「開啟JIT」。"
+          }
+        }
+      }
+    },
     "This copy of Andarium cannot use JIT." : {
       "comment" : "Under JIT is off on Home, and the reason on the boot screen's question, when this copy of Andarium cannot prepare JIT at all: there is nothing to do about it. JIT is a name and stays as it is.",
       "localizations" : {
@@ -605,16 +1968,70 @@
             "value" : "لا يمكن لهذه النسخة من Andarium استخدام JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Kopie von Andarium kann JIT nicht verwenden."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esta copia de Andarium no puede usar JIT."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette copie d’Andarium ne peut pas utiliser JIT."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "このAndariumではJITを使えません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Andarium에서는 JIT를 사용할 수 없습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ta kopia Andarium nie może używać JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta cópia do Andarium não pode usar o JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта копия Andarium не может использовать JIT."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’un bu kopyası JIT kullanamıyor."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ця копія Andarium не може використовувати JIT."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bản Andarium này không thể sử dụng JIT."
           }
         },
         "zh-Hans" : {
@@ -640,16 +2057,70 @@
             "value" : "لاستخدام JIT، يُرجى فتح Andarium من StikDebug."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne Andarium über StikDebug, um JIT zu verwenden."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Para usar JIT, abre Andarium desde StikDebug."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour utiliser JIT, ouvrez Andarium depuis StikDebug."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugからAndariumを開くとJITを使えます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT를 사용하려면 StikDebug에서 Andarium을 여십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aby używać JIT, otwórz Andarium z aplikacji StikDebug."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para usar o JIT, abra o Andarium pelo StikDebug."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы использовать JIT, откройте Andarium из StikDebug."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT’i kullanmak için Andarium’u StikDebug’dan açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Щоб використовувати JIT, відкрийте Andarium зі StikDebug."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Để sử dụng JIT, hãy mở Andarium từ StikDebug."
           }
         },
         "zh-Hans" : {
@@ -675,16 +2146,70 @@
             "value" : "تشغيل JIT"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT aktivieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Activar JIT"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activer JIT"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITをオンにする"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 켜기"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Włącz JIT"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ativar JIT"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включить JIT"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT’i aç"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увімкнути JIT"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật JIT"
           }
         },
         "zh-Hans" : {
@@ -710,16 +2235,70 @@
             "value" : "بانتظار StikDebug"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warten auf StikDebug"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esperando a StikDebug"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente de StikDebug"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugを待機中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug를 기다리는 중"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Czekam na StikDebug"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aguardando o StikDebug"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидание StikDebug"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug bekleniyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очікування StikDebug"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chờ StikDebug"
           }
         },
         "zh-Hans" : {

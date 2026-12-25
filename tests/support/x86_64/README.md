@@ -2,14 +2,15 @@
 
 The instrumented FEX archives are test inputs. Build one with
 `build-store-test-fex.sh SOURCE_ROOT BUILD_ROOT ios observer` from the same
-replay as the verified device prefix. Configure
-`kernarium-ios-device-x86_64-measurement` with `UML_X86_TEST_FEX_ARCHIVE`
-pointing to its archive and `UML_IOS_X86_DEPENDENCY_PREFIX` to the production
-prefix. The measurement build preset builds `KernariumRuntimeMeasurements`.
-The x86 device packager selects it with
-`--sdk device --runtimes x86_64 --automation --jit-measurement`.
-A release archive rejects the observer. The reference compiler is host
-test-only and the packager rejects it even in measurement packages.
+replay as the verified device prefix. Package the device runtime with
+`package-ios-frameworks.sh --sdk device --runtimes x86_64 --automation
+--jit-measurement --configure-arg -DUML_X86_TEST_FEX_ARCHIVE=/path/to/archive`,
+which configures `kernarium-ios-device-x86_64-measurement`; a prefix other
+than its production default takes a second `--configure-arg` for
+`UML_IOS_X86_DEPENDENCY_PREFIX`. The measurement build preset builds
+`KernariumRuntimeMeasurements`. A release archive rejects the observer. The
+reference compiler is host test-only and the packager rejects it even in
+measurement packages.
 
 The Mac measurement build uses FEXCore's ordinary native geometry by
 default. Set `DARWIN_UML_X86_TRANSLATED_CODE_BOUNDED=1` in that build for a
@@ -53,3 +54,12 @@ is inconclusive. High-boot frequencies from the 3.05 GiB BOOT+30 s split are
 reported as diagnostics. The repeat ratio must reach 1.2 and paired start and presented
 frame rate must meet their non-regression lines. SIGILL or jetsam fails the
 proof. Clean the run's disk and trace files after preserving the report.
+
+## Checking the code pool
+
+The `pool-check` variant of `build-store-test-fex.sh` builds a FEXCore that
+walks its code pool after each segment's turn and ends the process on the
+first thing that does not hold. A Mac unit-test build configured with
+`-DUML_X86_CODE_POOL_CHECK=ON` and `-DUML_X86_TEST_FEX_ARCHIVE` set to that
+archive links it, and registers the tests that make each of the checker's
+mistakes on purpose. It is never linked into a product.

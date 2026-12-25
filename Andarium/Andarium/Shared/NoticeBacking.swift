@@ -3,6 +3,48 @@
 import SwiftUI
 import UIKit
 
+/// The application's cards, keys and message bar that take their own touches over Android's picture, for VoiceOver
+/// would find Android's screen under a finger on them, and give their touches to Android while its screen reader is on
+/// (`AppModel.touchCovers`).
+///
+/// Each view is asked where it is when somebody wants to know, and reports no move: SwiftUI drops a view's third change
+/// within one frame, of `onPreferenceChange` as of `onGeometryChange` and `onChange`, and a place lost that way stays
+/// wrong until the view moves again. Nor is anything drawn or laid out anew because a card or the side keys move.
+@MainActor
+final class TouchCovers {
+    /// The views on screen, as the tree has them (`View.collectsTouchCovers`).
+    fileprivate(set) var views: [TouchCover] = []
+
+    /// Where the views are now, in the window's coordinates.
+    var places: [CGRect] { views.flatMap { $0.places() } }
+}
+
+/// One of the views: what it takes of the window at the moment it is asked.
+struct TouchCover {
+    let places: @MainActor () -> [CGRect]
+}
+
+/// Which views there are. The tree's own value is read, and never `onPreferenceChange`. (`onAppear` and `onDisappear`
+/// would not do: with cards and Android's turns changing at once they left the Face ID card out while it was up.)
+struct TouchCoverKey: PreferenceKey {
+    static let defaultValue: [TouchCover] = []
+
+    static func reduce(value: inout [TouchCover], nextValue: () -> [TouchCover]) {
+        value += nextValue()
+    }
+}
+
+/// Keeps the list the tree has in `covers`, which no view observes.
+private struct TouchCoverCollector: View {
+    let views: [TouchCover]
+    let covers: TouchCovers
+
+    var body: some View {
+        covers.views = views
+        return Color.clear.allowsHitTesting(false)
+    }
+}
+
 /// What the notices over Android's screen are drawn on, and in. A notice's
 /// words are read over a screen the person cannot choose, and glass shows
 /// whatever Android draws behind it: over a light screen in dark mode the
@@ -37,6 +79,9 @@ enum NoticeBacking {
     /// How far the shadow reaches past the card on any side: the room a view
     /// that clips (a scroll view) leaves around the cards it holds.
     static var shadowRoom: CGFloat { shadowRadius + shadowOffset }
+
+    /// The width of a notice, the heat and camera notices (their own 640) aside.
+    static let cardWidth: CGFloat = 480
 
     /// The line under a title is the text colour at this share, which is the
     /// text message bar's second rank: the system's secondary colour measured
@@ -107,24 +152,47 @@ private struct NoticeBackingModifier<S: InsettableShape>: ViewModifier {
 
 extension View {
     /// The backing of a notice over Android's screen: an opaque card with a
-    /// hairline edge and a soft shadow.
+    /// hairline edge and a soft shadow. Its touches are the card's.
     func noticeBacking() -> some View {
         modifier(NoticeBackingModifier(shape: .rect(cornerRadius: NoticeBacking.cornerRadius)))
+            .takesTouchesFromAndroid()
     }
 
-    /// The same backing in another shape (the capsule of a short notice).
+    /// A finger on the view finds the view, not Android's screen, and Android's screen reader leaves it out
+    /// (`TouchCovers`). `covered` says what the view takes, of its own frame in the window, where that is more than the
+    /// frame; it is called whenever the places are asked for.
+    func takesTouchesFromAndroid(covered: @escaping @MainActor (CGRect) -> [CGRect] = { [$0] }) -> some View {
+        background {
+            GeometryReader { proxy in
+                // The proxy answers with the view's place at the moment it is asked, and with none once the view is gone.
+                let cover = TouchCover {
+                    let frame = proxy.frame(in: .global)
+                    return frame.isEmpty ? [] : covered(frame)
+                }
+                Color.clear.preference(key: TouchCoverKey.self, value: [cover])
+            }
+        }
+    }
+
+    /// Keeps the views in this one that take their own touches in `covers`.
+    func collectsTouchCovers(in covers: TouchCovers) -> some View {
+        backgroundPreferenceValue(TouchCoverKey.self) { TouchCoverCollector(views: $0, covers: covers) }
+    }
+
+    /// The same backing in another shape (the capsule of a short notice, which lets touches through, and the cards
+    /// over the whole session, which `AppModel.touchCovers` counts as covering everything).
     func noticeBacking(_ shape: some InsettableShape) -> some View {
         modifier(NoticeBackingModifier(shape: shape))
     }
 
     /// A notice's title: the text colour.
     func noticeTitleText() -> some View {
-        font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+        font(.subheadline.weight(.semibold)).foregroundStyle(.primary).turnedReadingOrder(TurnedReadingRank.title)
     }
 
     /// The line under a notice's title.
     func noticeBodyText() -> some View {
-        font(.footnote).noticeLineColor()
+        font(.footnote).noticeLineColor().turnedReadingOrder(TurnedReadingRank.line)
     }
 
     /// The colour of the line under a title, for a card whose line has a size
@@ -136,13 +204,20 @@ extension View {
     /// The words of a bordered button on a notice, on the label's text:
     /// `Button(action:) { Text(...).noticeButtonWords() }.buttonStyle(.bordered)`.
     func noticeButtonWords() -> some View {
-        foregroundStyle(Color(NoticeBacking.buttonWords))
+        foregroundStyle(Color(NoticeBacking.buttonWords)).turnedReadingOrder(TurnedReadingRank.button)
     }
 
     /// A prominent button on a notice: the system's, with the notice's fill in
-    /// dark mode.
-    func noticePrimaryButton() -> some View {
-        modifier(NoticePrimaryButtonModifier())
+    /// dark mode. `first` is for a card whose other buttons come after it, as
+    /// the person sees them (the network and location cards): VoiceOver reads
+    /// it before them while Android is turned.
+    @ViewBuilder
+    func noticePrimaryButton(first: Bool = false) -> some View {
+        if first {
+            modifier(NoticePrimaryButtonModifier()).turnedReadingOrder(TurnedReadingRank.primary)
+        } else {
+            modifier(NoticePrimaryButtonModifier())
+        }
     }
 }
 
@@ -169,10 +244,15 @@ private struct NoticeLineColorModifier: ViewModifier {
 /// when it does not. The scroll view clips, so it holds the notices with
 /// `NoticeBacking.shadowRoom` around them and is that much wider than the
 /// notices and taller than the room on each side, which keeps the shadow of
-/// the widest notice and of the first and last in view.
+/// the widest notice and of the first and last in view. It is no wider than
+/// the notices, wherever the room is wider (Android turned on a phone, an
+/// iPad): a scroll view takes every touch inside it, and the guest keeps the
+/// rest of its picture.
 struct NoticeColumn<Content: View>: View {
     /// The side padding every notice draws itself with.
     static var inset: CGFloat { 24 }
+    /// The widest the scroll form is: the notices and the room their shadow needs.
+    static var scrollWidth: CGFloat { NoticeBacking.cardWidth + 2 * NoticeBacking.shadowRoom }
 
     private let content: Content
 
@@ -189,9 +269,15 @@ struct NoticeColumn<Content: View>: View {
                     .padding(.horizontal, -Self.inset)
                     .padding(room)
             }
+            // The scroll view takes every touch in it, so its frame stands for those of the cards it holds.
+            .transformPreference(TouchCoverKey.self) { $0 = [] }
+            .takesTouchesFromAndroid()
             .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: Self.scrollWidth)
             .padding(.horizontal, Self.inset - room)
             .padding(.vertical, -room)
+            // The scroll view is a box of its own around its notices, in the place of the first of them.
+            .turnedSlot(.appOpenPill)
         }
     }
 }

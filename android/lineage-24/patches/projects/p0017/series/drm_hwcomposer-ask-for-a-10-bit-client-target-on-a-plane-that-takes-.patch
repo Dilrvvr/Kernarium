@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:35:24 +0900
+Subject: [PATCH] drm_hwcomposer: ask for a 10-bit client target on a plane
+ that takes one
+
+SurfaceFlinger composes the client target in 8 bits unless the composer
+says otherwise, so a display that can scan out 10 bits shows a gradient
+with the steps of 8.
+
+On a boot with the colour policy, a connected display whose primary
+plane lists ABGR2101010, the DRM format of an RGBA_1010102 buffer,
+returns a client target property with every validation: RGBA_1010102
+in the dataspace of the active colour mode. A plane without the format
+asks for nothing and SurfaceFlinger keeps its own choice. The property
+is not a change of composition, so a frame that has no other change
+still skips the accept roundtrip.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ hwc/HwcDisplay.cpp         | 21 ++++++++++++++++-----
+ hwc/HwcDisplay.h           |  5 +++++
+ hwc3/CommandResultWriter.h | 24 ++++++++++++++++++++++++
+ hwc3/ComposerClient.cpp    |  9 +++++++++
+ utils/ColourPolicy.h       | 22 ++++++++++++++++++----
+ utils/ColourPolicyTest.cpp | 17 +++++++++++++++++
+ 6 files changed, 89 insertions(+), 9 deletions(-)
+
+diff --git a/hwc/HwcDisplay.cpp b/hwc/HwcDisplay.cpp
+index 4f3e0513b67a505d2185812a857f0ea6628bafb2..b73f3253b369bf62980b135b16d39e1ed06ae4bc 100644
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -837,16 +837,27 @@ void HwcDisplay::InitColourPolicy() {
+                  plane.IsFormatSupported(DRM_FORMAT_ABGR2101010),
+       .pq = colour_pq_metadata_ != nullptr,
+       .hlg = colour_hlg_metadata_ != nullptr,
++      .ten_bit_client = plane.IsFormatSupported(DRM_FORMAT_ABGR2101010),
+   };
++  colour_output_ = output;
+   colour_modes_ = colour::ListedModes(parsed, output);
+   colour_mode_ = ColorMode::kNative;
+   colour_connector_.Forget();
+ 
+-  ALOGI("colour: display %d: parsed modes %s, listed modes %s, HDR types %s",
+-        static_cast<int>(handle_), colour::ModeNames(parsed).c_str(),
+-        colour::ModeNames(colour_modes_).c_str(),
+-        output.pq ? (output.hlg ? "PQ,HLG" : "PQ")
+-                  : (output.hlg ? "HLG" : "-"));
++  ALOGI(
++      "colour: display %d: parsed modes %s, listed modes %s, HDR types %s, "
++      "10-bit client target %s",
++      static_cast<int>(handle_), colour::ModeNames(parsed).c_str(),
++      colour::ModeNames(colour_modes_).c_str(),
++      output.pq ? (output.hlg ? "PQ,HLG" : "PQ") : (output.hlg ? "HLG" : "-"),
++      output.ten_bit_client ? "yes" : "no");
++}
++
++std::optional<int32_t> HwcDisplay::ColourTenBitClientTarget() const {
++  if (!ColourPolicyActive()) {
++    return std::nullopt;
++  }
++  return colour::TenBitClientTarget(colour_output_, colour_mode_);
+ }
+ 
+ std::optional<OutputType> HwcDisplay::ColourOutputType() const {
+diff --git a/hwc/HwcDisplay.h b/hwc/HwcDisplay.h
+index ec9464c2bf3a15863cf66848053f0fc2590d60f0..b67f1a5800fbc6d7f8868f417672201ff6fe7fb9 100644
+--- a/hwc/HwcDisplay.h
++++ b/hwc/HwcDisplay.h
+@@ -238,6 +238,10 @@ class HwcDisplay : public ICompositorDisplay {
+ 
+   bool ForcedScalingWithGpu() const override;
+ 
++  // The dataspace of the 10-bit client target to ask for, if the display
++  // takes one (utils/ColourPolicy.h).
++  std::optional<int32_t> ColourTenBitClientTarget() const;
++
+   bool NeedsClientForColour(const HwcLayer *layer) const override;
+ 
+   const std::map<CompositionAttributes, CompositionStats> &comp_stats() const {
+@@ -384,6 +388,7 @@ class HwcDisplay : public ICompositorDisplay {
+   const bool colour_policy_;
+   ColorMode colour_mode_ = ColorMode::kNative;
+   std::vector<ColorMode> colour_modes_;
++  colour::Output colour_output_;
+   std::vector<ui::Hdr> colour_hdr_types_;
+   std::shared_ptr<hdr_output_metadata> colour_pq_metadata_;
+   std::shared_ptr<hdr_output_metadata> colour_hlg_metadata_;
+diff --git a/hwc3/CommandResultWriter.h b/hwc3/CommandResultWriter.h
+index 43999c4677b9294c6c415b6c6e9a5c0cecb9f7c8..8c5bfeff69e3831e7d5215dbd54a18ab0b705080 100644
+--- a/hwc3/CommandResultWriter.h
++++ b/hwc3/CommandResultWriter.h
+@@ -17,8 +17,12 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include <aidl/android/hardware/graphics/common/Dataspace.h>
++#include <aidl/android/hardware/graphics/common/PixelFormat.h>
++#include <aidl/android/hardware/graphics/composer3/ClientTargetPropertyWithBrightness.h>
+ #include <aidl/android/hardware/graphics/composer3/CommandError.h>
+ #include <aidl/android/hardware/graphics/composer3/CommandResultPayload.h>
++#include <aidl/android/hardware/graphics/composer3/DimmingStage.h>
+ #include <aidl/android/hardware/graphics/composer3/PresentFence.h>
+ #include <aidl/android/hardware/graphics/composer3/PresentOrValidate.h>
+ #include <aidl/android/hardware/graphics/composer3/ReleaseFences.h>
+@@ -33,6 +37,22 @@ enum class Error;
+ struct DisplayChanges {
+   std::optional<ChangedCompositionTypes> composition_changes;
+   std::optional<DisplayRequest> display_request_changes;
++  // The client target the display asks for. It rides on a validation but is not
++  // a change: a frame with no other change still skips SurfaceFlinger's accept
++  // roundtrip, so HasAnyChanges() leaves it out.
++  std::optional<ClientTargetPropertyWithBrightness> client_target_property;
++
++  void SetClientTargetProperty(int64_t display_handle,
++                               common::PixelFormat pixel_format,
++                               common::Dataspace dataspace) {
++    ClientTargetPropertyWithBrightness property;
++    property.display = display_handle;
++    property.clientTargetProperty.pixelFormat = pixel_format;
++    property.clientTargetProperty.dataspace = dataspace;
++    property.brightness = 1.0F;
++    property.dimmingStage = DimmingStage::NONE;
++    client_target_property = property;
++  }
+ 
+   void AddLayerCompositionChange(int64_t display_handle, int64_t layer_id,
+                                  Composition layer_composition) {
+@@ -59,6 +79,7 @@ struct DisplayChanges {
+   void Reset() {
+     composition_changes.reset();
+     display_request_changes.reset();
++    client_target_property.reset();
+   }
+ };
+ 
+@@ -125,6 +146,9 @@ class CommandResultWriter {
+     if (changes.display_request_changes) {
+       results_->emplace_back(*changes.display_request_changes);
+     }
++    if (changes.client_target_property) {
++      results_->emplace_back(*changes.client_target_property);
++    }
+   }
+ 
+   void AddPresentOrValidateResult(int64_t display_handle,
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+index 55c7e54bd775644bd7fd84111c8f7a18357d5b66..daad23edb53cd3f361a224a6817624a441c806b0 100644
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -808,6 +808,15 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
+                                         static_cast<Composition>(
+                                             composition_type));
+     }
++    // A display whose plane takes 10 bits asks for a 10-bit client target in
++    // its mode's own encoding; any other display leaves the choice to
++    // SurfaceFlinger.
++    if (const auto dataspace = display->ColourTenBitClientTarget()) {
++      changes.SetClientTargetProperty(command.display,
++                                      common::PixelFormat::RGBA_1010102,
++                                      static_cast<common::Dataspace>(
++                                          *dataspace));
++    }
+     cmd_result_writer_->AddChanges(changes);
+     auto hwc3_display = DrmHwcThree::GetHwc3Display(*display);
+     hwc_->ClearMustValidateDisplay(display_handle);
+diff --git a/utils/ColourPolicy.h b/utils/ColourPolicy.h
+index 59ce63e55e4c43dc081bb751b8a7957a4e2dba9b..9b6fcd2463f2f940b180323fb03c8833d7d75f43 100644
+--- a/utils/ColourPolicy.h
++++ b/utils/ColourPolicy.h
+@@ -238,12 +238,26 @@ inline const char* ColorspaceName(Colorspace colorspace) {
+ 
+ // What the connected output can carry.
+ struct Output {
+-  bool colorspace = false;  // the connector has a Colorspace property
+-  bool ten_bit = false;     // the primary plane lists a 10-bit format
+-  bool pq = false;          // PQ is a listed HDR type
+-  bool hlg = false;         // HLG is a listed HDR type
++  bool colorspace = false;      // the connector has a Colorspace property
++  bool ten_bit = false;         // the primary plane lists a 10-bit format
++  bool pq = false;              // PQ is a listed HDR type
++  bool hlg = false;             // HLG is a listed HDR type
++  bool ten_bit_client = false;  // the primary plane lists ABGR2101010
+ };
+ 
++// The client target the composer asks SurfaceFlinger for, as the dataspace
++// of its RGBA_1010102 buffer: the encoding of the active colour mode, in 10
++// bits where a stock boot has 8. Only a primary plane that lists ABGR2101010,
++// the DRM format of an RGBA_1010102 buffer, can scan one out; without it no
++// request is made and the client target stays what SurfaceFlinger chooses.
++inline std::optional<int32_t> TenBitClientTarget(const Output& output,
++                                                 ColorMode mode) {
++  if (!output.ten_bit_client) {
++    return std::nullopt;
++  }
++  return ModeDataspace(mode);
++}
++
+ // The colour modes to list, given the modes the EDID parser reports.
+ inline std::vector<ColorMode> ListedModes(const std::vector<ColorMode>& parsed,
+                                           const Output& output) {
+diff --git a/utils/ColourPolicyTest.cpp b/utils/ColourPolicyTest.cpp
+index 3e8dc864ecec71ad4acb0e57f254e2259fd2df78..cfa1b4fc66a315ae295526d997f1b4515f0561bd 100644
+--- a/utils/ColourPolicyTest.cpp
++++ b/utils/ColourPolicyTest.cpp
+@@ -125,6 +125,23 @@ TEST(ColourPolicyTest, ListsOnlyWhatTheOutputCarries) {
+                                     ColorMode::kBt2100Hlg}));
+ }
+ 
++TEST(ColourPolicyTest, AsksForATenBitClientTargetOnlyOnAPlaneThatTakesOne) {
++  const Output ten{.ten_bit = true, .ten_bit_client = true};
++  // The client target is in the encoding of the active mode.
++  EXPECT_EQ(TenBitClientTarget(ten, ColorMode::kNative), kV0Srgb);
++  EXPECT_EQ(TenBitClientTarget(ten, ColorMode::kSrgb), kV0Srgb);
++  EXPECT_EQ(TenBitClientTarget(ten, ColorMode::kDisplayP3), kDisplayP3);
++  EXPECT_EQ(TenBitClientTarget(ten, ColorMode::kBt2100Pq), kBt2020Pq);
++  EXPECT_EQ(TenBitClientTarget(ten, ColorMode::kBt2100Hlg), kBt2020Hlg);
++  // A plane that lists 10-bit formats but not ABGR2101010, the format of an
++  // RGBA_1010102 buffer, and a plane that lists none, get no request.
++  for (const auto mode :
++       {ColorMode::kNative, ColorMode::kDisplayP3, ColorMode::kBt2100Pq}) {
++    EXPECT_FALSE(TenBitClientTarget({.ten_bit = true}, mode).has_value());
++    EXPECT_FALSE(TenBitClientTarget({}, mode).has_value());
++  }
++}
++
+ TEST(ColourPolicyTest, RecognisesTheIdentityTransform) {
+   std::vector<float> matrix(kIdentityMatrix.begin(), kIdentityMatrix.end());
+   EXPECT_TRUE(IsIdentityTransform(matrix));

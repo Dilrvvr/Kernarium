@@ -50,6 +50,15 @@ struct MediaRuleTests {
         }
     }
 
+    @Test func aSessionThatSaysItsMediaPlaysDoesSoWithOrWithoutSoundAtTheOutput() {
+        #expect(mediaState(musicSession(), sounding: false).sessionPlaysMedia)
+        #expect(mediaState(musicSession(state: AndroidPlayback.buffering)).sessionPlaysMedia)
+        #expect(!mediaState(nil).sessionPlaysMedia)
+        #expect(!mediaState(musicSession(state: 2)).sessionPlaysMedia)
+        #expect(!mediaState(musicSession(usage: 14)).sessionPlaysMedia)
+        #expect(!mediaState(musicSession(playbackType: 2)).sessionPlaysMedia)
+    }
+
     // MARK: Condition 3, local playback
 
     @Test func castingIsNotLocal() {

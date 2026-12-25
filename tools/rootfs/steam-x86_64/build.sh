@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Seal the Deckarium image from prepared inputs in each compression variant.
+# Seal the Deckarium image from prepared inputs in each compression variant. --packages names the output of
+# build-packages.sh, whose packages replace Arch's in the root.
 # The sealed file is extracted and audited, and its receipt names its digest.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -12,16 +13,17 @@ fail()
 }
 usage()
 {
-	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --work ABSENT_PATH --output-dir ABSENT_PATH' \
-		'                [--variants "NAME ..."]'
+	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --packages PATH --work ABSENT_PATH' \
+		'                --output-dir ABSENT_PATH [--variants "NAME ..."]'
 	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: zstd15-64k)'
 }
 . "$here/../producer.sh"
-inputs= graphics= work_dir= output_dir= variants=zstd15-64k
+inputs='' graphics='' packages='' work_dir='' output_dir='' variants=zstd15-64k
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--inputs) inputs=$2; shift 2 ;;
 	--graphics) graphics=$2; shift 2 ;;
+	--packages) packages=$2; shift 2 ;;
 	--work) work_dir=$2; shift 2 ;;
 	--output-dir) output_dir=$2; shift 2 ;;
 	--variants) variants=$2; shift 2 ;;
@@ -29,7 +31,7 @@ while [ "$#" -gt 0 ]; do
 	*) usage >&2; exit 2 ;;
 	esac
 done
-case "$inputs:$graphics:$work_dir:$output_dir" in /*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
+case "$inputs:$graphics:$packages:$work_dir:$output_dir" in /*:/*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
 # One mkfs.erofs option string per variant: the compressor and its level, and the
 # size of a physical cluster, which a guest page fault decompresses whole.
 variant_options()
@@ -43,32 +45,58 @@ variant_options()
 }
 for variant in $variants; do variant_options "$variant" >/dev/null; done
 producer_require_host x86_64 mkfs.erofs fsck.erofs unshare zstd
-[ -d "$graphics/runtime" ] && [ -f "$graphics/runtime.receipt.json" ] || fail "no guest graphics runtime in $graphics"
+# The x86-64 runtime and, beside it, the i386 one, each with its receipt.
+for runtime in runtime runtime-i386; do
+	[ -d "$graphics/$runtime" ] && [ -f "$graphics/$runtime.receipt.json" ] ||
+		fail "no guest graphics runtime in $graphics: $runtime"
+done
 producer_require_absent "work path" "$work_dir"
 producer_require_absent "output directory" "$output_dir"
 inputs=$(realpath "$inputs")
 graphics=$(realpath "$graphics")
+packages=$(realpath "$packages")
 python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
+# The package stage's output holds for the table, the pinned day and its own receipt before anything is made.
+python3 -B "$here/rebuilt_packages.py" --inputs "$inputs" --packages "$packages"
+# A graphics runtime is imported only if it was built in these prepared roots: its sources being the pinned ones
+# says nothing of the toolchain and the base libraries it was built with.
+python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime.receipt.json"
+python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime-i386.receipt.json"
 mkdir -p "$work_dir" "$(dirname "$output_dir")"
 work_dir=$(realpath "$work_dir")
 # The build inputs as they are before any is copied; provenance.py refuses a record if one changed since.
 python3 -B "$here/provenance.py" --sample-inputs "$work_dir/build-inputs.json"
 root=$work_dir/root
 mkdir -p "$root"
-sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
+sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/base.tar.zst" -C "$root"
+# Our own packages replace Arch's of the same version, with pkgrel .1.
+python3 -B "$here/rebuilt_packages.py" --inputs "$inputs" --packages "$packages" --install "$root" \
+	--work "$work_dir/packages"
+# What the image leaves out (metadata/omitted.tsv) goes before anything reads the root, so the package
+# database, the licence inventory and the audits all see the root without it.
+sudo -n python3 -B "$here/omitted.py" --root "$root" --apply --inputs "$inputs" --packages "$packages"
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
 login_user=deck
 login_home="/home/$login_user"
-sudo -n chroot "$root" useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
-sudo -n chroot "$root" groupadd --system uhid
-sudo -n chroot "$root" useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
-	--shell /usr/sbin/nologin kernarium-gamepad
-sudo -n chroot "$root" passwd -d "$login_user"
-for group in sudo video audio input render; do
-	if sudo -n chroot "$root" getent group "$group" >/dev/null; then
-		sudo -n chroot "$root" usermod -a -G "$group" "$login_user"
+# The account tools run with /proc and /dev: without /proc, shadow's useradd reports
+# EBADF for the skeleton files, copies none of them and still exits 0.
+in_root()
+{
+	"$here/run-in-root.sh" "$root" "$@"
+}
+in_root useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
+in_root groupadd --system uhid
+in_root useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
+	--shell /usr/bin/nologin kernarium-gamepad
+# The battery service's own account: it owns UPower's name on the system bus.
+in_root useradd --system --user-group --no-create-home --home-dir /nonexistent \
+	--shell /usr/bin/nologin kernarium-battery
+in_root passwd -d "$login_user"
+for group in wheel video audio input render; do
+	if in_root getent group "$group" >/dev/null; then
+		in_root usermod -a -G "$group" "$login_user"
 	fi
 done
 # What a new home holds besides Steam: the links Valve's client publishes its
@@ -86,7 +114,7 @@ sudo -n install -d -m 0755 -o 1000 -g 1000 "$root$login_home"
 python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_layout"])' \
 	"$here/metadata/disk-policy.json" | write_root_file "$root/usr/share/uml-steam/data-layout" 0644
 # The directories the init binds from the data disk exist in the image.
-for name in log cache tmp spool lib/systemd lib/private lib/dbus lib/polkit-1; do
+for name in log cache tmp spool lib/systemd lib/private lib/dbus lib/polkit-1 lib/NetworkManager lib/flatpak; do
 	sudo -n install -d "$root/var/$name"
 done
 sudo -n chmod 1777 "$root/var/tmp"
@@ -107,25 +135,59 @@ none /tmp tmpfs mode=1777,nosuid,nodev 0 0
 FSTAB
 printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$login_user" |
 	write_root_file "$root/etc/sudoers.d/$login_user" 0440
-write_root_file "$root/etc/systemd/network/20-wired.network" 0644 <<'NETWORK'
-[Match]
-Name=eth* en*
-[Network]
-DHCP=yes
-IPv6AcceptRA=yes
+# The guest has one wired link, ready when the app starts it. NetworkManager brings it up for the client,
+# whose Network page reads NetworkManager, and hands the addresses' names to systemd-resolved.
+write_root_file "$root/etc/NetworkManager/conf.d/20-deckarium.conf" 0644 <<'NETWORK'
+[main]
+dns=systemd-resolved
+no-auto-default=*
 NETWORK
+write_root_file "$root/etc/NetworkManager/system-connections/wired.nmconnection" 0600 <<'NETWORK'
+[connection]
+id=Wired
+uuid=63346376-cebb-43c8-8b28-5065e7bae09a
+type=ethernet
+autoconnect=true
+
+[ethernet]
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+may-fail=true
+NETWORK
+# The guest does not sleep: its suspend freezes every process until an input event arrives, which
+# nothing in the app asks for. The power key keeps logind's own answer, a clean power-off.
+write_root_file "$root/etc/systemd/sleep.conf.d/10-deckarium.conf" 0644 <<'SLEEP'
+[Sleep]
+AllowSuspend=no
+AllowHibernation=no
+AllowSuspendThenHibernate=no
+AllowHybridSleep=no
+SLEEP
+write_root_file "$root/etc/systemd/logind.conf.d/10-deckarium.conf" 0644 <<'LOGIND'
+[Login]
+HandleSuspendKey=ignore
+HandleHibernateKey=ignore
+HandleLidSwitch=ignore
+LOGIND
 write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<GETTY
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty --autologin $login_user --noclear %I \$TERM
+ExecStart=-/usr/bin/agetty --autologin $login_user --noclear %I \$TERM
 GETTY
-write_root_file "$root/etc/locale.gen" 0644 <<'LOCALE'
-en_US.UTF-8 UTF-8
-LOCALE
-write_root_file "$root/etc/default/locale" 0644 <<'LOCALE'
-LANG=en_US.UTF-8
-LOCALE
-sudo -n chroot "$root" locale-gen en_US.UTF-8
+# A locale for every language Steam's first-start page offers (kernarium_system.py names them), so the
+# person's choice is always one the system has.
+python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import kernarium_system as s
+print("\n".join(f"{locale} UTF-8" for locale in sorted(s.LOCALES)))' "$here/overlay/usr/local/libexec" |
+	write_root_file "$root/etc/locale.gen" 0644
+in_root locale-gen
+# The root is read-only: the storage stage makes both targets in /run/kernarium before systemd starts,
+# from the choices kept on the data disk (kernarium_system.py).
+sudo -n ln -sfn /run/kernarium/localtime "$root/etc/localtime"
+sudo -n ln -sfn /run/kernarium/locale.conf "$root/etc/locale.conf"
 units=$(grep -v '^#' "$here/enabled-units.txt" | grep -v '^$' | tr '\n' ' ')
 # shellcheck disable=SC2086
 sudo -n systemctl --root="$root" enable $units
@@ -134,29 +196,25 @@ sudo -n ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 sudo -n rm -f "$root/etc/machine-id" "$root/var/lib/dbus/machine-id"
 sudo -n ln -s /var/lib/dbus/machine-id "$root/etc/machine-id"
 sudo -n systemctl --root="$root" mask getty@tty1.service
+# Nothing here keeps users in a database of its own: every name is in /etc/passwd and /etc/group. The
+# user database daemon is otherwise started by the first name lookup of nsswitch's `systemd` entry, and
+# then answers every later one through helper processes, a second of an emulated guest's start-up.
+sudo -n systemctl --root="$root" mask systemd-userdbd.socket systemd-userdbd.service
 
 # First-party guest programs are compiled offline in the
 # prepared builder root, whose libraries are exactly the ones this image ships.
 builder=$work_dir/builder
 mkdir -p "$builder"
-sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
-sudo -n cp -a "$here/splash" "$builder/splash"
+sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/builder.tar.zst" -C "$builder"
 sudo -n cp -a "$here/relay" "$builder/relay"
 sudo -n cp -a "$repository/tools/video/va-v4l2" "$builder/va-v4l2"
 sudo -n rm -rf "$builder/va-v4l2/build"
 "$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
-	'cd /splash; cmake --preset steam-sdk -B /splash-build; cmake --build /splash-build'
-sudo -n install -m 0755 "$builder/splash-build/kernarium-screen" "$root/usr/local/libexec/kernarium-screen"
-sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-screen > "$work_dir/kernarium-screen.ldd"
-if grep -q 'not found' "$work_dir/kernarium-screen.ldd"; then
-	fail "the splash renderer needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-screen.ldd" | tr -d '\t' | tr '\n' ' ')"
-fi
-"$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
 	'cd /va-v4l2; cmake --preset guest -B /va-v4l2-build; cmake --build /va-v4l2-build;
 	 /va-v4l2-build/uml_va_v4l2_tests'
 sudo -n install -D -m 0644 "$builder/va-v4l2-build/uml_drv_video.so" \
-	"$root/usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so"
-sudo -n chroot "$root" ldd /usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so > "$work_dir/uml_drv_video.ldd"
+	"$root/usr/lib/dri/uml_drv_video.so"
+sudo -n chroot "$root" ldd /usr/lib/dri/uml_drv_video.so > "$work_dir/uml_drv_video.ldd"
 if grep -q 'not found' "$work_dir/uml_drv_video.ldd"; then
 	fail "the VA-API backend needs libraries the image lacks: $(grep 'not found' "$work_dir/uml_drv_video.ldd" | tr -d '\t' | tr '\n' ' ')"
 fi
@@ -174,16 +232,37 @@ sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-gamepad > "$work_dir/ker
 if grep -q 'not found' "$work_dir/kernarium-gamepad.ldd"; then
 	fail "the controller relay needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-gamepad.ldd" | tr -d '\t' | tr -d '\n')"
 fi
+sudo -n cp -a "$here/battery" "$builder/battery"
+sudo -n rm -rf "$builder/battery/build"
+"$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
+	'cd /battery; cmake --preset steam-sdk -B /battery-build; cmake --build /battery-build'
+sudo -n install -m 0755 "$builder/battery-build/kernarium-battery" "$root/usr/local/libexec/kernarium-battery"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-battery > "$work_dir/kernarium-battery.ldd"
+if grep -q 'not found' "$work_dir/kernarium-battery.ldd"; then
+	fail "the battery service needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-battery.ldd" | tr -d '\t' | tr -d '\n')"
+fi
+sudo -n cp -a "$here/text" "$builder/text"
+sudo -n rm -rf "$builder/text/build"
+"$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
+	'cd /text; cmake --preset steam-sdk -B /text-build; cmake --build /text-build'
+sudo -n install -m 0755 "$builder/text-build/kernarium-text" "$root/usr/local/libexec/kernarium-text"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-text > "$work_dir/kernarium-text.ldd"
+if grep -q 'not found' "$work_dir/kernarium-text.ldd"; then
+	fail "the text service needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-text.ldd" | tr -d '\t' | tr -d '\n')"
+fi
 sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.
 python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime.receipt.json" "$inputs/graphics-sources"
+python3 -B "$here/licences.py" --verify-graphics "$graphics/runtime-i386.receipt.json" "$inputs/graphics-sources"
 sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
-	--architecture amd64 --source "$graphics/runtime" \
+	--architecture amd64 --layout arch --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
+# The i386 one uses files of the x86-64 one, which therefore comes first.
+sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
+	--architecture i386 --layout arch --source "$graphics/runtime-i386" \
+	--receipt "$graphics/runtime-i386.receipt.json" --root "$root"
 
-test -z "$(sudo -n chroot "$root" dpkg --audit)"
-test -z "$(sudo -n chroot "$root" dpkg --print-foreign-architectures)"
 sudo -n find "$root/var/log" -type f -exec truncate -s 0 '{}' +
 
 # Every artifact is written into a directory this user owns beside the output
@@ -193,26 +272,28 @@ stage=$staging_dir
 mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
-sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
-{
-	printf 'package\tversion\tarchitecture\n'
-	sudo -n chroot "$root" dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' |
-		awk -F '\t' '$4 == "installed" {print $1 "\t" $2 "\t" $3}' | LC_ALL=C sort
-} > "$stage/common/packages.tsv"
+sudo -n python3 -B "$here/verify-image.py" --root "$root" --inputs "$inputs" --packages "$packages" \
+	--output "$stage/common/binaries.tsv"
+python3 -B "$here/licences.py" --root "$root" --write-packages "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
 	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
 	--candidate-manifest "$stage/common/candidate-manifest.json"
-python3 -B - "$stage/common/builder.json" <<'BUILDER'
+python3 -B - "$stage/common/builder.json" "$here/sources.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(
     subprocess.run(command, capture_output=True, text=True))
 os_name = re.search(r'^PRETTY_NAME="?([^"\n]+)"?$', open("/etc/os-release").read(), re.M)[1]
+# The pacman that installed the roots is the lock's Debian package, not the host's.
+pacman = next(f"{p['name']} {p['version']}" for p in json.load(open(sys.argv[2]))["host_packages"]
+              if p["name"] == "pacman-package-manager")
 record = {"os": os_name, "architecture": platform.machine(),
-          "mkfs_erofs": first(["mkfs.erofs", "--version"]), "mmdebstrap": first(["mmdebstrap", "--version"])}
+          "mkfs_erofs": first(["mkfs.erofs", "--version"]), "pacman": pacman}
 open(sys.argv[1], "w").write(json.dumps(record, indent=2) + "\n")
 BUILDER
 python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" --inputs-sample "$work_dir/build-inputs.json" \
-	--graphics-receipt "$graphics/runtime.receipt.json" --output "$stage/common/provenance.json"
+	--graphics-receipt "$graphics/runtime.receipt.json" \
+	--i386-graphics-receipt "$graphics/runtime-i386.receipt.json" --packages "$packages" \
+	--output "$stage/common/provenance.json"
 # Audit the sealed file itself: extract exactly those bytes and run the audit on the
 # extraction. The receipt names the digest the file had before and after the audit.
 audit_sealed_image()
@@ -227,7 +308,8 @@ audit_sealed_image()
 		tail -n 5 "$work_dir/extract.log" >&2
 		fail "the sealed image could not be extracted: $image"
 	}
-	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --output "$work_dir/sealed-binaries.tsv" \
+	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --inputs "$inputs" --packages "$packages" \
+		--output "$work_dir/sealed-binaries.tsv" \
 		--sealed-image "$image" --sealed-image-sha256 "$before" --extractor "$extractor" --receipt "$receipt"
 	cmp -s "$work_dir/sealed-binaries.tsv" "$stage/common/binaries.tsv" ||
 		fail "the sealed image's binary inventory differs from the tree's: $image"

@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:18:45 +0900
+Subject: [PATCH] um: Read the Darwin continuous clock for timer polling
+
+The timer poll, the idle wait and the IRQ dispatch read the sleep-
+inclusive Mach counter, which costs less to read than clock_gettime().
+Cache the Mach timebase before starting the carriers, convert ticks to
+nanoseconds without overflowing, and stop at a read before that.
+
+os_nsecs() stays on CLOCK_MONOTONIC. It drives the guest's clocksource
+and scheduler clock, and a guest has no NTP of its own, so its time
+must keep following the host's adjusted clock. The two clocks never
+meet in an instant: the guest hands the poll delays, which it adds to
+a reading of the poll clock, and compares only with that clock.
+---
+ arch/um/os-Darwin/internal.h |  2 ++
+ arch/um/os-Darwin/irq.c      |  4 +--
+ arch/um/os-Darwin/main.c     |  5 ++++
+ arch/um/os-Darwin/signal.c   |  2 +-
+ arch/um/os-Darwin/smp.c      |  2 +-
+ arch/um/os-Darwin/time.c     | 49 ++++++++++++++++++++++++++++++------
+ 6 files changed, 53 insertions(+), 11 deletions(-)
+
+diff --git a/arch/um/os-Darwin/internal.h b/arch/um/os-Darwin/internal.h
+index f8fd72858927cfb1baac0872a7787984f1b414fc..dfae37b270ab613e21ae709c47c8bed78f74d32f 100644
+--- a/arch/um/os-Darwin/internal.h
++++ b/arch/um/os-Darwin/internal.h
+@@ -53,6 +53,8 @@ static inline void darwin_unblock_signals_trace(void)
+ 	unblock_signals();
+ }
+ 
++int darwin_clock_init(void);
++unsigned long long darwin_poll_nsecs(void);
+ int darwin_task_shutdown_requested(void);
+ int darwin_reserve_embedded_thread(void);
+ void darwin_release_embedded_thread(void);
+diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
+index 640ab18fb052a9c16bf6b81b97bbd9f7d2de161c..69f51a5da9cd3d8d2633d50db21838abe8a90739 100644
+--- a/arch/um/os-Darwin/irq.c
++++ b/arch/um/os-Darwin/irq.c
+@@ -274,7 +274,7 @@ static void *notification_thread(void *unused)
+ 			timeout = &wait;
+ 		} else if (unserved) {
+ 			wait = relative_time(late_at,
+-					     (unsigned long long)os_nsecs());
++					     darwin_poll_nsecs());
+ 			timeout = &wait;
+ 		}
+ 		count = kevent(parked ? park_kqueue : notification_kqueue,
+@@ -289,7 +289,7 @@ static void *notification_thread(void *unused)
+ 			if (events[index].filter == EVFILT_USER &&
+ 			    events[index].ident == DARWIN_NOTIFICATION_STOP_IDENT)
+ 				return NULL;
+-		now = (unsigned long long)os_nsecs();
++		now = darwin_poll_nsecs();
+ 		waited = parked;
+ 		if (parked) {
+ 			/* An event is CPU0's idle entry, which has cleared
+diff --git a/arch/um/os-Darwin/main.c b/arch/um/os-Darwin/main.c
+index cbaf450b37873a730a7928f190a819c5c45ac6bc..1aeade2a2d284d91baed41bfcf23e6874e3cf269 100644
+--- a/arch/um/os-Darwin/main.c
++++ b/arch/um/os-Darwin/main.c
+@@ -36,6 +36,11 @@ int main(int argc, char **argv, char **envp)
+ 	int error;
+ 	int result;
+ 
++	/* Publish the timebase before starting Linux or any vCPU carrier. */
++	if (darwin_clock_init()) {
++		os_warn("Darwin UML: could not initialize the host clock\n");
++		return 2;
++	}
+ 	install_fatal_handler(SIGINT);
+ 	install_fatal_handler(SIGTERM);
+ 	change_sig(SIGPIPE, 0);
+diff --git a/arch/um/os-Darwin/signal.c b/arch/um/os-Darwin/signal.c
+index a0ee4f8084e6b0da43293948ac9cf68e32e62175..ea42c62f5996f571d8bfa1ab291a2c1d9ca9adc0 100644
+--- a/arch/um/os-Darwin/signal.c
++++ b/arch/um/os-Darwin/signal.c
+@@ -134,7 +134,7 @@ static void run_timer(ucontext_t *context)
+ 	/* Darwin has no epoll-compatible SIGIO ownership.  Poll registered
+ 	 * descriptors at the timer boundary before advancing the clock.
+ 	 */
+-	darwin_irq_dispatch(uml_curr_cpu(), (unsigned long long)os_nsecs(),
++	darwin_irq_dispatch(uml_curr_cpu(), darwin_poll_nsecs(),
+ 			    &registers);
+ 	timer_handler(SIGALRM, NULL, &registers);
+ }
+diff --git a/arch/um/os-Darwin/smp.c b/arch/um/os-Darwin/smp.c
+index 1ce68154da03765b0a2ca1c3e732f9ce7db5b035..2cb9ddf9a4990258b923e931c87370e225602595 100644
+--- a/arch/um/os-Darwin/smp.c
++++ b/arch/um/os-Darwin/smp.c
+@@ -371,7 +371,7 @@ void darwin_cpu_relax(void)
+ 	 * and prevents an RCU grace period from completing.
+ 	 *
+ 	 * Only enter Linux interrupt code when local IRQs are enabled.  Throttle the
+-	 * timer check because every call reads the monotonic clock, while keeping IPI
++	 * timer check because every call reads the host clock, while keeping IPI
+ 	 * service immediate.  Each index has exactly one fixed carrier writer.
+ 	 */
+ 	if (!um_get_signals())
+diff --git a/arch/um/os-Darwin/time.c b/arch/um/os-Darwin/time.c
+index ce12545935cc9f7e3f6bb4914afe97c30f229b67..6a8e896d52517632ee4df2c5a364ab4f48830195 100644
+--- a/arch/um/os-Darwin/time.c
++++ b/arch/um/os-Darwin/time.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
+ #include <errno.h>
++#include <mach/mach_time.h>
+ #include <pthread.h>
+ #include <signal.h>
+ #include <string.h>
+@@ -44,6 +45,7 @@ struct darwin_cpu_timer {
+ };
+ 
+ static struct darwin_cpu_timer cpu_timers[CONFIG_NR_CPUS];
++static mach_timebase_info_data_t poll_timebase;
+ 
+ static struct darwin_cpu_timer *timer_for_cpu(int cpu)
+ {
+@@ -65,6 +67,39 @@ long long os_persistent_clock_emulation(void)
+ 	return timespec_to_ns(&time);
+ }
+ 
++/* The guest's clocksource and scheduler clock read os_nsecs(), which follows
++ * the host's adjusted clock, so guest time keeps the host's rate: a guest has
++ * no NTP of its own.  The timer poll, the idle wait and the IRQ dispatch
++ * read the Darwin continuous clock instead, which is cheaper to read.  They
++ * compare it only with deadlines made from it, and the guest hands them
++ * delays, not instants, so a rate difference moves an expiry by that
++ * fraction of the delay and an expiry that comes early is re-armed by the
++ * clock event for the rest.  Nothing converts one of the clocks to the other.
++ */
++int darwin_clock_init(void)
++{
++	if (mach_timebase_info(&poll_timebase) != KERN_SUCCESS ||
++	    !poll_timebase.numer || !poll_timebase.denom)
++		return -EINVAL;
++	return 0;
++}
++
++unsigned long long darwin_poll_nsecs(void)
++{
++	unsigned long long ticks = mach_continuous_time();
++	unsigned long long numer = poll_timebase.numer;
++	unsigned long long denom = poll_timebase.denom;
++	unsigned long long scaled;
++
++	if (__builtin_expect(!denom, 0))
++		panic("Darwin: the poll clock is read before darwin_clock_init()");
++	if (!__builtin_mul_overflow(ticks, numer, &scaled))
++		return scaled / denom;
++
++	/* A long host uptime can overflow the product before division. */
++	return ticks / denom * numer + (ticks % denom) * numer / denom;
++}
++
+ long long os_nsecs(void)
+ {
+ 	struct timespec time;
+@@ -91,7 +126,7 @@ static int set_timer(int cpu, unsigned long long nsecs, int periodic)
+ 	unsigned long long usecs = (nsecs + 999) / 1000;
+ 
+ 	state->delay_ns = nsecs;
+-	state->deadline_ns = (unsigned long long)os_nsecs() + nsecs;
++	state->deadline_ns = darwin_poll_nsecs() + nsecs;
+ 	state->active = 1;
+ 	state->periodic = periodic;
+ 	if (usecs == 0)
+@@ -131,7 +166,7 @@ void os_timer_disable(int cpu)
+ void darwin_timer_enable_cooperative(void)
+ {
+ 	struct itimerval timer = { };
+-	unsigned long long now = (unsigned long long)os_nsecs();
++	unsigned long long now = darwin_poll_nsecs();
+ 	int cpu;
+ 
+ 	/* ITIMER_REAL is process-directed on Darwin and can remain associated
+@@ -175,7 +210,7 @@ void darwin_timer_poll(struct uml_pt_regs *registers)
+ 	state = timer_for_cpu(cpu);
+ 	if (!darwin_timers_cooperative() || !state->active)
+ 		return;
+-	now = (unsigned long long)os_nsecs();
++	now = darwin_poll_nsecs();
+ 	if (consume_expired_timer(state, now)) {
+ 		int previous = darwin_mask_irqs_trace();
+ 
+@@ -308,10 +343,10 @@ static void idle_wait(struct darwin_cpu_timer *state, int cpu)
+ 	 */
+ 	memset(&registers, 0, sizeof(registers));
+ 	if (cpu == 0)
+-		handled = darwin_irq_dispatch(0, (unsigned long long)os_nsecs(),
++		handled = darwin_irq_dispatch(0, darwin_poll_nsecs(),
+ 					      &registers) == DARWIN_IRQ_HANDLED;
+ 	if (state->active) {
+-		now = (unsigned long long)os_nsecs();
++		now = darwin_poll_nsecs();
+ 		remaining = state->deadline_ns > now ? state->deadline_ns - now : 0;
+ 		if (!remaining) {
+ 			timeout = &poll_only;
+@@ -386,7 +421,7 @@ static void idle_wait(struct darwin_cpu_timer *state, int cpu)
+ 	 * path while this CPU processes the completed wait.
+ 	 */
+ 	darwin_ipi_idle_end();
+-	now = (unsigned long long)os_nsecs();
++	now = darwin_poll_nsecs();
+ 	if (state->active)
+ 		fire_timer = consume_expired_timer(state, now);
+ 	if (cpu == 0)
+@@ -419,7 +454,7 @@ static void idle_wait(struct darwin_cpu_timer *state, int cpu)
+ 	 * it does no work.
+ 	 */
+ 	memset(&registers, 0, sizeof(registers));
+-	darwin_irq_dispatch(cpu, (unsigned long long)os_nsecs(), &registers);
++	darwin_irq_dispatch(cpu, darwin_poll_nsecs(), &registers);
+ }
+ 
+ void os_idle_sleep(void)

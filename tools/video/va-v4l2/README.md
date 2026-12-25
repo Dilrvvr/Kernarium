@@ -81,7 +81,7 @@ against each image's own libva and libdrm; the
 
 [`tools/rootfs/steam-x86_64`](../../rootfs/steam-x86_64/README.md) compiles and
 tests the driver in its builder root and installs it at
-`/usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so`. When the module and
+`/usr/lib/dri/uml_drv_video.so`. When the module and
 `/dev/video-dec0` are present, the gaming session exports
 `LIBVA_DRIVER_NAME=uml` and `KERNARIUM_CEF_VAAPI=1` and starts Steam with
 `-cef-enable-vaapi` and `VaapiIgnoreDriverChecks`.

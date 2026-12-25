@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -38,6 +39,35 @@ enum class BackgroundMode : std::uint8_t {
 {
     return value >= static_cast<int>(BackgroundMode::front) &&
         value <= static_cast<int>(BackgroundMode::media);
+}
+
+/* How the output's playback category shares the audio session with other
+ * audio (audio_session_category.hpp). The values are the runtime API's
+ * (KERNARIUM_RUNTIME_AUDIO_MIX_*). */
+enum class OutputMix : std::uint8_t {
+    // It does not mix, from the next time the session is taken.
+    off = 0,
+    // It mixes.
+    on = 1,
+    // It does not mix, and a session that is held is set so at once.
+    offNow = 2,
+};
+
+[[nodiscard]] constexpr bool validOutputMix(int value) noexcept
+{
+    return value >= static_cast<int>(OutputMix::off) &&
+        value <= static_cast<int>(OutputMix::offNow);
+}
+
+/* What the output tells the session of the application's `asked` mix in
+ * `mode`: behind the screen nothing mixes, and an output that keeps the
+ * session there does so without mixing at once. */
+[[nodiscard]] constexpr OutputMix outputMixIn(
+    BackgroundMode mode, OutputMix asked) noexcept
+{
+    if (mode == BackgroundMode::front)
+        return asked;
+    return mode == BackgroundMode::media ? OutputMix::offNow : OutputMix::off;
 }
 
 /* What the output reports of the guest's sound, in the order it happened. The
@@ -131,6 +161,29 @@ public:
             static_cast<ActivityEvent>((word >> 8U) & 0xffU)};
     }
 
+    /* When the guest last gave a running stream an audible period (not
+     * digital silence), for the application's question of whether anything was
+     * heard just now: the device's thread writes it, any thread reads it, and
+     * nothing is woken. A device reset forgets it. */
+    void noteHeard(ClockTime now) noexcept
+    {
+        heard_.store(now.time_since_epoch().count(), std::memory_order_release);
+    }
+
+    void forgetHeard() noexcept
+    {
+        heard_.store(neverHeard, std::memory_order_release);
+    }
+
+    /* Whether such a period came less than `window` before `now`. */
+    [[nodiscard]] bool heardWithin(
+        ClockTime now, std::chrono::milliseconds window) const noexcept
+    {
+        const auto heard = heard_.load(std::memory_order_acquire);
+        return heard != neverHeard &&
+            now - ClockTime(ClockTime::duration(heard)) < window;
+    }
+
     /* Sets the mode and wakes the output, which applies it on its own thread. */
     void setMode(BackgroundMode mode) noexcept
     {
@@ -174,6 +227,21 @@ public:
     [[nodiscard]] bool mediaPaused() const noexcept
     {
         return mediaPaused_.load(std::memory_order_acquire);
+    }
+
+    /* How the application says the playback category shares the session: a
+     * level like the mode, off at the start, read by the output at every turn,
+     * which gives the session `outputMixIn` of it. The output is woken when it
+     * changes. */
+    void setOutputMix(OutputMix mix) noexcept
+    {
+        if (outputMix_.exchange(mix, std::memory_order_acq_rel) != mix)
+            wake();
+    }
+
+    [[nodiscard]] OutputMix outputMix() const noexcept
+    {
+        return outputMix_.load(std::memory_order_acquire);
     }
 
     /* The media cushion (media_cushion.hpp): the depth the application wants
@@ -387,6 +455,9 @@ private:
 
     std::atomic<std::uint64_t> activity_ {
         pack({ActivityEvent::released, ActivityEvent::sound})};
+    static constexpr ClockTime::rep neverHeard =
+        std::numeric_limits<ClockTime::rep>::min();
+    std::atomic<ClockTime::rep> heard_ {neverHeard};
     static constexpr std::uint64_t playbackHeldBit = 0x80U;
     // Mode and playback hold in the low byte, mode set count above.
     std::atomic<std::uint64_t> mode_ {};
@@ -394,6 +465,7 @@ private:
     std::atomic<std::uint64_t> hold_ {};
     std::atomic<std::uint64_t> holdAck_ {};
     std::atomic<bool> mediaPaused_ {};
+    std::atomic<OutputMix> outputMix_ {OutputMix::off};
     std::atomic<std::uint32_t> cushion_ {};
     std::atomic<std::uint64_t> flushes_ {};
     std::atomic<int> busy_ {};

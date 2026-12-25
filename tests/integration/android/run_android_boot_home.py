@@ -17,8 +17,8 @@ helper that skips the wizard, and reads what Android's own event log and `ps` sa
   system_server are the same, the 32-bit zygote was not running before the install and runs after it), its second
   cold launch works, a 32-bit WebView works in a second 32-bit application, and an install, an uninstall and an
   install again work; the step fails when the 32-bit zygote already ran before the install; a launch five seconds
-  after the install takes under two seconds, and a 64-bit application's cold start beside the late start takes
-  within half a second of its time alone;
+  after the install takes under two seconds, and a 64-bit application's cold start beside the late start does not
+  wait for it (its process forks before the secondary zygote's preload ends);
 - the boot after that, with the 32-bit package installed: the 32-bit zygote runs and the probe still reports;
 - each of these starts from a boot with no 32-bit package and no 32-bit zygote: a 32-bit WebView in the first 32-bit
   application (the 32-bit relro file exists and is not empty, with no relro error, also when the launch raced the
@@ -42,6 +42,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import contextlib  # noqa: E402
 import dataclasses
 import importlib.util
 import os
@@ -90,8 +91,16 @@ COLD_START_LIMIT_SECONDS = 30
 #: A launch this long after the install finished finds the 32-bit zygote started and takes under two seconds.
 SETTLED_AFTER_INSTALL_SECONDS = 5
 SETTLED_LAUNCH_LIMIT_SECONDS = 2.0
-#: A 64-bit application's cold start beside the late start of the 32-bit zygote.
-COLD_START_BESIDE_LIMIT_SECONDS = 0.5
+#: A 64-bit application's cold start beside the late start of the 32-bit zygote does not wait for it: the start
+#: forks before the secondary zygote's preload ends. That zygote writes `end preload` before it answers
+#: system_server, so a start that waits for the late start (a lock held across it) forks after that line on any host,
+#: however loaded. A cold start asked for after the preload ended, or one that forks just after it, is tried again
+#: on a new boot.
+LATE_START_ATTEMPTS = 3
+#: How long the preload may take before the step calls it hung (system_server itself gives the start 100 s).
+LATE_START_HANG_SECONDS = 180
+#: A line of `logcat -v monotonic`: the stamp, the process, the tag (padded) and the message.
+LOG_LINE = re.compile(r"^\s*(\d+\.\d+)\s+(\d+)\s+\d+\s+[VDIWEF]\s+([^:]*?)\s*:\s(.*)$")
 #: The framework rereads the USAP pool setting at most once a minute.
 USAP_PROPERTY = "persist.device_config.runtime_native.usap_pool_enabled"
 USAP_REREAD_SECONDS = 65
@@ -169,8 +178,17 @@ def zygotes_of(ps_text: str) -> list[str]:
     )
 
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
-    """Boots the release on a fresh data disk (no helper skips the wizard) and waits for sys.boot_completed."""
+def start_guest(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    on_start: Callable[[subprocess.Popen, str], None] | None = None,
+    spawning: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext,
+) -> Guest:
+    """Boots the release on a fresh data disk (no helper skips the wizard) and waits for sys.boot_completed.
+
+    A caller that stops the guest on a signal passes `spawning`, a context that holds the signal back, and
+    `on_start`, which is told of the launcher's process inside it: no signal can then leave a process unknown."""
     private.mkdir(parents=True, exist_ok=True)
     instance = private / "instance"
     boot_options = boot_android.parse_arguments(
@@ -191,6 +209,7 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
             "null",
             "--engine",
             options.engine,
+            *(["--root"] if getattr(options, "root", False) else []),
         ]
     )
     emulator = boot_android.resolve_executable(boot_options.emulator)
@@ -206,24 +225,28 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
         boot_android.data_capacity(boot_options, identity),
     )
     log = private / "emulator.log"
-    with log.open("wb") as stream:
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=stream,
-            stderr=stream,
-            start_new_session=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
     serial = f"127.0.0.1:{options.adb_port}"
+    process = None
     try:
+        with spawning(), log.open("wb") as stream:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=stream,
+                start_new_session=True,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            if on_start is not None:
+                on_start(process, serial)
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             raise Failure("Android did not reach sys.boot_completed")
         boot_android.android_instance.booted(instance, identity)
     except BaseException:
-        boot_android.disconnect_adb(adb, serial)
-        boot_android.stop_guest(process)
+        if process is not None:
+            boot_android.disconnect_adb(adb, serial)
+            boot_android.stop_guest(process)
         raise
     return Guest(adb, serial, process, log)
 
@@ -596,21 +619,108 @@ def cold_start_seconds(guest: Guest) -> float:
     return int(total.group(1)) / 1000 if total else wall
 
 
-def cold_start_beside_late_start(guest: Guest, apps: Apps) -> str:
-    """A 64-bit cold start while the 32-bit zygote starts for the package just installed takes within half a second of
-    its time alone (the median of three), and the package still launches."""
-    only_primary(guest)
-    alone = sorted(cold_start_seconds(guest) for _ in range(3))[1]
-    install_seconds = install_package(guest, probe.PACKAGE, apps.getdents_apk)
-    beside = cold_start_seconds(guest)
-    if beside > alone + COLD_START_BESIDE_LIMIT_SECONDS:
-        raise Failure(
-            f"the 64-bit cold start took {beside:.2f} s beside the late start (alone {alone:.2f} s; limit "
-            f"+{COLD_START_BESIDE_LIMIT_SECONDS} s)"
-        )
+@dataclasses.dataclass(frozen=True)
+class LateStart:
+    """The stamps, from one boot's log, of the late start of the 32-bit zygote and of the 64-bit cold start beside it:
+    system_server asking init for that zygote, the start of the cold start and the fork of its process, and the end of
+    the secondary zygote's preload. None where the log has no such line."""
+
+    begun: float | None
+    requested: float | None
+    forked: float | None
+    ended: float | None
+
+
+def late_start(log: str, package: str) -> LateStart:
+    """Reads the lines of a late start, in the order of their stamps; everything before the late start is left out,
+    and the preload's end is that of the process whose preload began after it."""
+    lines = sorted(
+        (float(match[1]), match[2], match[3], match[4])
+        for match in (LOG_LINE.match(line) for line in log.splitlines())
+        if match
+    )
+    begun = requested = forked = ended = None
+    preloading = None
+    for stamp, pid, tag, message in lines:
+        if begun is None:
+            if tag == "ZygoteProcess" and message == "Starting the secondary zygote":
+                begun = stamp
+        elif tag == "Zygote" and message == "begin preload" and preloading is None:
+            preloading = pid
+        elif tag == "Zygote" and message == "end preload" and pid == preloading and ended is None:
+            ended = stamp
+        elif (
+            tag == "ActivityTaskManager"
+            and requested is None
+            and message.startswith("START u")
+            and f"cmp={SETTINGS_ACTIVITY}" in message
+        ):
+            requested = stamp
+        elif (
+            tag == "ActivityManager"
+            and forked is None
+            and re.match(rf"Start proc \d+:{re.escape(package)}/", message)
+        ):
+            forked = stamp
+    return LateStart(begun, requested, forked, ended)
+
+
+def wait_for_late_start(guest: Guest, package: str) -> LateStart:
+    """The late start of the boot, once its preload has ended."""
+    deadline = time.monotonic() + LATE_START_HANG_SECONDS
+    while True:
+        run = late_start(guest.log_text(), package)
+        if run.ended is not None:
+            return run
+        if time.monotonic() >= deadline:
+            if run.begun is None:
+                raise Failure(
+                    "system_server did not start the secondary zygote for the package installed"
+                )
+            raise Failure(
+                f"the secondary zygote's preload did not end in {LATE_START_HANG_SECONDS} s"
+            )
+        time.sleep(2)
+
+
+def late_start_miss(run: LateStart) -> str | None:
+    """Why a run does not show that the 64-bit cold start did not wait for the late start, or None when it does."""
+    assert run.ended is not None
+    if run.forked is None:
+        return "no 64-bit process of the application started after the late start began"
+    if run.forked < run.ended:
+        return None
+    if run.requested is None or run.requested >= run.ended:
+        return "the cold start was asked for after the preload ended"
     return (
-        f"{getdents.run_probe(guest)}; the 64-bit cold start took {beside:.2f} s beside the late start "
-        f"(alone {alone:.2f} s), install {install_seconds:.1f} s"
+        f"the cold start, asked for {run.ended - run.requested:.2f} s before the preload ended, forked "
+        f"{run.forked - run.ended:.2f} s after it"
+    )
+
+
+def cold_start_beside_late_start(guest: Guest, apps: Apps, boot_timeout: int) -> str:
+    """A 64-bit cold start asked for while the 32-bit zygote starts for the package just installed forks before the
+    secondary zygote's preload ends, so it did not wait for the late start; the package still launches."""
+    package = SETTINGS_ACTIVITY.split("/")[0]
+    misses: list[str] = []
+    for attempt in range(1, LATE_START_ATTEMPTS + 1):
+        if attempt > 1:
+            reset_without_secondary(guest, boot_timeout)
+        only_primary(guest)
+        install_seconds = install_package(guest, probe.PACKAGE, apps.getdents_apk)
+        seconds = cold_start_seconds(guest)
+        run = wait_for_late_start(guest, package)
+        miss = late_start_miss(run)
+        if miss is None:
+            return (
+                f"{getdents.run_probe(guest)}; the 64-bit cold start forked {run.ended - run.forked:.2f} s before "
+                f"the secondary zygote's preload ended (attempt {attempt}); it took {seconds:.2f} s, install "
+                f"{install_seconds:.1f} s"
+            )
+        misses.append(miss)
+    raise Failure(
+        f"none of {LATE_START_ATTEMPTS} boots showed a 64-bit cold start that did not wait for the late start: "
+        + "; ".join(misses)
     )
 
 
@@ -901,10 +1011,10 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
             )[1],
         )
         report.run(
-            "a 64-bit cold start beside the late start takes within half a second of its time alone",
+            "a 64-bit cold start beside the late start does not wait for it",
             lambda: (
                 reset_without_secondary(guest, timeout),
-                cold_start_beside_late_start(guest, apps),
+                cold_start_beside_late_start(guest, apps, timeout),
             )[1],
         )
         report.run(

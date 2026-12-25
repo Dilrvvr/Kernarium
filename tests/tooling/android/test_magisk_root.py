@@ -53,6 +53,9 @@ from magisk_fixture import (
     stock_entries,
 )
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[3]
 TOOLS = ROOT / "android/lineage-24/tools"
 PIN_KEYS = {
@@ -1406,7 +1409,7 @@ def main() -> None:
     import release_inputs as inputs  # noqa: PLC0415
 
     contract_checks, magisk_image, release_inputs = checks, magisk_fixture.magisk_image, inputs
-    unittest.main(argv=[sys.argv[0], *rest], verbosity=2)
+    automation_shards.main(argv=rest, verbosity=2)
 
 
 if __name__ == "__main__":

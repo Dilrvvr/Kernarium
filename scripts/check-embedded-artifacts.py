@@ -18,11 +18,19 @@ Android release (--android-release):
     below .build/android/releases (install-release.py), whose own layout names
     the digest: a manifest that says accepted over another disk fails. The
     manifests and layouts are read refusing a repeated JSON key;
+  - for a release whose descriptor binds its partitions, every manifest's record
+    is the bound one, the installed and the staged partition layouts state its
+    digests, and each partition of the staged disk hashes to its own;
   - the Magisk root files (a root/ directory and the manifest's root record)
     are the accepted release's: a staged or packaged system with a record the
     installed release lacks or differs from, without the record the installed
     release has, or with a root/ file that is not the recorded one or that no
     record declares, fails;
+  - the staged and the packaged system hold the recording of the release's
+    graphics programs (prewarm.jsonl) that
+    android/lineage-24/metadata/accepted-prewarm.env accepts for the accepted
+    release, by its digest (tools/graphics-recording), and no file of that name
+    when it accepts none for it;
   - the Git object ID of every input path of the release
     (android/lineage-24/support/release/input-paths.tsv) equals the one the
     descriptor records. A changed input fails, naming the path and the commits
@@ -51,9 +59,14 @@ Deckarium image release (--deckarium-image):
 Kernel bundle (--kernel android|arm64|x86_64):
   - the tracked final tree of the line (UML_KERNEL_FINAL_TREE) equals the one
     the accepted descriptor records, which is every patch of the series;
+  - the descriptor's host/kernel ABI version and fingerprint equal the tracked
+    kernel/common/abi/identity.env. A bundle accepted for another ABI fails,
+    whatever the decision: the archive's host would pair with a kernel that
+    speaks another bridge;
   - with --app, the kernel in the packaged runtime framework is the kernel the
-    descriptor names (the release in its Linux banner), its banner names the
-    neutral build user and host kernarium@kernarium, and its embedded
+    descriptor names (the release in its Linux banner), the framework's
+    Info.plist records that release, which the applications show, its banner
+    names the neutral build user and host kernarium@kernarium, and its embedded
     configuration (CONFIG_IKCONFIG) holds every symbol the tracked fragments
     request, as the build's own check does. The bundle manifest records no
     configuration identity, so a symbol removed from a fragment, which falls
@@ -115,8 +128,9 @@ a build setting or an environment value, names the release IDs (space or comma
 separated) of the artifacts whose pending changes that decision covers. A
 decision that names another release ID, or the ID of a release that is current,
 covers nothing, so it cannot carry over to a later release. A dirty input, a
-staged or packaged artifact that is not the accepted one and a kernel that is
-not the descriptor's are never covered.
+staged or packaged artifact that is not the accepted one, a kernel that is
+not the descriptor's and a kernel accepted for another host/kernel ABI are
+never covered.
 
 Deckarium runs it for every archive. Andarium runs it for Release archives.
 """
@@ -133,6 +147,7 @@ import os
 import re
 import stat
 import struct
+import subprocess  # noqa: E402
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -142,19 +157,29 @@ for _tools in (
     "kernel/common/artifacts",
     "android/lineage-24/tools",
     "tools/aot",
+    "tools/graphics-recording",
     "Andarium/scripts",
     "scripts",
 ):
     sys.path.insert(0, str(HERE / _tools))
 import acknowledgements as acknowledgements_generator  # noqa: E402
+import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import deckarium_acknowledgements  # noqa: E402
 import ios_runtime_framework as runtime  # noqa: E402
 import kernel_artifact  # noqa: E402
 import magisk_image  # noqa: E402
+import recording_contract  # noqa: E402
 import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
 import runtime_release_identity  # noqa: E402
+from ios_runtime_framework import (  # noqa: E402
+    ELF_SECTION,
+    MachOError,
+    kernel_banner_releases,
+    macho_section,
+    thin_offset,
+)
 
 DECISION_ENV = "PENDING_INPUTS_DECISION"
 DECKARIUM_PRODUCER = "tools/rootfs/steam-x86_64"
@@ -188,7 +213,6 @@ MANIFEST = "release-manifest.json"
 LAYOUT = "guest/partition-layout.json"
 SYSTEM_DISK = "guest/system.img"
 ROOT_DIRECTORY = "root"
-ELF_SECTION = ("__TEXT", "__uml_elf")
 # The build user and host build-kernel.sh gives every kernel; any other pair in
 # a banner is the builder's own account and machine.
 NEUTRAL_BUILDER = "kernarium@kernarium"
@@ -230,6 +254,16 @@ KERNELS = {
         "framework": "KRuntime_X86_64_6_18_4K",
     },
 }
+
+
+# The host/kernel ABI the tree is at and the one an accepted kernel bundle was built for. A
+# bundle accepted for another is an error no decision covers: the archive would pair a host
+# with a kernel that speaks another bridge.
+ABI_IDENTITY = "kernel/common/abi/identity.env"
+ABI_FIELDS = (
+    ("version", "UML_KERNEL_ARTIFACT_ABI_VERSION", "DARWIN_UML_ABI_VERSION"),
+    ("fingerprint", "UML_KERNEL_ARTIFACT_ABI_FINGERPRINT", "DARWIN_UML_ABI_FINGERPRINT"),
+)
 
 
 class Report:
@@ -420,6 +454,19 @@ def real_system_directories(report, system, label):
     return real_directories(report, system, label, ("", "guest", "boot"))
 
 
+def check_partition_record(report, descriptor, manifest, label):
+    """The manifest's partition record is the one the accepted descriptor binds:
+    both have one from the record's schema on, neither before. Returns (False,
+    None) after reporting, else (True, the record or None)."""
+    try:
+        return True, android_image.check_accepted_record(descriptor, manifest, ValueError)
+    except ValueError as error:
+        report.error(
+            f"{label} records partitions the accepted descriptor does not bind", str(error)
+        )
+        return False, None
+
+
 def check_staged_system(report, release_id, descriptor, system, label):
     """The staged or packaged system is the accepted release; returns its manifest."""
     if not real_system_directories(report, system, label):
@@ -468,6 +515,7 @@ def check_staged_system(report, release_id, descriptor, system, label):
             f"{label} records input trees that differ from the accepted descriptor's",
             f"{manifest_path} is not the release {ANDROID_DESCRIPTOR} accepted",
         )
+    check_partition_record(report, descriptor, manifest, label)
     return manifest
 
 
@@ -500,11 +548,12 @@ def check_packaged_disk(report, staged, packaged, release_id, expected):
 
 
 def installed_release(repo, report, descriptor, release_id):
-    """The system disk digest and the Magisk root record (None for a release
-    without root files) of the accepted release as installed below the work
-    tree, which the accepted descriptor selects by its directory name, or None
-    after reporting why there is none. The staged and the packaged disk and root
-    files are tied to it, not to a digest their own layout or manifest names."""
+    """The system disk digest, the Magisk root record (None for a release without
+    root files) and the partition record (None before its schema) of the accepted
+    release as installed below the work tree, which the accepted descriptor
+    selects by its directory name, or None after reporting why there is none. The
+    staged and the packaged disk and root files are tied to it, not to a digest
+    their own layout or manifest names."""
     name = descriptor.get("LINEAGE24_ACCEPTED_DIRECTORY_NAME")
     if not name or "/" in name or name in (".", ".."):
         report.error("the accepted descriptor names no release directory", ANDROID_DESCRIPTOR)
@@ -538,7 +587,27 @@ def installed_release(repo, report, descriptor, release_id):
         return None
     if not root_binding_holds(report, descriptor, manifest, installed / MANIFEST):
         return None
-    return digest, manifest.get("root")
+    holds, partitions = check_partition_record(
+        report, descriptor, manifest, f"the installed accepted release {release_id}"
+    )
+    if not holds or not layout_holds_record(
+        report, installed / LAYOUT, partitions, f"the installed accepted release {release_id}"
+    ):
+        return None
+    return digest, manifest.get("root"), partitions
+
+
+def layout_holds_record(report, layout, partitions, label):
+    """The partition layout states the recorded digest of every partition; true
+    where there is no record."""
+    if partitions is None:
+        return True
+    try:
+        android_image.check_layout_record(layout.read_bytes(), partitions, ValueError)
+    except (OSError, ValueError) as error:
+        report.error(f"{label} has a partition layout that differs from its record", str(error))
+        return False
+    return True
 
 
 def root_binding_holds(report, descriptor, manifest, installed):
@@ -641,9 +710,11 @@ def check_root_files(report, system, manifest, expected, label):
         )
 
 
-def check_staged_disk(report, staged, label, expected):
+def check_staged_disk(report, staged, label, expected, partitions):
     """The staged system disk is the accepted release's: its layout names the
-    digest and the disk hashes to it."""
+    digest and the disk hashes to it, and where the release records its
+    partitions (`partitions`), the layout states the recorded digests and each
+    partition of the disk hashes to its own."""
     try:
         recorded = read_json(staged / LAYOUT)["system_disk"]["sha256"]
     except (ValueError, KeyError, TypeError) as error:
@@ -654,6 +725,32 @@ def check_staged_disk(report, staged, label, expected):
         report.error(
             f"the system disk of {label} is not the accepted release's",
             f"{disk} does not match the digest of the installed accepted release",
+        )
+        return
+    if partitions is None or not layout_holds_record(report, staged / LAYOUT, partitions, label):
+        return
+    verified = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(HERE / "android/lineage-24/tools/ubd-disk.py"),
+            "verify",
+            "--layout",
+            str(staged / LAYOUT),
+            "--disk",
+            str(disk),
+            "--hash",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    if verified.returncode != 0:
+        reason = (verified.stderr.strip() or verified.stdout.strip()).splitlines()
+        report.error(
+            f"the system disk of {label} does not hash to its partition layout",
+            reason[-1] if reason else "no reason given",
         )
 
 
@@ -694,6 +791,48 @@ def is_accepted(manifest, release_id):
     )
 
 
+def accepted_recording(repo, report, release_id):
+    """The digest of the accepted recording of the release's graphics programs,
+    None when the tracked descriptor accepts none for it."""
+    descriptor = repo / recording_contract.DESCRIPTOR
+    if not os.path.lexists(descriptor):
+        report.note(f"the Android release {release_id}: no recording of its graphics programs")
+        return None
+    try:
+        accepted = recording_contract.descriptor_of(
+            descriptor_of(repo, recording_contract.DESCRIPTOR)
+        )
+    except (ValueError, recording_contract.RecordingError) as error:
+        report.error("the recording's descriptor is unreadable", f"{descriptor}: {error}")
+        return None
+    if accepted.release_id != release_id:
+        report.note(
+            f"the Android release {release_id}: no recording of its graphics programs "
+            f"(the accepted one is of {accepted.release_id})"
+        )
+        return None
+    return accepted.sha256
+
+
+def check_recording(report, system, expected, label):
+    """The system holds the accepted recording and no other file in its place."""
+    path = system / recording_contract.STAGED_NAME
+    present = os.path.lexists(path)
+    if expected is None:
+        if present:
+            report.error(
+                f"{label} holds a recording of graphics programs that is not accepted for it",
+                f"{path}: stage the accepted release again with {STAGE_ANDARIUM}",
+            )
+        return
+    if not present or not stat.S_ISREG(os.lstat(path).st_mode) or sha256_file(path) != expected:
+        report.error(
+            f"{label} does not hold the accepted recording of its graphics programs",
+            f"{path} must be the file {recording_contract.DESCRIPTOR} names; install it with "
+            f"tools/graphics-recording/record.py accept and stage again with {STAGE_ANDARIUM}",
+        )
+
+
 def check_android(repo, report, staged_root, app):
     try:
         descriptor = descriptor_of(repo, ANDROID_DESCRIPTOR)
@@ -706,16 +845,19 @@ def check_android(repo, report, staged_root, app):
 
     installed = installed_release(repo, report, descriptor, release_id)
     expected = installed[0] if installed is not None else None
+    recording = accepted_recording(repo, report, release_id)
     staged = staged_root
     staged_manifest = check_staged_system(
         report, release_id, descriptor, staged, f"the staged system ({label})"
     )
     if staged_manifest is not None and expected is not None:
-        check_staged_disk(report, staged, f"the staged system ({label})", expected)
+        check_staged_disk(report, staged, f"the staged system ({label})", expected, installed[2])
     if installed is not None and is_accepted(staged_manifest, release_id):
         check_root_files(
             report, staged, staged_manifest, installed[1], f"the staged system ({label})"
         )
+    if is_accepted(staged_manifest, release_id):
+        check_recording(report, staged, recording, f"the staged system ({label})")
     if app is not None:
         packaged = app / PACKAGED_SYSTEM
         packaged_manifest = check_staged_system(
@@ -732,6 +874,8 @@ def check_android(repo, report, staged_root, app):
             check_root_files(
                 report, packaged, packaged_manifest, installed[1], f"the packaged system ({label})"
             )
+        if is_accepted(packaged_manifest, release_id):
+            check_recording(report, packaged, recording, f"the packaged system ({label})")
 
     recorded_text = descriptor.get(INPUT_TREES_KEY)
     if recorded_text is None:
@@ -1245,53 +1389,6 @@ def config_mismatches(repo, kernel, config_text):
     return problems
 
 
-class MachOError(ValueError):
-    """A Mach-O file that is cut short or lists a load command that is."""
-
-
-def thin_offset(data):
-    if len(data) < 8:
-        return None
-    if struct.unpack_from(">I", data, 0)[0] == 0xCAFEBABE:
-        count = min(struct.unpack_from(">I", data, 4)[0], 16)
-        if len(data) < 8 + 20 * count:
-            raise MachOError("the fat header is cut short")
-        for index in range(count):
-            cpu, _, offset, _, _ = struct.unpack_from(">IIIII", data, 8 + 20 * index)
-            if cpu == 0x0100000C:
-                return offset
-        return None
-    return 0 if struct.unpack_from("<I", data, 0)[0] == 0xFEEDFACF else None
-
-
-def macho_section(path, wanted):
-    """The bytes of one section of an arm64 Mach-O file, or None (a file that
-    is not one, or is cut short, has no such section)."""
-    data = path.read_bytes()
-    try:
-        base = thin_offset(data[:4096])
-        if base is None:
-            return None
-        count = struct.unpack_from("<I", data, base + 16)[0]
-        position = base + 32
-        for _ in range(count):
-            command, size = struct.unpack_from("<II", data, position)
-            if command == 0x19:  # LC_SEGMENT_64
-                sections = struct.unpack_from("<I", data, position + 64)[0]
-                entry = position + 72
-                for _ in range(sections):
-                    name = data[entry : entry + 16].rstrip(b"\0").decode("ascii", "replace")
-                    segment = data[entry + 16 : entry + 32].rstrip(b"\0").decode("ascii", "replace")
-                    length, offset = struct.unpack_from("<QI", data, entry + 40)
-                    if (segment, name) == wanted:
-                        return data[base + offset : base + offset + length]
-                    entry += 80
-            position += size
-    except (MachOError, struct.error):
-        return None
-    return None
-
-
 # The load commands that make dyld refuse to launch an image whose dependency
 # is missing: LC_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB, LC_REEXPORT_DYLIB and
 # LC_LAZY_LOAD_DYLIB. LC_LOAD_WEAK_DYLIB (0x80000018) lets the image launch.
@@ -1358,15 +1455,6 @@ def runtimes_requiring(app, framework_name):
     return found, unreadable
 
 
-def kernel_banner_releases(image):
-    return sorted(
-        {
-            match.group(1).decode("ascii")
-            for match in re.finditer(rb"Linux version ([0-9][0-9A-Za-z._+~-]*) \(", image)
-        }
-    )
-
-
 def kernel_banner_builders(image):
     """The user@host pairs of the kernel's Linux banner and /proc/version format."""
     return sorted(
@@ -1404,12 +1492,31 @@ def check_kernel(repo, report, name, app):
         accepted_tree = descriptor["UML_KERNEL_ARTIFACT_FINAL_TREE"]
         accepted_release = descriptor["UML_KERNEL_ARTIFACT_RELEASE"]
         tracked_tree = metadata["UML_KERNEL_FINAL_TREE"]
+        identity = contract_checks.parse_assignments(repo / ABI_IDENTITY)
+        abi = [
+            (what, descriptor[recorded], identity[tracked])
+            for what, recorded, tracked in ABI_FIELDS
+        ]
     except (ValueError, KeyError) as error:
         report.error(
-            f"the {name} kernel descriptor or its tracked metadata is unreadable", str(error)
+            f"the {name} kernel descriptor, its tracked metadata or the tracked ABI identity "
+            "is unreadable",
+            str(error),
         )
         return
     label = f"the {name} kernel bundle {release_id}"
+
+    differing = [(what, built, tracked) for what, built, tracked in abi if built != tracked]
+    if differing:
+        report.error(
+            f"{label} was built for another host/kernel ABI than this tree's",
+            *(
+                f"ABI {what}: {built} accepted, {tracked} in {ABI_IDENTITY}"
+                for what, built, tracked in differing
+            ),
+            "build and accept the kernel bundle again for the tracked ABI; "
+            f"no {DECISION_ENV} covers it",
+        )
 
     if tracked_tree != accepted_tree:
         details = [
@@ -1464,6 +1571,15 @@ def check_kernel(repo, report, name, app):
         report.error(
             f"the kernel in {kernel['framework']} is not the one {label} accepts",
             f"packaged: {', '.join(releases) or 'no Linux banner'}; accepted: {accepted_release}; "
+            "package the frameworks from the accepted bundle in the same run",
+        )
+        return
+    # The applications name the kernel from this record, not from the banner.
+    recorded = runtime.recorded_kernel_release(framework.parent)
+    if recorded != accepted_release:
+        report.error(
+            f"{kernel['framework']} does not record the kernel release {label} accepts",
+            f"recorded in its Info.plist: {recorded or 'none'}; accepted: {accepted_release}; "
             "package the frameworks from the accepted bundle in the same run",
         )
         return
@@ -1626,7 +1742,11 @@ def main(argv=None):
 
     covered = []
     if options.android_release:
-        covered += [ANDROID_DESCRIPTOR, release_inputs.LIST_RELATIVE]
+        covered += [
+            ANDROID_DESCRIPTOR,
+            release_inputs.LIST_RELATIVE,
+            recording_contract.DESCRIPTOR,
+        ]
         try:
             covered += release_inputs.input_paths(repo / release_inputs.LIST_RELATIVE)
         except release_inputs.InputError:
@@ -1645,6 +1765,7 @@ def main(argv=None):
             deckarium_acknowledgements.LICENCE_NAMES,
             deckarium_acknowledgements.HOST_DIGEST,
             deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR,
+            deckarium_acknowledgements.BOOT_BASE_LICENCES,
             acknowledgements_generator.SOURCE_DIGESTS,
         ]
         covered += [
@@ -1667,6 +1788,7 @@ def main(argv=None):
         covered += [
             kernel["descriptor"],
             kernel["metadata"],
+            ABI_IDENTITY,
             *kernel["series"],
             *kernel["fragments"],
         ]
@@ -1688,10 +1810,14 @@ def main(argv=None):
         check_android(repo, report, staged, options.app)
     release = options.configuration == "Release"
     if deckarium_notices:
-        boot_pending = deckarium_acknowledgements.BOOT_BASE_PENDING
-        if release:
+        try:
+            boot_pending = deckarium_acknowledgements.boot_base_inventory(repo)[1]
+        except (OSError, ValueError, acknowledgements_generator.Problem) as error:
+            boot_pending = None
+            report.error("the boot ramdisk's licence inventory is unreadable", str(error))
+        if boot_pending and release:
             report.error(boot_pending, deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR)
-        else:
+        elif boot_pending:
             report.note(f"pending for Release: {boot_pending}")
     if options.deckarium_image:
         staged = (

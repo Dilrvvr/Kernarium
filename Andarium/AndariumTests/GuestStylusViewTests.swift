@@ -195,6 +195,49 @@ struct GuestStylusViewTests {
         #expect(!finger.isEmpty && rig.fingerEvents == finger, "\(rig.fingerEvents) against \(finger)")
     }
 
+    // MARK: A display that holds touches back
+
+    /// The display as it is during the hand-over to Android's screen reader, or as it is after it.
+    private static func display(holdsTouches: Bool) -> GuestDisplayAccessibility {
+        var accessibility = GuestDisplayAccessibility(label: "Android screen", directTouch: true)
+        accessibility.holdsTouches = holdsTouches
+        return accessibility
+    }
+
+    /// Neither a finger's touch nor the Pencil's reaches the guest from a touch that began while the display held
+    /// touches back, whenever it ends; the next one reaches it again.
+    @Test(arguments: [false, true])
+    func aDisplayThatHoldsTouchesGivesTheGuestNone(hardwareInput: Bool) {
+        let rig = Rig(hardwareInput: hardwareInput)
+        rig.view.applyAccessibility(Self.display(holdsTouches: true))
+        let pen = PenTouch(.pencil, at: Self.at(100))
+        let finger = PenTouch(.direct, at: Self.at(60))
+        let pointer = PenTouch(.indirectPointer, at: Self.at(80))
+        rig.view.touchesBegan([pen, finger, pointer], with: nil)
+        finger.point = Self.at(70)
+        rig.view.touchesMoved([pen, finger, pointer], with: nil)
+        // The hold ends while they are down: they are held to their end.
+        rig.view.applyAccessibility(Self.display(holdsTouches: false))
+        rig.view.touchesMoved([pen, finger, pointer], with: nil)
+        rig.view.touchesEnded([pen, pointer], with: nil)
+        rig.view.touchesCancelled([finger], with: nil)
+        #expect(rig.samples.isEmpty && rig.fingerEvents.isEmpty, "\(rig.fingerEvents)")
+
+        let next = PenTouch(.direct, at: Self.at(60))
+        rig.view.touchesBegan([next], with: nil)
+        rig.view.touchesEnded([next], with: nil)
+        #expect(rig.fingerEvents.first == "0+" && rig.fingerEvents.last == "0-", "\(rig.fingerEvents)")
+    }
+
+    @Test func aTouchThatBeganBeforeTheHoldStaysTheGuests() {
+        let rig = Rig(stylus: false)
+        let finger = PenTouch(.direct, at: Self.at(60))
+        rig.view.touchesBegan([finger], with: nil)
+        rig.view.applyAccessibility(Self.display(holdsTouches: true))
+        rig.view.touchesEnded([finger], with: nil)
+        #expect(rig.fingerEvents.first == "0+" && rig.fingerEvents.last == "0-", "\(rig.fingerEvents)")
+    }
+
     // MARK: Samples
 
     @Test func aMoveSendsTheCoalescedSamplesInOrderAndNeverThePredictedOnes() {

@@ -174,7 +174,7 @@ struct SetUpGuardTests {
         let (storage, root) = try makeStorage()
         defer { try? FileManager.default.removeItem(at: root) }
         let unguarded = [
-            "identity.json", "identity.json.bluetooth", "identity.json.tmp-1", "text-message-pending",
+            "identity.json", "identity.json.tmp-1", "text-message-pending",
             "first-boot-pending", "partial-sweep.json", "other-file",
         ]
         for name in unguarded { try seed(storage, name) }
@@ -614,13 +614,15 @@ struct SetUpGuardTests {
         #expect(SetUpRefusal.incompleteStorage.actions == [.repair, .erase, .notNow])
         #expect(SetUpRefusal.unreadableFolder.actions == [.tryAgain, .notNow])
         #expect(SetUpRefusal.firstReleaseDisk.actions == [.erase, .notNow])
-        for refusal in [SetUpRefusal.incompleteStorage, .unreadableFolder, .firstReleaseDisk] {
+        #expect(SetUpRefusal.unreadableSettings.actions == [.repair, .erase, .notNow])
+        for refusal in [SetUpRefusal.incompleteStorage, .unreadableFolder, .firstReleaseDisk, .unreadableSettings] {
             #expect(refusal.actions.last == .notNow)
         }
     }
 
     @Test func theRefusalsOfferRepairOnlyForIncompleteStorage() {
         #expect(SetUpRefusal.incompleteStorage.offersRepair)
+        #expect(SetUpRefusal.unreadableSettings.offersRepair)
         #expect(!SetUpRefusal.firstReleaseDisk.offersRepair)
         #expect(!SetUpRefusal.unreadableFolder.offersRepair)
     }

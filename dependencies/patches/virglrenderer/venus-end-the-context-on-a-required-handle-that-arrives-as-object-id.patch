@@ -26,23 +26,75 @@ binaries.  The renderer serves no VK_KHR_pipeline_binary, so no object
 names a binary, and a guest can enable the extension on a device by name.
 The bind commands also refuse an array the codec left null.
 
+The acceleration structure commands are asked as well: a structure's create
+names the buffer it lives in, its device address query and the copies and
+the property write name the structures they work on, and a build names every
+structure, geometry array and range array its counts say are there, which
+the codec yields as null when the guest leaves one out.
+
 vkCmdCopyMemoryToImageKHR and vkCmdCopyImageToMemoryKHR may send no info at
 all, which the driver ignores, so the image of the info is read only when the
 info is there.
 
+A descriptor write of type acceleration structure names its structures in a
+chained struct, which the codec yields as null or short when the guest
+leaves it out or sends fewer than the write's count; vkUpdateDescriptorSets,
+vkCmdPushDescriptorSet and vkCmdPushDescriptorSet2 end the context for
+such a write, as for a missing handle.
+
+A device records whether the guest enabled accelerationStructureIndirectBuild,
+and vkCmdBuildAccelerationStructuresIndirectKHR ends the context of a guest
+that sends it on a device that did not, as the specification requires the
+feature for the command.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_buffer.c         | 22 +++++++++++--
- src/venus/vkr_command_buffer.c | 22 +++++++++++--
- src/venus/vkr_context.h        | 25 +++++++++++++++
- src/venus/vkr_descriptor_set.c |  3 ++
- src/venus/vkr_device.c         | 13 ++++++++
- src/venus/vkr_image.c          | 30 ++++++++++++++++--
- src/venus/vkr_pipeline.c       | 57 ++++++++++++++++++++++++++++++++++
- src/venus/vkr_queue.c          |  3 ++
- src/venus/vkr_render_pass.c    |  3 ++
- 9 files changed, 171 insertions(+), 7 deletions(-)
+ src/venus/vkr_acceleration_structure.c |   9 +-
+ src/venus/vkr_buffer.c                 |  22 ++++-
+ src/venus/vkr_command_buffer.c         | 131 ++++++++++++++++++++++---
+ src/venus/vkr_context.h                |  25 +++++
+ src/venus/vkr_descriptor_set.c         |  10 +-
+ src/venus/vkr_descriptor_set.h         |  42 ++++++++
+ src/venus/vkr_device.c                 |  21 ++++
+ src/venus/vkr_device.h                 |   5 +
+ src/venus/vkr_image.c                  |  30 +++++-
+ src/venus/vkr_pipeline.c               |  57 +++++++++++
+ src/venus/vkr_queue.c                  |   3 +
+ src/venus/vkr_render_pass.c            |   3 +
+ 12 files changed, 341 insertions(+), 17 deletions(-)
 
+diff --git a/src/venus/vkr_acceleration_structure.c b/src/venus/vkr_acceleration_structure.c
+index f9ce11578fe8e79cfa21797ff172b099da3b6abb..a06c235095fd3d28d60def71e14cfd079de74d62 100644
+--- a/src/venus/vkr_acceleration_structure.c
++++ b/src/venus/vkr_acceleration_structure.c
+@@ -16,6 +16,10 @@ vkr_dispatch_vkCreateAccelerationStructureKHR(
+    struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCreateAccelerationStructureKHR *args)
+ {
++   /* The buffer the structure lives in is not optional. */
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pCreateInfo->buffer))
++      return;
++
+    vkr_acceleration_structure_create_and_add(dispatch->data, args);
+ }
+ 
+@@ -51,12 +55,15 @@ vkr_dispatch_vkGetAccelerationStructureBuildSizesKHR(
+ 
+ static void
+ vkr_dispatch_vkGetAccelerationStructureDeviceAddressKHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkGetAccelerationStructureDeviceAddressKHR *args)
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pInfo->accelerationStructure))
++      return;
++
+    vn_replace_vkGetAccelerationStructureDeviceAddressKHR_args_handle(args);
+    args->ret = vk->GetAccelerationStructureDeviceAddressKHR(args->device, args->pInfo);
+ }
 diff --git a/src/venus/vkr_buffer.c b/src/venus/vkr_buffer.c
 index 86b98b426ba315425f10d559681e7c77782795bf..7c457c8de8ec77a3267ab069ee38b9cd73f3beef 100644
 --- a/src/venus/vkr_buffer.c
@@ -108,10 +160,18 @@ index 86b98b426ba315425f10d559681e7c77782795bf..7c457c8de8ec77a3267ab069ee38b9cd
     args->ret = vk->BindBufferMemory2(args->device, args->bindInfoCount, args->pBindInfos);
     if (args->ret != VK_SUCCESS)
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
-index a64a178845c9d83055ed419254909d912b8fe48a..c4f5786cdd7968204359f5d1250fae0452e03d7a 100644
+index a64a178845c9d83055ed419254909d912b8fe48a..6953d70987fa69ba0779991e17a3c3ca1fe16856 100644
 --- a/src/venus/vkr_command_buffer.c
 +++ b/src/venus/vkr_command_buffer.c
-@@ -97,6 +97,9 @@ vkr_dispatch_vkFreeCommandBuffers(struct vn_dispatch_context *dispatch,
+@@ -6,6 +6,7 @@
+ #include "vkr_command_buffer.h"
+ 
+ #include "vkr_command_buffer_gen.h"
++#include "vkr_descriptor_set.h"
+ #include "vkr_render_pass.h"
+ 
+ #ifdef __clang__
+@@ -97,6 +98,9 @@ vkr_dispatch_vkFreeCommandBuffers(struct vn_dispatch_context *dispatch,
     struct vkr_context *ctx = dispatch->data;
     struct list_head free_list;
  
@@ -121,7 +181,178 @@ index a64a178845c9d83055ed419254909d912b8fe48a..c4f5786cdd7968204359f5d1250fae04
     /* args->pCommandBuffers is marked noautovalidity="true" */
     if (args->commandBufferCount && !args->pCommandBuffers) {
        vkr_context_set_fatal(ctx);
-@@ -1349,17 +1352,27 @@ vkr_dispatch_vkCmdCopyMemoryKHR(
+@@ -884,9 +888,14 @@ vkr_dispatch_vkCmdDrawMultiIndexedEXT(UNUSED struct vn_dispatch_context *dispatc
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdPushDescriptorSet(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdPushDescriptorSet(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCmdPushDescriptorSet *args)
+ {
++   if (vkr_context_refuse_incomplete_writes(dispatch->data, "vkCmdPushDescriptorSet",
++                                            args->descriptorWriteCount,
++                                            args->pDescriptorWrites))
++      return;
++
+    VKR_CMD_CALL(CmdPushDescriptorSet, args, args->pipelineBindPoint, args->layout,
+                 args->set, args->descriptorWriteCount, args->pDescriptorWrites);
+ }
+@@ -1126,17 +1135,80 @@ vkr_dispatch_vkCmdPushConstants2(UNUSED struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdPushDescriptorSet2(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdPushDescriptorSet2(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkCmdPushDescriptorSet2 *args)
+ {
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pPushDescriptorSetInfo) ||
++       vkr_context_refuse_incomplete_writes(
++          dispatch->data, "vkCmdPushDescriptorSet2",
++          args->pPushDescriptorSetInfo->descriptorWriteCount,
++          args->pPushDescriptorSetInfo->pDescriptorWrites))
++      return;
++
+    VKR_CMD_CALL(CmdPushDescriptorSet2, args, args->pPushDescriptorSetInfo);
+ }
+ 
++/* What a build names is what the guest encoded, and the codec yields NULL for
++ * a handle, a geometry or a range it left out, which the driver would read.
++ * Each of those a build needs, and every handle it names, is checked here, so
++ * that a guest which leaves one out ends its own context and nothing else. */
++static bool
++vkr_refuse_incomplete_build(struct vkr_context *ctx,
++                            uint32_t info_count,
++                            const VkAccelerationStructureBuildGeometryInfoKHR *infos,
++                            const VkAccelerationStructureBuildRangeInfoKHR *const *ranges)
++{
++   const char *cmd = "vkCmdBuildAccelerationStructuresKHR";
++
++   if (!info_count)
++      return false;
++   if (vkr_context_refuse_null_handle(ctx, infos, cmd, "pInfos") ||
++       vkr_context_refuse_null_handle(ctx, ranges, cmd, "ppBuildRangeInfos"))
++      return true;
++
++   for (uint32_t i = 0; i < info_count; i++) {
++      const VkAccelerationStructureBuildGeometryInfoKHR *info = &infos[i];
++
++      if (vkr_context_refuse_null_handle(ctx, info->dstAccelerationStructure, cmd,
++                                         "dstAccelerationStructure"))
++         return true;
++      if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR &&
++          vkr_context_refuse_null_handle(ctx, info->srcAccelerationStructure, cmd,
++                                         "srcAccelerationStructure"))
++         return true;
++      if (!info->geometryCount)
++         continue;
++      if (vkr_context_refuse_null_handle(ctx, ranges[i], cmd, "ppBuildRangeInfos[i]"))
++         return true;
++      if (!info->pGeometries) {
++         if (vkr_context_refuse_null_handle(ctx, info->ppGeometries, cmd, "pGeometries"))
++            return true;
++         for (uint32_t j = 0; j < info->geometryCount; j++) {
++            if (vkr_context_refuse_null_handle(ctx, info->ppGeometries[j], cmd,
++                                               "ppGeometries[j]"))
++               return true;
++         }
++      }
++   }
++
++   return false;
++}
++
+ static void
+ vkr_dispatch_vkCmdBuildAccelerationStructuresIndirectKHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdBuildAccelerationStructuresIndirectKHR *args)
+ {
++   /* The driver advertises no indirect build, so no device enables it and a
++    * guest that sends the command anyway ends its own context. */
++   if (!vkr_command_buffer_from_handle(args->commandBuffer)
++           ->device->acceleration_structure_indirect_build) {
++      vkr_log("vkCmdBuildAccelerationStructuresIndirectKHR: the device did not enable "
++              "accelerationStructureIndirectBuild");
++      vkr_context_set_fatal(dispatch->data);
++      return;
++   }
++
+    VKR_CMD_CALL(CmdBuildAccelerationStructuresIndirectKHR, args, args->infoCount,
+                 args->pInfos, args->pIndirectDeviceAddresses, args->pIndirectStrides,
+                 args->ppMaxPrimitiveCounts);
+@@ -1144,42 +1216,66 @@ vkr_dispatch_vkCmdBuildAccelerationStructuresIndirectKHR(
+ 
+ static void
+ vkr_dispatch_vkCmdBuildAccelerationStructuresKHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdBuildAccelerationStructuresKHR *args)
+ {
++   if (vkr_refuse_incomplete_build(dispatch->data, args->infoCount, args->pInfos,
++                                   args->ppBuildRangeInfos))
++      return;
++
+    VKR_CMD_CALL(CmdBuildAccelerationStructuresKHR, args, args->infoCount, args->pInfos,
+                 args->ppBuildRangeInfos);
+ }
+ 
+ static void
+ vkr_dispatch_vkCmdCopyAccelerationStructureKHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdCopyAccelerationStructureKHR *args)
+ {
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pInfo->src) ||
++       VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pInfo->dst))
++      return;
++
+    VKR_CMD_CALL(CmdCopyAccelerationStructureKHR, args, args->pInfo);
+ }
+ 
+ static void
+ vkr_dispatch_vkCmdCopyAccelerationStructureToMemoryKHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdCopyAccelerationStructureToMemoryKHR *args)
+ {
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pInfo->src))
++      return;
++
+    VKR_CMD_CALL(CmdCopyAccelerationStructureToMemoryKHR, args, args->pInfo);
+ }
+ 
+ static void
+ vkr_dispatch_vkCmdCopyMemoryToAccelerationStructureKHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdCopyMemoryToAccelerationStructureKHR *args)
+ {
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pInfo->dst))
++      return;
++
+    VKR_CMD_CALL(CmdCopyMemoryToAccelerationStructureKHR, args, args->pInfo);
+ }
+ 
+ static void
+ vkr_dispatch_vkCmdWriteAccelerationStructuresPropertiesKHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdWriteAccelerationStructuresPropertiesKHR *args)
+ {
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->queryPool))
++      return;
++   if (args->accelerationStructureCount &&
++       VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pAccelerationStructures))
++      return;
++   for (uint32_t i = 0; i < args->accelerationStructureCount; i++) {
++      if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pAccelerationStructures[i]))
++         return;
++   }
++
+    VKR_CMD_CALL(CmdWriteAccelerationStructuresPropertiesKHR, args,
+                 args->accelerationStructureCount, args->pAccelerationStructures,
+                 args->queryType, args->queryPool, args->firstQuery);
+@@ -1349,17 +1445,27 @@ vkr_dispatch_vkCmdCopyMemoryKHR(
  
  static void
  vkr_dispatch_vkCmdCopyMemoryToImageKHR(
@@ -151,7 +382,7 @@ index a64a178845c9d83055ed419254909d912b8fe48a..c4f5786cdd7968204359f5d1250fae04
     VKR_CMD_CALL(CmdCopyImageToMemoryKHR, args, args->pCopyMemoryInfo);
  }
  
-@@ -1382,9 +1395,12 @@ vkr_dispatch_vkCmdFillMemoryKHR(
+@@ -1382,9 +1488,12 @@ vkr_dispatch_vkCmdFillMemoryKHR(
  
  static void
  vkr_dispatch_vkCmdCopyQueryPoolResultsToMemoryKHR(
@@ -202,7 +433,7 @@ index 432ebbda29d271ddbca70208b25caa783b62ead1..becea074ecf6d2c9f5a7ef62f515bbc2
   * when it dispatches none. */
  void
 diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
-index 5ec209f4a96e7de1d5a9cb0b3c16da115d44003c..402ba590c2c8f408924737b820a228a7256d59ad 100644
+index 5ec209f4a96e7de1d5a9cb0b3c16da115d44003c..7574261e8749f57b64bee89af1cfb94c0ea6376d 100644
 --- a/src/venus/vkr_descriptor_set.c
 +++ b/src/venus/vkr_descriptor_set.c
 @@ -120,6 +120,9 @@ vkr_dispatch_vkFreeDescriptorSets(struct vn_dispatch_context *dispatch,
@@ -215,8 +446,78 @@ index 5ec209f4a96e7de1d5a9cb0b3c16da115d44003c..402ba590c2c8f408924737b820a228a7
     /* args->pDescriptorSets is marked noautovalidity="true" */
     if (args->descriptorSetCount && !args->pDescriptorSets) {
        vkr_context_set_fatal(ctx);
+@@ -133,12 +136,17 @@ vkr_dispatch_vkFreeDescriptorSets(struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkUpdateDescriptorSets(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkUpdateDescriptorSets(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkUpdateDescriptorSets *args)
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (vkr_context_refuse_incomplete_writes(dispatch->data, "vkUpdateDescriptorSets",
++                                            args->descriptorWriteCount,
++                                            args->pDescriptorWrites))
++      return;
++
+    vn_replace_vkUpdateDescriptorSets_args_handle(args);
+    vk->UpdateDescriptorSets(args->device, args->descriptorWriteCount,
+                             args->pDescriptorWrites, args->descriptorCopyCount,
+diff --git a/src/venus/vkr_descriptor_set.h b/src/venus/vkr_descriptor_set.h
+index 1a31cfa93cc2320fb09d0a809b3b5734ceb9195d..7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a 100644
+--- a/src/venus/vkr_descriptor_set.h
++++ b/src/venus/vkr_descriptor_set.h
+@@ -58,4 +58,46 @@ vkr_descriptor_pool_release(struct vkr_context *ctx, struct vkr_descriptor_pool
+    vkr_context_remove_objects(ctx, &pool->descriptor_sets);
+ }
+ 
++/* A write of acceleration structures names them in a chain structure, which
++ * the codec yields as NULL when the guest left it out and whose array it
++ * sizes by the structure's own count.  The driver reads one handle for each
++ * descriptor the write says, so a write that has none, or fewer, ends the
++ * context. */
++static inline bool
++vkr_context_refuse_incomplete_writes(struct vkr_context *ctx,
++                                     const char *command,
++                                     uint32_t write_count,
++                                     const VkWriteDescriptorSet *writes)
++{
++   if (!write_count)
++      return false;
++   if (vkr_context_refuse_null_handle(ctx, writes, command, "pDescriptorWrites"))
++      return true;
++
++   for (uint32_t i = 0; i < write_count; i++) {
++      const VkWriteDescriptorSet *write = &writes[i];
++      if (write->descriptorType != VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR ||
++          !write->descriptorCount)
++         continue;
++
++      const VkWriteDescriptorSetAccelerationStructureKHR *as = NULL;
++      for (const VkBaseInStructure *in = write->pNext; in; in = in->pNext) {
++         if (in->sType == VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR) {
++            as = (const VkWriteDescriptorSetAccelerationStructureKHR *)in;
++            break;
++         }
++      }
++
++      if (!as || !as->pAccelerationStructures ||
++          as->accelerationStructureCount < write->descriptorCount) {
++         vkr_log("%s: a write of acceleration structures names too few of them",
++                 command);
++         vkr_context_set_fatal(ctx);
++         return true;
++      }
++   }
++
++   return false;
++}
++
+ #endif /* VKR_DESCRIPTOR_SET_H */
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
-index ce6ec377df146d76909c8ed5c136c16be1d890cb..6b552876b488caf8cc9271c63dc17d67fcece15b 100644
+index ce6ec377df146d76909c8ed5c136c16be1d890cb..93579011eae01148d3288bd4b18a9638b74c6014 100644
 --- a/src/venus/vkr_device.c
 +++ b/src/venus/vkr_device.c
 @@ -129,6 +129,19 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
@@ -239,6 +540,37 @@ index ce6ec377df146d76909c8ed5c136c16be1d890cb..6b552876b488caf8cc9271c63dc17d67
     /* there can be at most two members sharing a queueFamilyIndex (one
      * protected-capable, one not), in which case their summed queueCount must
      * be <= the family's VkQueueFamilyProperties::queueCount.
+@@ -228,6 +241,14 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+ 
+    dev->physical_device = physical_dev;
+ 
++   for (const VkBaseInStructure *in = args->pCreateInfo->pNext; in; in = in->pNext) {
++      if (in->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
++         dev->acceleration_structure_indirect_build =
++            ((const VkPhysicalDeviceAccelerationStructureFeaturesKHR *)in)
++               ->accelerationStructureIndirectBuild;
++      }
++   }
++
+    vkr_device_init_proc_table(dev, physical_dev->api_version,
+                               args->pCreateInfo->ppEnabledExtensionNames,
+                               args->pCreateInfo->enabledExtensionCount);
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index fe7543148d01dd8b73330f382be6a02c25504a55..16e07b305b02bc165b1e44535297503f36c260f2 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -32,6 +32,11 @@ struct vkr_device {
+    PFN_vkGetMemoryMetalHandleEXT GetMemoryMetalHandleEXT;
+    PFN_vkExportMetalObjectsEXT ExportMetalObjectsEXT;
+ 
++   /* Whether the guest enabled accelerationStructureIndirectBuild, which the
++    * commands that build from device memory need.
++    */
++   bool acceleration_structure_indirect_build;
++
+    /* Whether this device has already reported a native scanout publication
+     * failure.  Repeating one would flood the console the guest shares.
+     */
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
 index e3238a338cbedef8579c9147c62f2dd488a39df2..490e97e45fdc8a5087ac0a6866add59728a669ff 100644
 --- a/src/venus/vkr_image.c

@@ -60,6 +60,7 @@ _start:
 	vmovups v9_a(%rip), %ymm14
 	{vex} vpdpwssds cross_b+8(%rip), %xmm14, %xmm9
 	hlt
+uml_corpus_text_end:
 	.balign 32
 v0_acc:
 	.long 0x00000000, 0x7fffffff, 0x80000000, 0x7fff0000

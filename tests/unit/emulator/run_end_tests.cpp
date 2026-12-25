@@ -8,6 +8,7 @@
  */
 #include "uml/emulator.h"
 #include "context.hpp"
+#include "device/guest_end/exit_drain.hpp"
 #include "emulator_test_support.hpp"
 #include "require.hpp"
 #include "restart_loop_guard.hpp"
@@ -17,13 +18,16 @@
 #include "session_record.hpp"
 #include "wait_until.hpp"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -51,12 +55,17 @@ struct Script final {
 	int during_result{};
 	uml_emulator_run_end during{};
 	uml_emulator_run_end during_console{};
+	/* What the loader says of a kernel it refused (uml_elf_run notes it, and
+	 * clears it first, in a product); the scripted kernel stands in for it. */
+	const char *loader_failure{};
 };
 
 Script script;
 
 int scripted_kernel(int, char *const[], char *const[])
 {
+	::uml::runtime::note_loader_failure(script.loader_failure != nullptr ?
+		std::string_view{script.loader_failure} : std::string_view{});
 	if (script.disk >= 0) {
 		struct flock lock {};
 		lock.l_type = F_WRLCK;
@@ -402,6 +411,86 @@ void test_healthy_boots_on_an_unread_console_are_never_limited()
 	close(other);
 }
 
+std::string read_record(const std::string &path)
+{
+	std::string text;
+	if (FILE *file = std::fopen(path.c_str(), "r"); file != nullptr) {
+		char buffer[4096];
+		std::size_t count;
+		while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0)
+			text.append(buffer, count);
+		std::fclose(file);
+	}
+	return text;
+}
+
+bool says(const std::string &text, const std::string &part)
+{
+	return text.find(part) != std::string::npos;
+}
+
+/* The session record of a run says what its kernel returned when the run
+ * failed, and says it of no other end. A run that has a session record also
+ * has the host's fault handler tell it of a fault. */
+void test_a_failed_run_records_what_its_kernel_returned()
+{
+	const uml::testing::ScratchSubdirectory directory{"run-end-record.XXXXXX"};
+	const auto path = (directory.path() / "session").string();
+	const auto argument = "--session-record=" + path;
+	auto emulator = make_emulator(scripted_kernel);
+
+	::uml::device::set_host_fault_observer(nullptr);
+	script = {.emulator = emulator.get(), .status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7,
+		"the kernel's status was changed");
+	auto record = read_record(path);
+	require(says(record, "end failed\nstatus 7\n"),
+		"a kernel that returned 7 with no word was recorded wrong: " + record);
+	require(::uml::device::host_fault_observer() ==
+			&::uml::runtime::record_host_signal,
+		"a run with a session record did not name the fault observer");
+
+	/* The guest's own ends, and the person's stop, say no status. */
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart, .command = "recovery",
+		.status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7);
+	record = read_record(path);
+	require(says(record, "end restarted\nstatus 0\n"),
+		"a restart carried the kernel's status: " + record);
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::power_off, .status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7);
+	require(says(read_record(path), "end powered-off\nstatus 0\n"),
+		"a power-off carried the kernel's status");
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart, .request_stop = true,
+		.status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7);
+	require(says(read_record(path), "end stopped\nstatus 0\n"),
+		"a stop carried the kernel's status");
+
+	/* A run that follows a failed one starts from its own status. */
+	script = {.emulator = emulator.get(), .status = 9};
+	require(run(emulator.get(), argument.c_str()) == 9);
+	require(says(read_record(path), "end failed\nstatus 9\n"),
+		"the second failed run kept the first one's status");
+	script = {.emulator = emulator.get(), .status = 0};
+	require(run(emulator.get(), argument.c_str()) == 0);
+	require(says(read_record(path), "end failed\nstatus 0\n"),
+		"a kernel that returned 0 with no word was recorded wrong");
+
+	/* A kernel the loader refused says why in the record. */
+	script = {.emulator = emulator.get(), .status = 126,
+		.loader_failure = "UML ELF: invalid AArch64 ET_DYN image\n"};
+	require(run(emulator.get(), argument.c_str()) == 126);
+	record = read_record(path);
+	require(says(record, "end failed\nstatus 126\n") &&
+			says(record, "UML ELF: invalid AArch64 ET_DYN image"),
+		"the loader's reason was not recorded: " + record);
+	::uml::device::set_host_fault_observer(nullptr);
+}
+
 void test_a_finished_run_releases_its_disk_lock()
 {
 	const uml::testing::ScratchSubdirectory directory{"run-end-lock.XXXXXX"};
@@ -430,6 +519,86 @@ void test_a_finished_run_releases_its_disk_lock()
 	close(disk);
 }
 
+/* A descriptor, above any the test itself holds, over 32 bytes: the key of a
+ * code cache. */
+int key_descriptor(const std::string &path, int number)
+{
+	const int file = open(path.c_str(), O_RDONLY);
+	require(file >= 0, "open a key");
+	require(dup2(file, number) == number, "place the key");
+	close(file);
+	return number;
+}
+
+int run_with_cache(uml_emulator *emulator, int key, const char *extra = nullptr)
+{
+	const std::string descriptor =
+		"--x86-code-cache-key-fd=" + std::to_string(key);
+	const char *arguments[]{"uml-run-end", "--x86-code-cache=/nonexistent/code",
+		descriptor.c_str(), extra};
+	return uml_emulator_run(emulator, extra == nullptr ? 3 : 4, arguments,
+		nullptr);
+}
+
+/* The key's descriptor is read and closed once in a handle's life, on every
+ * path a run can take: a run that follows a restart names the same number,
+ * which by then may be anything's. */
+void test_the_code_cache_key_is_taken_once()
+{
+	const uml::testing::ScratchSubdirectory scratch{"run-end-key.XXXXXX"};
+	const auto path = (scratch.path() / "key").string();
+	{
+		std::ofstream file{path, std::ios::binary};
+		file << std::string(32, 'k');
+	}
+	constexpr int number = 201;
+	const auto closed = [] {
+		return fcntl(number, F_GETFD) == -1 && errno == EBADF;
+	};
+
+	auto emulator = make_emulator(scripted_kernel);
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart};
+	require(run_with_cache(emulator.get(), key_descriptor(path, number)) == 0,
+		"the first run failed");
+	require(closed(), "a run left the key's descriptor open");
+
+	/* The number is another file's now: the restart's run leaves it. */
+	key_descriptor(path, number);
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart};
+	require(run_with_cache(emulator.get(), number) == 0,
+		"the run after a restart failed");
+	require(!closed() && lseek(number, 0, SEEK_CUR) == 0,
+		"the run after a restart read or closed what now has the number");
+	close(number);
+
+	/* A run that keeps no translations still takes the key from it. */
+	const auto takes = [&](const char *extra, uml_emulator *handle) {
+		script = {.emulator = handle};
+		(void)run_with_cache(handle, key_descriptor(path, number), extra);
+		require(closed(), extra == nullptr ?
+			"a handle without a kernel left the key's descriptor open" :
+			"a run left the key's descriptor open");
+	};
+	auto gadgets = make_emulator(scripted_kernel);
+	takes("--execution-engine=gadgets", gadgets.get());
+	auto refused = make_emulator(scripted_kernel);
+	takes("--execution-engine=nonsense", refused.get());
+	auto informational = make_emulator(scripted_kernel);
+	takes("--version", informational.get());
+
+	const uml_emulator_config no_kernel{
+		.abi_version = UML_EMULATOR_ABI_VERSION,
+		.struct_size = sizeof(uml_emulator_config),
+	};
+	uml_emulator *bare = nullptr;
+	require(uml_emulator_create(&no_kernel, &bare) == UML_EMULATOR_OK,
+		"could not create a handle without a kernel");
+	takes(nullptr, bare);
+	uml_emulator_destroy(bare);
+}
+
 } // namespace
 
 int main()
@@ -442,7 +611,9 @@ int main()
 		test_the_console_says_when_the_boot_finished();
 		test_a_finished_boot_then_unfinished_ones_reach_the_limit();
 		test_healthy_boots_on_an_unread_console_are_never_limited();
+		test_a_failed_run_records_what_its_kernel_returned();
 		test_a_finished_run_releases_its_disk_lock();
+		test_the_code_cache_key_is_taken_once();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "run end test failed: %s\n", error.what());
 		return EXIT_FAILURE;

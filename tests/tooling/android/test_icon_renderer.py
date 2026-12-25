@@ -6,11 +6,12 @@ kernarium_apps runs as the adb shell user and draws no icon: it names an applica
 provider only the shell user may use and whose service runs in an isolated process, and it checks the PNG that comes
 back. What the two share (IconProtocol: the shell user's uid, the shape of a request, a path's rules, the sizes and
 bounds) does not touch the platform: IconProtocolTest.java runs it on a plain JVM, and again on copies of the source
-with one rule removed at a time, where the rows named here must fail. The app's own code (provider, worker, drawing,
-service) cannot run on a JVM: what it must and must not do is checked on its text, each rule with a mutant, and its
+with one rule removed at a time, where the rows named here must fail: a copy runs those rows alone, which is all that
+judges it (each row builds its own rig and reads nothing an earlier row left). The app's own code (provider, worker,
+drawing, service) cannot run on a JVM: what it must and must not do is checked on its text, each rule with a mutant, and its
 manifest and build file are read back for the facts that make it an ordinary, unprivileged, direct-boot-aware
 application with a guarded provider and an isolated service. The drawing and the processes' domains are exercised by
-the runner on an image. Skipped (status 77) where the host has no JDK; the text checks run regardless.
+the runner on an image. The text checks run first; it then fails where the host has no JDK it can run on (jdk_requirement).
 """
 
 from __future__ import annotations
@@ -26,6 +27,10 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Sequence  # noqa: E402
+
+import jdk_requirement  # noqa: E402
+import mutation_shards  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -37,7 +42,6 @@ BUILD_SCRIPT = LINEAGE / "build" / "build-aosp.sh"
 VERIFIER = LINEAGE / "tools" / "verify-target-files.py"
 TEST = HERE / "icon_renderer" / "com" / "kernarium" / "icons" / "IconProtocolTest.java"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
-SKIP = 77
 GLUE = ("IconDrawing.java", "IconProvider.java", "IconRenderService.java", "IconWorker.java")
 #: The files that need no platform: shared with the shell tool or run on a JVM here.
 PLATFORM_FREE = ("IconProtocol.java", "IconWorkerCore.java")
@@ -1058,23 +1062,6 @@ APP_FORBIDDEN = (
 )
 
 
-def jdk_tool(name: str) -> str | None:
-    """A working javac or java: the macOS /usr/bin stubs exist without a JDK, so ask it."""
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run(
-        [path, "-version"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return path if probe.returncode == 0 else None
-
-
 def strip_comments(text: str) -> str:
     """Java source without its comments (the sources have no string with a slash pair in it)."""
     return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
@@ -1213,6 +1200,61 @@ def manifest_problems(text: str) -> list[str]:
     return problems
 
 
+# One rule of the image's wiring removed per entry: (name, the text that is replaced, its replacement, the
+# message that must be reported, which of the makefile, build script and verifier it is in).
+WIRING_MUTATIONS = (
+    (
+        "product-line-removed",
+        "PRODUCT_PACKAGES += KernariumIcons\n",
+        "",
+        "does not install KernariumIcons",
+        0,
+    ),
+    (
+        "product-line-doubled",
+        "PRODUCT_PACKAGES += KernariumIcons\n",
+        "PRODUCT_PACKAGES += KernariumIcons\nPRODUCT_PACKAGES += KernariumIcons\n",
+        "more than once",
+        0,
+    ),
+    (
+        "product-line-renamed",
+        "PRODUCT_PACKAGES += KernariumIcons\n",
+        "PRODUCT_PACKAGES += KernariumIcon\n",
+        "does not install KernariumIcons",
+        0,
+    ),
+    (
+        "build-requirement-removed",
+        '[[ "$PRODUCT_PACKAGES" == *" KernariumIcons "* ]]',
+        "true",
+        "does not require KernariumIcons",
+        1,
+    ),
+    (
+        "verifier-call-removed",
+        "    check_icons_app(",
+        "    skip_icons_app(",
+        "has no check of the icon renderer",
+        2,
+    ),
+    (
+        "verifier-definition-removed",
+        "def check_icons_app(",
+        "def skip_icons_app(",
+        "does not define check_icons_app",
+        2,
+    ),
+    (
+        "verifier-entry-removed",
+        '"SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk"',
+        '"SYSTEM_EXT/app/KernariumIcons/Other.apk"',
+        "does not require the app's package",
+        2,
+    ),
+)
+
+
 def wiring_problems(makefile: str, build: str, verifier: str) -> list[str]:
     """Whether the image, its build and its verifier all carry the app."""
     problems: list[str] = []
@@ -1241,59 +1283,8 @@ def check_wiring() -> list[str]:
         path.read_text(encoding="utf-8") for path in (PRODUCT_MAKEFILE, BUILD_SCRIPT, VERIFIER)
     )
     problems = wiring_problems(makefile, build, verifier)
-    mutations = (
-        (
-            "product-line-removed",
-            "PRODUCT_PACKAGES += KernariumIcons\n",
-            "",
-            "does not install KernariumIcons",
-            0,
-        ),
-        (
-            "product-line-doubled",
-            "PRODUCT_PACKAGES += KernariumIcons\n",
-            "PRODUCT_PACKAGES += KernariumIcons\nPRODUCT_PACKAGES += KernariumIcons\n",
-            "more than once",
-            0,
-        ),
-        (
-            "product-line-renamed",
-            "PRODUCT_PACKAGES += KernariumIcons\n",
-            "PRODUCT_PACKAGES += KernariumIcon\n",
-            "does not install KernariumIcons",
-            0,
-        ),
-        (
-            "build-requirement-removed",
-            '[[ "$PRODUCT_PACKAGES" == *" KernariumIcons "* ]]',
-            "true",
-            "does not require KernariumIcons",
-            1,
-        ),
-        (
-            "verifier-call-removed",
-            "    check_icons_app(",
-            "    skip_icons_app(",
-            "has no check of the icon renderer",
-            2,
-        ),
-        (
-            "verifier-definition-removed",
-            "def check_icons_app(",
-            "def skip_icons_app(",
-            "does not define check_icons_app",
-            2,
-        ),
-        (
-            "verifier-entry-removed",
-            '"SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk"',
-            '"SYSTEM_EXT/app/KernariumIcons/Other.apk"',
-            "does not require the app's package",
-            2,
-        ),
-    )
     texts = [makefile, build, verifier]
-    for name, old, new, expected, which in mutations:
+    for name, old, new, expected, which in WIRING_MUTATIONS:
         if texts[which].count(old) < 1:
             problems.append(f"wiring mutation {name}: the text to replace is absent")
             continue
@@ -1397,9 +1388,19 @@ def check_app() -> int:
     return 1 if problems else 0
 
 
+#: javac's own JVM, which is most of what it costs on a file this small, runs in its first compiler tier only: a
+#: third of the processor time, the same classes. The test's JVM keeps the defaults: its rows are timed.
+JAVAC_JVM_OPTIONS = ("-J-XX:TieredStopAtLevel=1",)
+
+
 def compile_and_run(
-    javac: str, java: str, scratch: pathlib.Path, sources: list[pathlib.Path]
+    javac: str,
+    java: str,
+    scratch: pathlib.Path,
+    sources: list[pathlib.Path],
+    rows: Sequence[str] = (),
 ) -> tuple[int, str]:
+    """Compiles the sources and the test and runs it: (status, output). `rows` names the rows to run, none is all."""
     classes = scratch / "classes"
     if classes.exists():
         shutil.rmtree(classes)
@@ -1407,6 +1408,7 @@ def compile_and_run(
     compiled = subprocess.run(
         [
             javac,
+            *JAVAC_JVM_OPTIONS,
             "-Xlint:all",
             "-Werror",
             "-encoding",
@@ -1425,6 +1427,11 @@ def compile_and_run(
     )
     if compiled.returncode != 0:
         return -1, f"javac:\n{compiled.stdout}"
+    return run_test(java, classes, rows)
+
+
+def run_test(java: str, classes: pathlib.Path, rows: Sequence[str] = ()) -> tuple[int, str]:
+    """Runs the compiled test, on the rows named or on all of them: (status, output)."""
     ran = subprocess.run(
         [
             java,
@@ -1433,6 +1440,7 @@ def compile_and_run(
             "-cp",
             str(classes),
             "com.kernarium.icons.IconProtocolTest",
+            *rows,
         ],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -1448,13 +1456,50 @@ def failed_rows(output: str) -> set[str]:
     return {m.group(1) for m in re.finditer(r"^FAIL ([a-z0-9-]+)", output, re.MULTILINE)}
 
 
-def main() -> int:
-    if check_app() != 0:
+def row_filter_problems(java: str, classes: pathlib.Path, output: str) -> list[str]:
+    """What a run of the test on named rows must do for a mutant to be judged on those rows alone: run exactly the
+    rows named, in the test's own order, as the full run did, and end in PASS; and fail on a name that is no row."""
+    full = re.findall(r"^ok [a-z0-9-]+$", output, re.MULTILINE)
+    chosen = [full[0], full[len(full) // 2], full[-1]]
+    status, text = run_test(java, classes, [line.split()[1] for line in reversed(chosen)])
+    problems = []
+    if status != 0 or text.splitlines() != [*chosen, "PASS"]:
+        problems.append(f"rows named on the command line are not run alone, in order: {text!r}")
+    status, text = run_test(java, classes, ["no-such-row"])
+    if status == 0 or "FAIL no-such-row" not in text:
+        problems.append(f"a row name that is no row did not fail the run: {text!r}")
+    return problems
+
+
+def java_mutants() -> list[tuple]:
+    """The mutants that compile and run the Java test, in the order they are shared out to the shards."""
+    return [("IconProtocol.java", *m) for m in PROTOCOL_MUTATIONS] + [
+        ("IconWorkerCore.java", *m) for m in WORKER_MUTATIONS
+    ]
+
+
+def text_cases() -> list[tuple[str, str]]:
+    """The cases that read the tracked files and run nothing: the checks and the mutants of the text rules."""
+    return [
+        ("check", "the app's files, text rules, manifest, build file and wiring"),
+        *(("glue-mutation", mutation[0]) for mutation in MUTATIONS),
+        *(("manifest-mutation", mutation[0]) for mutation in MANIFEST_MUTATIONS),
+        *(("wiring-mutation", mutation[0]) for mutation in WIRING_MUTATIONS),
+    ]
+
+
+def main(arguments: list[str]) -> int:
+    plan = mutation_shards.parse(arguments)
+    mutants = mutation_shards.share(java_mutants(), plan, "the icon renderer")
+    if plan.listing:
+        mutation_shards.list_cases(
+            [*(text_cases() if plan.first else []), *((m[0], m[1]) for m in mutants)]
+        )
+        return 0
+    if plan.first and check_app() != 0:
         return 1
-    javac, java = jdk_tool("javac"), jdk_tool("java")
-    if javac is None or java is None:
-        print("SKIP: no JDK (javac and java) on PATH")
-        return SKIP
+    tools = jdk_requirement.require_jdk("icon renderer")
+    javac, java = tools["javac"], tools["java"]
     sources = {name: SOURCES / name for name in PLATFORM_FREE}
     with tempfile.TemporaryDirectory(prefix="uml-icon-renderer-") as directory:
         scratch = pathlib.Path(directory)
@@ -1464,6 +1509,9 @@ def main() -> int:
             print("FAIL: the protocol's test", file=sys.stderr)
             return 1
         rows = set(re.findall(r"^ok ([a-z0-9-]+)", output, re.MULTILINE))
+        for problem in row_filter_problems(java, scratch / "base" / "classes", output):
+            print(f"FAIL: {problem}", file=sys.stderr)
+            return 1
 
         def mutate(mutation: tuple) -> tuple[bool, str]:
             file, name, old, new, must_fail = mutation
@@ -1485,7 +1533,7 @@ def main() -> int:
             target.write_text(text.replace(old, new), encoding="utf-8")
             others = [path for other, path in sources.items() if other != file]
             mutant_status, mutant_output = compile_and_run(
-                javac, java, scratch / f"run-{name}", [target, *others]
+                javac, java, scratch / f"run-{name}", [target, *others], sorted(must_fail)
             )
             shutil.rmtree(copy)
             if mutant_status == -1:
@@ -1503,13 +1551,7 @@ def main() -> int:
 
         workers = max(1, min(3, (os.cpu_count() or 1) - 1))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(
-                pool.map(
-                    mutate,
-                    [("IconProtocol.java", *m) for m in PROTOCOL_MUTATIONS]
-                    + [("IconWorkerCore.java", *m) for m in WORKER_MUTATIONS],
-                )
-            )
+            results = list(pool.map(mutate, mutants))
         failures = 0
         for caught, line in results:
             print(line, file=sys.stdout if caught else sys.stderr)
@@ -1521,4 +1563,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

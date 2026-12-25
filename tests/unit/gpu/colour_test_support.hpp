@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -40,6 +41,12 @@ public:
     DisplayColourOptions options;
     /* The renderer hands a Metal texture to a Virgl resource's flush. */
     bool directPresentation {};
+    /* The texture is not ready yet: the renderer says so at once and the
+     * display keeps its picture. */
+    bool textureBusy {};
+    /* The format (the renderer's numbering) of the texture it hands over. */
+    std::uint32_t nativeFormat {
+        static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm)};
     /* What a readback of a Virgl resource answers (0 is success; the default,
      * failure, is what a renderer with nothing to read answers), and what
      * runs while it is in flight: the display holds then what it held before
@@ -52,6 +59,11 @@ public:
     bool blobScanoutTexture {};
     PresentOutcome presentOutcome {PresentOutcome::presented};
     std::vector<std::uint8_t> blobMemory;
+    /* The capability sets the renderer has, by id (none: an empty set). */
+    std::unordered_map<std::uint32_t, VirglRenderer::Capset> capsets;
+    /* The size of the texture the renderer has for a Virgl context's blob
+     * (none: zero). */
+    std::pair<std::uint32_t, std::uint32_t> blobTextureSize {};
 
     /* What the device did. */
     struct Frame {
@@ -60,6 +72,15 @@ public:
          * direct frame carried. */
         FrameDescription held;
         FrameDescription carried;
+        /* The description the device asked the display about (whether it
+         * needs the frame whole) right before it read this frame. */
+        FrameDescription asked;
+        /* The format the device named for the pixels it handed the display;
+         * a direct frame names none. */
+        std::uint32_t format {};
+        /* Whether a direct frame had the right to the glass's ten bits
+         * (MetalScanout::tenBitAllowed). */
+        bool tenBitAllowed {};
     };
     std::vector<Frame> frames;
     std::vector<std::string> lines;
@@ -101,16 +122,22 @@ public:
     void clear() noexcept override {}
     /* A display that holds the description with the pixels it publishes. */
     void update(std::span<const std::uint8_t>, std::uint32_t, std::uint32_t,
-        std::size_t, protocol::GpuFormat, std::uint32_t, std::uint32_t,
+        std::size_t, protocol::GpuFormat format, std::uint32_t, std::uint32_t,
         std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
         const FrameDescription& description) override
     {
         held_ = description;
-        frames.push_back({.direct = false, .held = held_, .carried = {}});
+        frames.push_back({.direct = false,
+            .held = held_,
+            .carried = {},
+            .asked = asked_,
+            .format = static_cast<std::uint32_t>(format)});
     }
-    [[nodiscard]] VirglRenderer::Capset capset(std::uint32_t) const override
+    [[nodiscard]] VirglRenderer::Capset capset(
+        std::uint32_t capsetId) const override
     {
-        return {};
+        const auto found = capsets.find(capsetId);
+        return found == capsets.end() ? VirglRenderer::Capset {} : found->second;
     }
     [[nodiscard]] int createContext(
         std::uint32_t, std::uint32_t, std::string_view) noexcept override
@@ -189,12 +216,16 @@ public:
         VirglRenderer::NativeTexture& texture) noexcept override
     {
         const auto size = textureSizes_.find(resourceId);
-        if (!directPresentation || size == textureSizes_.end())
+        const auto found = size != textureSizes_.end() ? size->second :
+                                                         blobTextureSize;
+        if (!directPresentation || found.first == 0)
             return -1;
+        if (textureBusy)
+            return EAGAIN;
         texture = {.texture = &textureStorage_,
-            .format = static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm),
-            .width = size->second.first,
-            .height = size->second.second,
+            .format = nativeFormat,
+            .width = found.first,
+            .height = found.second,
             .bottomUp = false};
         return 0;
     }
@@ -204,12 +235,20 @@ public:
         if (!presentAccepted(presentOutcome))
             return presentOutcome;
         held_ = scanout.description;
-        frames.push_back(
-            {.direct = true, .held = held_, .carried = scanout.description});
+        frames.push_back({.direct = true,
+            .held = held_,
+            .carried = scanout.description,
+            .tenBitAllowed = scanout.tenBitAllowed});
         return presentOutcome;
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override
     {
+        return false;
+    }
+    [[nodiscard]] bool needsFullCpuFallbackFor(
+        const FrameDescription& next) const noexcept override
+    {
+        asked_ = next;
         return false;
     }
     void recordCpuFallbackFrame() noexcept override {}
@@ -261,6 +300,7 @@ public:
 
 private:
     FrameDescription held_;
+    mutable FrameDescription asked_;
     int textureStorage_ {};
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>>
         textureSizes_;

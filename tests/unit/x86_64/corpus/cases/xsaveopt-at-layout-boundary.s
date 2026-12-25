@@ -32,6 +32,7 @@ _start:
 	movq 824(%r14), %r12
 	movq (%r15), %r13
 	hlt
+uml_corpus_text_end:
 	.p2align 5
 vector:
 	.quad 0x0123456789abcdef, 0xfedcba9876543210

@@ -86,6 +86,7 @@ final class SnapshotsModel {
 
     var items: [SnapshotSummary] { listing?.items ?? [] }
     var count: Int { items.count }
+    var isEmpty: Bool { items.isEmpty }
 
     func item(_ id: SnapshotID?) -> SnapshotSummary? {
         guard let id else { return nil }

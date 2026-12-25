@@ -171,6 +171,21 @@ target_include_directories(
     PUBLIC ${PROJECT_SOURCE_DIR}/darwin ${PROJECT_SOURCE_DIR}/darwin/runtime
 )
 
+# The watch with the hook that says when it took each look (stall_watch_testing.hpp), for the
+# watch's own test; no product links it.
+add_library(
+    uml_runtime_stall_watch_test_variant
+    OBJECT
+    ${PROJECT_SOURCE_DIR}/darwin/runtime/stall_watch.cpp
+)
+add_library(UML::RuntimeStallWatchTestVariant ALIAS uml_runtime_stall_watch_test_variant)
+uml_declare_architecture_target(uml_runtime_stall_watch_test_variant runtime)
+target_compile_definitions(uml_runtime_stall_watch_test_variant PRIVATE UML_STALL_WATCH_TESTING=1)
+target_include_directories(
+    uml_runtime_stall_watch_test_variant
+    PUBLIC ${PROJECT_SOURCE_DIR}/darwin ${PROJECT_SOURCE_DIR}/darwin/runtime
+)
+
 # The graphics wait record: where the host's graphics side waits when the guest
 # waits long for it, from the figures the GPU device publishes, and the text of
 # the session record's graphics slot. It reads no clock and no thread. The
@@ -231,7 +246,12 @@ add_library(UML::RuntimeHibernation ALIAS uml_runtime_hibernation)
 uml_declare_architecture_target(uml_runtime_hibernation runtime)
 target_link_libraries(
     uml_runtime_hibernation
-    PUBLIC UML::MemorySharedBacking UML::RuntimeSessionRecord UML::RuntimeThreadFence
+    PUBLIC
+        UML::DeviceGuestEnd
+        UML::DeviceSocketPaths
+        UML::MemorySharedBacking
+        UML::RuntimeSessionRecord
+        UML::RuntimeThreadFence
 )
 target_include_directories(
     uml_runtime_hibernation

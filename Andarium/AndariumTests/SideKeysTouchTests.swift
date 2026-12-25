@@ -329,7 +329,7 @@ struct SideKeysTouchTests {
     }
 
     /// The tip points at Install APK exactly where Settings has the row: a
-    /// normal session of a runtime that installs apps. Recovery runs no adb,
+    /// normal session of a runtime that installs apps. Recovery installs none,
     /// and a runtime without the install has no row.
     @Test(arguments: [(true, StartMode.normal), (false, StartMode.normal), (true, StartMode.recovery)])
     func theTipPointsAtInstallApkOnlyWhereSettingsHasTheRow(_ installs: Bool, _ mode: StartMode) async throws {
@@ -461,7 +461,7 @@ struct SideKeysTouchTests {
     /// At the default size the tip fits its card with no scrolling in every
     /// language, on the smallest phone's width and the largest's: the title,
     /// the close button and the last line of the text all show.
-    @Test(arguments: ["en", "zh-Hans", "zh-Hant", "ja", "es", "ar"], [375.0, 402.0])
+    @Test(arguments: ShippedLanguages.all, [375.0, 402.0])
     func theTipFitsItsCardAtTheDefaultTextSizeInEveryLanguage(_ language: String, _ width: Double) async throws {
         let (shown, tip) = try await shownTip(language: language, width: width)
         func plain(_ text: String) -> String { text.filter { $0 != "\u{2060}" } }

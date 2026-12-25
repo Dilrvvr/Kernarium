@@ -243,6 +243,26 @@ uml_add_unit_test(NAME static-guest-memory-stamp
     COMMAND uml_static_guest_memory_stamp_tests LABELS tsan
 )
 
+# A second thread never sees a guest word half old and half new, through a
+# fetch, a read, a write or a kernel's write.
+add_executable(
+    uml_static_guest_memory_single_copy_tests
+    static_guest_memory_single_copy_tests.cpp
+    $<TARGET_OBJECTS:uml_static_guest_memory>
+    $<TARGET_OBJECTS:uml_static_mmu_test_variant>
+)
+target_link_libraries(
+    uml_static_guest_memory_single_copy_tests
+    PRIVATE UML::BridgeAbi UML::MemorySharedBacking
+)
+target_include_directories(
+    uml_static_guest_memory_single_copy_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin ${PROJECT_SOURCE_DIR}/darwin/memory/mmu
+)
+uml_add_unit_test(NAME static-guest-memory-single-copy
+    COMMAND uml_static_guest_memory_single_copy_tests LABELS tsan
+)
+
 # Which generations hold a translation of a frame of guest code, and what a
 # code synchronization or a kernel write tells them. The fetch observer holds a
 # reader between its copy of a frame and its return.

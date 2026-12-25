@@ -8,6 +8,7 @@ __import__("sys").dont_write_bytecode = True
 
 import json
 import pathlib
+import plistlib  # noqa: E402
 import sys
 import tempfile
 import unittest
@@ -195,6 +196,19 @@ class DeviceIdentityTests(unittest.TestCase):
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_the_launch_gives_the_application_its_arguments_only_after_two_dashes(self) -> None:
+        plain = ios_device.launch_command("device", andarium.APPLICATION)
+        self.assertEqual(plain[-1], andarium.APPLICATION.bundle_id)
+        self.assertNotIn("--", plain)
+        stopped = ios_device.launch_command("device", andarium.APPLICATION, start_stopped=True)
+        self.assertIn("--start-stopped", stopped)
+        asked = ios_device.launch_command(
+            "device", andarium.APPLICATION, arguments=("-AppleLanguages", "(en)")
+        )
+        self.assertEqual(asked[:-3], plain)
+        self.assertEqual(asked[-3:], ["--", "-AppleLanguages", "(en)"])
+        self.assertEqual(asked.index("--"), asked.index(andarium.APPLICATION.bundle_id) + 1)
+
     def test_the_runtime_result_is_the_last_andarium_line(self) -> None:
         self.assertIsNone(andarium.runtime_result("Kernarium: boot\n"))
         self.assertEqual(
@@ -282,6 +296,23 @@ class ApplicationTests(unittest.TestCase):
                 directory = app / "Frameworks" / f"{framework}.framework"
                 (directory / framework).write_bytes(b"x\0KERNARIUM_ANDROID_ADB_AUTH\0y")
             andarium.require_automation_app(app)
+
+    def test_only_the_bundle_the_runner_launches_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            app = pathlib.Path(name) / "Andarium.app"
+            app.mkdir()
+            with self.assertRaisesRegex(andarium.AndariumError, "cannot read the Info.plist"):
+                andarium.require_launched_identifier(app)
+            with (app / "Info.plist").open("wb") as stream:
+                plistlib.dump({"CFBundleIdentifier": "org.example.Other"}, stream)
+            with self.assertRaisesRegex(
+                andarium.AndariumError,
+                f"is 'org.example.Other', but the runner launches '{andarium.BUNDLE_ID}'",
+            ):
+                andarium.require_launched_identifier(app)
+            with (app / "Info.plist").open("wb") as stream:
+                plistlib.dump({"CFBundleIdentifier": andarium.BUNDLE_ID}, stream)
+            andarium.require_launched_identifier(app)
 
     def test_the_console_must_report_authorization_off(self) -> None:
         andarium.require_adb_authorization_off(andarium.ADB_AUTH_OFF_LINE)

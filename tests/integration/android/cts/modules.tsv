@@ -17,6 +17,8 @@
 #            the guest)
 #   filter   - (the whole module) or filters separated by ; (a leading ! excludes the item,
 #            any other item includes it)
+#   memory   optional, a Mac row only: the guest memory of its jobs in place of --memory
+#            (size in G, a space and the reason, for example "8G why"); none without a reason
 CtsDeqpTestCases	arm64-v8a	android	core	vulkan	49	mac	own-guest	dEQP-VK.wsi.android.*;dEQP-VK.api.smoke.*;dEQP-VK.api.external.memory.android_hardware_buffer.*;dEQP-VK.memory.external_memory_acquire_unmodified.android_hardware_buffer.*
 CtsGraphicsTestCases	arm64-v8a	-	core	graphics	14	mac	-	-
 CtsUiRenderingTestCases	arm64-v8a	-	core	graphics	3	mac	-	-
@@ -111,7 +113,7 @@ MctsMediaEncoderTestCases	arm64-v8a	-	extended	med	110	mac	media=CtsMediaEncoder
 CtsIcuTestCases	armeabi-v7a	-	extended	eng	109	mac	-	-
 CtsMediaPlayerTestCases	arm64-v8a	-	extended	med	70	mac	media=CtsMediaPlayerTestCases-2.1,no-server-config	-
 CtsWindowManagerDeviceActivity	arm64-v8a	-	extended	app	58	mac	-	-
-CtsPermissionUiTestCases	arm64-v8a	-	extended	app	57	mac	-	-
+CtsPermissionUiTestCases	arm64-v8a	-	extended	app	57	mac	-	!android.permissionui.cts.PermissionTest30WithBluetooth
 CtsNetTestCases	arm64-v8a	whole	extended	net	55	mac	no-server-config	-
 CtsInputMethodTestCases	arm64-v8a	-	extended	app	52	mac	-	-
 CtsLibcoreTestCases	armeabi-v7a	-	extended	eng	52	mac	-	-
@@ -157,7 +159,7 @@ CtsWindowManagerJetpackTestCases	arm64-v8a	-	extended	app	13	mac	-	-
 CtsAppFgsTestCases	arm64-v8a	-	extended	app	12	mac	-	-
 CtsNotificationTestCases	arm64-v8a	-	extended	app	12	mac	-	-
 CtsPackageInstallerCUJInstallationTestCases	arm64-v8a	-	extended	app	12	mac	-	-
-CtsPermissionTestCases	arm64-v8a	whole	extended	app	12	mac	-	-
+CtsPermissionTestCases	arm64-v8a	whole	extended	app	12	mac	-	!android.permission.cts.NearbyDevicesPermissionTest;!android.permission.cts.NearbyDevicesRenouncePermissionTest
 CtsInstantAppsHostTestCases	arm64-v8a	-	extended	app	11	mac	-	-
 CtsMediaRouterHostTestCases	arm64-v8a	-	extended	med	11	mac	-	-
 CtsMediaRouterHostTestCases	armeabi-v7a	-	extended	med	11	mac	-	-
@@ -303,7 +305,6 @@ CtsWebkitMultiuserTestCases	arm64-v8a	-	extended	app	2	mac	own-guest	-
 CtsWebkitMultiuserTestCases	armeabi-v7a	-	extended	app	2	mac	own-guest	-
 CtsWidgetTestCases29	arm64-v8a	-	extended	app	2	mac	-	-
 CtsWindowManagerDeviceAm	arm64-v8a	-	extended	app	2	mac	-	-
-CtsWindowManagerHostTestCases	arm64-v8a	-	extended	app	2	mac	own-guest,reboot	-
 CtsWindowManagerTestCases	arm64-v8a	-	extended	app	2	mac	-	-
 CtsWrapHwasanTestCases	arm64-v8a	-	extended	eng	2	mac	-	-
 MctsMediaSessionTestCases	arm64-v8a	-	extended	med	2	mac	own-guest	-
@@ -563,3 +564,6 @@ CtsSystemApiAnnotationTestCases	arm64-v8a	-	unverified	app	1	mac	no-server-confi
 CtsVideoCodecTestCases	arm64-v8a	-	unverified	med	1	mac	media=CtsVideoCodecTestCases-2.1,no-server-config	-
 CtsWrapWrapDebugMallocDebugTestCases	arm64-v8a	-	unverified	eng	1	mac	-	-
 CtsSecurityHostTestCases	arm64-v8a	linux-tools	unverified	sec	1	mac	-	android.security.cts.SELinuxNeverallowRulesTest;android.security.cts.SELinuxNeverallowRulesTestVendor;android.security.cts.SELinuxHostTest
+CtsPermissionTestCases	arm64-v8a	bluetooth	unverified	app	1	mac	-	android.permission.cts.NearbyDevicesPermissionTest;android.permission.cts.NearbyDevicesRenouncePermissionTest
+CtsPermissionUiTestCases	arm64-v8a	bluetooth	unverified	app	1	mac	-	android.permissionui.cts.PermissionTest30WithBluetooth
+CtsWindowManagerHostTestCases	arm64-v8a	-	unverified	app	2	mac	own-guest,reboot	-

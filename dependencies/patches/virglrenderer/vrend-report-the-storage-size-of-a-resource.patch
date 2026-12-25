@@ -20,7 +20,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 56 insertions(+)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index a0ab0aa74968730c73293d22425c3beab71fbded..083774c3ffc08a6f511d0d83be0727b8076efac6 100644
+index bfaae008565ca353bb6a3f2068ab15e7bb17a8ce..dd02dce2a9e068da412b753d70ac834f6f269832 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -602,6 +602,19 @@ int virgl_renderer_resource_get_info(int res_handle,
@@ -44,10 +44,10 @@ index a0ab0aa74968730c73293d22425c3beab71fbded..083774c3ffc08a6f511d0d83be0727b8
                                           struct virgl_renderer_resource_info_ext *info_ext)
  {
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 972791a2f2dcf0e411cb1789c9cd5de0a4093634..9335e0ce538787484b4fc3257d6f0030ee5d8c17 100644
+index 05a5be041e4867fbdbf5c211e82dd7d6d71ab6e4..4f87119a0a1d47384f8130a85fedf74516c05a27 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -407,6 +407,14 @@ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
+@@ -412,6 +412,14 @@ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
  VIRGL_EXPORT int virgl_renderer_resource_get_info_ext(int res_handle,
                                                        struct virgl_renderer_resource_info_ext *info);
  
@@ -63,10 +63,10 @@ index 972791a2f2dcf0e411cb1789c9cd5de0a4093634..9335e0ce538787484b4fc3257d6f0030
  
  /* reset the rendererer - destroy all contexts and resource */
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 365ce8b83b3d032ba04284dee3d236620de8c8e7..26d1c85e3919bf64861fac9154aeb835c35c8240 100644
+index c2cf521e4317df0ce564a4822eaaf1e278b7a66d..2cb27fd4142c51699411847c9611f629e51f87da 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -15209,6 +15209,37 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
+@@ -15268,6 +15268,37 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
     info->stride = util_format_get_nblocksx(res->base.format, u_minify(res->base.width0, 0)) * elsize;
  }
  
@@ -105,10 +105,10 @@ index 365ce8b83b3d032ba04284dee3d236620de8c8e7..26d1c85e3919bf64861fac9154aeb835
  vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_tex2d)
  {
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 8b0e723e9f723fa44f7f99ac7a7a550c82380ab5..815f53675e4a57fffc36d63734a8e70ba1358715 100644
+index 396541d2ec0f1f8200fd1f0ce0ddd4c9ce4c7580..b50cdf10158697ae590d1dcbf33b64a8da4d07f9 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -645,6 +645,10 @@ struct vrend_blit_info {
+@@ -647,6 +647,10 @@ struct vrend_blit_info {
  void vrend_renderer_resource_get_info(struct pipe_resource *pres,
                                        struct vrend_renderer_resource_info *info);
  

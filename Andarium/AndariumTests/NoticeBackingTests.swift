@@ -470,4 +470,25 @@ struct NoticeBackingTests {
             #expect(try await glassLayers(of: notice.view) == 0, "the \(notice.name) notice")
         }
     }
+
+    /// In a room wider than the notices (Android turned on a phone, an iPad) the failed-open card is as wide as the
+    /// network and graphics memory notices, `NoticeBacking.cardWidth` and its padding: it has no limit of its own.
+    @Test func theFailedOpenCardIsAsWideAsTheOtherNoticesInARoomWiderThanTheNotices() {
+        let model = model
+        let banner = AppOpenBanner(
+            serial: 1, failure: .tookTooLong, label: "Comet Hop", app: component, component: component, shownAt: Date())
+        let room = CGSize(width: 1000, height: 2000)
+        func width(_ view: some View) -> CGFloat {
+            UIHostingController(rootView: view.environment(model).dynamicTypeSize(.large)).sizeThatFits(in: room).width
+        }
+        let notices: [(name: String, width: CGFloat)] = [
+            ("network", width(NetworkNoticeBanner(denial: .wifi, openSettings: {}, dismiss: {}))),
+            ("graphics memory", width(GraphicsNoticeBanner(dismiss: {}))),
+            ("app failing to open", width(AppOpenFailureBanner(banner: banner, retry: {}, dismiss: {}))),
+        ]
+        let drawn = NoticeBacking.cardWidth + 2 * NoticeColumn<EmptyView>.inset
+        for notice in notices {
+            #expect(notice.width == drawn, "the \(notice.name) notice is \(notice.width) wide, not \(drawn)")
+        }
+    }
 }

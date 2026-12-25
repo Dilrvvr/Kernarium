@@ -457,6 +457,10 @@ public struct MediaState: Equatable, Sendable {
     /// When the reading stops being current, or nil when none stands.
     public var readingExpiresAt: Double? { readAt.map { $0 + Self.readingLifetime } }
 
+    /// Whether the session says Android's media plays, whether or not sound
+    /// reaches the output just now.
+    public var sessionPlaysMedia: Bool { session.map { MediaRule.refusal(of: $0) == nil } ?? false }
+
     /// Whether the session plays and its sound reaches the output at `now`:
     /// the one state the card and the wake read.
     public func isPlayingNow(at now: Double) -> Bool {
@@ -572,7 +576,7 @@ public struct MediaState: Equatable, Sendable {
 
     public mutating func apply(_ event: AudioEvent, guestLive: Bool = true, at now: Double) {
         begin(at: now)
-        let playsMedia = session.map { MediaRule.refusal(of: $0) == nil } ?? false
+        let playsMedia = sessionPlaysMedia
         switch event {
         case .outputStarted:
             // A start that reaches a guest already quiesced says nothing.

@@ -205,6 +205,38 @@ void messagesAreParsedAsTheGuestSentThem()
 	require(!plain.query.edns);
 }
 
+void serviceNamesOfTheLinkAreNoSuchName()
+{
+	const auto refused = [](const char *name, std::uint16_t type) {
+		const auto parsed = dns::parse_query(query(5, name, type));
+		return parsed.disposition == dns::Disposition::answer &&
+			parsed.rcode == dns::rcode_nxdomain &&
+			!parsed.query.question.empty();
+	};
+	const auto looked_up = [](const char *name, std::uint16_t type) {
+		return dns::parse_query(query(6, name, type)).disposition ==
+			dns::Disposition::resolve;
+	};
+	/* A type, the list of types, an instance and what lies under a type,
+	 * whatever is asked and in any case. */
+	require(refused("_ipp._tcp.local.", 12));
+	require(refused("_IPP._TCP.LOCAL.", 12));
+	require(refused("_services._dns-sd._udp.Local.", 12));
+	require(refused("Front\\032Desk._ipp._tcp.local.", 33));
+	require(refused("Front\\032Desk._ipp._tcp.local.", 16));
+	for (const std::uint16_t type : {1, 28, 65, 255})
+		require(refused("_ipp._tcp.local.", type));
+	/* A host name of the link, and names that only look alike. */
+	for (const std::uint16_t type : {1, 28, 65})
+		require(looked_up("nas.local.", type));
+	require(looked_up("NAS.Local.", 1));
+	require(looked_up("my_nas.local.", 1));
+	require(looked_up("local.", 1));
+	require(looked_up("_ipp._tcp.example.com", 12));
+	require(looked_up("_ipp.notlocal", 12));
+	require(looked_up("_ipp.local.example", 12));
+}
+
 void udpLimitsFollowTheGuestsAdvertisement()
 {
 	require(dns::udp_limit(dns::parse_query(query(1, "a.example", 1)).query) ==
@@ -780,11 +812,120 @@ void aReplyIsAWellFormedUdpFrame()
 	require(Bytes(reply.begin() + 42, reply.end()) == payload);
 }
 
+/* The query a stub resolver sends, reduced to what the sibling address check
+ * reads: the type and the class of its question. */
+dns::Query questionOf(std::uint16_t type, std::uint16_t klass)
+{
+	dns::Query query;
+	query.type = type;
+	query.klass = klass;
+	return query;
+}
+
+constexpr std::uint16_t type_txt = 16;
+constexpr std::uint16_t type_mx = 15;
+constexpr std::uint16_t type_https = 65;
+constexpr std::uint16_t class_ch = 3;
+constexpr std::uint16_t class_hs = 4;
+constexpr std::uint16_t class_none = 254;
+
+void anAddressMissIsCheckedAgainstTheOtherAddressType()
+{
+	const auto a = questionOf(dns::type_a, dns::class_in);
+	const auto aaaa = questionOf(dns::type_aaaa, dns::class_in);
+	require(dns::sibling_query_type(a, 0, dns::rcode_noerror) ==
+		dns::type_aaaa);
+	require(dns::sibling_query_type(aaaa, 0, dns::rcode_noerror) ==
+		dns::type_a);
+}
+
+void onlyAnAddressQuestionInClassInIsChecked()
+{
+	for (const std::uint16_t type :
+	     {std::uint16_t{0}, std::uint16_t{2}, dns::type_cname, type_mx,
+	      type_txt, std::uint16_t{27}, std::uint16_t{29}, std::uint16_t{33},
+	      type_https, dns::type_opt, dns::type_ixfr, dns::type_axfr,
+	      dns::type_any, std::uint16_t{0xffff}})
+		require(dns::sibling_query_type(
+				questionOf(type, dns::class_in), 0,
+				dns::rcode_noerror) == 0);
+	for (const std::uint16_t klass :
+	     {std::uint16_t{0}, std::uint16_t{2}, class_ch, class_hs,
+	      class_none, std::uint16_t{255}, std::uint16_t{0xffff}}) {
+		require(dns::sibling_query_type(
+				questionOf(dns::type_a, klass), 0,
+				dns::rcode_noerror) == 0);
+		require(dns::sibling_query_type(
+				questionOf(dns::type_aaaa, klass), 0,
+				dns::rcode_noerror) == 0);
+	}
+	/* Of every question type, two are checked, each against the other. */
+	std::size_t checked = 0;
+	for (std::uint32_t type = 0; type <= 0xffff; ++type) {
+		const auto sibling = dns::sibling_query_type(
+			questionOf(static_cast<std::uint16_t>(type),
+				   dns::class_in),
+			0, dns::rcode_noerror);
+		if (sibling == 0)
+			continue;
+		++checked;
+		require((type == dns::type_a && sibling == dns::type_aaaa) ||
+			(type == dns::type_aaaa && sibling == dns::type_a));
+	}
+	require(checked == 2);
+}
+
+void aQuestionThatFollowedAnAliasIsNotChecked()
+{
+	const auto a = questionOf(dns::type_a, dns::class_in);
+	const auto aaaa = questionOf(dns::type_aaaa, dns::class_in);
+	for (const unsigned int aliases : {1U, 2U, 8U, 9U, 255U, 0xffffffffU}) {
+		require(dns::sibling_query_type(a, aliases,
+						dns::rcode_noerror) == 0);
+		require(dns::sibling_query_type(aaaa, aliases,
+						dns::rcode_noerror) == 0);
+	}
+}
+
+/* The root always exists and has no address of its own. */
+void theRootNameIsNotChecked()
+{
+	for (const std::uint16_t type : {dns::type_a, dns::type_aaaa}) {
+		auto question = questionOf(type, dns::class_in);
+		question.name = wire(".");
+		require(dns::sibling_query_type(question, 0,
+						dns::rcode_noerror) == 0);
+		/* A name of one label is a name like any other. */
+		question.name = wire("a.");
+		require(dns::sibling_query_type(question, 0,
+						dns::rcode_noerror) != 0);
+	}
+}
+
+void onlyAnAnswerWithoutAnErrorCodeIsChecked()
+{
+	for (const std::uint16_t code :
+	     {std::uint16_t{dns::rcode_formerr},
+	      std::uint16_t{dns::rcode_servfail},
+	      std::uint16_t{dns::rcode_nxdomain},
+	      std::uint16_t{dns::rcode_notimp},
+	      std::uint16_t{dns::rcode_refused}, dns::rcode_badvers,
+	      std::uint16_t{0xffff}}) {
+		require(dns::sibling_query_type(
+				questionOf(dns::type_a, dns::class_in), 0,
+				code) == 0);
+		require(dns::sibling_query_type(
+				questionOf(dns::type_aaaa, dns::class_in), 0,
+				code) == 0);
+	}
+}
+
 } // namespace
 
 int main()
 {
 	messagesAreParsedAsTheGuestSentThem();
+	serviceNamesOfTheLinkAreNoSuchName();
 	udpLimitsFollowTheGuestsAdvertisement();
 	messagesThatAreNotQueriesAreRefusedOrDropped();
 	malformedQuestionsAreFormatErrors();
@@ -815,5 +956,10 @@ int main()
 	dnsOverTcpIsLeftToSlirpsGuestForward();
 	dnsOverTcpWithoutAForwardIsReset();
 	aReplyIsAWellFormedUdpFrame();
+	anAddressMissIsCheckedAgainstTheOtherAddressType();
+	onlyAnAddressQuestionInClassInIsChecked();
+	aQuestionThatFollowedAnAliasIsNotChecked();
+	onlyAnAnswerWithoutAnErrorCodeIsChecked();
+	theRootNameIsNotChecked();
 	return EXIT_SUCCESS;
 }

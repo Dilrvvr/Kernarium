@@ -134,6 +134,9 @@ public struct WhatsNewEntry: Identifiable, Hashable, Decodable, Sendable {
         place = try values.decodeIfPresent(WhatsNewPlace.self, forKey: .place)
         requirement = try values.decodeIfPresent(WhatsNewRequirement.self, forKey: .requirement)
     }
+
+    /// Whether the build knows all that the requirement names.
+    fileprivate var isRead: Bool { requirement?.unknownName == nil }
 }
 
 extension KeyedDecodingContainer {
@@ -171,12 +174,14 @@ public enum WhatsNewPlace: String, Hashable, Decodable, Sendable {
     }
 }
 
-/// What a device must offer for an entry to be announced. A
-/// field the code does not know, a `device` or `feature` it does not know, a
-/// field set to `null`, or no field at all is a mistake in the notes and
-/// refuses them: the notes and the code that reads them ship in one build, so
-/// such a value is caught where they are bundled and never shown without
-/// what it meant. A requirement with more than one field needs all of them.
+/// What a device must offer for an entry to be announced. A field set to
+/// `null`, or no field at all, is a mistake in the notes and refuses them. A
+/// field, a `device` or a `feature` that the code does not know is a mistake
+/// too, as the notes and the code that reads them ship in one build: the
+/// tests of the bundled files refuse it, and the application leaves out that
+/// entry alone (`WhatsNewCatalog.decode`), so it is never shown without what
+/// it meant and the other notes stay. A requirement with more than one field
+/// needs all of them.
 public struct WhatsNewRequirement: Hashable, Decodable, Sendable {
     /// The device offers a guest more RAM than this, in MiB, at its vCPU
     /// count.
@@ -196,6 +201,10 @@ public struct WhatsNewRequirement: Hashable, Decodable, Sendable {
     /// iPhone, an iPad), which the iPad app on a Mac or on an Apple Vision Pro
     /// does not. `false` is no requirement and is refused.
     public var camera: Bool?
+    /// The first name the notes give that this build does not know, of a field,
+    /// a `device` or a `feature`; nil for a requirement it reads whole.
+    /// `WhatsNewCatalog` refuses or leaves out an entry that has one.
+    fileprivate var unknownName: String?
 
     public init(
         memoryAboveMiB: Int? = nil, device: WhatsNewDevice? = nil, feature: WhatsNewFeature? = nil,
@@ -213,14 +222,15 @@ public struct WhatsNewRequirement: Hashable, Decodable, Sendable {
     }
 
     public init(from decoder: any Decoder) throws {
-        try decoder.requireOnly(CodingKeys.self)
+        var unknown = try decoder.unknownKey(CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         // A key that is there must hold a value: `decodeIfPresent` would take
         // `null` for no key at all, and drop the requirement without a word.
         memoryAboveMiB = try values.contains(.memoryAboveMiB)
             ? values.decode(Int.self, forKey: .memoryAboveMiB) : nil
-        device = try values.contains(.device) ? values.decode(WhatsNewDevice.self, forKey: .device) : nil
-        feature = try values.contains(.feature) ? values.decode(WhatsNewFeature.self, forKey: .feature) : nil
+        device = try values.decodeName(WhatsNewDevice.self, forKey: .device, unknown: &unknown)
+        feature = try values.decodeName(WhatsNewFeature.self, forKey: .feature, unknown: &unknown)
+        unknownName = unknown
         compass = try values.contains(.compass) ? values.decode(Bool.self, forKey: .compass) : nil
         camera = try values.contains(.camera) ? values.decode(Bool.self, forKey: .camera) : nil
         guard compass != false else {
@@ -231,7 +241,10 @@ public struct WhatsNewRequirement: Hashable, Decodable, Sendable {
             throw DecodingError.dataCorrupted(
                 .init(codingPath: decoder.codingPath, debugDescription: "\"camera\" is true or absent"))
         }
-        guard memoryAboveMiB != nil || device != nil || feature != nil || compass != nil || camera != nil else {
+        guard
+            unknown != nil || memoryAboveMiB != nil || device != nil || feature != nil || compass != nil
+                || camera != nil
+        else {
             throw DecodingError.dataCorrupted(
                 .init(codingPath: decoder.codingPath, debugDescription: "a requirement states nothing"))
         }
@@ -305,14 +318,28 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// release (`SystemInfo.supportsHostSpeech`): a release without it has no
     /// engine to choose, so an entry about it is not shown.
     case hostSpeech
+    /// Face ID or Touch ID in Android, under Security on Home: not where Home
+    /// has no switch for it, nor in an install that cannot use it
+    /// (`AppModel.offersFaceID`).
+    case faceID
+    /// Wide color, in Home's Display sheet, where its switch can be changed
+    /// (`AppModel.wideColourOffered`).
+    case wideColor
+    /// The Clipboard switch under Capabilities on Home, which only a release
+    /// that names the clipboard has (`AppModel.clipboardRowShown`).
+    case clipboard
+    /// VoiceOver's keys at the bottom of the screen
+    /// (`AppModel.keyBarApplies`): not a folding iPhone, which keeps its side
+    /// keys.
+    case keyBar
 
     /// Whether the build decides the feature for good, not the device or the
     /// person's settings: a build without it has no reader for an entry about
     /// it, in Info as well as in the ribbon.
     public var decidedByBuild: Bool {
         switch self {
-        case .jit, .updateNotice, .hostSpeech: true
-        case .addToHomeScreen, .sendFeedback, .screenArea: false
+        case .jit, .updateNotice, .hostSpeech, .clipboard: true
+        case .addToHomeScreen, .sendFeedback, .screenArea, .faceID, .wideColor, .keyBar: false
         }
     }
 }
@@ -325,16 +352,37 @@ private struct AnyKey: CodingKey {
 }
 
 extension Decoder {
+    /// The first key, by name, that `keys` does not name.
+    fileprivate func unknownKey<Key: CodingKey & CaseIterable>(_ keys: Key.Type) throws -> String? {
+        let known = Set(Key.allCases.map(\.stringValue))
+        let container = try container(keyedBy: AnyKey.self)
+        return container.allKeys.map(\.stringValue).filter { !known.contains($0) }.min()
+    }
+
     /// Refuses a key that `keys` does not name: notes that say more than the
     /// code understands must fail where they are bundled, not be shown
     /// without what they meant.
     fileprivate func requireOnly<Key: CodingKey & CaseIterable>(_ keys: Key.Type) throws {
-        let known = Set(Key.allCases.map(\.stringValue))
-        let container = try container(keyedBy: AnyKey.self)
-        if let unknown = container.allKeys.first(where: { !known.contains($0.stringValue) }) {
+        if let unknown = try unknownKey(keys) {
             throw DecodingError.dataCorrupted(
-                .init(codingPath: codingPath, debugDescription: "\(unknown.stringValue) is not a field of the notes"))
+                .init(codingPath: codingPath, debugDescription: "\(unknown) is not a field of the notes"))
         }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// The case the notes name under `key`; nil where there is no such key,
+    /// and where this build has no case of that name, which then goes to
+    /// `unknown` unless it already holds one. Anything but a string, `null`
+    /// included, is refused.
+    fileprivate func decodeName<Name: RawRepresentable<String>>(
+        _: Name.Type, forKey key: Key, unknown: inout String?
+    ) throws -> Name? {
+        guard contains(key) else { return nil }
+        let name = try decode(String.self, forKey: key)
+        let known = Name(rawValue: name)
+        if known == nil { unknown = unknown ?? name }
+        return known
     }
 }
 
@@ -388,6 +436,7 @@ public enum WhatsNewCatalog {
         case additionToNoRelease(build: Int)
         case additionAfterNoEntry(String)
         case additionReplacesNoEntry(String)
+        case unknownRequirement(entry: String, name: String)
     }
 
     /// The releases in `data`, with the entries of each file of `additions`
@@ -395,46 +444,67 @@ public enum WhatsNewCatalog {
     /// a record (`WhatsNewRules.buildBeforeRecords`) has no notes, a release
     /// with no entry is not written, and a build or an entry's id appears
     /// once, so a mistake fails the test that reads the bundled file.
-    public static func decode(_ data: Data, additions: [Data] = []) throws -> [WhatsNewRelease] {
+    ///
+    /// So does an entry whose requirement names something the build does not
+    /// know, unless `leavingOutUnknown`, which the application asks for: then
+    /// that entry alone is left out, and a release it leaves empty, and an
+    /// addition of only such entries takes no entry's place.
+    public static func decode(
+        _ data: Data, additions: [Data] = [], leavingOutUnknown: Bool = false
+    ) throws -> [WhatsNewRelease] {
         var releases = try JSONDecoder().decode([WhatsNewRelease].self, from: data)
-        for file in additions {
-            for addition in try JSONDecoder().decode([WhatsNewAddition].self, from: file) {
-                guard let index = releases.firstIndex(where: { $0.build == addition.build }) else {
-                    throw Problem.additionToNoRelease(build: addition.build)
+        let added = try additions.flatMap { try JSONDecoder().decode([WhatsNewAddition].self, from: $0) }
+        if !leavingOutUnknown {
+            for entry in releases.flatMap(\.entries) + added.flatMap(\.entries) {
+                if let name = entry.requirement?.unknownName {
+                    throw Problem.unknownRequirement(entry: entry.id, name: name)
                 }
-                var entries = releases[index].entries
-                var position = 0
-                if let replaced = addition.replaces {
-                    guard let found = entries.firstIndex(where: { $0.id == replaced }) else {
-                        throw Problem.additionReplacesNoEntry(replaced)
-                    }
+            }
+        }
+        for addition in added {
+            guard let index = releases.firstIndex(where: { $0.build == addition.build }) else {
+                throw Problem.additionToNoRelease(build: addition.build)
+            }
+            var entries = releases[index].entries
+            var position = 0
+            if let replaced = addition.replaces {
+                guard let found = entries.firstIndex(where: { $0.id == replaced }) else {
+                    throw Problem.additionReplacesNoEntry(replaced)
+                }
+                if addition.entries.contains(where: \.isRead) {
                     entries.remove(at: found)
                     position = found
-                } else if let after = addition.after {
-                    guard let found = entries.firstIndex(where: { $0.id == after }) else {
-                        throw Problem.additionAfterNoEntry(after)
-                    }
+                } else {
                     position = found + 1
                 }
-                entries.insert(contentsOf: addition.entries, at: position)
-                let release = releases[index]
-                releases[index] = WhatsNewRelease(
-                    build: release.build, version: release.version, date: release.date, entries: entries)
+            } else if let after = addition.after {
+                guard let found = entries.firstIndex(where: { $0.id == after }) else {
+                    throw Problem.additionAfterNoEntry(after)
+                }
+                position = found + 1
             }
+            entries.insert(contentsOf: addition.entries, at: position)
+            let release = releases[index]
+            releases[index] = WhatsNewRelease(
+                build: release.build, version: release.version, date: release.date, entries: entries)
         }
         var builds = Set<Int>()
         var ids = Set<String>()
+        var read: [WhatsNewRelease] = []
         for release in releases {
             guard release.build > WhatsNewRules.buildBeforeRecords else {
                 throw Problem.releaseBeforeNotes(build: release.build)
             }
             guard builds.insert(release.build).inserted else { throw Problem.duplicateBuild(release.build) }
             guard !release.entries.isEmpty else { throw Problem.emptyRelease(build: release.build) }
-            for entry in release.entries where !ids.insert(entry.id).inserted {
+            // Entries are left out only now, so that an addition can name any that is written.
+            let kept = release.keeping(\.isRead)
+            for entry in kept.entries where !ids.insert(entry.id).inserted {
                 throw Problem.duplicateEntry(entry.id)
             }
+            if !kept.entries.isEmpty { read.append(kept) }
         }
-        return releases
+        return read
     }
 }
 

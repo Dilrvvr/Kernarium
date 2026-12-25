@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:49:53 +0900
+Subject: [PATCH] SystemConfig: read the fingerprint files only for a biometric
+ product
+
+The product declares android.hardware.fingerprint, and with it starts the
+fingerprint service, only when the host that boots the guest approves scans
+(androidboot.product.hardware.sku=biometric or haptics_biometric, which is
+ro.boot.product.hardware.sku in the guest). A guest booted with any other
+value declares no fingerprint feature and keeps the Settings fingerprint
+page disabled. As for the compass, read one more permission directory of
+the vendor partition, kernarium_biometric, only for those two values. That
+directory declares the feature and carries the component override that
+enables the page; nothing else does either.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../core/java/com/android/server/SystemConfig.java   | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/services/core/java/com/android/server/SystemConfig.java b/services/core/java/com/android/server/SystemConfig.java
+index 6a95bf51daf3745c3e16bcf160e5c897b13fc61d..b4eab35c631adaa13862d74cf30d110996fe8154 100644
+--- a/services/core/java/com/android/server/SystemConfig.java
++++ b/services/core/java/com/android/server/SystemConfig.java
+@@ -757,6 +757,18 @@ public class SystemConfig {
+                     vendorPermissionFlag);
+         }
+ 
++        // The host that boots the guest says, with androidboot.product.hardware.sku=biometric or
++        // haptics_biometric, that it approves fingerprint scans. Only then does the product have
++        // a fingerprint sensor, so a directory of its own, which nothing else reads, declares
++        // android.hardware.fingerprint and overrides the enabled state of the Settings page that
++        // needs it, and the system server starts the fingerprint service for the feature alone.
++        String biometricSku = SystemProperties.get(SKU_PROPERTY, "");
++        if ("biometric".equals(biometricSku) || "haptics_biometric".equals(biometricSku)) {
++            readPermissions(parser, Environment.buildPath(
++                    Environment.getVendorDirectory(), "etc", "permissions", "kernarium_biometric"),
++                    vendorPermissionFlag);
++        }
++
+         String vendorSkuProperty = SystemProperties.get(VENDOR_SKU_PROPERTY, "");
+         if (!vendorSkuProperty.isEmpty()) {
+             String vendorSkuDir = "sku_" + vendorSkuProperty;

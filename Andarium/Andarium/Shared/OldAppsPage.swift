@@ -22,7 +22,10 @@ struct OldAppsRow: View {
                     Text(OldAppsWords.on)
                         .font(.subheadline)
                         .foregroundStyle(Color(.secondaryLabel))
+                        // One short word, kept whole: a longer language's row
+                        // name wraps beside it.
                         .lineLimit(1)
+                        .fixedSize()
                 }
                 Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))

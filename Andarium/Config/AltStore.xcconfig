@@ -5,11 +5,21 @@
 //
 // - The bundle identifier is Release's with ".pal" appended.
 // - The app icon is DuskEmber (Shared/DuskEmber.icon).
+// - The build number is its own.
 // - The build has no JIT of its own: the NO_JIT compilation condition leaves
 //   out the StikDebug link and every surface that offers JIT, the JIT string
 //   tables and notes (JIT.xcstrings, WhatsNewJIT.xcstrings, WhatsNewJIT.json)
 //   and the stikdebug URL scheme of Info.plist. The runtime frameworks are
 //   Release's, and the engine stays inside them, unreachable.
+// - The build has no background mode: the NO_BACKGROUND_MODES condition leaves
+//   out the Background choice of Home and Settings, Keep media playing and
+//   Picture in Picture with their code (the window, the Now Playing card and
+//   its commands) and strings (Background.xcstrings,
+//   WhatsNewBackground.xcstrings, WhatsNewBackground.json), and Info.plist
+//   declares no UIBackgroundModes. The code that only those modes serve (the
+//   call probe, the audio session observer, the audio activity bridge and the
+//   sound cushion) is left out too. Android pauses when Andarium leaves the
+//   front.
 // - The feedback sheet does not ask how Andarium was installed: the ALTSTORE
 //   condition makes every report say "AltStore PAL" and name this
 //   configuration.
@@ -20,7 +30,8 @@
 #include "Release.xcconfig"
 
 BUNDLE_IDENTIFIER_SUFFIX = .pal
+APP_BUILD_NUMBER = 28
 APP_ICON_NAME = DuskEmber
-DISTRIBUTION_CONDITIONS = ALTSTORE NO_JIT
-DISTRIBUTION_PLIST_DEFINITION = NO_JIT=1
-DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES = JIT.xcstrings WhatsNewJIT.xcstrings WhatsNewJIT.json
+DISTRIBUTION_CONDITIONS = ALTSTORE NO_JIT NO_BACKGROUND_MODES
+DISTRIBUTION_PLIST_DEFINITION = NO_JIT=1 NO_BACKGROUND_MODES=1
+DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES = JIT.xcstrings WhatsNewJIT.xcstrings WhatsNewJIT.json Background.xcstrings WhatsNewBackground.xcstrings WhatsNewBackground.json

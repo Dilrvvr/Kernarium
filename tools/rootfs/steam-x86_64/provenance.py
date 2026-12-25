@@ -11,6 +11,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import graphics_inputs  # noqa: E402
+import rebuilt_packages  # noqa: E402
 
 
 def digest(path: Path) -> str:
@@ -54,7 +59,7 @@ def consumed_inputs(repository: Path, listed: Path) -> dict[str, str]:
 def settled_inputs(repository: Path, listed: Path, sampled: dict[str, str]) -> dict[str, str]:
     """The inputs as they are now, which must be the ones sampled before the build copied any of them.
 
-    The build copies sources into its roots (the overlay, the splash renderer, the VA-API backend)
+    The build copies sources into its roots (the overlay, the relay, the VA-API backend)
     long before it writes this record. An input that is not the sampled one now was changed during
     the build, so the record would describe sources the image was not built from.
     """
@@ -74,6 +79,8 @@ def main() -> None:
     parser.add_argument("--root", type=Path, help="the system image's tree")
     parser.add_argument("--inputs-sample", type=Path, metavar="FILE", help="the file --sample-inputs wrote")
     parser.add_argument("--graphics-receipt", type=Path)
+    parser.add_argument("--i386-graphics-receipt", type=Path, help="the receipt of the i386 runtime beside it")
+    parser.add_argument("--packages", type=Path, help="the package stage's output, when the image has one")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
@@ -92,13 +99,36 @@ def main() -> None:
         source.pop("directory", None)
     recorded["build_inputs"] = settled_inputs(repository, here / "metadata/input-paths.tsv",
                                               json.loads(args.inputs_sample.read_text()))
-    # The maintained Vulkan guest publishes the installed runtime's identity
-    # here, and the image carries no other record of which one it ships.
-    graphics = args.root / "usr/share/uml-vulkan/guest-runtime.json"
-    if graphics.is_file():
-        recorded["vulkan_runtime"] = json.loads(graphics.read_text())
-    if args.graphics_receipt is not None:
-        recorded["vulkan_runtime_receipt_sha256"] = digest(args.graphics_receipt)
+    # The maintained Vulkan guest publishes the installed runtimes' identity
+    # here, and the image carries no other record of which ones it ships.
+    for key, relative, supplied in (
+        ("vulkan_runtime", "usr/share/uml-vulkan/guest-runtime.json", args.graphics_receipt),
+        ("vulkan_runtime_i386", "usr/share/uml-vulkan/guest-runtime-i386.json", args.i386_graphics_receipt),
+    ):
+        graphics = args.root / relative
+        if graphics.is_file():
+            recorded[key] = json.loads(graphics.read_text())
+        if supplied is None:
+            continue
+        receipt = supplied.read_bytes()
+        recorded[f"{key}_receipt_sha256"] = hashlib.sha256(receipt).hexdigest()
+        # The record names the prepared inputs the image was built from; the runtime it carries must have been built
+        # in the same roots, or the record would name a toolchain the runtime's binaries never saw.
+        try:
+            bound = graphics_inputs.receipt_identity(json.loads(receipt))
+            graphics_inputs.require_same(bound, graphics_inputs.prepared_identity(args.inputs), "the graphics runtime")
+        except (graphics_inputs.BindingError, OSError, ValueError) as error:
+            raise SystemExit(f"provenance.py: {error}") from error
+        recorded[graphics_inputs.PROVENANCE_KEY] = bound
+    if args.packages is not None:
+        # The packages the image built itself: the recipes, settings, source sums and outcome of each.
+        try:
+            stage, _ = rebuilt_packages.verified(args.inputs, args.packages)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise SystemExit(f"provenance.py: {error}") from error
+        recorded[rebuilt_packages.PROVENANCE_KEY] = stage
+        recorded[f"{rebuilt_packages.PROVENANCE_KEY}_receipt_sha256"] = digest(
+            args.packages / rebuilt_packages.RECEIPT)
     # What the image carries of Valve's, read from the tree rather than the lock.
     args.output.write_text(json.dumps(recorded, indent=2) + "\n")
 

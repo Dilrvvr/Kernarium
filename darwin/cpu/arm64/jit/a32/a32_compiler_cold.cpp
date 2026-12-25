@@ -5,9 +5,52 @@
 // declined.
 
 #include "a32_compiler.hpp"
+#include "a32_cold_record.h"
 #include "a32_encoders.hpp"
 #include "a32_helpers.hpp"
+#include "cpu/arm64/jit/jit_a32_frame.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
+
+#include <array>
+#include <cstdlib>
+#include <cstring>
+
+/* The bridge to the TLB walk (jit_tlb_translate.S). */
+extern "C" void uml_arm64_jit_tlb_walk_preserving() noexcept;
+
+namespace uml::cpu::arm64::jit {
+
+std::span<const std::uint32_t> a32_cold_routine() noexcept {
+  static_assert(offsetof(CpuState, a32_cross) == UML_A32_COLD_STAGING &&
+                sizeof(CpuState::a32_cross) == 64U);
+  struct Copy final {
+    std::array<std::uint32_t, 512> words{};
+    std::size_t size{};
+  };
+  static const Copy copy = [] {
+    Copy built;
+    const auto bytes = uml_arm64_jit_a32_cold_layout[0];
+    const auto literals = uml_arm64_jit_a32_cold_layout[1];
+    /* In the order of the template's literals. */
+    const std::array<std::uintptr_t, 3> calls{
+        callable_address(reinterpret_cast<const void *>(
+            &uml_arm64_jit_tlb_walk_preserving)),
+        callable_address(reinterpret_cast<const void *>(
+            &uml_arm64_jit_a32_execute_in_block)),
+        callable_address(
+            reinterpret_cast<const void *>(&uml_arm64_jit_a32_leave))};
+    if (bytes > sizeof(built.words) || literals + sizeof(calls) > bytes)
+      std::abort();
+    std::memcpy(built.words.data(), uml_arm64_jit_a32_cold, bytes);
+    std::memcpy(built.words.data() + literals / sizeof(std::uint32_t),
+                calls.data(), sizeof(calls));
+    built.size = bytes / sizeof(std::uint32_t);
+    return built;
+  }();
+  return {copy.words.data(), copy.size};
+}
+
+} // namespace uml::cpu::arm64::jit
 
 namespace uml::cpu::arm64::jit::a32 {
 
@@ -19,10 +62,14 @@ void A32Compiler::emit_cold_paths() {
     mark = emitter_.size();
   };
   for (const auto &path : translation_cold_) {
-    emit_translation_cold(path);
+    if (!emit_shared_site(path))
+      emit_translation_cold(path);
     counted(0);
   }
   for (const auto &path : crossing_cold_) {
+    /* A shared site leaves the crossing to the routine. */
+    if (!emitter_.referenced(path.label))
+      continue;
     emit_crossing_cold(path);
     counted(1);
   }
@@ -37,6 +84,10 @@ void A32Compiler::emit_cold_paths() {
     counted(2);
   }
   for (const auto &cold : cold_) {
+    /* An edge that a shared site took over is bound there only if something
+     * referred to it by then. A later reference gets the edge's own path. */
+    if (cold.emitted && !emitter_.referenced(cold.label))
+      continue;
     struct Counter final {
       decltype(counted) &count;
       std::size_t kind;
@@ -55,6 +106,15 @@ void A32Compiler::emit_cold_paths() {
       } else if (uses_tail) {
         unconverted_slow_ |= cold.unconverted_site;
       }
+    }
+    if (shares_cold_path(cold)) {
+      bind(cold.label);
+      call_shared_cold_path();
+      emit(1U << UML_A32_COLD_NO_SITE | cold_record_flags(cold));
+      emit(block_[cold.index].pc);
+      emit(block_[cold.index].inst.word);
+      emit_cold_record_vectors(cold.dirty_vectors);
+      continue;
     }
     set_exit_gpr_mask(cold.dirty_gprs);
     set_exit_vector_mask(cold.dirty_vectors);

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -83,7 +84,42 @@ struct ArrangementOptions {
     /* The application's statement of a camera's SENSOR_ORIENTATION; the
      * platform's own is used where it states none. */
     std::function<std::uint32_t(const uml::platform::CameraInfo&)> sensorOrientation;
+    /* The largest still the device can hold (`CameraUse::largestStillPixels`):
+     * no larger JPEG size is offered, as its capture would be refused. */
+    std::uint64_t largestStillPixels {std::numeric_limits<std::uint64_t>::max()};
 };
+
+/* The zoom of a camera whose array the device fitted (a camera with no Bayer
+ * still states a pixel array of the area of its largest photo or video size)
+ * is stated up to what that array can honour: the array's shorter side over
+ * this many pixels. The guest crops the array to its zoom in whole pixels and
+ * the crop region comes back from the camera service and the camera HAL a pixel
+ * or two off, so a region of fewer than about 28 pixels on a side is no longer
+ * the one an application asked for within 5 percent (the CTS digital zoom
+ * test fails a 2016 x 1512 array at a zoom of 94.5). */
+inline constexpr std::uint32_t minimumZoomedExtent = 32;
+
+/* The largest zoom ratio a camera that states a pixel array of this size can
+ * honour, and never below 1. */
+[[nodiscard]] float maximumZoomOfPixelArray(std::uint32_t width, std::uint32_t height) noexcept;
+
+/* The sensitivities the guest is told a camera takes: the range the wire states
+ * for it (`iso_min`..`iso_max`, the camera's own in its anchor), widened to hold
+ * 100 at either end, as the camera HAL states it
+ * (ANDROID_SENSOR_INFO_SENSITIVITY_RANGE). */
+struct SensitivityRange {
+    std::uint32_t lowest {};
+    std::uint32_t highest {};
+};
+[[nodiscard]] SensitivityRange sensitivityRangeOf(const virtio_video_camera_desc& wire) noexcept;
+
+/* A sensitivity a frame or a photo states, held within the range the guest was
+ * told. What a device reads of an exposure is not always a sensitivity the
+ * camera's anchor takes (a photo's ISO speed rating counts the gain its fusion
+ * adds, and a device between formats reads the other one's), and an application
+ * checks every result against the one range. Zero is a reading not given and
+ * stays zero. */
+[[nodiscard]] std::uint32_t sensitivityWithinRange(const virtio_video_camera_desc& wire, std::uint32_t iso) noexcept;
 
 /* The wire's cameras for a host, in wire order: the primary back camera (the
  * wide lens, or else the ultra wide, or else the telephoto), the front camera,
@@ -95,7 +131,9 @@ struct ArrangementOptions {
  * names, the primary back camera with the front camera comes first, then the
  * other pairs with the front camera, and a pair that would make a third camera
  * run with them conflicts. A camera that runs in an anchor is stated up to
- * the zoom the system recommends for the anchor, where it gives one. */
+ * the zoom the system recommends for the anchor, where it gives one, and a
+ * camera whose pixel array was fitted no further than its array can honour
+ * (`maximumZoomOfPixelArray`). */
 [[nodiscard]] std::vector<CameraDescription> arrangeCameras(
     std::span<const uml::platform::CameraInfo> infos, std::span<const std::vector<std::size_t>> concurrentSets,
     std::string_view hostModel, const CalibrationStore& calibration, const ArrangementOptions& options);

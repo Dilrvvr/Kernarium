@@ -16,8 +16,13 @@ enum NetworkWords {
         comment: "VoiceOver hint of the network notice's Open Settings button.")
     static let dismissLabel = String(
         localized: "Dismiss", comment: "A button that closes a notice; VoiceOver reads it too.")
-    /// The name with a non-breaking hyphen, so a line never ends in "Wi-".
-    static let wifiName = "Wi\u{2011}Fi"
+    /// Wi-Fi's name as iOS writes it in this language (German says WLAN), with a non-breaking hyphen, so a line
+    /// never ends in "Wi-".
+    static let wifiName = String(
+        localized: "Wi\u{2011}Fi",
+        comment:
+            "Wi-Fi as iOS names it in this language. It fills the title of the notice that iOS blocks Andarium's Wi-Fi."
+    )
 
     static func title(for denial: NetworkDenial) -> String {
         switch denial {
@@ -79,7 +84,7 @@ struct NetworkNoticeBanner: View {
                 }
                 HStack(spacing: 8) {
                     Button(NetworkWords.settingsLabel, action: openSettings)
-                        .noticePrimaryButton()
+                        .noticePrimaryButton(first: true)
                         .accessibilityHint(NetworkWords.settingsHint)
                         .accessibilityIdentifier("network-notice-settings")
                     Button(action: dismiss) { Text(NetworkWords.dismissLabel).noticeButtonWords() }
@@ -96,5 +101,7 @@ struct NetworkNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("network-notice")
+        .turnedSlot(.network)
+        .announcedNotice("\(NetworkWords.title(for: denial)). \(NetworkWords.text(for: denial))")
     }
 }

@@ -1,0 +1,1734 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 19:32:46 +0900
+Subject: [PATCH] venus: keep descriptor set layout metadata and check set
+ bindings
+
+The renderer keeps what each descriptor set layout, descriptor set and
+pipeline layout was created with, and ends the context when a command
+names more than that metadata allows, before the driver sees it:
+
+- vkCreateDescriptorSetLayout: a repeated binding number, a variable
+  descriptor count on any binding but the highest or on a dynamic
+  buffer, and for a push layout a dynamic buffer, an inline uniform
+  block, a mutable descriptor, a binding updated after bind or with a
+  variable count, or more descriptors than the device offers
+  (VUID-VkDescriptorSetLayoutCreateInfo-binding-00279,
+  VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-03004
+  and -03015, -flags-03003, VUID-VkDescriptorSetLayoutCreateInfo-flags-
+  00280, -02208, -04591 and -00281);
+- vkCreatePipelineLayout: dynamic buffers summed over its set layouts
+  beyond the device limits, and more than one push layout
+  (VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03038, -03040, -10006
+  and -00293);
+- vkAllocateDescriptorSets: a null or push set layout and a variable
+  count beyond the binding's own (VUID-VkDescriptorSetAllocateInfo-
+  pSetLayouts-parameter, -00308 and -09380);
+- vkCmdBindDescriptorSets, vkCmdBindDescriptorSets2: a first set plus
+  count beyond the layout's own set count, a set whose dynamic buffer
+  count differs from its layout slot's, and a dynamic offset count that
+  differs from their sum (VUID-vkCmdBindDescriptorSets-firstSet-00360,
+  -dynamicOffsetCount-00359 and -pDescriptorSets-00358);
+- vkCmdPushDescriptorSet, vkCmdPushDescriptorSet2: a set beyond the
+  layout or one that is not a push layout (-set-00364, -00365);
+- vkUpdateDescriptorSets and the two push commands: a write or copy
+  whose binding is missing, whose type differs from the binding's,
+  whose range runs past the binding and its successors, or whose info
+  array for the type is null (VUID-VkWriteDescriptorSet-dstBinding-
+  00316, -descriptorType-00319, -dstArrayElement-00321, -00317, -00324,
+  -02994, -02221, VUID-VkCopyDescriptorSet-srcBinding-00345 and
+  -dstBinding-00347, -00346, -00348, -02632). A mutable binding holds
+  the types of its list: every binding a write spans takes the type
+  written or lists it, the mutable type is not one a write names, and a
+  copy goes between bindings of one type, a type that a mutable binding
+  lists, or two mutable bindings that list a type in common
+  (VUID-VkWriteDescriptorSet-dstSet-04611, VUID-VkCopyDescriptorSet-
+  dstSet-04612 and -srcSet-04613). A write whose chain holds a
+  structure type twice ends the context as well (VUID-
+  VkWriteDescriptorSet-sType-unique).
+
+The metadata is reference counted, because a set layout can be
+destroyed while a set or a pipeline layout made from it lives. Every
+object is freed through one hook that drops it. A handler attaches the
+metadata before it adds the object to the context, so no other ring
+sees an object without it.
+
+The device's push descriptor, descriptor indexing and maintenance7
+limits are read from its properties when the extension is offered, and
+the limit used is the largest a valid call may use, so no valid call is
+refused.
+---
+ src/venus/vkr_command_buffer.c  |  90 ++++--
+ src/venus/vkr_common.c          |   2 +-
+ src/venus/vkr_common.h          |   7 +
+ src/venus/vkr_context.c         |  25 +-
+ src/venus/vkr_context.h         |   2 +-
+ src/venus/vkr_descriptor_set.c  | 206 +++++++++++-
+ src/venus/vkr_descriptor_set.h  | 159 +++++++++-
+ src/venus/vkr_device.c          |   3 +-
+ src/venus/vkr_physical_device.c |  81 +++++
+ src/venus/vkr_physical_device.h |   3 +
+ src/venus/vkr_pipeline.c        |  57 +++-
+ src/venus/vkr_pipeline.h        |  19 ++
+ src/venus/vkr_validate.c        | 544 +++++++++++++++++++++++++++++++-
+ src/venus/vkr_validate.h        |  82 ++++-
+ 14 files changed, 1219 insertions(+), 61 deletions(-)
+
+diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
+index 80f98e9d0f22166f4b4b775925fa2d447b2fd452..29fe4b83db45d88642a397dda70a1ccfb906ee97 100644
+--- a/src/venus/vkr_command_buffer.c
++++ b/src/venus/vkr_command_buffer.c
+@@ -7,6 +7,7 @@
+ 
+ #include "vkr_command_buffer_gen.h"
+ #include "vkr_descriptor_set.h"
++#include "vkr_pipeline.h"
+ #include "vkr_render_pass.h"
+ 
+ #ifdef __clang__
+@@ -245,19 +246,22 @@ vkr_dispatch_vkCmdSetStencilReference(UNUSED struct vn_dispatch_context *dispatc
+    VKR_CMD_CALL(CmdSetStencilReference, args, args->faceMask, args->reference);
+ }
+ 
++static const struct vkr_validate_descriptor_rules vkr_bind_descriptor_sets_rules = {
++   .command = "vkCmdBindDescriptorSets",
++   .first_set = "VUID-vkCmdBindDescriptorSets-firstSet-00360",
++   .dynamic_offset_count = "VUID-vkCmdBindDescriptorSets-dynamicOffsetCount-00359",
++   .set_layout = "VUID-vkCmdBindDescriptorSets-pDescriptorSets-00358",
++   .layout = "VUID-vkCmdBindDescriptorSets-layout-parameter",
++};
++
+ static void
+ vkr_dispatch_vkCmdBindDescriptorSets(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkCmdBindDescriptorSets *args)
+ {
+-   /* The bound is the device's: the most sets any layout has (00286).  The
+-    * layout's own set count is the narrower bound, which the layer does not
+-    * record. */
+-   if (!VKR_VALIDATE(dispatch->data,
+-                     vkr_validate_range_fits(
+-                        args->firstSet, args->descriptorSetCount,
+-                        VKR_CMD_LIMITS(args)->max_bound_descriptor_sets),
+-                     "vkCmdBindDescriptorSets",
+-                     "VUID-vkCmdBindDescriptorSets-firstSet-00360"))
++   if (!vkr_validate_bind_descriptor_sets(
++          dispatch->data, &vkr_bind_descriptor_sets_rules,
++          vkr_pipeline_layout_from_handle(args->layout), args->firstSet,
++          args->descriptorSetCount, args->pDescriptorSets, args->dynamicOffsetCount))
+       return;
+ 
+    VKR_CMD_CALL(CmdBindDescriptorSets, args, args->pipelineBindPoint, args->layout,
+@@ -1013,16 +1017,25 @@ vkr_dispatch_vkCmdDrawMultiIndexedEXT(UNUSED struct vn_dispatch_context *dispatc
+                 args->pVertexOffset);
+ }
+ 
++static const struct vkr_validate_descriptor_rules vkr_push_descriptor_set_rules = {
++   .command = "vkCmdPushDescriptorSet",
++   .layout = "VUID-vkCmdPushDescriptorSet-layout-parameter",
++   .push_set = "VUID-vkCmdPushDescriptorSet-set-00364",
++   .push_layout = "VUID-vkCmdPushDescriptorSet-set-00365",
++   .writes = "VUID-vkCmdPushDescriptorSet-pDescriptorWrites-06494",
++};
++
+ static void
+ vkr_dispatch_vkCmdPushDescriptorSet(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCmdPushDescriptorSet *args)
+ {
+-   if (!VKR_VALIDATE(dispatch->data,
+-                     args->set < VKR_CMD_LIMITS(args)->max_bound_descriptor_sets,
+-                     "vkCmdPushDescriptorSet", "VUID-vkCmdPushDescriptorSet-set-00364") ||
+-       vkr_context_refuse_incomplete_writes(dispatch->data, "vkCmdPushDescriptorSet",
++   if (vkr_context_refuse_incomplete_writes(dispatch->data, "vkCmdPushDescriptorSet",
+                                             args->descriptorWriteCount,
+-                                            args->pDescriptorWrites))
++                                            args->pDescriptorWrites) ||
++       !vkr_validate_push_descriptor_set(
++          dispatch->data, &vkr_push_descriptor_set_rules,
++          vkr_pipeline_layout_from_handle(args->layout), args->set,
++          args->descriptorWriteCount, args->pDescriptorWrites))
+       return;
+ 
+    VKR_CMD_CALL(CmdPushDescriptorSet, args, args->pipelineBindPoint, args->layout,
+@@ -1279,18 +1292,29 @@ vkr_dispatch_vkCmdSetRenderingInputAttachmentIndices(
+                 args->pInputAttachmentIndexInfo);
+ }
+ 
++static const struct vkr_validate_descriptor_rules vkr_bind_descriptor_sets2_rules = {
++   .command = "vkCmdBindDescriptorSets2",
++   .first_set = "VUID-VkBindDescriptorSetsInfo-firstSet-00360",
++   .dynamic_offset_count = "VUID-VkBindDescriptorSetsInfo-dynamicOffsetCount-00359",
++   .set_layout = "VUID-VkBindDescriptorSetsInfo-pDescriptorSets-00358",
++   .layout = "VUID-VkBindDescriptorSetsInfo-None-09495",
++};
++
+ static void
+ vkr_dispatch_vkCmdBindDescriptorSets2(struct vn_dispatch_context *dispatch,
+                                       struct vn_command_vkCmdBindDescriptorSets2 *args)
+ {
+    const VkBindDescriptorSetsInfo *info = args->pBindDescriptorSetsInfo;
+ 
+-   if (!VKR_VALIDATE(dispatch->data,
+-                     vkr_validate_range_fits(
+-                        info->firstSet, info->descriptorSetCount,
+-                        VKR_CMD_LIMITS(args)->max_bound_descriptor_sets),
++   /* The offsets are the array that the count names; the codec leaves a
++    * structure's array out when the wire has none, whatever the count. */
++   if (!VKR_VALIDATE(dispatch->data, !info->dynamicOffsetCount || info->pDynamicOffsets,
+                      "vkCmdBindDescriptorSets2",
+-                     "VUID-VkBindDescriptorSetsInfo-firstSet-00360"))
++                     "VUID-VkBindDescriptorSetsInfo-pDynamicOffsets-parameter") ||
++       !vkr_validate_bind_descriptor_sets(
++          dispatch->data, &vkr_bind_descriptor_sets2_rules,
++          vkr_pipeline_layout_from_handle(info->layout), info->firstSet,
++          info->descriptorSetCount, info->pDescriptorSets, info->dynamicOffsetCount))
+       return;
+ 
+    VKR_CMD_CALL(CmdBindDescriptorSets2, args, args->pBindDescriptorSetsInfo);
+@@ -1319,20 +1343,28 @@ vkr_dispatch_vkCmdPushConstants2(struct vn_dispatch_context *dispatch,
+    VKR_CMD_CALL(CmdPushConstants2, args, args->pPushConstantsInfo);
+ }
+ 
++static const struct vkr_validate_descriptor_rules vkr_push_descriptor_set2_rules = {
++   .command = "vkCmdPushDescriptorSet2",
++   .layout = "VUID-VkPushDescriptorSetInfo-None-09495",
++   .push_set = "VUID-VkPushDescriptorSetInfo-set-00364",
++   .push_layout = "VUID-VkPushDescriptorSetInfo-set-00365",
++   .writes = "VUID-VkPushDescriptorSetInfo-pDescriptorWrites-06494",
++};
++
+ static void
+ vkr_dispatch_vkCmdPushDescriptorSet2(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkCmdPushDescriptorSet2 *args)
+ {
+-   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pPushDescriptorSetInfo) ||
+-       !VKR_VALIDATE(dispatch->data,
+-                     args->pPushDescriptorSetInfo->set <
+-                        VKR_CMD_LIMITS(args)->max_bound_descriptor_sets,
+-                     "vkCmdPushDescriptorSet2",
+-                     "VUID-VkPushDescriptorSetInfo-set-00364") ||
+-       vkr_context_refuse_incomplete_writes(
+-          dispatch->data, "vkCmdPushDescriptorSet2",
+-          args->pPushDescriptorSetInfo->descriptorWriteCount,
+-          args->pPushDescriptorSetInfo->pDescriptorWrites))
++   const VkPushDescriptorSetInfo *info = args->pPushDescriptorSetInfo;
++
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, info) ||
++       vkr_context_refuse_incomplete_writes(dispatch->data, "vkCmdPushDescriptorSet2",
++                                            info->descriptorWriteCount,
++                                            info->pDescriptorWrites) ||
++       !vkr_validate_push_descriptor_set(
++          dispatch->data, &vkr_push_descriptor_set2_rules,
++          vkr_pipeline_layout_from_handle(info->layout), info->set,
++          info->descriptorWriteCount, info->pDescriptorWrites))
+       return;
+ 
+    VKR_CMD_CALL(CmdPushDescriptorSet2, args, args->pPushDescriptorSetInfo);
+diff --git a/src/venus/vkr_common.c b/src/venus/vkr_common.c
+index fc526b6f2877fb983f5cc5d64105ef7138c5671c..64b0a6d93cc89d4bc3ca1b348c0476661bb25ada 100644
+--- a/src/venus/vkr_common.c
++++ b/src/venus/vkr_common.c
+@@ -286,7 +286,7 @@ object_array_fini(struct object_array *arr)
+ {
+    if (!arr->objects_stolen) {
+       for (uint32_t i = 0; i < arr->count; i++)
+-         free(arr->objects[i]);
++         vkr_object_free(arr->objects[i]);
+    }
+ 
+    free(arr->objects);
+diff --git a/src/venus/vkr_common.h b/src/venus/vkr_common.h
+index 0b5fa20ae8b093f9db542134be5a346fdb7954ca..9fef77a63a80090ab059dba931ae762ab23b50bc 100644
+--- a/src/venus/vkr_common.h
++++ b/src/venus/vkr_common.h
+@@ -326,6 +326,13 @@ vkr_object_alloc(size_t size, VkObjectType type, vkr_object_id id)
+    return obj;
+ }
+ 
++/* Frees an object that vkr_object_alloc made.  A few kinds hold references to
++ * records the checks of the Venus layer keep (a descriptor set layout's, a
++ * descriptor set's, a pipeline layout's), which are dropped here, so that the
++ * object is freed by this and by nothing else. */
++void
++vkr_object_free(struct vkr_object *obj);
++
+ static inline bool
+ vkr_region_is_valid(const struct vkr_region *region)
+ {
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index 50769741eaa0fcc0d347286da7a2dae2c22b4252..e838e04fb7b791e715d805a122e6d156a006f7a8 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -847,12 +847,33 @@ vkr_key_u64_equal(const void *key1, const void *key2)
+ }
+ 
+ void
+-vkr_context_free_object(struct hash_entry *entry)
++vkr_object_free(struct vkr_object *obj)
+ {
+-   struct vkr_object *obj = entry->data;
++   if (!obj)
++      return;
++
++   switch (obj->type) {
++   case VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT:
++      vkr_dsl_meta_unref(((struct vkr_descriptor_set_layout *)obj)->meta);
++      break;
++   case VK_OBJECT_TYPE_DESCRIPTOR_SET:
++      vkr_dsl_meta_unref(((struct vkr_descriptor_set *)obj)->meta);
++      break;
++   case VK_OBJECT_TYPE_PIPELINE_LAYOUT:
++      vkr_pipeline_layout_release((struct vkr_pipeline_layout *)obj);
++      break;
++   default:
++      break;
++   }
+    free(obj);
+ }
+ 
++void
++vkr_context_free_object(struct hash_entry *entry)
++{
++   vkr_object_free(entry->data);
++}
++
+ struct vkr_context *
+ vkr_context_create(uint32_t ctx_id,
+                    vkr_renderer_retire_fence_callback_type cb,
+diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
+index 680be8d38ec8d603b863f94acbce5554ad7f24ce..f37c62cd72f6a43a7d6cbfdf87bef510e73afab7 100644
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -308,7 +308,7 @@ vkr_context_remove_object_locked(struct vkr_context *ctx, struct vkr_object *obj
+     * or none.  It owns nothing but itself, so it is freed here, and the table
+     * entry of that id is left to the object that holds it. */
+    if (unlikely(obj->id_refused)) {
+-      free(obj);
++      vkr_object_free(obj);
+       return;
+    }
+ 
+diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
+index 80fa0d6e1e3c018f6af7777557070e480392ee47..ea56c163a7c87bd32a2f63774ac1b2f08712daef 100644
+--- a/src/venus/vkr_descriptor_set.c
++++ b/src/venus/vkr_descriptor_set.c
+@@ -7,6 +7,127 @@
+ 
+ #include "vkr_descriptor_set_gen.h"
+ 
++void
++vkr_dsl_meta_unref(struct vkr_dsl_meta *meta)
++{
++   if (meta && atomic_fetch_sub_explicit(&meta->refcount, 1, memory_order_acq_rel) == 1)
++      free(meta);
++}
++
++static int
++vkr_dsl_binding_compare(const void *a, const void *b)
++{
++   const uint32_t lhs = ((const struct vkr_dsl_binding *)a)->binding;
++   const uint32_t rhs = ((const struct vkr_dsl_binding *)b)->binding;
++   return lhs < rhs ? -1 : lhs > rhs;
++}
++
++struct vkr_dsl_meta *
++vkr_dsl_meta_create(struct vkr_context *ctx,
++                    const char *command,
++                    const VkDescriptorSetLayoutCreateInfo *info)
++{
++   /* The binding flags are those of the binding at the same index of the create
++    * info (not of the same number); the validation has seen their count. */
++   const VkDescriptorBindingFlags *binding_flags = NULL;
++   for (const VkBaseInStructure *in = info->pNext; in; in = in->pNext) {
++      if (in->sType == VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO) {
++         const VkDescriptorSetLayoutBindingFlagsCreateInfo *flags =
++            (const VkDescriptorSetLayoutBindingFlagsCreateInfo *)in;
++         if (flags->bindingCount == info->bindingCount)
++            binding_flags = flags->pBindingFlags;
++         break;
++      }
++   }
++
++   /* The types a mutable binding holds are the list at its index (07303 and
++    * 04597 are the validation's). */
++   const VkMutableDescriptorTypeCreateInfoEXT *mutable_info = NULL;
++   for (const VkBaseInStructure *in = info->pNext; in; in = in->pNext) {
++      if (in->sType == VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT) {
++         mutable_info = (const VkMutableDescriptorTypeCreateInfoEXT *)in;
++         break;
++      }
++   }
++
++   struct vkr_dsl_meta *meta = calloc(
++      1, sizeof(*meta) + (size_t)info->bindingCount * sizeof(meta->bindings[0]));
++   if (!meta) {
++      vkr_log("%s: out of memory", command);
++      vkr_context_set_fatal(ctx);
++      return NULL;
++   }
++
++   atomic_init(&meta->refcount, 1);
++   meta->flags = info->flags;
++
++   /* The table is by binding number.  A guest that numbers its bindings as the
++    * layout's own order is the common case and needs no sort; the bindings are
++    * otherwise sorted, which is O(n log n) whatever the guest sends. */
++   bool sorted = true;
++   for (uint32_t i = 0; i < info->bindingCount; i++) {
++      const VkDescriptorSetLayoutBinding *in = &info->pBindings[i];
++      struct vkr_dsl_binding *out = &meta->bindings[i];
++
++      out->binding = in->binding;
++      out->count = in->descriptorCount;
++      out->type = in->descriptorType;
++      if (in->descriptorType == VK_DESCRIPTOR_TYPE_MUTABLE_EXT && mutable_info &&
++          i < mutable_info->mutableDescriptorTypeListCount) {
++         const VkMutableDescriptorTypeListEXT *list =
++            &mutable_info->pMutableDescriptorTypeLists[i];
++         for (uint32_t t = 0; t < list->descriptorTypeCount; t++)
++            out->mutable_types |= vkr_dsl_type_bit(list->pDescriptorTypes[t]);
++      }
++      sorted &= !i || meta->bindings[i - 1].binding < in->binding;
++
++      if (binding_flags && (binding_flags[i] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT)) {
++         meta->has_variable = true;
++         meta->variable_binding = in->binding;
++         meta->variable_max_count = in->descriptorCount;
++      }
++   }
++   if (!sorted)
++      qsort(meta->bindings, info->bindingCount, sizeof(meta->bindings[0]),
++            vkr_dsl_binding_compare);
++
++   /* Each binding number names one binding (00279).  A binding that holds no
++    * descriptors is left out of the table, so that a lookup finds only those
++    * a command can name (00316), and a walk over consecutive bindings meets
++    * only those that take descriptors. */
++   uint64_t dynamic_ubo = 0, dynamic_ssbo = 0;
++   uint32_t kept = 0;
++   bool dense = true;
++   for (uint32_t i = 0; i < info->bindingCount; i++) {
++      const struct vkr_dsl_binding *in = &meta->bindings[i];
++
++      if (i && !sorted && meta->bindings[i - 1].binding == in->binding) {
++         vkr_validate_end_context(ctx, command,
++                                  "VUID-VkDescriptorSetLayoutCreateInfo-binding-00279");
++         free(meta);
++         return NULL;
++      }
++      if (!in->count)
++         continue;
++
++      if (in->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
++         dynamic_ubo += in->count;
++      else if (in->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
++         dynamic_ssbo += in->count;
++
++      dense &= in->binding == kept;
++      meta->bindings[kept++] = *in;
++   }
++
++   meta->binding_count = kept;
++   meta->dense = dense;
++   meta->dynamic_ubo_count = MIN2(dynamic_ubo, VKR_DSL_MAX_DYNAMIC);
++   meta->dynamic_ssbo_count = MIN2(dynamic_ssbo, VKR_DSL_MAX_DYNAMIC);
++   meta->dynamic_count = MIN2(dynamic_ubo + dynamic_ssbo, VKR_DSL_MAX_DYNAMIC);
++
++   return meta;
++}
++
+ static void
+ vkr_dispatch_vkGetDescriptorSetLayoutSupport(
+    struct vn_dispatch_context *dispatch,
+@@ -16,8 +137,18 @@ vkr_dispatch_vkGetDescriptorSetLayoutSupport(
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
+    if (!vkr_validate_descriptor_set_layout_create_info(
+-          dispatch->data, "vkGetDescriptorSetLayoutSupport", args->pCreateInfo))
++          dispatch->data, &dev->limits, "vkGetDescriptorSetLayoutSupport",
++          args->pCreateInfo))
++      return;
++
++   /* The layout is described by the same bindings as a created one, and each
++    * binding number names one (00279): the table that a creation keeps is
++    * built here to find a number named twice, and not kept. */
++   struct vkr_dsl_meta *meta = vkr_dsl_meta_create(
++      dispatch->data, "vkGetDescriptorSetLayoutSupport", args->pCreateInfo);
++   if (!meta)
+       return;
++   vkr_dsl_meta_unref(meta);
+ 
+    vn_replace_vkGetDescriptorSetLayoutSupport_args_handle(args);
+    vk->GetDescriptorSetLayoutSupport(args->device, args->pCreateInfo, args->pSupport);
+@@ -28,11 +159,29 @@ vkr_dispatch_vkCreateDescriptorSetLayout(
+    struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCreateDescriptorSetLayout *args)
+ {
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++
+    if (!vkr_validate_descriptor_set_layout_create_info(
+-          dispatch->data, "vkCreateDescriptorSetLayout", args->pCreateInfo))
++          ctx, &dev->limits, "vkCreateDescriptorSetLayout", args->pCreateInfo))
++      return;
++
++   struct vkr_dsl_meta *meta =
++      vkr_dsl_meta_create(ctx, "vkCreateDescriptorSetLayout", args->pCreateInfo);
++   if (!meta)
++      return;
++
++   /* The record is in place before the object is in the context's table, so
++    * that no command of another ring finds a layout without one. */
++   struct vkr_descriptor_set_layout *layout =
++      vkr_descriptor_set_layout_create(ctx, args);
++   if (!layout) {
++      vkr_dsl_meta_unref(meta);
+       return;
++   }
+ 
+-   vkr_descriptor_set_layout_create_and_add(dispatch->data, args);
++   layout->meta = meta;
++   vkr_device_add_object(ctx, dev, &layout->base);
+ }
+ 
+ static void
+@@ -98,6 +247,35 @@ vkr_dispatch_vkResetDescriptorPool(struct vn_dispatch_context *dispatch,
+    list_inithead(&pool->descriptor_sets);
+ }
+ 
++/* What each set of an allocation keeps of its layout.  The validation has
++ * seen that every layout is a handle, and that a count of the variable
++ * binding fits it. */
++static void
++vkr_descriptor_set_take_layouts(const VkDescriptorSetAllocateInfo *info,
++                                const struct object_array *arr)
++{
++   const VkDescriptorSetVariableDescriptorCountAllocateInfo *variable = NULL;
++   for (const VkBaseInStructure *in = info->pNext; in; in = in->pNext) {
++      if (in->sType ==
++          VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO) {
++         variable = (const VkDescriptorSetVariableDescriptorCountAllocateInfo *)in;
++         break;
++      }
++   }
++   const bool counted = variable && variable->descriptorSetCount;
++
++   for (uint32_t i = 0; i < arr->count; i++) {
++      struct vkr_descriptor_set *set = arr->objects[i];
++      struct vkr_dsl_meta *meta =
++         vkr_descriptor_set_layout_from_handle(info->pSetLayouts[i])->meta;
++
++      set->meta = vkr_dsl_meta_ref(meta);
++      set->dynamic_descriptor_count = meta->dynamic_count;
++      set->variable_count =
++         meta->has_variable && counted ? variable->pDescriptorCounts[i] : 0;
++   }
++}
++
+ static void
+ vkr_dispatch_vkAllocateDescriptorSets(struct vn_dispatch_context *dispatch,
+                                       struct vn_command_vkAllocateDescriptorSets *args)
+@@ -117,7 +295,22 @@ vkr_dispatch_vkAllocateDescriptorSets(struct vn_dispatch_context *dispatch,
+    if (!vkr_validate_descriptor_set_allocate_info(ctx, args->pAllocateInfo))
+       return;
+ 
+-   result = vkr_descriptor_set_create_array(ctx, args, &arr);
++   /* This is vkr_descriptor_set_create_array made in two steps: the driver
++    * replaces the set layouts of the allocation with its own handles, so the
++    * sets take what they keep of their layouts before it is asked. */
++   result = vkr_descriptor_set_init_array(ctx, args, &arr);
++   if (result == VK_SUCCESS) {
++      vkr_descriptor_set_take_layouts(args->pAllocateInfo, &arr);
++
++      result = vkr_descriptor_set_create_driver_handles(ctx, args, &arr);
++      if (result < VK_SUCCESS) {
++         /* In case the client expects a reply, clear all returned handles to
++          * VK_NULL_HANDLE. */
++         memset(args->pDescriptorSets, 0,
++                args->pAllocateInfo->descriptorSetCount * sizeof(args->pDescriptorSets[0]));
++         object_array_fini(&arr);
++      }
++   }
+    if (result != VK_SUCCESS) {
+       if (!(pool->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT))
+          vkr_log("Warning: vkAllocateDescriptorSets failed(%u)", result);
+@@ -158,7 +351,10 @@ vkr_dispatch_vkUpdateDescriptorSets(struct vn_dispatch_context *dispatch,
+ 
+    if (vkr_context_refuse_incomplete_writes(dispatch->data, "vkUpdateDescriptorSets",
+                                             args->descriptorWriteCount,
+-                                            args->pDescriptorWrites))
++                                            args->pDescriptorWrites) ||
++       !vkr_validate_update_descriptor_sets(
++          dispatch->data, args->descriptorWriteCount, args->pDescriptorWrites,
++          args->descriptorCopyCount, args->pDescriptorCopies))
+       return;
+ 
+    vn_replace_vkUpdateDescriptorSets_args_handle(args);
+diff --git a/src/venus/vkr_descriptor_set.h b/src/venus/vkr_descriptor_set.h
+index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..f1dc219e1e418f1c1ea59596eea303d2297bdd42 100644
+--- a/src/venus/vkr_descriptor_set.h
++++ b/src/venus/vkr_descriptor_set.h
+@@ -9,9 +9,97 @@
+ #include "vkr_common.h"
+ 
+ #include "vkr_context.h"
++#include "vkr_validate.h"
++
++/* What the checks of a descriptor set layout need to know of it: the guest's
++ * own create info, as the layer read it.  A layout can be destroyed while the
++ * pipeline layouts and the sets made from it live, so each of them holds a
++ * reference.  The record never changes after it is made; its reference count
++ * is the one thing that does, and the contexts' rings can drop references
++ * from different threads. */
++
++/* The most dynamic descriptors the record counts.  A layout with more has no
++ * valid use (no pipeline layout can hold it), so the count stops here, and
++ * UINT32_MAX is left to mean "no layout" where a pipeline layout keeps the
++ * counts of its set layouts. */
++#define VKR_DSL_MAX_DYNAMIC (UINT32_MAX - 1)
++
++struct vkr_dsl_binding {
++   uint32_t binding;
++   /* descriptorCount of the binding: the bytes of an inline uniform block */
++   uint32_t count;
++   VkDescriptorType type;
++   /* The types a mutable binding can hold, as `vkr_dsl_type_bit` makes them:
++    * those of its list in the create info.  Zero for any other binding. */
++   uint32_t mutable_types;
++};
++
++/* One bit for each descriptor type a mutable list can name.  The types of the
++ * core set have a bit each, as have the few extension types that go in a
++ * list; any other type shares one bit, so that the check can only accept more
++ * than the list holds, never refuse a valid call.  The mutable type has a bit
++ * no list sets (VUID-VkMutableDescriptorTypeListEXT-pDescriptorTypes-04600). */
++static inline uint32_t
++vkr_dsl_type_bit(VkDescriptorType type)
++{
++   switch ((int32_t)type) {
++   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
++      return 1u << 11;
++   case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
++      return 1u << 12;
++   case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_NV:
++      return 1u << 13;
++   case VK_DESCRIPTOR_TYPE_SAMPLE_WEIGHT_IMAGE_QCOM:
++      return 1u << 14;
++   case VK_DESCRIPTOR_TYPE_BLOCK_MATCH_IMAGE_QCOM:
++      return 1u << 15;
++   case VK_DESCRIPTOR_TYPE_MUTABLE_EXT:
++      return 1u << 16;
++   default:
++      return (uint32_t)type <= VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ? 1u << (uint32_t)type
++                                                                    : 1u << 17;
++   }
++}
++
++/* A write of `type` to the binding is one the layout allows: the binding's own
++ * type, or for a mutable binding a type of its list. */
++static inline bool
++vkr_dsl_binding_holds(const struct vkr_dsl_binding *binding, VkDescriptorType type)
++{
++   if (binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
++      return binding->mutable_types & vkr_dsl_type_bit(type);
++   return binding->type == type;
++}
++
++struct vkr_dsl_meta {
++   atomic_uint refcount;
++
++   VkDescriptorSetLayoutCreateFlags flags;
++
++   /* The dynamic descriptors of each kind, and of both, up to the most
++    * counted. */
++   uint32_t dynamic_ubo_count;
++   uint32_t dynamic_ssbo_count;
++   uint32_t dynamic_count;
++
++   /* The binding whose descriptor count each set chooses (the last binding of
++    * the layout), and the most that count can be.  A binding number can be any
++    * 32-bit value, so `has_variable` says whether there is one. */
++   bool has_variable;
++   uint32_t variable_binding;
++   uint32_t variable_max_count;
++
++   /* The bindings that hold descriptors, by number.  `dense` says that their
++    * numbers are 0 up to binding_count - 1, so that a number is its index. */
++   uint32_t binding_count;
++   bool dense;
++   struct vkr_dsl_binding bindings[];
++};
+ 
+ struct vkr_descriptor_set_layout {
+    struct vkr_object base;
++
++   struct vkr_dsl_meta *meta;
+ };
+ VKR_DEFINE_OBJECT_CAST(descriptor_set_layout,
+                        VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT,
+@@ -29,7 +117,14 @@ VKR_DEFINE_OBJECT_CAST(descriptor_pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, VkDescri
+ struct vkr_descriptor_set {
+    struct vkr_object base;
+ 
++   /* The dynamic descriptors of the layout, copied: a bind needs them for
++    * each set and then reads nothing else of the layout. */
++   uint32_t dynamic_descriptor_count;
++   /* The descriptors the set has in the layout's variable binding. */
++   uint32_t variable_count;
++
+    struct vkr_device *device;
++   struct vkr_dsl_meta *meta;
+ };
+ VKR_DEFINE_OBJECT_CAST(descriptor_set, VK_OBJECT_TYPE_DESCRIPTOR_SET, VkDescriptorSet)
+ 
+@@ -40,6 +135,54 @@ VKR_DEFINE_OBJECT_CAST(descriptor_update_template,
+                        VK_OBJECT_TYPE_DESCRIPTOR_UPDATE_TEMPLATE,
+                        VkDescriptorUpdateTemplate)
+ 
++/* A record of what the guest's create info says, or NULL after the context was
++ * ended (the create info repeats a binding number, or the host is out of
++ * memory).  The caller holds the one reference it returns. */
++struct vkr_dsl_meta *
++vkr_dsl_meta_create(struct vkr_context *ctx,
++                    const char *command,
++                    const VkDescriptorSetLayoutCreateInfo *info);
++
++static inline struct vkr_dsl_meta *
++vkr_dsl_meta_ref(struct vkr_dsl_meta *meta)
++{
++   if (meta)
++      atomic_fetch_add_explicit(&meta->refcount, 1, memory_order_relaxed);
++   return meta;
++}
++
++/* Drops a reference, and the record with the last one.  NULL is no record. */
++void
++vkr_dsl_meta_unref(struct vkr_dsl_meta *meta);
++
++/* The binding of the layout with this number, or NULL when it has none that
++ * holds descriptors.  `index` is where the binding is in the table. */
++static inline const struct vkr_dsl_binding *
++vkr_dsl_meta_find(const struct vkr_dsl_meta *meta, uint32_t binding, uint32_t *index)
++{
++   if (meta->dense) {
++      if (binding >= meta->binding_count)
++         return NULL;
++      *index = binding;
++      return &meta->bindings[binding];
++   }
++
++   uint32_t lo = 0, hi = meta->binding_count;
++   while (lo < hi) {
++      const uint32_t mid = lo + (hi - lo) / 2;
++      const uint32_t at = meta->bindings[mid].binding;
++      if (at == binding) {
++         *index = mid;
++         return &meta->bindings[mid];
++      }
++      if (at < binding)
++         lo = mid + 1;
++      else
++         hi = mid;
++   }
++   return NULL;
++}
++
+ void
+ vkr_context_init_descriptor_set_layout_dispatch(struct vkr_context *ctx);
+ 
+@@ -80,14 +223,16 @@ vkr_context_refuse_incomplete_writes(struct vkr_context *ctx,
+           !write->descriptorCount)
+          continue;
+ 
+-      const VkWriteDescriptorSetAccelerationStructureKHR *as = NULL;
+-      for (const VkBaseInStructure *in = write->pNext; in; in = in->pNext) {
+-         if (in->sType == VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR) {
+-            as = (const VkWriteDescriptorSetAccelerationStructureKHR *)in;
+-            break;
+-         }
+-      }
++      /* The driver reads the whole chain, so a structure of the type twice
++       * has its second unchecked. */
++      struct vkr_validate_pnext_slot slots[] = {
++         { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, NULL },
++      };
++      if (!vkr_validate_pnext(ctx, command, "VUID-VkWriteDescriptorSet-sType-unique",
++                              write->pNext, slots, ARRAY_SIZE(slots)))
++         return true;
+ 
++      const VkWriteDescriptorSetAccelerationStructureKHR *as = slots[0].found;
+       if (!as || !as->pAccelerationStructures ||
+           as->accelerationStructureCount < write->descriptorCount) {
+          vkr_log("%s: a write of acceleration structures names too few of them",
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 5a90acd31622d227d79001933f49bcff292dd7a3..006f9e828921ec1fb90fa77650b06a7ad35e6584 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -287,7 +287,8 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    }
+ 
+    dev->physical_device = physical_dev;
+-   vkr_validate_limits_init(&dev->limits, &physical_dev->properties.limits);
++   vkr_validate_limits_init(&dev->limits, &physical_dev->properties.limits,
++                            &physical_dev->descriptor_limits);
+ 
+    for (const VkBaseInStructure *in = args->pCreateInfo->pNext; in; in = in->pNext) {
+       if (in->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 6e0942c194ace5336c3b9b23a1a48d0a74b623b1..e5a4652f074a8e1f8c2d3e0743864c78af695e5a 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -593,6 +593,86 @@ vkr_physical_device_advertises(const struct vkr_physical_device *physical_dev,
+    return false;
+ }
+ 
++/* The limits of the descriptor checks that VkPhysicalDeviceLimits does not hold.
++ * A structure is chained only where the guest is offered what defines it,
++ * because the specification lets a device ignore one it does not know and a
++ * limit it does not state is not one the guest can reach.  Runs once the
++ * extensions the guest is offered are known. */
++static void
++vkr_physical_device_init_descriptor_limits(struct vkr_physical_device *physical_dev)
++{
++   struct vkr_validate_descriptor_limits *limits = &physical_dev->descriptor_limits;
++   const uint32_t api_version = physical_dev->api_version;
++
++   VkPhysicalDevicePushDescriptorProperties push = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES,
++   };
++   VkPhysicalDeviceDescriptorIndexingProperties indexing = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
++   };
++   VkPhysicalDeviceMaintenance7PropertiesKHR maintenance7 = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_7_PROPERTIES_KHR,
++   };
++   const bool has_push =
++      api_version >= VK_API_VERSION_1_4 ||
++      vkr_physical_device_advertises(physical_dev, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
++   const bool has_indexing =
++      api_version >= VK_API_VERSION_1_2 ||
++      vkr_physical_device_advertises(physical_dev,
++                                     VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
++   const bool has_maintenance7 =
++      vkr_physical_device_advertises(physical_dev, VK_KHR_MAINTENANCE_7_EXTENSION_NAME);
++
++   void *chain = NULL;
++   if (has_push) {
++      push.pNext = chain;
++      chain = &push;
++   }
++   if (has_indexing) {
++      indexing.pNext = chain;
++      chain = &indexing;
++   }
++   if (has_maintenance7) {
++      maintenance7.pNext = chain;
++      chain = &maintenance7;
++   }
++
++   if (chain) {
++      VkPhysicalDeviceProperties2 props = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
++         .pNext = chain,
++      };
++      struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
++      vk->GetPhysicalDeviceProperties2(physical_dev->base.handle.physical_device, &props);
++   }
++
++   memset(limits, 0, sizeof(*limits));
++   if (has_push)
++      limits->max_push_descriptors = push.maxPushDescriptors;
++   if (has_indexing) {
++      limits->max_dynamic_uniform_buffers =
++         indexing.maxDescriptorSetUpdateAfterBindUniformBuffersDynamic;
++      limits->max_dynamic_storage_buffers =
++         indexing.maxDescriptorSetUpdateAfterBindStorageBuffersDynamic;
++   }
++   if (has_maintenance7) {
++      /* the bounds of the statements of a device with the feature, which are
++       * the device's totals of the dynamic buffers of one kind, of both, and
++       * the update after bind forms of each */
++      limits->max_dynamic_uniform_buffers =
++         MAX3(limits->max_dynamic_uniform_buffers,
++              maintenance7.maxDescriptorSetTotalUniformBuffersDynamic,
++              maintenance7.maxDescriptorSetUpdateAfterBindTotalUniformBuffersDynamic);
++      limits->max_dynamic_storage_buffers =
++         MAX3(limits->max_dynamic_storage_buffers,
++              maintenance7.maxDescriptorSetTotalStorageBuffersDynamic,
++              maintenance7.maxDescriptorSetUpdateAfterBindTotalStorageBuffersDynamic);
++      limits->max_dynamic_buffers =
++         MAX2(maintenance7.maxDescriptorSetTotalBuffersDynamic,
++              maintenance7.maxDescriptorSetUpdateAfterBindTotalBuffersDynamic);
++   }
++}
++
+ /* Runs once the extensions the guest is offered are known. */
+ static void
+ vkr_physical_device_hide_unoffered_procs(struct vkr_physical_device *physical_dev)
+@@ -691,6 +771,7 @@ vkr_dispatch_vkEnumeratePhysicalDevices(struct vn_dispatch_context *dispatch,
+          MIN2(physical_dev->properties.apiVersion, instance->api_version);
+       vkr_physical_device_init_extensions(physical_dev);
+       vkr_physical_device_hide_unoffered_procs(physical_dev);
++      vkr_physical_device_init_descriptor_limits(physical_dev);
+       vkr_physical_device_init_external_host_properties(physical_dev);
+       vkr_physical_device_init_memory_properties(physical_dev);
+       vkr_physical_device_init_id_properties(physical_dev);
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index a9c919d094a8c7f14b218a78222816dec10123ec..8b149b9de5f7e1b68f1135c44b1476561371cb17 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -7,6 +7,7 @@
+ #define VKR_PHYSICAL_DEVICE_H
+ 
+ #include "vkr_common.h"
++#include "vkr_validate.h"
+ 
+ #include <vn_protocol_renderer_util.h>
+ 
+@@ -17,6 +18,8 @@ struct vkr_physical_device {
+ 
+    VkPhysicalDeviceProperties properties;
+    uint32_t api_version;
++   /* what the checks of a descriptor command read besides `properties` */
++   struct vkr_validate_descriptor_limits descriptor_limits;
+ 
+    VkExtensionProperties *extensions;
+    uint32_t extension_count;
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index 4ca74054a935159d937dd0581cfd7380f9e07d6e..a70db2d0e748f191f6f6db477b1ed801b5f19b34 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -5,6 +5,7 @@
+ 
+ #include "vkr_pipeline.h"
+ 
++#include "vkr_descriptor_set.h"
+ #include "vkr_pipeline_gen.h"
+ 
+ static void
+@@ -55,13 +56,61 @@ static void
+ vkr_dispatch_vkCreatePipelineLayout(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCreatePipelineLayout *args)
+ {
+-   const struct vkr_device *dev = vkr_device_from_handle(args->device);
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++
++   struct vkr_context *ctx = dispatch->data;
++   const VkPipelineLayoutCreateInfo *info = args->pCreateInfo;
+ 
+-   if (!vkr_validate_pipeline_layout_create_info(dispatch->data, &dev->limits,
+-                                                 args->pCreateInfo))
++   if (!vkr_validate_pipeline_layout_create_info(ctx, &dev->limits, info))
+       return;
+ 
+-   vkr_pipeline_layout_create_and_add(dispatch->data, args);
++   /* The records of the set layouts are taken before the driver is asked, which
++    * replaces the handles of the create info with its own.  One block holds
++    * the records and the dynamic descriptor counts. */
++   const uint32_t set_count = info->setLayoutCount;
++   struct vkr_dsl_meta **metas = NULL;
++   uint32_t *dynamic_counts = NULL;
++   if (set_count) {
++      metas = calloc(set_count, sizeof(*metas) + sizeof(*dynamic_counts));
++      if (!metas) {
++         vkr_log("vkCreatePipelineLayout: out of memory");
++         vkr_context_set_fatal(ctx);
++         return;
++      }
++      dynamic_counts = (uint32_t *)(metas + set_count);
++
++      for (uint32_t i = 0; i < set_count; i++) {
++         const struct vkr_descriptor_set_layout *set_layout =
++            vkr_descriptor_set_layout_from_handle(info->pSetLayouts[i]);
++         if (!set_layout) {
++            dynamic_counts[i] = UINT32_MAX;
++            continue;
++         }
++         metas[i] = vkr_dsl_meta_ref(set_layout->meta);
++         dynamic_counts[i] = set_layout->meta->dynamic_count;
++      }
++   }
++
++   struct vkr_pipeline_layout *layout = vkr_pipeline_layout_create(ctx, args);
++   if (!layout) {
++      for (uint32_t i = 0; i < set_count; i++)
++         vkr_dsl_meta_unref(metas[i]);
++      free(metas);
++      return;
++   }
++
++   layout->set_count = set_count;
++   layout->metas = metas;
++   layout->dynamic_counts = dynamic_counts;
++   vkr_device_add_object(ctx, dev, &layout->base);
++}
++
++void
++vkr_pipeline_layout_release(struct vkr_pipeline_layout *layout)
++{
++   for (uint32_t i = 0; i < layout->set_count; i++)
++      vkr_dsl_meta_unref(layout->metas[i]);
++   free(layout->metas);
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_pipeline.h b/src/venus/vkr_pipeline.h
+index a356ebfc6dc9ce5cd01b8eb790026b12da5fc1e3..68381ee0191366e6642e7f1e0e88e8719428777b 100644
+--- a/src/venus/vkr_pipeline.h
++++ b/src/venus/vkr_pipeline.h
+@@ -8,13 +8,28 @@
+ 
+ #include "vkr_common.h"
+ 
++struct vkr_dsl_meta;
++
+ struct vkr_shader_module {
+    struct vkr_object base;
+ };
+ VKR_DEFINE_OBJECT_CAST(shader_module, VK_OBJECT_TYPE_SHADER_MODULE, VkShaderModule)
+ 
++/* What the checks of a command that names a pipeline layout need to know of
++ * it.  Both arrays have one entry for each set layout of the layout's create
++ * info (a null layout, which a layout of independent sets may name, has a
++ * null record and no dynamic descriptors), and are one allocation.  The
++ * records are referenced, because the layouts they describe can be destroyed
++ * before this one. */
+ struct vkr_pipeline_layout {
+    struct vkr_object base;
++
++   uint32_t set_count;
++   /* the dynamic descriptors of each set layout, which a bind compares with
++    * those of the set it binds; UINT32_MAX for a null layout, to which no
++    * set matches */
++   uint32_t *dynamic_counts;
++   struct vkr_dsl_meta **metas;
+ };
+ VKR_DEFINE_OBJECT_CAST(pipeline_layout, VK_OBJECT_TYPE_PIPELINE_LAYOUT, VkPipelineLayout)
+ 
+@@ -28,6 +43,10 @@ struct vkr_pipeline {
+ };
+ VKR_DEFINE_OBJECT_CAST(pipeline, VK_OBJECT_TYPE_PIPELINE, VkPipeline)
+ 
++/* Drops the references of a pipeline layout and frees what it points to. */
++void
++vkr_pipeline_layout_release(struct vkr_pipeline_layout *layout);
++
+ void
+ vkr_context_init_shader_module_dispatch(struct vkr_context *ctx);
+ 
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index ab32d22771dbe3c5b23bc76e14663220399485e0..003beb74c285006e62774d12d901e3d12f04e883 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -6,12 +6,15 @@
+ #include "vkr_validate.h"
+ 
+ #include "vkr_context.h"
++#include "vkr_descriptor_set.h"
+ #include "vkr_host_copy.h"
+ #include "vkr_image.h"
++#include "vkr_pipeline.h"
+ 
+ void
+ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+-                         const VkPhysicalDeviceLimits *device_limits)
++                         const VkPhysicalDeviceLimits *device_limits,
++                         const struct vkr_validate_descriptor_limits *descriptor_limits)
+ {
+    limits->max_bound_descriptor_sets = device_limits->maxBoundDescriptorSets;
+    limits->max_push_constants_size = device_limits->maxPushConstantsSize;
+@@ -25,6 +28,14 @@ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+    limits->max_framebuffer_layers = device_limits->maxFramebufferLayers;
+    limits->max_per_stage_descriptor_input_attachments =
+       device_limits->maxPerStageDescriptorInputAttachments;
++   limits->max_push_descriptors = descriptor_limits->max_push_descriptors;
++   limits->max_dynamic_uniform_buffers =
++      MAX2(device_limits->maxDescriptorSetUniformBuffersDynamic,
++           descriptor_limits->max_dynamic_uniform_buffers);
++   limits->max_dynamic_storage_buffers =
++      MAX2(device_limits->maxDescriptorSetStorageBuffersDynamic,
++           descriptor_limits->max_dynamic_storage_buffers);
++   limits->max_dynamic_buffers = descriptor_limits->max_dynamic_buffers;
+ }
+ 
+ void
+@@ -286,11 +297,44 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+       named |= stages;
+    }
+ 
++   /* The set layouts add up: the dynamic descriptors of all of them are no more
++    * than the device has, kind by kind (03038, 03040; 03030, 03032, 10003,
++    * 10004 and 10007 are the narrower statements of the same sum) and in all
++    * (10006, which 10005 narrows), and no more than one of them is the set of
++    * push descriptors.  A null layout, which a layout of independent sets may
++    * name, adds nothing. */
++   uint64_t dynamic_ubo = 0, dynamic_ssbo = 0;
++   uint32_t push_layouts = 0;
++   for (uint32_t i = 0; i < info->setLayoutCount; i++) {
++      const struct vkr_descriptor_set_layout *set_layout =
++         vkr_descriptor_set_layout_from_handle(info->pSetLayouts[i]);
++      if (!set_layout)
++         continue;
++
++      dynamic_ubo += set_layout->meta->dynamic_ubo_count;
++      dynamic_ssbo += set_layout->meta->dynamic_ssbo_count;
++      push_layouts +=
++         !!(set_layout->meta->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT);
++   }
++
++   if (!VKR_VALIDATE(ctx, push_layouts <= 1, command,
++                     "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-00293") ||
++       !VKR_VALIDATE(ctx, dynamic_ubo <= limits->max_dynamic_uniform_buffers, command,
++                     "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03038") ||
++       !VKR_VALIDATE(ctx, dynamic_ssbo <= limits->max_dynamic_storage_buffers, command,
++                     "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03040") ||
++       !VKR_VALIDATE(ctx,
++                     !limits->max_dynamic_buffers ||
++                        dynamic_ubo + dynamic_ssbo <= limits->max_dynamic_buffers,
++                     command, "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-10006"))
++      return false;
++
+    return true;
+ }
+ 
+ bool
+ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
++                                               const struct vkr_validate_limits *limits,
+                                                const char *command,
+                                                const VkDescriptorSetLayoutCreateInfo *info)
+ {
+@@ -309,6 +353,59 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
+           "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-bindingCount-03002"))
+       return false;
+ 
++   /* The binding that takes a variable descriptor count is the one with the
++    * highest number (03004), and is not a dynamic one (03015).  A layout of
++    * push descriptors has none of the kinds a push cannot carry (00280, 02208,
++    * 04591), none of the binding flags that need an allocated set (03003), and
++    * no more descriptors than a push holds (00281). */
++   const bool push = info->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
++   const bool counted = flags && flags->bindingCount && flags->pBindingFlags;
++   uint32_t highest = 0;
++   for (uint32_t i = 0; counted && i < info->bindingCount; i++)
++      highest = MAX2(highest, info->pBindings[i].binding);
++
++   uint64_t push_descriptors = 0;
++   for (uint32_t i = 0; i < info->bindingCount; i++) {
++      const VkDescriptorSetLayoutBinding *binding = &info->pBindings[i];
++      const bool dynamic = binding->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
++                           binding->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
++
++      if (counted &&
++          (flags->pBindingFlags[i] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) &&
++          (!VKR_VALIDATE(
++              ctx, binding->binding == highest, command,
++              "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-03004") ||
++           !VKR_VALIDATE(
++              ctx, !dynamic, command,
++              "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-03015")))
++         return false;
++
++      if (!push)
++         continue;
++      /* The set of a push is not allocated, so no binding is updated after
++       * bind or takes a variable count. */
++      if (!VKR_VALIDATE(
++             ctx,
++             !counted ||
++                !(flags->pBindingFlags[i] &
++                  (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
++                   VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
++                   VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT)),
++             command, "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-flags-03003") ||
++          !VKR_VALIDATE(ctx, !dynamic, command,
++                        "VUID-VkDescriptorSetLayoutCreateInfo-flags-00280") ||
++          !VKR_VALIDATE(ctx,
++                        binding->descriptorType != VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK,
++                        command, "VUID-VkDescriptorSetLayoutCreateInfo-flags-02208") ||
++          !VKR_VALIDATE(ctx, binding->descriptorType != VK_DESCRIPTOR_TYPE_MUTABLE_EXT,
++                        command, "VUID-VkDescriptorSetLayoutCreateInfo-flags-04591"))
++         return false;
++      push_descriptors += binding->descriptorCount;
++   }
++   if (!VKR_VALIDATE(ctx, !push || push_descriptors <= limits->max_push_descriptors,
++                     command, "VUID-VkDescriptorSetLayoutCreateInfo-flags-00281"))
++      return false;
++
+    const VkMutableDescriptorTypeCreateInfoEXT *mutable_info = slots[1].found;
+    for (uint32_t i = 0; i < info->bindingCount; i++) {
+       if (info->pBindings[i].descriptorType != VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
+@@ -1023,13 +1120,35 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
+       return false;
+ 
+    const VkDescriptorSetVariableDescriptorCountAllocateInfo *variable = slot.found;
+-   return !variable ||
+-          VKR_VALIDATE(ctx,
+-                       !variable->descriptorSetCount ||
+-                          variable->descriptorSetCount == info->descriptorSetCount,
+-                       command,
+-                       "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-"
+-                       "descriptorSetCount-03045");
++   if (variable &&
++       !VKR_VALIDATE(ctx,
++                     !variable->descriptorSetCount ||
++                        variable->descriptorSetCount == info->descriptorSetCount,
++                     command,
++                     "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-"
++                     "descriptorSetCount-03045"))
++      return false;
++
++   const bool counted = variable && variable->descriptorSetCount;
++   for (uint32_t i = 0; i < info->descriptorSetCount; i++) {
++      const struct vkr_descriptor_set_layout *set_layout =
++         vkr_descriptor_set_layout_from_handle(info->pSetLayouts[i]);
++
++      if (!VKR_VALIDATE(ctx, set_layout != NULL, command,
++                        "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-parameter") ||
++          !VKR_VALIDATE(
++             ctx,
++             !(set_layout->meta->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT),
++             command, "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-00308") ||
++          !VKR_VALIDATE(ctx,
++                        !counted || !set_layout->meta->has_variable ||
++                           variable->pDescriptorCounts[i] <=
++                              set_layout->meta->variable_max_count,
++                        command, "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-09380"))
++         return false;
++   }
++
++   return true;
+ }
+ 
+ bool
+@@ -1073,3 +1192,412 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++/* Descriptor sets */
++
++bool
++vkr_validate_bind_descriptor_sets(struct vkr_context *ctx,
++                                  const struct vkr_validate_descriptor_rules *rules,
++                                  const struct vkr_pipeline_layout *layout,
++                                  uint32_t first_set,
++                                  uint32_t set_count,
++                                  const VkDescriptorSet *sets,
++                                  uint32_t dynamic_offset_count)
++{
++   /* A layout is a valid handle: no feature of the protocol lets a command
++    * name the layout by its create info instead. */
++   if (!VKR_VALIDATE(ctx, layout != NULL, rules->command, rules->layout) ||
++       !VKR_VALIDATE(ctx, vkr_validate_range_fits(first_set, set_count, layout->set_count),
++                     rules->command, rules->first_set))
++      return false;
++
++   /* The offsets are as many as the dynamic descriptors of the sets, which are
++    * those of the layouts at their numbers: a set of another count is not
++    * allocated from a layout that matches (00358).  A null set binds nothing
++    * (06563), and the sets of the array are as many as `set_count`, which the
++    * codec checked against the array. */
++   uint64_t dynamic = 0;
++   for (uint32_t i = 0; i < set_count; i++) {
++      const struct vkr_descriptor_set *set = vkr_descriptor_set_from_handle(sets[i]);
++      if (!set)
++         continue;
++
++      if (!VKR_VALIDATE(ctx,
++                        set->dynamic_descriptor_count == layout->dynamic_counts[first_set + i],
++                        rules->command, rules->set_layout))
++         return false;
++      dynamic += set->dynamic_descriptor_count;
++   }
++
++   return VKR_VALIDATE(ctx, dynamic == dynamic_offset_count, rules->command,
++                       rules->dynamic_offset_count);
++}
++
++enum vkr_validate_range_result {
++   VKR_VALIDATE_RANGE_FITS,
++   VKR_VALIDATE_RANGE_TOO_LONG,
++   /* a binding of the range has another type than the write (00317) */
++   VKR_VALIDATE_RANGE_TYPES,
++   /* a mutable binding of the range does not list the type written (04611) */
++   VKR_VALIDATE_RANGE_LIST,
++};
++
++/* The descriptors a binding holds in a set: as many of the variable binding
++ * as the set was allocated with. */
++static inline uint64_t
++vkr_validate_binding_capacity(const struct vkr_dsl_meta *meta,
++                              uint32_t variable_count,
++                              const struct vkr_dsl_binding *binding)
++{
++   return meta->has_variable && binding->binding == meta->variable_binding
++             ? variable_count
++             : binding->count;
++}
++
++/* `count` descriptors from element `element` of the binding at `index` of the
++ * table are held by that binding and, where it holds fewer, by the bindings
++ * that follow it: a range goes on to the binding of the next number, and a
++ * number the layout holds no descriptors of is not in the table.  When
++ * `write_type` is given, the range is that of a write of the type: each binding
++ * it writes (not one it starts past) has that type, or is mutable and lists
++ * it. */
++static enum vkr_validate_range_result
++vkr_validate_descriptor_range(const struct vkr_dsl_meta *meta,
++                              uint32_t variable_count,
++                              uint32_t index,
++                              uint32_t element,
++                              uint32_t count,
++                              const VkDescriptorType *write_type)
++{
++   uint64_t need = (uint64_t)element + count;
++   uint64_t skip = element;
++
++   for (;;) {
++      const struct vkr_dsl_binding *binding = &meta->bindings[index];
++      const uint64_t capacity = vkr_validate_binding_capacity(meta, variable_count, binding);
++
++      if (write_type && count && skip < capacity) {
++         if (binding->type != *write_type &&
++             binding->type != VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
++            return VKR_VALIDATE_RANGE_TYPES;
++         if (!vkr_dsl_binding_holds(binding, *write_type))
++            return VKR_VALIDATE_RANGE_LIST;
++      }
++      skip -= MIN2(skip, capacity);
++      if (need <= capacity)
++         return VKR_VALIDATE_RANGE_FITS;
++
++      need -= capacity;
++      if (++index >= meta->binding_count)
++         return VKR_VALIDATE_RANGE_TOO_LONG;
++   }
++}
++
++static inline bool
++vkr_validate_is_image_descriptor(VkDescriptorType type)
++{
++   return type == VK_DESCRIPTOR_TYPE_SAMPLER ||
++          type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
++          type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
++          type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
++          type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ||
++          type == VK_DESCRIPTOR_TYPE_SAMPLE_WEIGHT_IMAGE_QCOM ||
++          type == VK_DESCRIPTOR_TYPE_BLOCK_MATCH_IMAGE_QCOM;
++}
++
++/* The bytes of an inline uniform block are those of the structure that comes
++ * with the write, and the driver reads as many as the write's own count. */
++static ATTRIBUTE_NOINLINE bool
++vkr_validate_inline_block_write(struct vkr_context *ctx,
++                                const char *command,
++                                const VkWriteDescriptorSet *write)
++{
++   struct vkr_validate_pnext_slot slots[] = {
++      { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK, NULL },
++   };
++   if (!vkr_validate_pnext(ctx, command, "VUID-VkWriteDescriptorSet-sType-unique",
++                           write->pNext, slots, ARRAY_SIZE(slots)))
++      return false;
++
++   const VkWriteDescriptorSetInlineUniformBlock *block = slots[0].found;
++   return VKR_VALIDATE(ctx, block && block->pData && block->dataSize == write->descriptorCount,
++                       command, "VUID-VkWriteDescriptorSet-descriptorType-02221");
++}
++
++/* What a write carries once its binding and range are right: the descriptors
++ * of the array of its type, which the codec yields as NULL when the guest left
++ * it out. */
++static bool
++vkr_validate_write_descriptors(struct vkr_context *ctx,
++                               const struct vkr_validate_descriptor_rules *rules,
++                               const VkWriteDescriptorSet *write)
++{
++   if (!write->descriptorCount)
++      return true;
++
++   const VkDescriptorType type = write->descriptorType;
++   if (vkr_validate_is_image_descriptor(type))
++      return VKR_VALIDATE(ctx, write->pImageInfo != NULL, rules->command, rules->writes);
++
++   switch (type) {
++   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
++   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
++   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
++   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
++      return VKR_VALIDATE(ctx, write->pBufferInfo != NULL, rules->command,
++                          "VUID-VkWriteDescriptorSet-descriptorType-00324");
++   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
++   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
++      return VKR_VALIDATE(ctx, write->pTexelBufferView != NULL, rules->command,
++                          "VUID-VkWriteDescriptorSet-descriptorType-02994");
++   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
++      return vkr_validate_inline_block_write(ctx, rules->command, write);
++   default:
++      return true;
++   }
++}
++
++/* A write that does not stay in one binding of its own type, or whose binding
++ * the layout does not number by its index: the binding is searched, and the
++ * range walks on into the bindings that follow it. */
++static ATTRIBUTE_NOINLINE bool
++vkr_validate_write_range(struct vkr_context *ctx,
++                         const struct vkr_validate_descriptor_rules *rules,
++                         const struct vkr_dsl_meta *meta,
++                         uint32_t variable_count,
++                         const VkWriteDescriptorSet *write)
++{
++   const char *command = rules->command;
++
++   uint32_t index;
++   const struct vkr_dsl_binding *binding =
++      vkr_dsl_meta_find(meta, write->dstBinding, &index);
++   if (!VKR_VALIDATE(ctx, binding != NULL, command,
++                     "VUID-VkWriteDescriptorSet-dstBinding-00316") ||
++       !VKR_VALIDATE(ctx,
++                     binding->type == write->descriptorType ||
++                        binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT,
++                     command, "VUID-VkWriteDescriptorSet-descriptorType-00319") ||
++       !VKR_VALIDATE(ctx, vkr_dsl_binding_holds(binding, write->descriptorType), command,
++                     "VUID-VkWriteDescriptorSet-dstSet-04611"))
++      return false;
++
++   const enum vkr_validate_range_result range =
++      vkr_validate_descriptor_range(meta, variable_count, index, write->dstArrayElement,
++                                    write->descriptorCount, &write->descriptorType);
++   if (!VKR_VALIDATE(ctx, range != VKR_VALIDATE_RANGE_TOO_LONG, command,
++                     "VUID-VkWriteDescriptorSet-dstArrayElement-00321") ||
++       !VKR_VALIDATE(ctx, range != VKR_VALIDATE_RANGE_TYPES, command,
++                     "VUID-VkWriteDescriptorSet-descriptorCount-00317") ||
++       !VKR_VALIDATE(ctx, range != VKR_VALIDATE_RANGE_LIST, command,
++                     "VUID-VkWriteDescriptorSet-dstSet-04611"))
++      return false;
++
++   return vkr_validate_write_descriptors(ctx, rules, write);
++}
++
++/* One write of descriptors to a set of the layout described by `meta`, whose
++ * set holds `variable_count` descriptors in the variable binding.
++ *
++ * The write that nearly every call is stays inside one binding of its own type,
++ * and the table numbers its bindings by their index.  That write has the
++ * binding at once, the type and the range pass with the compares below (the
++ * ones the search and the walk of `vkr_validate_write_range` make for it), and
++ * only the descriptors it carries are left to look at.  Every other write goes
++ * the long way, and meets the same checks in the same order. */
++static bool
++vkr_validate_write(struct vkr_context *ctx,
++                   const struct vkr_validate_descriptor_rules *rules,
++                   const struct vkr_dsl_meta *meta,
++                   uint32_t variable_count,
++                   const VkWriteDescriptorSet *write)
++{
++   if (likely(meta->dense && write->dstBinding < meta->binding_count)) {
++      const struct vkr_dsl_binding *binding = &meta->bindings[write->dstBinding];
++      if (likely(binding->type == write->descriptorType &&
++                 binding->type != VK_DESCRIPTOR_TYPE_MUTABLE_EXT &&
++                 (uint64_t)write->dstArrayElement + write->descriptorCount <=
++                    vkr_validate_binding_capacity(meta, variable_count, binding)))
++         return vkr_validate_write_descriptors(ctx, rules, write);
++   }
++
++   return vkr_validate_write_range(ctx, rules, meta, variable_count, write);
++}
++
++bool
++vkr_validate_push_descriptor_set(struct vkr_context *ctx,
++                                 const struct vkr_validate_descriptor_rules *rules,
++                                 const struct vkr_pipeline_layout *layout,
++                                 uint32_t set,
++                                 uint32_t write_count,
++                                 const VkWriteDescriptorSet *writes)
++{
++   if (!VKR_VALIDATE(ctx, layout != NULL, rules->command, rules->layout) ||
++       !VKR_VALIDATE(ctx, set < layout->set_count, rules->command, rules->push_set))
++      return false;
++
++   const struct vkr_dsl_meta *meta = layout->metas[set];
++   if (!VKR_VALIDATE(ctx,
++                     meta && (meta->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT),
++                     rules->command, rules->push_layout))
++      return false;
++
++   /* The set of a push is not allocated, and so has no variable binding
++    * (03003).  A write names no set (its dstSet is ignored). */
++   for (uint32_t i = 0; i < write_count; i++) {
++      if (!vkr_validate_write(ctx, rules, meta, 0, &writes[i]))
++         return false;
++   }
++
++   return true;
++}
++
++/* The rule that a copy of one descriptor from a binding to another breaks, or
++ * NULL.  A mutable binding holds the types of its list: a binding of one type
++ * copies to one of the same type (02632), a binding of another type copies to
++ * a mutable one that lists its type (04612), a mutable binding copies to one
++ * of another type only when it can hold that type (04613), and two mutable
++ * bindings only when their lists share a type (04612).  Which type a mutable
++ * descriptor holds at a time is the driver's, so a pair that can be right is
++ * one this accepts. */
++static const char *
++vkr_validate_copy_pair(const struct vkr_dsl_binding *src, const struct vkr_dsl_binding *dst)
++{
++   const bool src_mutable = src->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
++   const bool dst_mutable = dst->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
++
++   if (!src_mutable && !dst_mutable)
++      return src->type == dst->type ? NULL : "VUID-VkCopyDescriptorSet-dstBinding-02632";
++   if (!src_mutable)
++      return vkr_dsl_binding_holds(dst, src->type)
++                ? NULL
++                : "VUID-VkCopyDescriptorSet-dstSet-04612";
++   if (!dst_mutable)
++      return vkr_dsl_binding_holds(src, dst->type)
++                ? NULL
++                : "VUID-VkCopyDescriptorSet-srcSet-04613";
++   return src->mutable_types & dst->mutable_types
++             ? NULL
++             : "VUID-VkCopyDescriptorSet-dstSet-04612";
++}
++
++/* The rule that the copy breaks for the pair of bindings that each of its
++ * descriptors goes between, or NULL.  The ranges fit (00346, 00348).  The two
++ * ranges run on through their bindings at their own pace, so the walk takes
++ * the pairs in turn, each as long as both bindings hold the descriptors. */
++static const char *
++vkr_validate_copy_types(const struct vkr_descriptor_set *src,
++                        uint32_t src_index,
++                        const struct vkr_descriptor_set *dst,
++                        uint32_t dst_index,
++                        const VkCopyDescriptorSet *copy)
++{
++   const char *rule = vkr_validate_copy_pair(&src->meta->bindings[src_index],
++                                             &dst->meta->bindings[dst_index]);
++   if (rule)
++      return rule;
++
++   uint64_t src_skip = copy->srcArrayElement, dst_skip = copy->dstArrayElement;
++   uint64_t left = copy->descriptorCount;
++   while (left) {
++      const struct vkr_dsl_binding *sb = &src->meta->bindings[src_index];
++      const struct vkr_dsl_binding *db = &dst->meta->bindings[dst_index];
++      const uint64_t src_capacity =
++         vkr_validate_binding_capacity(src->meta, src->variable_count, sb);
++      const uint64_t dst_capacity =
++         vkr_validate_binding_capacity(dst->meta, dst->variable_count, db);
++
++      /* an element past the binding is one of the next */
++      if (src_skip >= src_capacity) {
++         if (++src_index >= src->meta->binding_count)
++            break;
++         src_skip -= src_capacity;
++         continue;
++      }
++      if (dst_skip >= dst_capacity) {
++         if (++dst_index >= dst->meta->binding_count)
++            break;
++         dst_skip -= dst_capacity;
++         continue;
++      }
++
++      rule = vkr_validate_copy_pair(sb, db);
++      if (rule)
++         return rule;
++
++      const uint64_t step =
++         MIN3(src_capacity - src_skip, dst_capacity - dst_skip, left);
++      left -= step;
++      src_skip += step;
++      dst_skip += step;
++   }
++
++   return NULL;
++}
++
++static bool
++vkr_validate_copy(struct vkr_context *ctx, const VkCopyDescriptorSet *copy)
++{
++   static const char command[] = "vkUpdateDescriptorSets";
++
++   const struct vkr_descriptor_set *src = vkr_descriptor_set_from_handle(copy->srcSet);
++   const struct vkr_descriptor_set *dst = vkr_descriptor_set_from_handle(copy->dstSet);
++   if (!VKR_VALIDATE(ctx, src != NULL, command, "VUID-VkCopyDescriptorSet-srcSet-parameter") ||
++       !VKR_VALIDATE(ctx, dst != NULL, command, "VUID-VkCopyDescriptorSet-dstSet-parameter"))
++      return false;
++
++   uint32_t src_index, dst_index;
++   const struct vkr_dsl_binding *src_binding =
++      vkr_dsl_meta_find(src->meta, copy->srcBinding, &src_index);
++   const struct vkr_dsl_binding *dst_binding =
++      vkr_dsl_meta_find(dst->meta, copy->dstBinding, &dst_index);
++   if (!VKR_VALIDATE(ctx, src_binding != NULL, command,
++                     "VUID-VkCopyDescriptorSet-srcBinding-00345") ||
++       !VKR_VALIDATE(ctx, dst_binding != NULL, command,
++                     "VUID-VkCopyDescriptorSet-dstBinding-00347") ||
++       !VKR_VALIDATE(ctx,
++                     vkr_validate_descriptor_range(src->meta, src->variable_count, src_index,
++                                                   copy->srcArrayElement,
++                                                   copy->descriptorCount,
++                                                   NULL) == VKR_VALIDATE_RANGE_FITS,
++                     command, "VUID-VkCopyDescriptorSet-srcArrayElement-00346") ||
++       !VKR_VALIDATE(ctx,
++                     vkr_validate_descriptor_range(dst->meta, dst->variable_count, dst_index,
++                                                   copy->dstArrayElement,
++                                                   copy->descriptorCount,
++                                                   NULL) == VKR_VALIDATE_RANGE_FITS,
++                     command, "VUID-VkCopyDescriptorSet-dstArrayElement-00348"))
++      return false;
++
++   const char *rule = vkr_validate_copy_types(src, src_index, dst, dst_index, copy);
++   return VKR_VALIDATE(ctx, rule == NULL, command, rule);
++}
++
++bool
++vkr_validate_update_descriptor_sets(struct vkr_context *ctx,
++                                    uint32_t write_count,
++                                    const VkWriteDescriptorSet *writes,
++                                    uint32_t copy_count,
++                                    const VkCopyDescriptorSet *copies)
++{
++   static const struct vkr_validate_descriptor_rules rules = {
++      .command = "vkUpdateDescriptorSets",
++      .writes = "VUID-vkUpdateDescriptorSets-pDescriptorWrites-06493",
++   };
++
++   for (uint32_t i = 0; i < write_count; i++) {
++      const struct vkr_descriptor_set *set = vkr_descriptor_set_from_handle(writes[i].dstSet);
++
++      if (!VKR_VALIDATE(ctx, set != NULL, rules.command,
++                        "VUID-VkWriteDescriptorSet-dstSet-00320") ||
++          !vkr_validate_write(ctx, &rules, set->meta, set->variable_count, &writes[i]))
++         return false;
++   }
++
++   for (uint32_t i = 0; i < copy_count; i++) {
++      if (!vkr_validate_copy(ctx, &copies[i]))
++         return false;
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index ef03a3b65cc0656a07ea97f1e57f39828f5c2609..f72907215c56719d580cfae1704ed376bff97d48 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -10,6 +10,8 @@
+ 
+ struct vkr_context;
+ struct vkr_image;
++struct vkr_dsl_meta;
++struct vkr_pipeline_layout;
+ 
+ /* The checks of what a guest hands the renderer.
+  *
+@@ -44,11 +46,35 @@ struct vkr_validate_limits {
+    uint32_t max_vertex_input_attribute_offset;
+    uint32_t max_framebuffer_layers;
+    uint32_t max_per_stage_descriptor_input_attachments;
++   /* The most descriptors of a push descriptor set layout. */
++   uint32_t max_push_descriptors;
++   /* The most dynamic buffer descriptors the layouts of a pipeline layout hold
++    * in all.  Each is the greatest of the limits that apply to it: the
++    * specification gives one statement for a device without the update after
++    * bind limits or the maintenance7 ones and another for a device with them,
++    * and the layer does not know which the guest enabled, so it takes the
++    * widest bound, which no valid call exceeds. */
++   uint32_t max_dynamic_uniform_buffers;
++   uint32_t max_dynamic_storage_buffers;
++   /* 0 when the device states no bound on both kinds together. */
++   uint32_t max_dynamic_buffers;
++};
++
++/* The limits of the physical device that are not in VkPhysicalDeviceLimits.
++ * They are read once from the device's properties when the physical device is
++ * made; one the device does not state is 0 (and the dynamic ones are then the
++ * ones of VkPhysicalDeviceLimits). */
++struct vkr_validate_descriptor_limits {
++   uint32_t max_push_descriptors;
++   uint32_t max_dynamic_uniform_buffers;
++   uint32_t max_dynamic_storage_buffers;
++   uint32_t max_dynamic_buffers;
+ };
+ 
+ void
+ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+-                         const VkPhysicalDeviceLimits *device_limits);
++                         const VkPhysicalDeviceLimits *device_limits,
++                         const struct vkr_validate_descriptor_limits *descriptor_limits);
+ 
+ /* Ends the context, after saying once which command and which rule did it.
+  * `command` and `rule` are fixed strings: nothing the guest sent is logged.
+@@ -181,6 +207,7 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+ bool
+ vkr_validate_descriptor_set_layout_create_info(
+    struct vkr_context *ctx,
++   const struct vkr_validate_limits *limits,
+    const char *command,
+    const VkDescriptorSetLayoutCreateInfo *info);
+ 
+@@ -231,10 +258,59 @@ vkr_validate_image_view_create_info(struct vkr_context *ctx,
+                                     const struct vkr_image *image,
+                                     const VkImageViewCreateInfo *info);
+ 
+-/* The per-set counts of a variable descriptor count allocation are as many
+- * as the sets. */
++/* The set layouts of an allocation are valid handles of layouts that a pool
++ * can hand sets of, and the per-set counts of a variable descriptor count
++ * allocation are as many as the sets and no more than their binding holds. */
+ bool
+ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
+                                           const VkDescriptorSetAllocateInfo *info);
+ 
++/* Descriptor sets, in the commands that bind them, push them and write them.
++ * `rules` names the command and the statements of its own structure: the
++ * commands that take their arguments as a structure have statements of
++ * their own, with the same content. */
++
++struct vkr_validate_descriptor_rules {
++   const char *command;
++   const char *first_set; /* firstSet + descriptorSetCount <= setLayoutCount */
++   const char *dynamic_offset_count; /* equal to the dynamic descriptors */
++   const char *set_layout; /* a set matches the layout at its number */
++   const char *layout; /* the layout is a valid handle */
++   const char *push_set; /* set < setLayoutCount */
++   const char *push_layout; /* set is the push descriptor set */
++   const char *writes; /* the pointer of a write's descriptors */
++};
++
++/* A pipeline layout is a valid handle, and every non-null set a command binds
++ * has the dynamic descriptors the layout's slot for it does, and together they
++ * are as many as the offsets the command passes.  Per bound set that is one
++ * load of the set and one of the layout's slot. */
++bool
++vkr_validate_bind_descriptor_sets(struct vkr_context *ctx,
++                                  const struct vkr_validate_descriptor_rules *rules,
++                                  const struct vkr_pipeline_layout *layout,
++                                  uint32_t first_set,
++                                  uint32_t set_count,
++                                  const VkDescriptorSet *sets,
++                                  uint32_t dynamic_offset_count);
++
++/* The set a push writes is the layout's push descriptor set, and each write
++ * names a binding of it and elements within the binding. */
++bool
++vkr_validate_push_descriptor_set(struct vkr_context *ctx,
++                                 const struct vkr_validate_descriptor_rules *rules,
++                                 const struct vkr_pipeline_layout *layout,
++                                 uint32_t set,
++                                 uint32_t write_count,
++                                 const VkWriteDescriptorSet *writes);
++
++/* Each write and each copy of vkUpdateDescriptorSets names a set, a binding of
++ * the set's layout and elements within the binding. */
++bool
++vkr_validate_update_descriptor_sets(struct vkr_context *ctx,
++                                    uint32_t write_count,
++                                    const VkWriteDescriptorSet *writes,
++                                    uint32_t copy_count,
++                                    const VkCopyDescriptorSet *copies);
++
+ #endif /* VKR_VALIDATE_H */

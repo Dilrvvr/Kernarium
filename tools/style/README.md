@@ -10,7 +10,7 @@ Adding eligible source or files covered solely by an existing tree row needs
 no exclusion refresh. After adding an independently excluded generated output
 or a digest record pinning source, or renaming or deleting a listed file, run
 `python3 tools/style/sync-excludes.py --write`. The
-`repository-style-excludes-sync` tooling test checks the manifest and tool
+`repository-style-excludes-sync` tooling shards check the manifest and tool
 projections. The static root EditorConfig supplies editing hints.
 
 `sync-excludes.py --verify-commit <revision>` checks a commit for changes to
@@ -19,6 +19,9 @@ projections. The static root EditorConfig supplies editing hints.
 [AOT artifact](../../docs/architecture.md#ahead-of-time-code), and other
 byte-pinned inputs. `shell-dialects.tsv` gives the dialect of sourced scripts.
 The [lint tools prefix](../../dependencies/README.md) owns the tool versions.
+`scripts/check-formatting.py` lists the validated Xcode builds; the Swift
+formatting and Apple metadata checks fail under another, and
+`repository-environment-portability` refuses a build named anywhere else.
 
 Lint baselines count findings by rule, normalized diagnostic and source
 line. Moving an unchanged finding or renaming its file preserves its
@@ -34,4 +37,8 @@ formatter's output from the parent commit when evaluated under the parent
 directory layout and no changed file adds or alters findings under the child
 layout, while remaining shrink-only otherwise and failing on shallow or grafted
 history. A sweep commit fails lint
-until a follow-up commit records its ID in `.git-blame-ignore-revs`.
+until a follow-up commit records its ID in `.git-blame-ignore-revs`. A sweep's
+re-key result depends only on its two commits, the pinned tools and the checker,
+so `.build/style-cache` keeps it for the next run under those three. The
+checker is the files the process loaded; one saved since reads and writes no
+kept result.

@@ -4,12 +4,12 @@
  * the code runs on. The engines have no processor numbering and report
  * processor 0 of node 0, which agrees with itself the same way.
  *
- * The three are read until RDPID gives the same value on both sides of the
- * other two, so a migration between them cannot tell. R8: 1 if RDTSCP's ECX
- * equals RDPID. R9: 1 if LSL's result does.
+ * The native oracle pins the case to one CPU. R8: 1 if RDTSCP's ECX equals
+ * RDPID. R9: 1 if LSL's result does.
  */
 /* CONFIG
 {
+  "PinCPU": true,
   "RegData": {
     "R8": "0x1",
     "R9": "0x1"

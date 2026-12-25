@@ -322,6 +322,250 @@ void a_change_on_either_page_of_a_unit_retires_it()
 					 std::array<v2::CodeRange, 1>{{{0, ~std::uint64_t{0}}}}) == 1);
 }
 
+/* A live unit is on one context's list and in one bucket of the page index,
+ * and a unit that is dead or not active anywhere is on neither. */
+void require_indexed(const v2::PatchTable &table)
+{
+	require(Walk::linked_both_ways(table));
+	for (UnitId unit = 1; unit <= table.units(); ++unit) {
+		const auto listed = Walk::active_places(table, unit);
+		require(listed <= 1 && Walk::index_places(table, unit) == listed);
+		require(!table.dead(unit) || listed == 0);
+	}
+}
+
+[[nodiscard]] std::size_t change(v2::PatchTable &table, Memory &memory,
+				 unsigned context, std::uint64_t address,
+				 std::uint64_t length = 4)
+{
+	const auto retired = table.retire_overlapping(memory.writer(), context,
+		std::array<v2::CodeRange, 1>{{{address, length}}});
+	require_indexed(table);
+	return retired;
+}
+
+/* A table with many more buckets than the rows have pages, so that a page
+ * looked up in the wrong bucket is not found by a shared one. */
+constexpr std::size_t wide_table = 4096;
+constexpr std::uint64_t page_size = v2::unit_page_bytes;
+constexpr std::uint64_t page_c = 0x5000'0000;
+
+/* A unit is indexed by its first page, and a change to either of the pages
+ * it lies on finds it. */
+void a_change_to_either_page_of_a_unit_finds_it_in_the_index()
+{
+	for (const auto address : {page_c + page_size - 8, page_c + page_size}) {
+		Memory memory;
+		v2::PatchTable table{wide_table, 16, memory.words.data()};
+		const auto a = add(table, memory, 0, 16,
+				   page_c + page_size - 8, 64);
+		activate(table, a);
+		require_indexed(table);
+		require(change(table, memory, 0, address) == 1);
+		require(table.dead(a));
+	}
+	/* A page further on has nothing of it. */
+	Memory memory;
+	v2::PatchTable table{wide_table, 16, memory.words.data()};
+	const auto a = add(table, memory, 0, 16, page_c + page_size - 8, 64);
+	activate(table, a);
+	require(change(table, memory, 0, page_c + 2 * page_size) == 0);
+	require(change(table, memory, 0, page_c - page_size) == 0);
+	require(!table.dead(a));
+}
+
+/* A unit with no extent, or one too long for two pages, is found by a change
+ * anywhere. */
+void a_unit_with_no_extent_is_found_by_every_change()
+{
+	for (const auto span : {std::uint16_t{0}, std::uint16_t{4097}}) {
+		Memory memory;
+		v2::PatchTable table{wide_table, 16, memory.words.data()};
+		const auto a = add(table, memory, 0, 16, pc_a, span);
+		activate(table, a);
+		require_indexed(table);
+		const std::uint64_t address =
+			span == 0 ? page_c : pc_a + page_size;
+		require(change(table, memory, 0, address) == 1);
+		require(table.dead(a));
+	}
+}
+
+/* Two address spaces' units on one page: a change in one retires its own. */
+void a_change_retires_the_units_of_its_own_context()
+{
+	Memory memory;
+	v2::PatchTable table{wide_table, 16, memory.words.data()};
+	const auto a = add(table, memory, 0, 16, pc_a);
+	const auto b = add(table, memory, 32, 16, pc_a);
+	table.activate(a, 0, epoch);
+	table.activate(b, 1, epoch + 1);
+	require_indexed(table);
+	require(change(table, memory, 0, pc_a) == 1);
+	require(table.dead(a) && !table.dead(b));
+	require(change(table, memory, 1, pc_a) == 1);
+	require(table.dead(b));
+}
+
+/* A page emptied by a change holds units again, and a wipe takes a context's
+ * units off the index without retiring them. */
+void a_page_is_filled_again_and_a_wipe_empties_the_index()
+{
+	Memory memory;
+	v2::PatchTable table{wide_table, 16, memory.words.data()};
+	const auto a = add(table, memory, 0, 16, pc_a);
+	const auto b = add(table, memory, 32, 16, pc_a + 0x40);
+	activate(table, a);
+	activate(table, b);
+	require(change(table, memory, 0, pc_a, 0x80) == 2);
+	const auto c = add(table, memory, 64, 16, pc_a);
+	const auto d = add(table, memory, 96, 16, pc_b);
+	activate(table, c);
+	activate(table, d);
+	require_indexed(table);
+	require(change(table, memory, 0, pc_a) == 1);
+	require(table.dead(c) && !table.dead(d));
+
+	table.wipe_context(memory.writer(), 0);
+	require_indexed(table);
+	require(Walk::index_places(table, d) == 0);
+	require(change(table, memory, 0, pc_b) == 0);
+	require(!table.dead(d));
+	table.activate(d, 0, epoch + 1);
+	require(change(table, memory, 0, pc_b) == 1);
+	require(table.dead(d));
+
+	table.reset();
+	const auto e = add(table, memory, 0, 16, pc_a);
+	activate(table, e);
+	require_indexed(table);
+	require(change(table, memory, 0, pc_a) == 1);
+}
+
+/* A change of more pages than are looked up walks the context's units: the
+ * ones inside it are retired and the ones outside it are not. */
+void a_change_of_many_pages_walks_the_contexts_units()
+{
+	Memory memory;
+	v2::PatchTable table{wide_table, 16, memory.words.data()};
+	const auto first = add(table, memory, 0, 16, page_c);
+	const auto middle = add(table, memory, 32, 16, page_c + 40 * page_size);
+	const auto last = add(table, memory, 64, 16, page_c + 99 * page_size);
+	const auto outside = add(table, memory, 96, 16, page_c + 100 * page_size);
+	for (const auto unit : {first, middle, last, outside})
+		activate(table, unit);
+	require(change(table, memory, 0, page_c, 100 * page_size) == 3);
+	require(table.dead(first) && table.dead(middle) && table.dead(last));
+	require(!table.dead(outside));
+}
+
+/* Against a plain walk of the units: whatever is activated, changed, wiped
+ * and reset, a change retires exactly the units its ranges cover. */
+void the_index_retires_what_a_walk_of_the_units_would()
+{
+	Memory memory;
+	v2::PatchTable table{256, 16, memory.words.data()};
+	std::uint64_t state = 0x2545'f491'4f6c'dd1dULL;
+	const auto next = [&](std::uint64_t bound) {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		return state % bound;
+	};
+	struct Model final {
+		std::uint64_t address;
+		std::uint16_t span;
+		int context;
+		bool dead;
+	};
+	std::vector<Model> units;
+	std::size_t words = 0;
+	std::uint64_t epochs[3] = {1, 2, 3};
+	const auto pick = [&]() -> std::uint64_t {
+		return page_c + next(6) * page_size + 4 * next(1024);
+	};
+	for (unsigned step = 0; step < 20000; ++step) {
+		switch (next(8)) {
+		case 0:
+		case 1: {
+			if (units.size() >= 200 || words + 4 > memory.words.size())
+				break;
+			const auto address = pick();
+			const auto span = static_cast<std::uint16_t>(
+				next(16) == 0 ? 0 : 4 * (1 + next(64)));
+			const auto unit = add(table, memory, words, 4, address,
+					      span);
+			require(unit == units.size() + 1);
+			words += 4;
+			units.push_back({address, span, -1, false});
+			break;
+		}
+		case 2:
+		case 3: {
+			if (units.empty())
+				break;
+			const auto item = next(units.size());
+			const auto context = static_cast<int>(next(3));
+			const auto unit = static_cast<UnitId>(item + 1);
+			auto &model = units[item];
+			const bool listed = table.activate(unit,
+				static_cast<unsigned>(context),
+				epochs[context]);
+			require(listed == (!model.dead &&
+				(model.context < 0 || model.context == context)));
+			if (listed)
+				model.context = context;
+			break;
+		}
+		case 4:
+		case 5: {
+			const auto context = static_cast<int>(next(3));
+			const auto address = pick();
+			const std::uint64_t length = next(10) == 0 ?
+				1 + next(80) * page_size : 4 * (1 + next(8));
+			std::size_t expected = 0;
+			for (auto &model : units) {
+				if (model.dead || model.context != context)
+					continue;
+				if (model.span != 0 &&
+				    !(address < model.address + model.span &&
+				      address + length > model.address))
+					continue;
+				model.dead = true;
+				model.context = -1;
+				++expected;
+			}
+			require(change(table, memory,
+				static_cast<unsigned>(context), address,
+				length) == expected);
+			break;
+		}
+		case 6: {
+			const auto context = static_cast<int>(next(3));
+			table.wipe_context(memory.writer(),
+					   static_cast<unsigned>(context));
+			for (auto &model : units)
+				if (model.context == context)
+					model.context = -1;
+			epochs[context] += 3;
+			break;
+		}
+		default:
+			if (next(64) == 0) {
+				table.reset();
+				units.clear();
+				words = 0;
+			}
+			break;
+		}
+		if (step % 97 == 0)
+			require_indexed(table);
+		for (std::size_t item = 0; item < units.size(); ++item)
+			require(table.dead(static_cast<UnitId>(item + 1)) ==
+				units[item].dead);
+	}
+}
+
 /* What a link needs: both ends active in the epoch, one mode, and a target
  * within the reach of `b`. What the target needs of the dispatch that ran its
  * source (the vectors, the FP environment) is no condition: the target tests
@@ -626,6 +870,12 @@ int main(int argc, char **argv)
 	ROW(an_edge_is_reserved_before_the_word_is_written);
 	ROW(a_wipe_restores_every_patch_of_its_context_only);
 	ROW(a_change_on_either_page_of_a_unit_retires_it);
+	ROW(a_change_to_either_page_of_a_unit_finds_it_in_the_index);
+	ROW(a_unit_with_no_extent_is_found_by_every_change);
+	ROW(a_change_retires_the_units_of_its_own_context);
+	ROW(a_page_is_filled_again_and_a_wipe_empties_the_index);
+	ROW(a_change_of_many_pages_walks_the_contexts_units);
+	ROW(the_index_retires_what_a_walk_of_the_units_would);
 	ROW(a_link_is_made_only_between_units_that_may_chain);
 	ROW(a_target_beyond_the_reach_of_b_stays_unlinked);
 	ROW(a_unit_is_found_by_an_address_in_its_code);

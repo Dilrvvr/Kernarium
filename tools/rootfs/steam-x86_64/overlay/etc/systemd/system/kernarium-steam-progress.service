@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [Unit]
 Description=Publish Steam startup milestones to the console
+# Quick phase changes start this service many times in a few seconds. The default limit of five
+# starts in ten seconds would stop it, and with it the readiness record.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

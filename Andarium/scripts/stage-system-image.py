@@ -60,12 +60,15 @@ for _tools in (
     ROOT / "kernel/common/artifacts",
     ROOT / "android/lineage-24/tools",
     ROOT / "tools/aot",
+    ROOT / "tools/graphics-recording",
     Path(__file__).resolve().parent,
 ):
     if str(_tools) not in sys.path:
         sys.path.insert(0, str(_tools))
+import android_image  # noqa: E402
 import contract_checks  # noqa: E402
 import magisk_image  # noqa: E402
+import recording_contract  # noqa: E402
 import runtime_release_identity  # noqa: E402
 
 MANIFEST = "release-manifest.json"
@@ -160,8 +163,12 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def check_release(release: Path, manifest: dict, accepted: dict[str, str] | None) -> None:
-    """Checks the release against its manifest and layout; raises StageError."""
+def check_release(
+    release: Path, manifest: dict, accepted: dict[str, str] | None
+) -> dict[str, str] | None:
+    """Checks the release against its manifest and layout; raises StageError.
+    Returns the partition record to check on the staged disk, None for a release
+    of a schema without one."""
     if manifest.get("acceptance") != "accepted":
         raise StageError("the release is not accepted")
     android = manifest.get("android")
@@ -201,6 +208,19 @@ def check_release(release: Path, manifest: dict, accepted: dict[str, str] | None
             raise StageError(f"{relative} does not match the size in the manifest")
 
     check_layout(release)
+    # The accepted descriptor, where there is one, binds the record of every
+    # partition; without it the manifest's own record is what the disk must match.
+    if accepted is None:
+        return android_image.manifest_partition_record(manifest, StageError)
+    return android_image.check_accepted_record(accepted, manifest, StageError)
+
+
+def verify_partitions(staged: Path, record: dict[str, str]) -> None:
+    """Every partition of the staged disk hashes to the recorded digest: the layout
+    states the record's, and ubd-disk.py hashes each partition against the layout."""
+    layout = (staged / PARTITION_LAYOUT).read_bytes()
+    android_image.check_layout_record(layout, record, StageError)
+    verify_disk_hashes(staged)
 
 
 def check_layout(release: Path, read=read_json, hash_disk: bool = True) -> dict:
@@ -448,6 +468,12 @@ def verify_staged_disk(staged: Path, recorded: str | None) -> str:
     digest = layout["system_disk"]["sha256"]
     if recorded is not None and recorded != digest:
         raise StageError("the system disk does not match the sha256 the proof's producer recorded")
+    verify_disk_hashes(staged)
+    return digest
+
+
+def verify_disk_hashes(staged: Path) -> None:
+    """The staged disk's GPT and every partition's sha256 against its layout."""
     verified = subprocess.run(
         [
             sys.executable,
@@ -470,7 +496,6 @@ def verify_staged_disk(staged: Path, recorded: str | None) -> str:
         raise StageError(
             f"the system disk does not match its partition layout: {detail[-1] if detail else 'no reason given'}"
         )
-    return digest
 
 
 def seal_proof(staged: dict, original_sha256: str, recorded: str | None):
@@ -574,6 +599,34 @@ def copy(source: Path, destination: Path) -> None:
         shutil.copyfile(source, destination)
 
 
+def accepted_recording(
+    release_id: str, descriptor: Path, install_root: Path
+) -> tuple[bytes | None, str | None]:
+    """The recording of the release's graphics programs to stage, when the tracked
+    descriptor accepts one for it: the installed file, which must be the accepted
+    one. Returns the bytes, and a note where the descriptor names the release but
+    no file is installed, so the application starts without preparing them."""
+    if not os.path.lexists(descriptor):
+        return None, None
+    try:
+        accepted = recording_contract.descriptor_of(
+            contract_checks.parse_assignments(descriptor, StageError)
+        )
+        if accepted.release_id != release_id:
+            return None, None
+        installed = recording_contract.installed_path(install_root, release_id)
+    except recording_contract.RecordingError as error:
+        raise StageError(f"{descriptor}: {error}") from error
+    if not os.path.lexists(installed):
+        return None, f"no recording of the graphics programs is installed at {installed}"
+    data = magisk_image.read_file(
+        installed, recording_contract.MAX_BYTES, "the graphics recording", StageError
+    )
+    if recording_contract.sha256_of(data) != accepted.sha256:
+        raise StageError(f"{installed} is not the recording {descriptor} accepted")
+    return data, None
+
+
 def stage(
     release: Path,
     output: Path,
@@ -581,13 +634,16 @@ def stage(
     extra: list[str] = (),
     check=None,
     seal=None,
+    recording: bytes | None = None,
 ) -> None:
     """Stages the release's files and the `extra` ones (its root files, only at their
     two canonical paths); `manifest` stands for the manifest's bytes. The staged
     copy is checked before it replaces the output: its root files verify, `seal`,
     given the staged directory, returns the manifest's final bytes (it verifies
     the staged files first, so what is verified is what is published), and
-    `check`, given the staged directory, does not raise."""
+    `check`, given the staged directory, does not raise. `recording`, the
+    accepted recording of the release's graphics programs, is staged beside
+    them."""
     for relative in extra:
         if not is_root_destination(relative):
             raise StageError(f"{relative} is not a root file destination")
@@ -601,6 +657,8 @@ def stage(
             else:
                 magisk_image.real_path_below(release, relative, StageError)
                 copy(release / relative, scratch / relative)
+        if recording is not None:
+            (scratch / recording_contract.STAGED_NAME).write_bytes(recording)
         if extra:
             try:
                 verify_root_files(scratch)
@@ -699,11 +757,21 @@ def main(argv: list[str] | None = None) -> int:
         "--acceptance", type=Path, default=DEFAULT_ACCEPTANCE, help=argparse.SUPPRESS
     )
     parser.add_argument("--releases", type=Path, default=DEFAULT_RELEASES, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--recording-descriptor",
+        type=Path,
+        default=ROOT / recording_contract.DESCRIPTOR,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument("--recording-root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
 
     notes: list[str] = []
     root_files: list[str] = []
     seal = None
+    record = None
+    recording = None
+    recording_note = None
     try:
         accepted = None
         release = arguments.release
@@ -719,7 +787,7 @@ def main(argv: list[str] | None = None) -> int:
             raise StageError(f"the Android release is not installed: {release}")
         check_release_directories(release)
         manifest_bytes = read_manifest(release)
-        manifest = parse_object(manifest_bytes, MANIFEST)
+        manifest = parse_object(manifest_bytes, MANIFEST, strict=True)
         is_proof = manifest.get("acceptance") == UNSIGNED_PROOF
         staged_manifest = manifest_bytes
         if arguments.unsigned_proof:
@@ -729,7 +797,6 @@ def main(argv: list[str] | None = None) -> int:
                     f"{manifest.get('acceptance')!r}: stage an accepted release without it"
                 )
             line = tracked_line(arguments.acceptance, IMAGE_METADATA, KERNEL_DESCRIPTOR)
-            manifest = parse_object(manifest_bytes, MANIFEST, strict=True)
             staged = check_proof(release, manifest, line)
             staged_manifest = (json.dumps(staged, indent=2, sort_keys=True) + "\n").encode("utf-8")
             seal = seal_proof(
@@ -743,15 +810,22 @@ def main(argv: list[str] | None = None) -> int:
                 "pass --unsigned-proof (a Release archive refuses it)"
             )
         else:
-            check_release(release, manifest, accepted)
+            record = check_release(release, manifest, accepted)
         root_files = check_root(release, manifest)
-        check = None
-        if arguments.aot_artifact is not None:
+        if not is_proof:
+            recording, recording_note = accepted_recording(
+                manifest.get("release_id"),
+                arguments.recording_descriptor,
+                arguments.recording_root,
+            )
 
-            def check(staged_directory: Path, artifact: Path = arguments.aot_artifact) -> None:
+        def check(staged_directory: Path, artifact: Path | None = arguments.aot_artifact) -> None:
+            if record is not None:
+                verify_partitions(staged_directory, record)
+            if artifact is not None:
                 check_aot_artifact(artifact, staged_directory)
 
-        stage(release, arguments.output, staged_manifest, root_files, check, seal)
+        stage(release, arguments.output, staged_manifest, root_files, check, seal, recording)
         if seal is not None:
             notes = proof_notes(manifest, staged)
             if root_files:
@@ -761,6 +835,8 @@ def main(argv: list[str] | None = None) -> int:
     except StageError as error:
         fail(str(error))
     with_root = " with Magisk root files" if root_files else ""
+    if recording_note:
+        print(recording_note)
     if notes:
         print(
             f"staged UNSIGNED PROOF {manifest['product_family']} {manifest['release_id']}{with_root}: {arguments.output}"

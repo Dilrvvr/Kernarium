@@ -8,9 +8,11 @@ sealed image and the inventories they share. The publisher checks that the build
 consumed exactly the tracked inputs of this commit, hashes the chosen image once
 as it stages it and holds that digest against the candidate's sums and the audit
 receipt, composes `release-manifest.json` (a candidate, with the digest of every
-payload), and verifies the result before it publishes the directory with one
-rename. Nothing here accepts the release: that is the descriptor's change
-(`accept-release.py --print-acceptance`).
+payload and the packages whose licence is still pending review), and verifies
+the result before it publishes the directory with one rename. Nothing here
+accepts the release: that is the descriptor's change
+(`accept-release.py --print-acceptance`), which refuses a release with a pending
+licence.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import graphics_inputs  # noqa: E402
+import rebuilt_packages  # noqa: E402
 import image_release as release  # noqa: E402
 from image_release import fail, release_inputs  # noqa: E402
 import steam_inputs  # noqa: E402
@@ -116,19 +120,28 @@ def check_provenance(provenance: dict, repository: Path) -> None:
         if provenance.get(key) != value:
             fail(f"the image was built from another lock: {key} differs from {release.LOCK}")
     check_build_inputs(provenance, repository)
-    graphics = provenance.get("vulkan_runtime")
-    if not isinstance(graphics, dict) or not isinstance(graphics.get("mesa"), dict):
-        fail("the provenance records no guest graphics runtime")
-    if not isinstance(provenance.get("vulkan_runtime_receipt_sha256"), str):
-        fail("the provenance records no guest graphics receipt")
-    if graphics.get("source_receipt_sha256") != provenance["vulkan_runtime_receipt_sha256"]:
-        fail("the installed graphics runtime was not staged from the receipt the build supplied")
+    release.check_graphics_records(provenance, repository)
+    try:
+        graphics_inputs.check_provenance(provenance)
+    except graphics_inputs.BindingError as failure:
+        fail(str(failure))
     built = provenance.get("graphics_sources")
     if not isinstance(built, list):
         fail("the provenance records no graphics sources")
-    pins = steam_inputs.graphics_identity_errors(graphics, built, vulkan=repository / "tools/rootfs/vulkan")
-    if pins:
-        fail("the guest graphics runtime was not built from the pinned sources: " + "; ".join(pins[:3]))
+    for key, _ in release.GRAPHICS_RECORDS:
+        pins = steam_inputs.graphics_identity_errors(provenance[key], built, vulkan=repository / "tools/rootfs/vulkan")
+        if pins:
+            fail("the guest graphics runtime was not built from the pinned sources: " + "; ".join(pins[:3]))
+    table = repository / release.PRODUCER / "metadata/rebuilt-packages.tsv"
+    if table.is_file():
+        try:
+            errors = rebuilt_packages.record_errors(provenance.get(rebuilt_packages.PROVENANCE_KEY),
+                                                    rebuilt_packages.read_table(table),
+                                                    rebuilt_packages.table_digest(table))
+        except (OSError, ValueError, RuntimeError) as error:
+            fail(f"cannot read the image's package table: {error}")
+        if errors:
+            fail("the image's own packages do not hold for this commit's table: " + "; ".join(errors[:3]))
     if any(key.startswith("steam_installer") for key in provenance):
         fail("current provenance records a bundled installer")
 
@@ -206,19 +219,20 @@ def payload_record(path: Path, role: str, file_format: str, relative: str, diges
 
 
 def compose(system: dict, variant: str, release_id: str, repository: Path, outer_revision: str,
-            provenance: dict, builder: dict, tracked: dict, published_at: str) -> dict:
+            provenance: dict, builder: dict, tracked: dict, published_at: str,
+            pending: list[str]) -> dict:
     level, cluster = release.VARIANTS[variant]
     lock = json.loads((repository / release.LOCK).read_text(encoding="utf-8"))
     graphics = provenance["vulkan_runtime"]["mesa"]
     options = [
-        "pinned Debian snapshot",
+        "pinned Arch Linux Archive snapshot",
         "guest graphics runtime built from the pinned sources",
         "client downloaded onto the data disk at first start",
         f"zstd level {level}, {cluster}-byte clusters",
     ]
     return {
         "schema_version": release.SCHEMA_VERSION,
-        "pending_licences": [],
+        "pending_licences": pending,
         "release_id": release_id,
         "directory_name": release.DIRECTORY_PREFIX + release_id,
         "product_family": release.PRODUCT_FAMILY,
@@ -234,8 +248,7 @@ def compose(system: dict, variant: str, release_id: str, repository: Path, outer
             "system": system,
         },
         "source": {
-            "debian_snapshot": lock["debian_snapshot"],
-            "debian_security_snapshot": lock["debian_security_snapshot"],
+            "arch_snapshot": lock["arch_snapshot"],
             "lock_sha256": tracked["source"]["lock_sha256"],
             "guest_graphics": {
                 "sources_sha256": lock["guest_graphics_sources_sha256"],
@@ -274,7 +287,9 @@ def publish(candidate: Path, variant: str, release_id: str, release_root: Path,
     candidate_manifest = release.require_exact_keys(
         read_json(candidate / release.licences.CANDIDATE_MANIFEST, "the candidate manifest"),
         {"pending_licences"}, "candidate manifest")
-    release.require_no_pending_licences(candidate_manifest)
+    # The candidate lists the packages whose licence awaits review; the release carries them as pending and
+    # verification checks the list against the licence inventory's rows.
+    pending = release.pending_licences(candidate_manifest["pending_licences"], schema=release.SCHEMA_VERSION)
     provenance = read_json(candidate / "common/provenance.json", "the candidate's provenance")
     builder = read_json(candidate / "common/builder.json", "the candidate's builder record")
     check_provenance(provenance, repository)
@@ -301,7 +316,7 @@ def publish(candidate: Path, variant: str, release_id: str, release_root: Path,
             copy_regular(candidate / source, staging / published)
         copy_regular(receipt, staging / "inventory/image-audit.json")
         manifest = compose({"sha256": image_sha256, "size": image_size}, variant, release_id, repository,
-                           outer_revision, provenance, builder, tracked, published_at)
+                           outer_revision, provenance, builder, tracked, published_at, pending)
         for relative, (role, file_format) in sorted(release.PAYLOADS.items()):
             manifest["inventory"].append(payload_record(
                 staging / relative, role, file_format, relative,
@@ -335,6 +350,10 @@ def main(argv: list[str] | None = None) -> int:
     destination = publish(arguments.candidate.resolve(), arguments.variant, arguments.release_id,
                           release_root, repository, kernel_descriptor=arguments.kernel_descriptor)
     print(f"published Deckarium image release: {destination}")
+    pending = release.load_manifest(destination)["pending_licences"]
+    if pending:
+        print(f"{len(pending)} package licence{'s' if len(pending) != 1 else ''} pending review "
+              "(the manifest names them): accepting this release needs none")
     return 0
 
 

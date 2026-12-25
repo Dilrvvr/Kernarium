@@ -538,6 +538,18 @@ public struct InstanceFiles: Sendable {
     /// that ended before the kernel ran, is still the first when the guest
     /// starts again. A guest an earlier version made has none, and is past it.
     public static let firstBootMarker = "first-boot-pending"
+    /// Present from the guest's Set Up until the command that gives it the
+    /// default speech engine was sent (`SpeechDefaultWrite`). Only Set Up
+    /// writes it, so a guest an earlier version set up has none and keeps the
+    /// engine it has. Named like the identity's files, so that every version's
+    /// erase and new data disk, which delete by that prefix, take it with them.
+    public static let speechDefaultMarker = "identity.json.speech-default-pending"
+    /// An empty file that says Android's speech engine paired with the app in a run of this guest's data: a hint
+    /// that lets the next run load the speech engine while the guest boots (`SpeechBridge`). A run reads it once
+    /// and removes it, a pairing writes it again, and the loss of the engine's connection removes it. A guest that
+    /// no longer uses the engine therefore costs one start that loads it for nothing. Named like the identity's files, so that an erase and a new data disk take it with them; a restore of
+    /// the data removes it, as the data it describes is gone.
+    public static let speechUsedMarker = "identity.json.speech-used"
     /// The installation's serial number and eth0 address, which the runtime
     /// makes beside the data disk (`darwin/device/block/android_identity.hpp`
     /// owns the file). It belongs to the data disk's life: an update, a resize,
@@ -545,12 +557,6 @@ public struct InstanceFiles: Sendable {
     /// erase deletes it, so the next installation gets values of its own. The
     /// temporary name a write of it uses starts with the same text.
     public static let identityFile = "identity.json"
-    /// The installation's Bluetooth address and salt, in a file of their own
-    /// beside the identity file, which earlier versions read and never find
-    /// changed for them. Its name starts with the identity file's, so every
-    /// deletion of the identity by that prefix (an erase, a new data disk)
-    /// deletes it, and so does a write of it that was cut short.
-    public static let bluetoothFile = "identity.json.bluetooth"
     /// What the text message bar owes the person about a message whose outcome
     /// was not yet shown (`TextMessageNotice`). It belongs to the data disk's
     /// inbox: an erase and a new data disk delete it, since there is no inbox
@@ -575,8 +581,41 @@ public struct InstanceFiles: Sendable {
     public var firstBoot: URL { directory.appendingPathComponent(Self.firstBootMarker) }
     /// Whether the guest's first Android boot has not been seen to complete.
     public var firstBootPending: Bool { FileManager.default.fileExists(atPath: firstBoot.path) }
+    public var speechDefault: URL { directory.appendingPathComponent(Self.speechDefaultMarker) }
+    /// Whether this guest is still to get its default speech engine.
+    public var speechDefaultPending: Bool { FileManager.default.fileExists(atPath: speechDefault.path) }
+    /// Set Up's mark that the guest is owed the default speech engine.
+    func oweSpeechDefault() throws {
+        try io.write(Data(), speechDefault)
+    }
+    /// Removes the marker so that it stays removed. What it is removed for is
+    /// done only after this returns: a failure means never, not twice.
+    public func takeSpeechDefault() throws {
+        try io.remove(speechDefault)
+        try io.flush(directory)
+    }
+    public var speechUsed: URL { directory.appendingPathComponent(Self.speechUsedMarker) }
+    /// Whether Android's speech engine paired in an earlier run of this guest's data. A hint, not a promise.
+    public var speechUsedBefore: Bool { FileManager.default.fileExists(atPath: speechUsed.path) }
+    /// Reads the hint and removes it, once per run. It counts only if it was removed: a hint that cannot be removed
+    /// would come back at every start, so it counts for nothing.
+    @discardableResult
+    public func takeSpeechUsed() -> Bool {
+        guard speechUsedBefore else { return false }
+        do { try io.remove(speechUsed) } catch { return false }
+        return true
+    }
+    /// Writes the hint: the engine paired in this run. Best effort; without it the next run starts cold, which the
+    /// guest's wait for a cold start covers.
+    public func noteSpeechUsed() {
+        try? io.write(Data(), speechUsed)
+    }
+    /// Removes the hint: what it said no longer holds, because the data was replaced by an older copy or the
+    /// engine's connection ended.
+    public func forgetSpeechUsed() {
+        try? io.remove(speechUsed)
+    }
     public var identity: URL { directory.appendingPathComponent(Self.identityFile) }
-    public var bluetooth: URL { directory.appendingPathComponent(Self.bluetoothFile) }
     /// The user's snapshots of the data (`SnapshotStore`), which an erase
     /// deletes with the rest.
     public var snapshots: URL { directory.appendingPathComponent(SnapshotStore.directoryName, isDirectory: true) }
@@ -655,19 +694,29 @@ public struct InstanceFiles: Sendable {
     /// An APFS clone renamed over `destination`: instant, it costs only the
     /// blocks that diverge, and a failure leaves `destination` as it was. The
     /// update's snapshot and the user's snapshots (`SnapshotStore`) share it.
-    static func clone(_ source: URL, to destination: URL) throws {
+    static func clone(
+        _ source: URL, to destination: URL, using io: SnapshotFileOperations = .live
+    ) throws {
         let temporary = destination.appendingPathExtension("tmp")
         try? FileManager.default.removeItem(at: temporary)
         do {
-            try CloneFile.clone(source, to: temporary)
+            try io.clone(source, temporary)
         } catch let failure as CloneFile.Failure {
-            throw InstanceError.cannotClone(String(cString: strerror(failure.code)))
+            throw cloneError(failure)
         }
-        guard rename(temporary.path, destination.path) == 0 else {
-            let message = String(cString: strerror(errno))
+        do {
+            try io.rename(temporary, destination)
+        } catch let failure as POSIXError {
             try? FileManager.default.removeItem(at: temporary)
-            throw InstanceError.cannotClone(message)
+            throw cloneError(CloneFile.Failure(code: failure.code.rawValue))
         }
+    }
+
+    /// What a failed clone of the data is: a full volume is not one that cannot
+    /// clone, and keeps its number for whoever words it (`isOutOfSpace`).
+    static func cloneError(_ failure: CloneFile.Failure) -> any Error {
+        failure.code == ENOSPC || failure.code == EDQUOT
+            ? failure : InstanceError.cannotClone(String(cString: strerror(failure.code)))
     }
 
     public static func timestamp(_ date: Date = Date()) -> String {
@@ -775,6 +824,7 @@ public struct InstanceFiles: Sendable {
             // The data it puts back may hold partial files of earlier runs.
             try PartialSweepLedger.markOwed(in: directory)
             try Self.clone(snapshot, to: data)
+            forgetSpeechUsed()
             var restored = InstanceState(
                 dataLayout: pending.from.dataLayout, releaseID: pending.from.releaseID,
                 buildFingerprint: pending.from.buildFingerprint, buildIncremental: pending.from.buildIncremental,
@@ -796,9 +846,10 @@ public struct InstanceFiles: Sendable {
             try requireNoDisk()
             try removeForNewGuest(data)
             // A disk made at the next start is a new installation, whatever
-            // identity an earlier one left beside it.
+            // identity an earlier one left beside it. The speech marker is
+            // Set Up's and is kept for the guest's first start.
             for entry in (try? io.list(directory)) ?? []
-            where entry.hasPrefix(Self.identityFile) {
+            where entry.hasPrefix(Self.identityFile) && entry != Self.speechDefaultMarker {
                 try removeForNewGuest(directory.appendingPathComponent(entry))
             }
             // And no inbox: a notice about a message of the old disk is no longer true.

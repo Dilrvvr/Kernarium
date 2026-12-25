@@ -22,6 +22,14 @@ struct SessionView: View {
     /// Android's own volume panel, shown after a volume key press.
     @State private var volumePanel = false
     @State private var volumeToken = 0
+    /// `-keyBarVolumeDrops YES`: the mock drops volume keys as Android does while nothing plays
+    /// (`KeyBarSlidePacer`): a key that finds the panel hidden only shows it, and so does every key of
+    /// the half second that follows.
+    private let dropsVolumeKeys = UserDefaults.standard.bool(forKey: "keyBarVolumeDrops")
+    /// `-keyBarAndroidPlays YES`: the app is told that something plays in Android (the mock's keys drop as above
+    /// all the same, so a slide shows by its level which way it sent its steps).
+    private let somethingPlays = UserDefaults.standard.bool(forKey: "keyBarAndroidPlays")
+    @State private var volumeKeysDroppedUntil: ContinuousClock.Instant?
     @State private var recovery = RecoveryState()
     @State private var prepared = false
 
@@ -29,25 +37,25 @@ struct SessionView: View {
         @Bindable var model = model
         let guestModel = model.guest ?? Guest.fresh(on: model.host)
         content(guestModel: guestModel)
-        // The text message bar, over the guest and above the keyboard.
-        .overlay(alignment: .bottom) { TextMessageBarOverlay() }
-        .statusBarHidden(true)
-        // The system honours the bottom edge's deferral only while the home
-        // indicator is visible: with it hidden, one swipe goes Home.
-        .persistentSystemOverlays(.visible)
-        .sessionSettings(isPresented: $settings, large: model.sessionPreset.settingsLarge, model: model)
-        // The screen over the session says why the guest is paused, and a
-        // sheet would cover it.
-        .onChange(of: model.spacePause != nil) { _, paused in
-            if paused { settings = false }
-        }
-        .onAppear(perform: prepare)
-        .task {
-            while !Task.isCancelled {
-                model.session.readout.tick(memoryMiB: guestModel.memoryMiB)
-                try? await Task.sleep(for: .seconds(1))
+            // The text message bar, over the guest and above the keyboard.
+            .overlay(alignment: .bottom) { TextMessageBarOverlay() }
+            .statusBarHidden(true)
+            // The system honours the bottom edge's deferral only while the home
+            // indicator is visible: with it hidden, one swipe goes Home.
+            .persistentSystemOverlays(.visible)
+            .sessionSettings(isPresented: $settings, large: model.sessionPreset.settingsLarge, model: model)
+            // The screen over the session says why the guest is paused, and a
+            // sheet would cover it.
+            .onChange(of: model.spacePause != nil) { _, paused in
+                if paused { settings = false }
             }
-        }
+            .onAppear(perform: prepare)
+            .task {
+                while !Task.isCancelled {
+                    model.session.readout.tick(memoryMiB: guestModel.memoryMiB)
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
     }
 
     private var keyActions: SideKeyActions {
@@ -55,7 +63,9 @@ struct SessionView: View {
             power: pressPower, powerHold: holdPower,
             volumeUp: { pressVolume(up: true) }, volumeDown: { pressVolume(up: false) },
             back: pressBack, home: pressHome,
-            settings: { settings = true }
+            settings: { settings = true },
+            overview: {},
+            androidPlays: { somethingPlays }
         )
     }
 
@@ -73,10 +83,12 @@ struct SessionView: View {
                     guest
                         .frame(width: plan.guest.width, height: plan.guest.height)
                         .clipped()
-                        .guestScreenAccessibility(model.session.reader, edge: model.session.keysEdge, offered: model.offersScreenReader)
+                        .guestScreenAccessibility(model)
                         // As on the device, a touch on the guest closes the keys
                         // and still reaches the guest.
-                        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() }
+                        )
                         .offset(x: plan.guest.minX - origin.x, y: plan.guest.minY - origin.y)
                     FoldSessionOverlay(
                         plan: plan, mode: mode, lit: screen != .off, actions: keyActions,
@@ -96,34 +108,49 @@ struct SessionView: View {
                     // The keyboard of the text message bar leaves the guest still.
                     .ignoresSafeArea(.keyboard)
                     .clipped()
-                    .guestScreenAccessibility(model.session.reader, edge: model.session.keysEdge, offered: model.offersScreenReader)
+                    .guestScreenAccessibility(model)
                     // As on the device, a touch on the guest closes the keys and
                     // still reaches the guest.
-                    .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() }
+                    )
+                    // Android's screen gives way to the key bar, as the device's does.
+                    .padding(.bottom, model.keyBarGivesRoom ? KeyBar.room(pad: model.keyBarPad) : 0)
             }
-            .overlay(alignment: .top) {
-                if model.session.showStats {
+            .overlay {
+                SessionHud {
                     StatsPill(
                         readout: model.session.readout, memoryMiB: guestModel.memoryMiB, recovery: mode == .recovery,
                         jit: model.runOnJit)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift))
-                        .allowsHitTesting(false)
+                } notices: {
+                    // The study screens draw the notices themselves (`NoticeStudy.swift`).
+                    switch NoticeStudy.current {
+                    case .notices: NoticeStudyColumn()
+                    case nil: SessionNoticesOverlay()
+                    }
                 }
             }
-            .overlay(alignment: .top) {
-                // The study screens draw the notices themselves (`NoticeStudy.swift`).
-                switch NoticeStudy.current {
-                case .notices: NoticeStudyColumn()
-                case nil: SessionNoticesOverlay()
+            .overlay { UprightPasteCard() }
+            .overlay {
+                if !model.keyBarShown {
+                    SideKeysOverlay(
+                        mode: mode, lit: screen != .off,
+                        open: $model.session.sideKeysOpen, leading: model.sessionPreset.leftEdge,
+                        tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)),
+                        actions: keyActions
+                    )
                 }
             }
             .overlay {
-                SideKeysOverlay(
-                    mode: mode, lit: screen != .off,
-                    open: $model.session.sideKeysOpen, leading: model.sessionPreset.leftEdge,
-                    tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: keyActions
-                )
+                // While VoiceOver runs, and for the rest of a run it has run in, the key bar
+                // replaces the side keys. VoiceOver's order is Android's screen, then the bar.
+                if model.keyBarShown {
+                    SideKeysBar(
+                        recovery: mode == .recovery, actions: keyActions,
+                        volume: mode == .recovery ? nil : model.keyBarVolumeChannel()
+                    )
+                    .accessibilitySortPriority(0)
+                }
             }
         }
     }
@@ -145,7 +172,9 @@ struct SessionView: View {
             } else {
                 switch screen {
                 case .home:
-                    if let mock = NoticeMockScreen.stored {
+                    if let faceID = FaceIDPreview.androidScreen {
+                        faceID.view
+                    } else if let mock = NoticeMockScreen.stored {
                         mock.view
                     } else {
                         GuestHomeScreen(onSearch: { withAnimation(.easeOut(duration: 0.2)) { screen = .search } })
@@ -202,8 +231,9 @@ struct SessionView: View {
         // Android answers with its own volume panel, which it hides again
         // after a moment; while its screen is off, it changes the volume
         // without one.
+        let dropped = androidDropsTheVolumeKey()
         withAnimation(.snappy) {
-            volume = min(15, max(0, volume + (up ? 1 : -1)))
+            if !dropped { volume = min(15, max(0, volume + (up ? 1 : -1))) }
             if screen != .off { volumePanel = true }
         }
         volumeToken += 1
@@ -212,6 +242,12 @@ struct SessionView: View {
             try? await Task.sleep(for: .seconds(2.5))
             if token == volumeToken { withAnimation(.easeOut(duration: 0.25)) { volumePanel = false } }
         }
+    }
+
+    private func androidDropsTheVolumeKey() -> Bool {
+        guard dropsVolumeKeys, screen != .off else { return false }
+        if !volumePanel { volumeKeysDroppedUntil = .now.advanced(by: .milliseconds(500)) }
+        return volumeKeysDroppedUntil.map { .now < $0 } ?? false
     }
 
     /// Android's Back: closes what is on top, as Android would. On the home
@@ -284,8 +320,15 @@ private extension View {
     /// activation (an action that does nothing, as the device's
     /// `accessibilityActivate`).
     @ViewBuilder
-    func guestScreenAccessibility(_ reader: ScreenReaderSession, edge: KeysEdge?, offered: Bool) -> some View {
-        if reader.isOn {
+    func guestScreenAccessibility(_ model: AppModel) -> some View {
+        let reader = model.session.reader
+        let offered = model.offersScreenReader && !reader.displayQuiet
+        let action = reader.isOn ? nil : model.screenReaderAction
+        let hint =
+            offered
+            ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) ?? ""
+            : ""
+        if reader.displayIsTouchArea {
             accessibilityHidden(true)
                 .overlay {
                     Color.clear
@@ -294,8 +337,10 @@ private extension View {
                         .allowsHitTesting(false)
                         .accessibilityElement()
                         .accessibilityLabel(ScreenReaderWords.displayLabel)
-                        .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
-                        .accessibilityHint(offered ? ScreenReaderWords.displayHint(reader, edge: edge) ?? "" : "")
+                        .accessibilityValue(
+                            offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : ""
+                        )
+                        .accessibilityHint(hint)
                         .accessibilityDirectTouch(true, options: .silentOnTouch)
                         .accessibilityAction(.default) {}
                         .accessibilityIdentifier("guest-display")
@@ -304,9 +349,14 @@ private extension View {
         } else {
             accessibilityElement(children: .ignore)
                 .accessibilityLabel(ScreenReaderWords.displayLabel)
-                .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
-                .accessibilityHint(offered ? ScreenReaderWords.displayHint(reader, edge: edge) ?? "" : "")
+                .accessibilityValue(
+                    offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : ""
+                )
+                .accessibilityHint(hint)
                 .accessibilityAction(.default) {}
+                .accessibilityActions {
+                    if let action { Button(action.name) { model.switchScreenReaderFromAction(action.turningOn) } }
+                }
                 .accessibilityIdentifier("guest-display")
         }
     }

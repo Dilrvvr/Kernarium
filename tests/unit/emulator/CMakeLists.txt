@@ -40,6 +40,12 @@ uml_add_unit_test(
     COMMAND uml_emulator_lifecycle_tests
     LABELS console
 )
+# The same calls against a guest that took the console's socket pair.
+uml_add_unit_test(
+    NAME emulator-lifecycle-pair-memory
+    COMMAND uml_emulator_lifecycle_tests pair-memory
+    LABELS console
+)
 # A suspend that outlasts its deadline is aborted, never hibernated; each
 # waits out the ten-second deadline.
 uml_add_unit_test(
@@ -89,6 +95,22 @@ target_include_directories(
 )
 uml_add_unit_test(NAME emulator-run-end COMMAND uml_emulator_run_end_tests)
 
+# A kernel image the loader refuses says why: its reason is kept for the record
+# of the run it ends.
+add_executable(uml_emulator_elf_loader_tests elf_loader_tests.cpp)
+target_link_libraries(
+    uml_emulator_elf_loader_tests
+    PRIVATE UML::ApiContract UML::BridgeAbi UML::MemorySharedBacking uml_emulator_test_variant
+)
+target_include_directories(
+    uml_emulator_elf_loader_tests
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/darwin/runtime
+        ${PROJECT_SOURCE_DIR}/darwin/emulator/loader
+        ${PROJECT_SOURCE_DIR}/darwin/include
+)
+uml_add_unit_test(NAME emulator-elf-loader COMMAND uml_emulator_elf_loader_tests)
+
 # What a handle says of its running guest: the vCPU carriers' CPU time, the
 # RAM held, and nothing for a handle that does not run.
 add_executable(uml_emulator_statistics_tests statistics_tests.cpp)
@@ -99,6 +121,21 @@ target_link_libraries(
 uml_add_unit_test(
     NAME emulator-statistics
     COMMAND uml_emulator_statistics_tests
+)
+
+# The return to the app has the stall watch read the host's power state again.
+add_executable(uml_emulator_return_host_state_tests return_host_state_tests.cpp)
+target_link_libraries(
+    uml_emulator_return_host_state_tests
+    PRIVATE UML::BridgeAbi UML::MemorySharedBacking uml_emulator_test_variant
+)
+target_include_directories(
+    uml_emulator_return_host_state_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/runtime
+)
+uml_add_unit_test(
+    NAME emulator-return-host-state
+    COMMAND uml_emulator_return_host_state_tests
 )
 
 # The line a macOS launcher prints for each --stats interval.

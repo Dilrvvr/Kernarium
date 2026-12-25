@@ -25,6 +25,7 @@ if _ARTIFACTS not in sys.path:
 from contract_checks import ContractChecks, parse_config, parse_json_object, sha256_path  # noqa: E402
 from kernel_artifact import verify_config_policy  # noqa: E402
 
+import android_image  # noqa: E402
 import magisk_image  # noqa: E402
 import release_inputs  # noqa: E402
 
@@ -81,15 +82,19 @@ def speech_version(archive: zipfile.ZipFile) -> int | None:
 # Schema 7 records the object IDs of the release's input paths (outer.input_trees,
 # android/lineage-24/support/release/input-paths.tsv). Schema 8 may also carry the
 # Magisk root files of the release (the `root` record and its two files under
-# root/); a release without them is valid. Releases of schema 6 were published
-# before the input trees and stay valid as history, and so do those of schema 7;
-# a release is built as the newest schema.
+# root/); a release without them is valid. Schema 9 adds the SHA-256 of every
+# system-disk partition (the `partitions` record, android_image.py). Releases of
+# schema 6 were published before the input trees and stay valid as history, and
+# so do those of schema 7 and 8; a release is built as the newest schema.
 LEGACY_SCHEMA_VERSION = 6
 INPUT_TREES_SCHEMA = 7
 ROOT_SCHEMA = magisk_image.ROOT_SCHEMA
-SCHEMA_VERSION = ROOT_SCHEMA
-SCHEMA_VERSIONS = (LEGACY_SCHEMA_VERSION, INPUT_TREES_SCHEMA, ROOT_SCHEMA)
+PARTITIONS_SCHEMA = android_image.PARTITION_RECORD_SCHEMA
+SCHEMA_VERSION = PARTITIONS_SCHEMA
+SCHEMA_VERSIONS = (LEGACY_SCHEMA_VERSION, INPUT_TREES_SCHEMA, ROOT_SCHEMA, PARTITIONS_SCHEMA)
 ROOT_KEY = "root"
+PARTITIONS_KEY = android_image.PARTITION_RECORD_KEY
+SYSTEM_PARTITIONS = android_image.SYSTEM_PARTITIONS
 PRODUCT_FAMILY = "lineage-24-mainline-6.18-4k"
 DIRECTORY_PREFIX = "lineage24-mainline6.18-4k-"
 # The kernel artifact family of the Android product. Kernarium and CMake key
@@ -221,20 +226,26 @@ SPEECH_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # The boot options a release may name, each with the target-files entry that makes
 # the image take it: "safe_mode" is the init file that turns the host's safe-mode
-# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc), and
-# "bluetooth" is the Bluetooth HAL, which init starts when the host passes
-# androidboot.kernarium.bluetooth=1 (overlay/bluetooth). "edges" is code of the
-# framework and has no file of its own: the product marks an image whose overlay
-# manager takes the shape of the screen the host states at boot
-# (androidboot.kernarium.edges) with the system_ext property below.
+# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc);
+# "biometric" is the fingerprint sensor's HAL, which runs only where the host passes
+# the biometric SKU (overlay/biometric).
+# "edges" is code of the framework and has no file of its own: the product marks an
+# image whose overlay manager takes the shape of the screen the host states at boot
+# (androidboot.kernarium.edges) with the system_ext property below. So does
+# "wide_colour", for an image whose composer takes androidboot.kernarium.wide_colour=1
+# and then asks SurfaceFlinger for the 10-bit client target.
 BOOT_OPTION_ENTRIES = {
     "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
-    "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
     "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
+    "biometric": "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
 }
 BOOT_OPTION_PROPERTIES = {
     "edges": "ro.kernarium.display_edges_boot",
+    "wide_colour": "ro.kernarium.wide_colour_boot",
 }
+# A release made when images carried Bluetooth names it, and no later one does: the
+# validator still accepts the name, and nothing derives it.
+RETIRED_BOOT_OPTIONS = ("bluetooth",)
 BOOT_OPTIONS = tuple(BOOT_OPTION_ENTRIES) + tuple(BOOT_OPTION_PROPERTIES)
 
 
@@ -322,7 +333,10 @@ LEGACY_ACCEPTANCE_KEYS = {key for key, _ in ACCEPTANCE_FIELDS}
 INPUT_TREES_ACCEPTANCE_KEYS = LEGACY_ACCEPTANCE_KEYS | {INPUT_TREES_KEY}
 # A schema 8 descriptor also binds the root record the reviewer saw, or its absence,
 # so a release with root files and one without never share a descriptor.
-ACCEPTANCE_KEYS = INPUT_TREES_ACCEPTANCE_KEYS | {ROOT_RECORD_KEY}
+ROOT_ACCEPTANCE_KEYS = INPUT_TREES_ACCEPTANCE_KEYS | {ROOT_RECORD_KEY}
+# A schema 9 descriptor binds the digest of every system-disk partition.
+PARTITION_DIGESTS_KEY = android_image.PARTITION_DIGESTS_KEY
+ACCEPTANCE_KEYS = ROOT_ACCEPTANCE_KEYS | {PARTITION_DIGESTS_KEY}
 
 
 def payload_specs(manifest: dict) -> dict[str, tuple[str, str]]:
@@ -345,15 +359,18 @@ def load_manifest(release_root: Path) -> dict:
 
 
 def validate_manifest(value: object) -> dict:
-    keys = TOP_LEVEL_KEYS | {ROOT_KEY} if isinstance(value, dict) and ROOT_KEY in value else TOP_LEVEL_KEYS
-    manifest = require_exact_keys(value, keys, "release manifest")
+    optional = {ROOT_KEY, PARTITIONS_KEY} & set(value) if isinstance(value, dict) else set()
+    manifest = require_exact_keys(value, TOP_LEVEL_KEYS | optional, "release manifest")
     schema_version = manifest["schema_version"]
-    if isinstance(schema_version, bool) or schema_version not in SCHEMA_VERSIONS:
+    if type(schema_version) is not int or schema_version not in SCHEMA_VERSIONS:
         fail("release manifest schema version is unsupported")
     if ROOT_KEY in manifest:
         if schema_version < ROOT_SCHEMA:
             fail(f"a schema {schema_version} release manifest cannot carry a root record")
         magisk_image.validate_root_record(manifest[ROOT_KEY], error)
+    # The schema number decides whether there is a partition record, never the
+    # keys: an older release has none, and a newer one without it is incomplete.
+    android_image.manifest_partition_record(manifest, error)
     release_id = require_string(manifest["release_id"], "release ID")
     if RELEASE_ID_RE.fullmatch(release_id) is None:
         fail("release ID has an unsafe format")
@@ -406,7 +423,8 @@ def validate_manifest(value: object) -> dict:
                 not isinstance(boot_options, list)
                 or not 1 <= len(boot_options) <= 8
                 or any(
-                    not isinstance(option, str) or option not in BOOT_OPTIONS
+                    not isinstance(option, str)
+                    or option not in BOOT_OPTIONS + RETIRED_BOOT_OPTIONS
                     for option in boot_options
                 )
                 or len(set(boot_options)) != len(boot_options)
@@ -719,6 +737,10 @@ def acceptance_values(manifest: dict) -> dict[str, str]:
         values[INPUT_TREES_KEY] = release_inputs.render_trees(manifest["outer"]["input_trees"])
     if manifest["schema_version"] >= ROOT_SCHEMA:
         values[ROOT_RECORD_KEY] = magisk_image.root_record_digest(manifest.get(ROOT_KEY))
+    if manifest["schema_version"] >= PARTITIONS_SCHEMA:
+        values[PARTITION_DIGESTS_KEY] = android_image.render_partition_record(
+            manifest[PARTITIONS_KEY]
+        )
     return values
 
 
@@ -731,7 +753,7 @@ def render_acceptance(manifest: dict) -> str:
     ]
     for key, numeric in ACCEPTANCE_FIELDS:
         lines.append(f"{key}={values[key]}" if numeric else f"{key}='{values[key]}'")
-    for key in (INPUT_TREES_KEY, ROOT_RECORD_KEY):
+    for key in (INPUT_TREES_KEY, ROOT_RECORD_KEY, PARTITION_DIGESTS_KEY):
         if key in values:
             lines.append(f"{key}='{values[key]}'")
     return "\n".join(lines) + "\n"
@@ -1068,6 +1090,20 @@ def verify_semantics(
         fail("tracked release-manifest schema is missing")
 
 
+def partition_digests(layout_path: Path) -> dict[str, str]:
+    """A producer's record: every partition digest its partition layout names."""
+    layout = magisk_image.read_layout(layout_path, error)
+    return android_image.layout_partition_digests(layout, error)
+
+
+def verify_partition_record(release_root: Path, manifest: dict) -> None:
+    """From schema 9 the partition layout names the digests the manifest records;
+    ubd-disk.py verify --hash ties the layout to the bytes of the disk."""
+    if manifest["schema_version"] >= PARTITIONS_SCHEMA:
+        layout = magisk_image.read_layout(release_root / "guest/partition-layout.json", error)
+        android_image.check_layout_record(layout, manifest[PARTITIONS_KEY], error)
+
+
 def verify_release(
     release_root: Path,
     android_root: Path,
@@ -1094,6 +1130,7 @@ def verify_release(
         # an old rootfs bundle's writable disk to survive a kernel-only
         # application update.
     verify_inventory(release_root, manifest)
+    verify_partition_record(release_root, manifest)
     if semantic:
         verify_semantics(
             release_root,

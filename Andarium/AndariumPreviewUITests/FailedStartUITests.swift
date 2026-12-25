@@ -4,8 +4,8 @@ import XCTest
 /// The failure screen of a start the host refused for memory, in the Simulator preview: where the
 /// installation was signed without a capability its memory needs (`-entitlements`), the screen takes the
 /// Home card's title, says to install again, offers How to fix and names the capability in its report;
-/// where nothing is missing, or the end is not a memory refusal, it says what it always said. `-screen`
-/// names a screen of `AppEntry`.
+/// where nothing is missing it says what it couldn't give. An end that is no memory refusal offers nothing of
+/// the sort. `-screen` names a screen of `AppEntry`; the words of every card are `StartCardUITests`'.
 final class FailedStartUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -32,10 +32,12 @@ final class FailedStartUITests: XCTestCase {
     func testAStartWithNoRoomNamesTheCapabilityAndOffersHowToFix() {
         let app = launch("failed-no-room")
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
+        // A query by a string takes 128 characters at most.
+        let words =
+            "The virtual machine couldn’t get enough memory to start. See How\u{00A0}to\u{00A0}fix to install Andarium again with its memory capability. Your virtual machine is erased if you delete Andarium first."
         XCTAssertTrue(
-            app.staticTexts[
-                "The virtual machine couldn’t get enough memory to start. See How\u{00A0}to\u{00A0}fix to install Andarium again with this capability."
-            ].exists, "the text, with the button's label kept on one line")
+            app.staticTexts.matching(NSPredicate(format: "label == %@", words)).firstMatch.exists,
+            "the text, with the button's label kept on one line")
         XCTAssertTrue(howToFix(app).exists, "no How to fix")
         XCTAssertTrue(app.buttons["How to fix"].exists)
         XCTAssertTrue(app.buttons["Copy report"].exists)
@@ -54,10 +56,10 @@ final class FailedStartUITests: XCTestCase {
     }
 
     @MainActor
-    func testWithNothingMissingTheScreenSaysWhatItAlwaysSaid() {
+    func testWithNothingMissingTheScreenSaysThereIsNoRoom() {
         let app = launch("failed-no-room", ["-entitlements", "none"])
         XCTAssertTrue(app.staticTexts["The virtual machine could not start"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["To start it again, close Andarium in the App Switcher and open it again."].exists)
+        XCTAssertTrue(text(app, containing: "couldn’t make enough memory room").exists)
         XCTAssertFalse(howToFix(app).exists, "How to fix with nothing missing")
         XCTAssertTrue(
             text(app, containing: "this device has no room for the virtual machine’s memory").exists,
@@ -69,8 +71,12 @@ final class FailedStartUITests: XCTestCase {
         let app = launch("failed-memory", ["-entitlements", "iml"])
         XCTAssertTrue(app.staticTexts["Installed without Increased Memory Limit"].waitForExistence(timeout: 20))
         XCTAssertTrue(
-            text(app, containing: "See How\u{00A0}to\u{00A0}fix to install Andarium again with this capability. Or close Andarium")
-                .exists)
+            text(
+                app,
+                containing:
+                    "lower memory with Edit under Virtual machine. Or see How\u{00A0}to\u{00A0}fix to install Andarium again with its memory capability."
+            )
+            .exists)
         XCTAssertTrue(text(app, containing: "lower memory with Edit under Virtual machine").exists)
         // The figure keeps its unit: a no-break space joins it and GiB, as on the Home card. It is the preview
         // guest's own size, what a new guest gets on the mock device: 2.5 GiB on a phone, 3.5 GiB on an iPad.
@@ -163,6 +169,51 @@ final class FailedStartUITests: XCTestCase {
             try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]) { issue in
                 let element = issue.element.map { "\($0.label) (\($0.identifier))" } ?? "no element"
                 XCTFail("\(screen) \(arguments): \(issue.compactDescription): \(element)")
+                return true
+            }
+            app.terminate()
+        }
+    }
+
+    /// A start that ended before the runtime ran the guest (the disk, the display, the runtime library): the
+    /// screen says the machine could not start, whatever the cause, and the report names it.
+    @MainActor
+    func testAStartThatNeverReachedTheRuntimeSaysItCouldNotStartAndNamesTheCause() {
+        let app = launch("failed-before-runtime")
+        XCTAssertTrue(app.staticTexts["The virtual machine could not start"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["To start it again, close Andarium in the App Switcher and open it again."].exists)
+        XCTAssertTrue(text(app, containing: "it could not start (the display is not ready)").exists, "the report's cause")
+        XCTAssertTrue(app.buttons["Copy report"].exists)
+        XCTAssertFalse(howToFix(app).exists)
+        XCTAssertFalse(app.staticTexts["The virtual machine stopped unexpectedly"].exists)
+    }
+
+    /// A signal the guest ran into names only its number.
+    @MainActor
+    func testARuntimeStatusSaysTheGuestStoppedAndNamesOnlyItsNumber() {
+        let app = launch("failed")
+        XCTAssertTrue(app.staticTexts["The virtual machine stopped unexpectedly"].waitForExistence(timeout: 20))
+        XCTAssertTrue(text(app, containing: "runtime result -11").exists, "the report's status")
+        XCTAssertFalse(app.staticTexts["The virtual machine could not start"].exists)
+    }
+
+    /// A guest the restart guard stopped: the headline and the report say it kept restarting.
+    @MainActor
+    func testARestartLoopTheGuardStoppedSaysSo() {
+        let app = launch("failed-loop")
+        XCTAssertTrue(app.staticTexts["The virtual machine kept restarting"].waitForExistence(timeout: 20))
+        XCTAssertTrue(text(app, containing: "the virtual machine kept restarting").exists)
+        XCTAssertFalse(howToFix(app).exists)
+    }
+
+    @MainActor
+    func testTheEndsOfAStartThatNeverReachedTheRuntimePassTheAccessibilityAudit() throws {
+        for screen in ["failed-before-runtime", "failed-loop"] {
+            let app = launch(screen)
+            XCTAssertTrue(app.buttons["Copy report"].waitForExistence(timeout: 20), screen)
+            try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]) { issue in
+                let element = issue.element.map { "\($0.label) (\($0.identifier))" } ?? "no element"
+                XCTFail("\(screen): \(issue.compactDescription): \(element)")
                 return true
             }
             app.terminate()

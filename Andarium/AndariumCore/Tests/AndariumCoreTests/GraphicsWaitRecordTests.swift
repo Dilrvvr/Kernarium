@@ -85,6 +85,13 @@ struct GraphicsWaitRecordTests {
         // Every event carries the wall clock's time.
         #expect(words.contains("\nstall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s"))
         #expect(words.contains("\nslow call: ended 2023-11-14T22:13:21Z; began at 0.000 s"))
+        // A wait on the driver's queue comes with the thread that was at a job.
+        #expect(words.contains("\n a driver thread at a job then, the threaded context's worker (running, stack 3)"))
+        #expect(words.contains("stacks of the driver's threads then at a job follow its own."))
+        // A Vulkan context's ring thread held in one command.
+        #expect(words.contains("\nring thread in one command: thread 1, of Vulkan context 4, noticed "))
+        #expect(words.contains("\n in a Metal compile: yes\n where the ring thread was (waiting, stack "))
+        #expect(words.contains("The guest's apps draw through") && words.contains("a ring thread. One that has used"))
         // The runtime's own text, whole.
         #expect(words.contains(try Self.golden().trimmingCharacters(in: .newlines)))
         #expect(entries[1].data.count <= 2 * GraphicsWaitRecord.maximumBytes + 4096)

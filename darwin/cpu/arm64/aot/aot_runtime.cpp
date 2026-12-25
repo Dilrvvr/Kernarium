@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/aot/aot_runtime.hpp"
+#include "cpu/arm64/aot/aot_active_entries.hpp"
 #include "cpu/arm64/aot/aot_cross_access.hpp"
+#include "cpu/arm64/aot/aot_displaced_disposition.hpp"
 #include "cpu/arm64/aot/aot_start_line.hpp"
 
 #include "cpu/arm64/aot/shared_verdicts.hpp"
@@ -14,12 +16,28 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mach/mach.h>
+#include <mutex>
+#include <pthread.h>
+#include <signal.h>
 #include <span>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/ucontext.h>
+
+#if defined(__has_feature)
+#if __has_feature(ptrauth_calls)
+#include <ptrauth.h>
+#define UML_AOT_SIGNED_CODE 1
+#endif
+#endif
+#ifndef UML_AOT_SIGNED_CODE
+#define UML_AOT_SIGNED_CODE 0
+#endif
 
 #if UML_AOT_DIAGNOSTICS
 #include "cpu/arm64/aot/aot_diagnostics.hpp"
@@ -109,6 +127,7 @@ constexpr std::size_t record_page_hashes = 204;
  * its record (a byte for each word, then the anchor). */
 constexpr std::uint64_t group_words = 16;
 constexpr std::uint64_t group_record_size = group_words + 4;
+constexpr std::uint64_t guest_word_bytes = 4;
 
 template<typename T>
 [[nodiscard]] T read_from(const std::uint8_t *blob, std::size_t offset) noexcept
@@ -271,6 +290,183 @@ bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
 	return (legacy || current) && blob_layout_is_sound(blob, size);
 }
 
+bool is_native_i8mm_word(std::uint32_t word) noexcept
+{
+	/* The first three are the by-element forms and the vector USDOT, the
+	 * others the three matrix multiplies. */
+	return (word & 0xbfc0f400U) == 0x0f00f000U ||
+		(word & 0xbfc0f400U) == 0x0f80f000U ||
+		(word & 0xbfe0fc00U) == 0x0e809c00U ||
+		(word & 0xffe0fc00U) == 0x4e80a400U ||
+		(word & 0xffe0fc00U) == 0x6e80a400U ||
+		(word & 0xffe0fc00U) == 0x4e80ac00U;
+}
+
+namespace {
+
+/* The unit-relative end of the exit an engine step leaves by, in the two
+ * layouts: `movz T1, #2` (the product's) or the load that gives back the
+ * count (UML_AOT_COUNT_RETIRED), as tools/aot/rewrite.py: emit_exits writes
+ * them after EXIT_BUDGET and EXIT_BRANCH, two words each. */
+constexpr std::size_t step_exit_offset = 16;
+constexpr std::uint32_t step_exit_words[2] = {0xd280005bU, 0xf9408bfcU};
+
+/* What a unit puts before the word of a guest instruction that it runs as its
+ * own (tools/aot/rewrite.py: emit_function): where the instruction pays for
+ * the run that follows it, `sub BUD, BUD, #cost` and a test of the sign (the
+ * short form, or the inverted test over a branch where the label is out of
+ * its reach), and in a layout that counts, four words that count it. */
+constexpr std::uint32_t charge_word = 0xd1000318U, charge_word_mask = 0xffc003ffU;
+constexpr std::uint32_t charge_test = 0xb7f80018U, charge_test_mask = 0xfff8001fU;
+constexpr std::uint32_t charge_skip = 0xb6f80058U;
+constexpr std::uint32_t count_words[4] = {0xf9407ffcU, 0xf9008bfcU, 0x9100079cU,
+	0xf9007ffcU};
+
+} // namespace
+
+bool native_site(const std::uint8_t *blob, std::size_t size,
+	std::size_t host_offset, NativeSite &site) noexcept
+{
+	if (size < header_bytes || (host_offset & 3U) != 0 ||
+	    host_offset > size || size - host_offset < sizeof(std::uint32_t))
+		return false;
+	const std::uint64_t libraries =
+		read_from<std::uint32_t>(blob, header_library_count);
+	const std::uint64_t records = read_from<std::uint32_t>(blob, header_records);
+	if (libraries == 0 || records >= size ||
+	    (size - records) / record_size < libraries)
+		return false;
+	const auto field = [&](std::uint64_t index, std::size_t at) {
+		return std::uint64_t{read_from<std::uint32_t>(blob,
+			records + record_size * index + at)};
+	};
+	/* The last unit that begins at or before the word; the units are in order
+	 * (blob_layout_is_sound). */
+	std::uint64_t low = 0, high = libraries;
+	while (low < high) {
+		const auto middle = low + (high - low) / 2;
+		if (field(middle, record_unit_offset) <= host_offset)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	if (low == 0)
+		return false;
+	const auto library = low - 1;
+	const auto unit = field(library, record_unit_offset);
+	const auto table = field(library, record_table_offset);
+	const auto words = field(library, record_table_words);
+	const auto base = read_from<std::uint64_t>(blob,
+		records + record_size * library + record_table_base);
+	const auto groups = (words + group_words - 1) / group_words;
+	/* The code of a unit is what lies between its start and its table. */
+	if (host_offset >= table || table + group_record_size * groups > size)
+		return false;
+	/* The offset in the blob of the native code of a guest word, or 0:
+	 * through its row where the group has one. */
+	const auto entry = [&](std::uint64_t word) -> std::uint64_t {
+		if (word >= words)
+			return 0;
+		const auto record = table + group_record_size * (word / group_words);
+		const auto delta = blob[record + word % group_words];
+		if (delta == 0)
+			return 0;
+		auto position = static_cast<std::int64_t>(record) +
+			read_from<std::int32_t>(blob, record + group_words) +
+			4 * static_cast<std::int64_t>(delta);
+		if (position >= static_cast<std::int64_t>(table)) {
+			if (position < 0 || static_cast<std::uint64_t>(position) +
+			    sizeof(std::uint32_t) > size)
+				return 0;
+			const auto branch = read_from<std::uint32_t>(blob,
+				static_cast<std::size_t>(position));
+			if ((branch & 0xfc000000U) != 0x14000000U)
+				return 0;
+			position += 4 * (static_cast<std::int32_t>(branch << 6) >> 6);
+		}
+		if (position < static_cast<std::int64_t>(unit) ||
+		    position >= static_cast<std::int64_t>(table))
+			return 0;
+		return static_cast<std::uint64_t>(position);
+	};
+	/* The group whose first entry is the last one at or before the word: the
+	 * entries rise with the guest word, and a group the rewriter left no
+	 * entry in (data between functions) is skipped. */
+	const auto first_entry = [&](std::uint64_t group) {
+		for (std::uint64_t word = group * group_words;
+		     word < (group + 1) * group_words; ++word)
+			if (const auto at = entry(word); at != 0)
+				return at;
+		return std::uint64_t{0};
+	};
+	std::uint64_t first = 0, last = groups;
+	bool found = false;
+	std::uint64_t winner = 0;
+	while (first < last) {
+		const auto middle = first + (last - first) / 2;
+		auto probe = middle;
+		std::uint64_t probed = 0;
+		while (probe < last && (probed = first_entry(probe)) == 0)
+			++probe;
+		if (probe == last) {
+			last = middle;
+		} else if (probed <= host_offset) {
+			found = true;
+			winner = probe;
+			first = probe + 1;
+		} else {
+			last = middle;
+		}
+	}
+	if (!found)
+		return false;
+	std::uint64_t word = (winner + 1) * group_words;
+	std::uint64_t start = 0;
+	while (word-- > winner * group_words)
+		if ((start = entry(word)) != 0 && start <= host_offset)
+			break;
+	if (start == 0 || start > host_offset)
+		return false;
+	/* The word is the instruction's own: the first of the unit's after what it
+	 * puts before it, from the entry the table gives. */
+	const auto code = [&](std::uint64_t position, std::uint32_t &value) {
+		if (position < unit || position + sizeof(value) > table)
+			return false;
+		value = read_from<std::uint32_t>(blob, position);
+		return true;
+	};
+	std::uint64_t at = start;
+	std::uint32_t first_word = 0, second_word = 0, third_word = 0;
+	if (code(at, first_word) && (first_word & charge_word_mask) == charge_word &&
+	    code(at + 4, second_word)) {
+		if ((second_word & charge_test_mask) == charge_test)
+			at += 8;
+		else if (second_word == charge_skip && code(at + 8, third_word) &&
+		         (third_word & 0xfc000000U) == 0x14000000U)
+			at += 12;
+	}
+	bool counted = true;
+	for (std::size_t index = 0; index < std::size(count_words); ++index)
+		counted = counted && code(at + 4 * index, first_word) &&
+			first_word == count_words[index];
+	if (counted)
+		at += 4 * std::size(count_words);
+	if (at != host_offset)
+		return false;
+	/* The exit the unit leaves an instruction to the engine by must be where
+	 * the redirect will go. */
+	std::uint32_t exit_word;
+	if (unit + step_exit_offset + sizeof(exit_word) > table)
+		return false;
+	exit_word = read_from<std::uint32_t>(blob, unit + step_exit_offset);
+	if (exit_word != step_exit_words[0] && exit_word != step_exit_words[1])
+		return false;
+	site.guest_offset = base + guest_word_bytes * word;
+	site.unit_offset = static_cast<std::uint32_t>(unit);
+	site.library = static_cast<std::uint32_t>(library);
+	return true;
+}
+
 namespace {
 
 [[nodiscard]] const Directory &directory() noexcept
@@ -335,6 +531,23 @@ namespace {
 
 
 std::atomic<int> g_state{-1};
+/* Whether the runtime answers an illegal instruction in rewritten code (the
+ * handler below, before enter()) in the boot that runs. A boot starts unset;
+ * its first entry decides: off on a host that has FEAT_I8MM (and it stays
+ * off, so that no later entry does more than read this), pending on one that
+ * has not, until that entry puts the handler over SIGILL, then on. The
+ * decision is the entry's, not a session's start: whatever enables rewritten
+ * code reaches the same answer. */
+enum : int {
+	catch_unset = 0,
+	catch_pending = 1,
+	catch_on = 2,
+	catch_off = 3,
+	/* The host needs the handler and it could not be put in place: no entry. */
+	catch_refused = 4,
+};
+std::atomic<int> g_catch{catch_unset};
+void restart_catching() noexcept;
 
 /* What Binder::find answered: an entry, or why it found none. */
 enum class FindResult : unsigned {
@@ -1478,6 +1691,7 @@ bool select(::uml::cpu::AotSelection selection,
 	 * the next one afresh): a launch under
 	 * `automatic` then runs on the engine, which is always correct, and one
 	 * that insists on it does not start. */
+	restart_catching();
 	auto state = g_state.load(std::memory_order_relaxed);
 	for (;;) {
 		if (state < 0) {
@@ -1515,6 +1729,7 @@ bool select(::uml::cpu::AotSelection selection,
 void end_session() noexcept
 {
 	g_state.store(-1, std::memory_order_relaxed);
+	restart_catching();
 }
 
 int choice() noexcept
@@ -1883,8 +2098,13 @@ Binder::Binder(Limits limits) noexcept
 #endif
 }
 
+namespace {
+void release_entrant_slot(const CrossTable &table) noexcept;
+} // namespace
+
 Binder::~Binder()
 {
+	release_entrant_slot(cross_);
 #if UML_AOT_DIAGNOSTICS
 	/* The page states the live instances held leave the count with them. */
 	std::size_t held = 0;
@@ -2069,7 +2289,9 @@ Binder::Verdict Binder::verify_page(
 	 *
 	 * The pairing: this registration is a compare-exchange on the frame's
 	 * word followed by a full fence (StaticGuestMemory::register_holder_slow),
-	 * and the stamp is read after both. A publisher steps the frame's stamp,
+	 * and the stamp is read after both. A page that another vCPU of this
+	 * generation put on record is found by an acquire load instead, which
+	 * orders the stamp's read after that exchange. A publisher steps the stamp,
 	 * issues a full fence and then reads the word (AddressSpace::step_stamp,
 	 * before take_holders). Each side stores, fences and loads what the other
 	 * stored (the store-buffering shape), so either the publisher's read of
@@ -2546,8 +2768,335 @@ bool Binder::locate(unsigned long generation, std::uint64_t address,
 	return false;
 }
 
-EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
-	std::uint64_t budget, const CrossTable &table) noexcept
+namespace {
+
+/* An illegal instruction the host takes in rewritten code.
+ *
+ * A host without FEAT_I8MM faults at an I8MM form a unit carries as its own
+ * word, and only there. The guest executed an instruction its CPU does not
+ * have, which is its own illegal instruction: the handler turns the fault
+ * into the exit the unit has for an instruction the engine runs, with the
+ * PC at the guest instruction, and the entry returns Reason::illegal, which
+ * the engines report without running it.
+ *
+ * Only a host without the extension has the handler, and only its first entry
+ * of a boot puts it over SIGILL. It acts for a synchronous trap of an
+ * undefined instruction, which the syndrome the CPU saved in the context shows
+ * exactly (is_undefined_instruction(); Darwin gives a SIGILL that was sent the
+ * same si_code and si_pid as a trap, so neither says which it is), at a word
+ * that native_site() names as the first of a guest instruction's own and that
+ * is one of the six I8MM forms, on the stack of an active entry. Every other
+ * SIGILL goes on to the disposition it had before the first entry, as if the
+ * handler were not there (pass_on()).
+ *
+ * The handler path holds no lock and makes no allocation, no library call
+ * beyond the signal calls, and no thread-local access (the first access of a
+ * thread to one calls the allocator): what it knows of the entries is in a
+ * fixed table of atomics. It returns through the signal return, which
+ * restores the thread's own signal mask: a fault signal that stays blocked
+ * makes the thread run the instruction again forever, and a jump out of a
+ * handler resets the mask of every thread. */
+
+/* The host stack of an entry holds the guest's CpuState pointer at this offset
+ * (tools/aot/rewrite.py: SLOT_CPU), and the unit leaves by the exit at
+ * step_exit_offset with the guest offset in x26 (T0). */
+constexpr std::size_t slot_cpu = 0xa0;
+constexpr unsigned t0_register = 26;
+/* No stack lies below this address. */
+constexpr std::uintptr_t lowest_stack_address = 0x10000;
+
+#ifndef UML_AOT_ILLEGAL_STAND_IN
+#define UML_AOT_ILLEGAL_STAND_IN 0
+#endif
+/* A test build stands the all-zero word in for the I8MM forms, so that a host
+ * with the extension takes the fault too. Never set in a product. */
+constexpr bool illegal_stand_in = UML_AOT_ILLEGAL_STAND_IN != 0;
+
+/* The syndrome (ESR_EL1) the CPU saved in the context of a fault, and its
+ * exception class (the top six bits). A SIGILL that was sent finds there the
+ * syndrome the core took last: a system call, mostly. */
+constexpr std::uint32_t syndrome_class_shift = 26;
+constexpr std::uint32_t syndrome_undefined_instruction = 0x0200'0000;
+/* The other classes in which Darwin raises SIGILL for an instruction the
+ * thread ran: a trapped WFI or WFE, an access to SIMD and floating point, a
+ * trapped MSR or MRS, an access to SME that the thread may not make, and a
+ * trapped floating-point exception. */
+constexpr std::uint32_t class_wait_trap = 0x01;
+constexpr std::uint32_t class_simd_fp_access = 0x07;
+constexpr std::uint32_t class_system_register_trap = 0x18;
+constexpr std::uint32_t class_sme_access = 0x1d;
+constexpr std::uint32_t class_fp_exception = 0x2c;
+
+/* Whether the syndrome is that of an undefined instruction: class 0, a 32-bit
+ * instruction and no syndrome bits. A zero syndrome (a core that has taken
+ * nothing) is not. The syndrome is the one the core took last, so a SIGILL
+ * sent from outside that arrives by interrupt on a core whose last trap was
+ * an undefined instruction is taken for a trap. Where the thread stands on
+ * one of the six words of an entry, that signal is answered as the guest's;
+ * anywhere else, under the default or an ignored disposition (the
+ * disposition of a process that has no handler of its own), it takes the
+ * path of a trap: the default is restored and the handler stands no more.
+ * Both cases are accepted: telling them apart takes a Mach exception port,
+ * which a debugger and the crash reporter own, and a bigger mechanism than
+ * the cases. */
+[[nodiscard]] bool is_undefined_instruction(std::uint32_t syndrome) noexcept
+{
+	return syndrome == syndrome_undefined_instruction;
+}
+
+/* Whether the signal is a trap of an instruction the thread ran: the
+ * undefined instruction, or one of the other classes that raise SIGILL. */
+[[nodiscard]] bool is_instruction_trap(std::uint32_t syndrome) noexcept
+{
+	if (is_undefined_instruction(syndrome))
+		return true;
+	switch (syndrome >> syndrome_class_shift) {
+	case class_wait_trap:
+	case class_simd_fp_access:
+	case class_system_register_trap:
+	case class_sme_access:
+	case class_fp_exception:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* The code address the saved context takes for its PC (a pointer authenticated
+ * with the function key where the process has pointer authentication). */
+[[nodiscard]] void *code_pointer(const std::uint8_t *address) noexcept
+{
+	auto *code = const_cast<std::uint8_t *>(address);
+#if UML_AOT_SIGNED_CODE
+	return ptrauth_sign_unauthenticated(static_cast<void *>(code),
+		ptrauth_key_function_pointer, 0);
+#else
+	return code;
+#endif
+}
+
+/* ---- The entries that are active. ----
+ *
+ * A table that enters on a host that answers the fault leases one slot of
+ * this table at its first entry and keeps it until its binder is destroyed.
+ * The table belongs to one executor, which one thread uses at a time (the
+ * pool that lends an executor orders the hand-over), so only that thread
+ * writes the slot, with plain stores (aot_active_entries.hpp: Entrant). The
+ * handler takes the stack at the fault for an entry's only if it lies just
+ * below the frame of a slot that holds one, and reads that stack only then.
+ *
+ * The limit is the executors that have entered and are alive, one per vCPU
+ * (at most 64 for a guest, so 256 slots serve four guests at once), and not
+ * the entries that run at one time. A table that finds no slot free does not
+ * enter, and asks again once a slot has been given back; nor does a table
+ * that is in an entry already, and the engine runs the code. A jump out of a
+ * signal handler past an entry leaves its frame held, and its table without
+ * entries until its binder is destroyed (nothing in the runtime does that).
+ * Nothing clears a slot but the binder that holds it. */
+#ifndef UML_AOT_ENTRANT_BITS
+#define UML_AOT_ENTRANT_BITS 8
+#endif
+/* The table has 2^bits slots. A test build makes it small, to fill it. */
+constexpr unsigned entrant_bits = UML_AOT_ENTRANT_BITS;
+constinit EntrantTable<entrant_bits> g_entrants;
+
+/* The binder is gone: the slot of its table is free for another. */
+void release_entrant_slot(const CrossTable &table) noexcept
+{
+	g_entrants.release(table.entrant);
+}
+
+/* ---- The disposition SIGILL had. ---- */
+constinit DispositionRing<16> g_displaced;
+[[clang::no_destroy]] constinit std::mutex g_sigill_lock;
+
+void restore_default_disposition() noexcept
+{
+	struct sigaction fallback {};
+	fallback.sa_handler = SIG_DFL;
+	sigemptyset(&fallback.sa_mask);
+	(void)sigaction(SIGILL, &fallback, nullptr);
+}
+
+/* A SIGILL that is not the guest's: what the disposition before the handler
+ * does with it.
+ *   default      a trap: the default again, and the instruction runs once
+ *                more and ends the process at its own address; a signal that
+ *                was sent: the default again and the signal sent to the
+ *                thread, which ends the process;
+ *   ignored      a trap: the default as well (an ignored trap runs the
+ *                instruction again for ever); a signal that was sent: nothing,
+ *                and the handler stays;
+ *   a handler    it is called, with SIGILL blocked unless it asked for the
+ *                other, for either; the handler stays. A handler's own
+ *                SA_RESETHAND is not carried out, as the kernel does not for
+ *                SIGILL.
+ * SIG_DFL and SIG_IGN are told by the handler's own value, whether or not
+ * SA_SIGINFO is set. `trap` is whether the signal is the trap of an
+ * instruction the thread ran (is_instruction_trap()). */
+void pass_on(int signal_number, siginfo_t *information, void *context,
+	bool trap) noexcept
+{
+	const int saved_errno = errno;
+	const struct sigaction displaced = g_displaced.newest();
+	if (displaced.sa_handler == SIG_DFL) {
+		restore_default_disposition();
+		if (!trap)
+			(void)pthread_kill(pthread_self(), SIGILL);
+		errno = saved_errno;
+	} else if (displaced.sa_handler == SIG_IGN) {
+		if (trap)
+			restore_default_disposition();
+		errno = saved_errno;
+	} else {
+		if ((displaced.sa_flags & SA_NODEFER) == 0 ||
+		    sigismember(&displaced.sa_mask, SIGILL) == 1) {
+			sigset_t block;
+			sigemptyset(&block);
+			sigaddset(&block, SIGILL);
+			(void)pthread_sigmask(SIG_BLOCK, &block, nullptr);
+		}
+		/* The handler sees the errno of the thread, and leaves its own. */
+		errno = saved_errno;
+		if ((displaced.sa_flags & SA_SIGINFO) != 0)
+			displaced.sa_sigaction(signal_number, information, context);
+		else
+			displaced.sa_handler(signal_number);
+	}
+}
+
+/* Whether the trap at `offset` in the blob is the guest's illegal instruction,
+ * and if it is the exit of the unit, redirected to. The cheap rejections come
+ * first; the stack is read only once it lies in the frame of an active entry,
+ * and that entry's slot is marked for the entry to find. */
+[[nodiscard]] bool take_illegal(ucontext_t &context, std::size_t offset) noexcept
+{
+	const auto size = static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob);
+	if ((offset & 3U) != 0 || size - offset < sizeof(std::uint32_t))
+		return false;
+	const auto word = read<std::uint32_t>(offset);
+	if (!is_native_i8mm_word(word) && !(illegal_stand_in && word == 0))
+		return false;
+	NativeSite site{};
+	if (!native_site(uml_aot_blob, size, offset, site))
+		return false;
+	auto &state = context.uc_mcontext->__ss;
+	const auto sp = static_cast<std::uintptr_t>(arm_thread_state64_get_sp(state));
+	if (sp < lowest_stack_address || (sp & 15U) != 0)
+		return false;
+	/* The stack is an entry's if it lies just below the frame of one: the
+	 * unit's frame holds the CpuState the entry runs. */
+	const bool held = g_entrants.mark(sp, [sp] {
+		std::uint64_t cpu_slot;
+		std::memcpy(&cpu_slot, reinterpret_cast<const void *>(sp + slot_cpu),
+			sizeof(cpu_slot));
+		return reinterpret_cast<const void *>(
+			static_cast<std::uintptr_t>(cpu_slot));
+	});
+	if (!held)
+		return false;
+	state.__x[t0_register] = site.guest_offset;
+	arm_thread_state64_set_pc_fptr(state,
+		code_pointer(uml_aot_blob + site.unit_offset + step_exit_offset));
+	return true;
+}
+
+void on_illegal_instruction(int signal_number, siginfo_t *information,
+	void *context)
+{
+	auto &interrupted = *static_cast<ucontext_t *>(context);
+	const std::uint32_t syndrome = interrupted.uc_mcontext->__es.__esr;
+	if (is_undefined_instruction(syndrome)) {
+		const auto pc = static_cast<std::uintptr_t>(
+			arm_thread_state64_get_pc(interrupted.uc_mcontext->__ss));
+		const auto begin = reinterpret_cast<std::uintptr_t>(uml_aot_blob);
+		const auto end = reinterpret_cast<std::uintptr_t>(uml_aot_blob_end);
+		if (pc >= begin && pc < end && take_illegal(interrupted, pc - begin))
+			return;
+	}
+	pass_on(signal_number, information, context,
+		is_instruction_trap(syndrome));
+}
+
+/* The signal calls the handler is put over SIGILL with. */
+struct SigillCalls final {
+	[[nodiscard]] int read(struct sigaction *seen) const noexcept
+	{
+		return sigaction(SIGILL, nullptr, seen);
+	}
+	[[nodiscard]] int replace(const struct sigaction &action,
+		struct sigaction *previous) const noexcept
+	{
+		return sigaction(SIGILL, &action, previous);
+	}
+};
+
+/* Under g_sigill_lock: the state the boot is in from here, which is returned. */
+int settle_catching(int state) noexcept
+{
+	g_catch.store(state, std::memory_order_release);
+	return state;
+}
+
+/* Make the handler SIGILL's, once for each boot of a process: the kernel sets
+ * its own handler when it starts, after the choice this follows, so the first
+ * entry of a boot is the first time the handler can be put over it
+ * (put_handler_over() reads the disposition it replaces, and records it before
+ * the handler is there). Returns the state of the boot: on, once the handler
+ * stands (a state that another thread or a reset of the boot changed before
+ * this ran is returned as it is), and refused where it cannot be put there. */
+[[gnu::noinline]] int install_illegal_handler() noexcept
+{
+	const std::lock_guard guard{g_sigill_lock};
+	if (const int state = g_catch.load(std::memory_order_relaxed);
+	    state != catch_pending)
+		return state;
+	SigillCalls calls;
+	return settle_catching(
+		put_handler_over(calls, g_displaced, on_illegal_instruction) ==
+				Installed::over
+			? catch_on
+			: catch_refused);
+}
+
+/* The first entry of a boot decides, once, whether this boot answers a trap
+ * at all; another thread's entry that decided first is the answer. */
+[[gnu::noinline]] int decide_catching() noexcept
+{
+	int decided = illegal_stand_in ||
+		!::uml::platform::apple::probed_host_capabilities().has(
+			::uml::platform::ArmFeature::i8mm) ? catch_pending : catch_off;
+	int expected = catch_unset;
+	if (g_catch.compare_exchange_strong(expected, decided,
+		    std::memory_order_acq_rel, std::memory_order_acquire))
+		return decided;
+	return expected;
+}
+
+/* The runtime's calls at the start and end of a session: the next boot
+ * decides afresh. Under the lock, so that a first entry that is putting the
+ * handler over SIGILL has finished first. */
+void restart_catching() noexcept
+{
+	const std::lock_guard guard{g_sigill_lock};
+	g_catch.store(catch_unset, std::memory_order_release);
+}
+
+/* The state of the boot for an entry that is not on a host that never
+ * answers: decides it and puts the handler in place when it is the first. */
+[[gnu::noinline]] int catching_state(int state) noexcept
+{
+	if (state == catch_unset)
+		state = decide_catching();
+	if (state == catch_pending)
+		state = install_illegal_handler();
+	return state;
+}
+
+} // namespace
+
+std::optional<EnterResult> enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
+	const Hit &hit, std::uint64_t budget, const CrossTable &table) noexcept
 {
 	using Entry = EnterResult (*)(CpuState *, void *, std::uint64_t,
 		const void *, std::uint64_t, const CrossTable *,
@@ -2556,8 +3105,26 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	if (static_cast<const void *>(tlb.entries.data()) !=
 	    static_cast<const void *>(&tlb))
 		std::abort();
-	const auto function = reinterpret_cast<Entry>(
-		const_cast<std::uint8_t *>(uml_aot_blob) + directory().enter);
+	const auto function = reinterpret_cast<Entry>(code_pointer(
+		uml_aot_blob + directory().enter));
+	/* A host that has FEAT_I8MM never takes the fault: one load is all it
+	 * does (the first entry of a boot decides that, and goes on). One that
+	 * does enters only with the handler in place and a slot for the entry;
+	 * where it has neither, the engine runs the code. */
+	Entrant *entrant = nullptr;
+	if (const int catching = g_catch.load(std::memory_order_acquire);
+	    catching != catch_off) [[unlikely]] {
+		const int state = catching_state(catching);
+		if (state != catch_off) {
+			if (state != catch_on)
+				return std::nullopt;
+			entrant = g_entrants.hold(table.entrant, &table, &cpu,
+				reinterpret_cast<std::uintptr_t>(
+					__builtin_frame_address(0)));
+			if (entrant == nullptr)
+				return std::nullopt;
+		}
+	}
 	UML_AOT_COUNT(enters, 1);
 	UML_AOT_SAMPLE_STACK();
 #if UML_AOT_DIAGNOSTICS
@@ -2575,8 +3142,14 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	const auto began = timed ?
 		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
 #endif
+	std::atomic_signal_fence(std::memory_order_acq_rel);
 	auto result = function(&cpu, &tlb, hit.bias, hit.native, budget,
 		&table, hit.pages);
+	std::atomic_signal_fence(std::memory_order_acq_rel);
+	/* The handler left through the unit's exit for an engine step. */
+	if (entrant != nullptr && EntrantTable<entrant_bits>::give_back(*entrant) &&
+	    result.reason == Reason::step) [[unlikely]]
+		result.reason = Reason::illegal;
 #if UML_AOT_DIAGNOSTICS
 	if (timed) {
 		const auto spent =

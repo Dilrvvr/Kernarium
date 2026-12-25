@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Run COMMAND chrooted into a Debian ROOT as root, in private mount and PID
+# Run COMMAND chrooted into ROOT as root, in private mount and PID
 # namespaces with /proc and /dev, so nothing it mounts outlives the command.
 # Usage: run-in-root.sh ROOT COMMAND [ARG...]
 set -euo pipefail

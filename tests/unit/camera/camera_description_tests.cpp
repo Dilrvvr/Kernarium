@@ -5,6 +5,8 @@
 #include "calibration_store.hpp"
 #include "camera_description.hpp"
 #include "camera_ids.hpp"
+#include "camera_plan.hpp"
+#include "camera_zoom_model.hpp"
 #include "front_tables.hpp"
 #include "require.hpp"
 #include "photo_dimensions.hpp"
@@ -14,13 +16,19 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <set>
 #include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace uml::camera;
 using namespace uml::platform;
 using uml::testing::load;
 using uml::testing::require;
+namespace zoom = andarium::camera::zoom_model;
 
 namespace {
 
@@ -377,6 +385,66 @@ void testZoomFollowsTheAnchorsRecommendation()
     lens.captureFormats[1].recommendedZoomMaximum = 6.0f;
     const auto recommended = arrangeCameras(std::vector<CameraInfo> {lens}, {}, "phone", CalibrationStore(), {});
     require(recommended[0].wire.zoom_max_q16 == 6 * one, "a recommendation is the maximum, whatever the format delivers");
+}
+
+// A camera is stated with the sensitivity and the exposure time of the format it runs in: a device raises for a value
+// that only another of its formats takes, so the range over all its formats is no range of the camera's.
+void testTheExposureRangeIsTheAnchorsOwn()
+{
+    const auto arranged = [](auto&& shape) {
+        auto info = tabletCamera();
+        info.isoMinimum = 25;
+        info.isoMaximum = 6400;
+        info.exposureMinimumNanoseconds = 13'000;
+        info.exposureMaximumNanoseconds = 2'000'000'000;
+        for (auto& format : info.captureFormats) {
+            format.isoMinimum = 25;
+            format.isoMaximum = 6400;
+            format.exposureMinimumNanoseconds = 13'000;
+            format.exposureMaximumNanoseconds = 2'000'000'000;
+        }
+        shape(info.captureFormats[1]);
+        const auto cameras = arrangeCameras(std::vector<CameraInfo> {info}, {}, "tablet", CalibrationStore(), {});
+        require(cameras.size() == 1 && cameras[0].anchor == std::optional<std::size_t>(1), "the camera runs in its format 1");
+        return cameras[0];
+    };
+    const auto own = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = 55;
+        format.isoMaximum = 5280;
+        format.exposureMinimumNanoseconds = 23'000;
+        format.exposureMaximumNanoseconds = 1'000'000'000;
+    });
+    require(own.info.isoMinimum == 55 && own.info.isoMaximum == 5280, "the sensitivity range is the anchor's");
+    require(own.info.exposureMinimumNanoseconds == 23'000 && own.info.exposureMaximumNanoseconds == 1'000'000'000,
+            "and so is the exposure time's");
+    require(own.wire.iso_min == 55 && own.wire.iso_max == 5280 && own.wire.exposure_min_ns == 23'000 &&
+                own.wire.exposure_max_ns == 1'000'000'000,
+            "which is what the guest is told");
+    // A format that states none, or an inverted range, leaves the device's own.
+    const auto none = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = format.isoMaximum = 0;
+        format.exposureMinimumNanoseconds = format.exposureMaximumNanoseconds = 0;
+    });
+    require(none.info.isoMinimum == 25 && none.info.isoMaximum == 6400 && none.info.exposureMinimumNanoseconds == 13'000 &&
+                none.info.exposureMaximumNanoseconds == 2'000'000'000,
+            "a format that states no range leaves the device's");
+    const auto inverted = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = 5280;
+        format.isoMaximum = 55;
+        format.exposureMinimumNanoseconds = 1'000'000'000;
+        format.exposureMaximumNanoseconds = 23'000;
+    });
+    require(inverted.info.isoMinimum == 25 && inverted.info.isoMaximum == 6400 && inverted.info.exposureMinimumNanoseconds == 13'000 &&
+                inverted.info.exposureMaximumNanoseconds == 2'000'000'000,
+            "and so does an inverted one");
+    // Each range is taken alone.
+    const auto sensitivityOnly = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = 55;
+        format.isoMaximum = 5280;
+        format.exposureMinimumNanoseconds = format.exposureMaximumNanoseconds = 0;
+    });
+    require(sensitivityOnly.info.isoMaximum == 5280 && sensitivityOnly.info.exposureMaximumNanoseconds == 2'000'000'000,
+            "a format that states its sensitivities and no times is stated by those");
 }
 
 // The reserve holds for what the platform delivers: for every stream a tier offers, at every rate, the format a
@@ -768,7 +836,7 @@ void testHostMemoryReserve()
     const auto turned = uml::platform::systemCameraTurnedStillWorkingBytesPerPixel;
     require(turned == 4, "four bytes a pixel for the encoder's frame and its image");
     for (const auto tier : {CameraTier::small, CameraTier::large}) {
-        const auto frontStill = jpegCaptureBytes(uml::platform::frontStillMaximumPixels, system + turned);
+        const auto frontStill = encodedJpegCaptureBytes(uml::platform::frontStillMaximumPixels, system + turned);
         require(frontStill > jpegCaptureBytes(uml::platform::frontStillMaximumPixels, system), "a turned still costs more");
         require(frontStill <= stillAdmissionBytes(limitsOf(tier), CameraUse {2, false, system}),
                 "and the ceiling of a tier admits it whatever else it holds");
@@ -779,14 +847,42 @@ void testHostMemoryReserve()
     require(CameraUse {}.streams == concurrentCameras && CameraUse {}.rawStill, "the default use is the fullest");
     require(cameraHostMemory(CameraTier::small, {2, true, system}).total() == small.total(), "which is the ceiling");
     require(cameraHostMemory(CameraTier::small, {1, true, system}).total() == small.total() - 4'423'680ull * 6, "one stream fewer");
-    require(cameraHostMemory(CameraTier::small, {2, false, system}).total() == small.total() - 76'200'000ull, "no RAW still");
-    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 0}) == 75 && cameraHostMemoryReserveMiB(CameraTier::small, {1, true, 0}) == 147 &&
-                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, 0}) == 100 && cameraHostMemoryReserveMiB(CameraTier::small, {2, true, 0}) == 173,
+    // Without a RAW still the fullest capture is the photo the source encodes itself.
+    require(encodedJpegCaptureBytes(pixels, system) == maximumJpegBytes(pixels) + pixels * system,
+            "a still the source encodes holds the file once");
+    require(cameraHostMemory(CameraTier::small, {2, false, system}).total() ==
+                small.total() - small.stills + encodedJpegCaptureBytes(pixels, system + turned),
+            "no RAW still");
+    require(cameraHostMemory(CameraTier::small, {2, false, system, 0}).total() == small.total() - 76'200'000ull,
+            "and a source that encodes none holds nothing for it");
+    require(stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system}) == encodedJpegCaptureBytes(pixels, system + turned),
+            "which the budget admits");
+    // The largest still the cameras offer bounds what is held, below the tier's cap and never above it.
+    constexpr std::uint64_t front = 2048ull * 1536;
+    require(stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system, turned, front}) ==
+                    encodedJpegCaptureBytes(front, system + turned) &&
+                stillAdmissionBytes(limitsOf(CameraTier::small), {2, true, system, turned, front}) ==
+                    jpegCaptureBytes(front, system) + rawCaptureBytes(front) &&
+                stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system, turned, pixels + 1}) ==
+                    encodedJpegCaptureBytes(pixels, system + turned),
+            "the largest still the cameras offer");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system, turned, uml::platform::frontStillMaximumPixels}) == 61,
+            "a front camera alone");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 0, 0}) == 75 && cameraHostMemoryReserveMiB(CameraTier::small, {1, true, 0, 0}) == 147 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, 0, 0}) == 100 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, true, 0, 0}) == 173,
             "the four figures of the small tier, for a source that holds nothing more");
-    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system}) == 99 && cameraHostMemoryReserveMiB(CameraTier::small, {1, true, system}) == 171 &&
-                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system}) == 124 && cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system}) == 197,
-            "and for the system camera's");
-    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 11}) == 208,
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system, 0}) == 99 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {1, true, system, 0}) == 171 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system, 0}) == 124 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system, 0}) == 197,
+            "and for the system camera's where the host encodes no still");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system}) == 129 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {1, true, system}) == 171 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system}) == 154 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system}) == 197,
+            "and where it encodes them, which only a layout without a RAW still pays for");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 11, 0}) == 208,
             "a source that holds 11 bytes a pixel while it makes a JPEG (the synthetic camera) holds more than the ceiling of one that does not");
     // The tier every host gets is the small one, whatever its budget, and so is the reserve it holds.
     require(cameraHostMemoryReserveMiB(cameraTierForBudget(534ull << 20)) == 197);
@@ -1024,12 +1120,12 @@ std::vector<CameraInfo> miniCameras()
     return {back, frontCameraOf(uml::testing::miniFrontFormats(), "mini-front")};
 }
 
-// Decision 2, what the guest is told of a front camera with the limit. The JPEG sizes it is offered are the limited
-// ones (the guest can ask for nothing larger and the host makes every size it is offered). The pixel array it is told
-// is the camera's full field of view, as it is for every camera: the guest's HAL takes it for the field of view and
-// the RAW size, not as a promise of a JPEG that large. That is how the 12 MP tier cap already treats a 48 MP back
-// camera, whose pixel array stays the sensor's while its JPEG sizes are capped; the two are shown side by side.
-void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
+// What the guest is told of a front camera with the limit. The JPEG sizes it is offered are the limited ones (the guest
+// can ask for nothing larger and the host makes every size it is offered). The pixel array it is told is scaled to the
+// area of the largest of them, in its own shape: a camera without a Bayer still states its largest photo and its field
+// of view in that array and the two must agree. The field of view is the sensor's, unchanged. A back camera's array is
+// the sensor's where the 12 MP tier cap leaves it.
+void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
 {
     const auto infos = miniCameras();
     const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "tablet", CalibrationStore(), {});
@@ -1041,17 +1137,20 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     require(front.jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1920, 1440}}), "it offers 2016x1512 and 1920x1440, not 3088x2316");
     require(front.info.stillSizes == front.jpegSizes, "and its own list is the offer");
     for (const auto& size : front.jpegSizes) require(areaOfStill(size) <= uml::platform::frontStillMaximumPixels, "within the limit");
-    require(front.wire.pixel_array_width == 4032 && front.wire.pixel_array_height == 3024,
-            "the pixel array is the field of view's, as listed, as the back camera's");
-    // The same table as a back camera: 12 MP, and the same pixel array. The tier's 12 MP cap and the limit treat the
-    // pixel array alike.
+    require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512,
+            "the pixel array is that of its largest photo, in the shape of the sensor's");
+    // The same table as a back camera: no front limit, so 3088x2316 is offered, and the array agrees with it all the same.
     auto asBack = infos[1];
     asBack.position = CameraPosition::back;
     asBack.identifier = "mini-as-back";
     const auto back = arrangeCameras(std::vector<CameraInfo> {asBack}, {}, "tablet", CalibrationStore(), {});
-    require(back.size() == 1 && back[0].jpegSizes.front() == CameraStillSize({3088, 2316}) && back[0].wire.pixel_array_width == 4032 &&
-                back[0].wire.pixel_array_height == 3024,
-            "listed, the camera offers 3088x2316 and the same pixel array");
+    require(back.size() == 1 && back[0].jpegSizes.front() == CameraStillSize({3088, 2316}) && back[0].wire.pixel_array_width == 3088 &&
+                back[0].wire.pixel_array_height == 2316,
+            "listed, the camera offers 3088x2316 and the pixel array of that");
+    // The field of view the guest takes from the sensor's size and the focal length is the same.
+    const double frontView = double(front.wire.focal_length_um) / front.wire.sensor_width_um;
+    const double backView = double(back[0].wire.focal_length_um) / back[0].wire.sensor_width_um;
+    require(std::abs(frontView - backView) < 0.001, "the field of view of the front camera is the sensor's");
     CameraInfo big;
     big.identifier = "big-back";
     big.position = CameraPosition::back;
@@ -1061,10 +1160,28 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     big.captureFormats = {{4032, 3024, {{1, 30}}, {{4032, 3024}, {8064, 6048}}, true, false}};
     big.videoFormats.push_back({4032, 3024, 1, 30, false});
     big.stillSizes = {{8064, 6048}, {4032, 3024}};
+    // The session's reservation holds a smaller still still: no larger one is offered, where the platform lists capture
+    // formats and where it does not.
+    ArrangementOptions reserved = optionsOf(CameraTier::small);
+    reserved.largestStillPixels = 2016 * 1512;
+    for (const bool anchored : {true, false}) {
+        CameraInfo attached = tabletCamera();
+        attached.position = CameraPosition::back;
+        if (!anchored) {
+            attached.captureFormats.clear();
+            attached.stillSizes = {{4032, 3024}, {2016, 1512}};
+        }
+        const auto held = arrangeCameras(std::vector<CameraInfo> {attached}, {}, "tablet", CalibrationStore(), reserved);
+        require(held.size() == 1 && held[0].anchor.has_value() == anchored && !held[0].jpegSizes.empty(), "a camera with stills");
+        for (const auto& size : held[0].jpegSizes)
+            require(std::uint64_t(size.width) * size.height <= reserved.largestStillPixels, "none larger than the reservation");
+        for (const auto& size : held[0].info.stillSizes)
+            require(!anchored || std::uint64_t(size.width) * size.height <= reserved.largestStillPixels, "nor in what it states");
+    }
     const auto capped = arrangeCameras(std::vector<CameraInfo> {big}, {}, "tablet", CalibrationStore(), optionsOf(CameraTier::small));
     require(capped.size() == 1 && capped[0].jpegSizes == std::vector<CameraStillSize>({{4032, 3024}}) &&
-                capped[0].wire.pixel_array_width == 8064 && capped[0].wire.pixel_array_height == 6048,
-            "a 48 MP back camera under the 12 MP tier cap: capped JPEG sizes, the sensor's pixel array");
+                capped[0].wire.pixel_array_width == 4032 && capped[0].wire.pixel_array_height == 3024,
+            "a 48 MP back camera under the 12 MP tier cap: capped JPEG sizes, and the pixel array of the largest");
     // The wire's formats are the offer: the JPEG descriptors list the limited sizes only.
     const auto frontSummary = anchorSummary(front);
     require(frontSummary.find("offers stills 2016x1512 1920x1440") != std::string::npos, "and the log line shows them");
@@ -1084,6 +1201,89 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     const auto control = arrangeCameras(std::vector<CameraInfo> {largeAsBack}, {}, "tablet", CalibrationStore(), {});
     require(control.size() == 1 && control[0].jpegSizes == std::vector<CameraStillSize>({{4032, 3024}}) && sameVideo(control[0].video, large[0].video),
             "as a back camera it offers the 12 MP photo, and the same video");
+}
+
+// The pixel array agrees with the photos a camera offers whether or not the platform lists capture formats for it
+// (a host with one format per camera has none, so the camera has no anchor), and for a back camera as for a front one.
+// A camera with a Bayer still keeps the sensor's array: the guest states that camera's array by the still's own size.
+void testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos()
+{
+    CameraInfo front = tabletCamera();
+    front.identifier = "plain-front";
+    front.position = CameraPosition::front;
+    front.captureFormats.clear();
+    front.stillSizes = {{4032, 3024}, {2016, 1512}, {1008, 756}};
+    front.pixelArrayWidth = 4032;
+    front.pixelArrayHeight = 3024;
+    const auto plainFront = arrangeCameras(std::vector<CameraInfo> {front}, {}, "plain", CalibrationStore(), {});
+    require(plainFront.size() == 1 && !plainFront[0].anchor && plainFront[0].jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1008, 756}}),
+            "a front camera with no capture formats is offered the sizes within its limit");
+    require(plainFront[0].wire.pixel_array_width == 2016 && plainFront[0].wire.pixel_array_height == 1512,
+            "and a pixel array of its largest");
+
+    CameraInfo back = tabletCamera();
+    back.identifier = "plain-back";
+    back.captureFormats.clear();
+    back.rawStills = true;
+    back.rawStillSize = {2016, 1512};
+    back.stillSizes = {{8064, 6048}, {4032, 3024}, {2016, 1512}};
+    back.pixelArrayWidth = 8064;
+    back.pixelArrayHeight = 6048;
+    CalibrationStore store;
+    const auto uncalibrated = arrangeCameras(std::vector<CameraInfo> {back}, {}, "plain", store, {});
+    require(uncalibrated.size() == 1 && !uncalibrated[0].raw() && uncalibrated[0].jpegSizes.front() == CameraStillSize({4032, 3024}) &&
+                uncalibrated[0].wire.pixel_array_width == 4032 && uncalibrated[0].wire.pixel_array_height == 3024,
+            "a back camera whose RAW is not advertised takes the array of its largest photo, 12 MP under the cap");
+    require(store.save("plain", CalibrationStore::lensKey(back), colorOf(2016, 1512)), "calibrate the back camera");
+    const auto calibrated = arrangeCameras(std::vector<CameraInfo> {back}, {}, "plain", store, {});
+    require(calibrated.size() == 1 && calibrated[0].raw() && calibrated[0].wire.pixel_array_width == 8064 &&
+                calibrated[0].wire.pixel_array_height == 6048,
+            "with RAW advertised, the sensor's array is left as it is (the still's own size states it)");
+
+    // The array covers every photo in both directions: a 16:9 photo on a 4:3 sensor is wider than the area alone leaves,
+    // and the array is a whole even number each way.
+    CameraInfo wide = tabletCamera();
+    wide.identifier = "plain-wide";
+    wide.position = CameraPosition::front;
+    wide.captureFormats.clear();
+    wide.stillSizes = {{4032, 3024}, {2304, 1296}};
+    wide.pixelArrayWidth = 4032;
+    wide.pixelArrayHeight = 3024;
+    const auto wideFront = arrangeCameras(std::vector<CameraInfo> {wide}, {}, "plain", CalibrationStore(), {});
+    require(wideFront.size() == 1 && wideFront[0].jpegSizes == std::vector<CameraStillSize>({{2304, 1296}}),
+            "a front camera whose largest photo is 16:9");
+    require(wideFront[0].wire.pixel_array_width == 2304 && wideFront[0].wire.pixel_array_height == 1728,
+            "is stated an array as wide as the photo, in the sensor's own shape");
+    for (const auto& camera : {wideFront[0], plainFront[0], uncalibrated[0]})
+        for (const auto& photo : camera.jpegSizes)
+            require(camera.wire.pixel_array_width >= photo.width && camera.wire.pixel_array_height >= photo.height &&
+                        camera.wire.pixel_array_width % 2 == 0 && camera.wire.pixel_array_height % 2 == 0,
+                    "no photo is larger than the array it is taken from, and the array is even");
+
+    // The video is taken from the array too: a video wider than any photo widens the array, and a camera with no photo at all
+    // is fitted to its video.
+    CameraInfo small = tabletCamera();
+    small.identifier = "plain-small-photos";
+    small.position = CameraPosition::front;
+    small.captureFormats.clear();
+    small.stillSizes = {{4032, 3024}, {1600, 1200}};
+    small.pixelArrayWidth = 4032;
+    small.pixelArrayHeight = 3024;
+    CameraInfo none = small;
+    none.identifier = "plain-no-photos";
+    none.stillSizes.clear();
+    const auto smallFront = arrangeCameras(std::vector<CameraInfo> {small}, {}, "plain", CalibrationStore(), {});
+    const auto noPhotos = arrangeCameras(std::vector<CameraInfo> {none}, {}, "plain", CalibrationStore(), {});
+    require(smallFront.size() == 1 && smallFront[0].jpegSizes == std::vector<CameraStillSize>({{1600, 1200}}) && !smallFront[0].video.empty(),
+            "a front camera whose photos are smaller than its video");
+    require(noPhotos.size() == 1 && noPhotos[0].jpegSizes.empty() && !noPhotos[0].video.empty(), "and one that has no photo");
+    for (const auto& camera : {smallFront[0], noPhotos[0]}) {
+        for (const auto& mode : camera.video)
+            require(camera.wire.pixel_array_width >= mode.width && camera.wire.pixel_array_height >= mode.height,
+                    "no video size is larger than the array it is taken from");
+        require(camera.wire.pixel_array_width == 1920 && camera.wire.pixel_array_height == 1440,
+                "the array is as wide as the widest video, in the sensor's own shape");
+    }
 }
 
 // Decision 3, concurrency is unchanged from before the limit. Whether a camera keeps it is decided on the formats as
@@ -1178,7 +1378,7 @@ void testTheFrontStillLimitOnTheSecondRealFrontTable()
                 front.captureFormats[*camera.anchor].height == 1440,
             "in a 1920x1440 multi-camera format");
     require(camera.jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1920, 1440}}), "it offers 2016x1512 and 1920x1440");
-    require(camera.wire.pixel_array_width == 4032 && camera.wire.pixel_array_height == 3024, "the pixel array is the field of view's");
+    require(camera.wire.pixel_array_width == 2016 && camera.wire.pixel_array_height == 1512, "the pixel array is that of its largest photo");
     auto asBack = front;
     asBack.position = CameraPosition::back;
     asBack.identifier = "phone-front-as-back";
@@ -1261,6 +1461,470 @@ void testAFrontCameraWithoutFormatsIsLimitedToo()
     require(checked == 2, "both cameras were seen");
 }
 
+// The zoom a guest is told, as the ratio the camera HAL reads from the wire (never below 1), and the digital zoom sweep of
+// the CTS through the crop round trip of the camera service and the HAL, over the array the guest is told.
+float maximumDigitalZoomOf(const CameraDescription& camera)
+{
+    return std::max(1.0f, float(camera.wire.zoom_max_q16) / 65536.0f);
+}
+
+zoom::SweepErrors sweepOf(const CameraDescription& camera)
+{
+    return zoom::digital_zoom_sweep({0, 0, std::int32_t(camera.wire.pixel_array_width), std::int32_t(camera.wire.pixel_array_height)},
+                                    maximumDigitalZoomOf(camera));
+}
+
+// A front camera as the iPhone and the iPad mini state it on iOS: every format delivers a digital zoom of 94.5 (the iPhone
+// front camera's own maximum in its 1920x1440 multi-camera format; 94.5 stands for the iPad mini's, which is not known), and
+// the device raises for more in another format. The camera is stated in the shape of its largest limited photo, 2016x1512
+// of a 4032x3024 (3088x2316) sensor, so zoom 94.5 would leave a crop of 21 x 16 pixels.
+std::vector<CameraInfo> frontCamerasWithTheFormatsZoom(const std::vector<CameraCaptureFormat>& formats, float formatMaximum)
+{
+    CameraInfo back = tabletCamera();
+    back.pixelArrayWidth = 4032;
+    back.pixelArrayHeight = 3024;
+    back.zoomMaximum = 123.75f;
+    for (auto& format : back.captureFormats) format.recommendedZoomMaximum = 6.0f;
+    auto front = frontCameraOf(formats, "front");
+    front.zoomMaximum = 128.875f;
+    for (auto& format : front.captureFormats) format.maximumZoom = formatMaximum;
+    return {back, front};
+}
+
+// A camera's digital zoom ends where its pixel array can still be cropped to the ratio the application asks for. The array
+// of a camera without a Bayer still is fitted to its photos (the front camera's is 2016x1512 of a 4032x3024 sensor) and
+// the zoom the platform states for the format is the sensor's: the CTS digital zoom test asks for crops of 15 ratios up
+// to the stated maximum and the guest hands back a crop of a pixel or two off at the end of the range, which a crop of
+// 22 x 16 pixels (a quarter of the 94.5 of the iPhone's front camera) is too small to absorb within 5 percent. A camera
+// whose array was fitted is stated up to what its array honours, and a camera whose array is the sensor's is not touched.
+void testTheZoomOfAFittedArrayIsWhatTheArrayHonours()
+{
+    constexpr std::uint32_t one = 65536;
+    struct Row {
+        const char* name;
+        std::vector<CameraCaptureFormat> formats;
+        float formatMaximum;
+    };
+    for (const auto& row : {Row {"phone front", uml::testing::phoneFrontFormats(), 94.5f},
+                            Row {"mini front", uml::testing::miniFrontFormats(), 94.5f},
+                            Row {"mini front, a greater zoom", uml::testing::miniFrontFormats(), 100.5f},
+                            Row {"mini front, the greatest zoom", uml::testing::miniFrontFormats(), 123.75f}}) {
+        const auto infos = frontCamerasWithTheFormatsZoom(row.formats, row.formatMaximum);
+        const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "phone", CalibrationStore(), {});
+        require(cameras.size() == 2, row.name);
+        const auto& front = ofPlatformCamera(cameras, 1);
+        require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512, "the front camera's array is fitted");
+        // The zoom the platform states for the format, honoured by the array the guest is told: nothing of the sweep fails,
+        // and the zoom is no more than the array's shorter side over 32 pixels.
+        const auto errors = sweepOf(front);
+        require(errors.total() == 0, std::string(row.name) + ": " + std::to_string(errors.total()) + " errors in the sweep of the front camera's " +
+                                         std::to_string(maximumDigitalZoomOf(front)) + ": " + errors.steps);
+        require(front.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)), "the front camera zooms to its array's 47.25");
+        require(front.info.zoomMaximum == 47.25f && front.wire.zoom_min_q16 == one, "from 1.0");
+        // The same array stated up to the platform's zoom is what the CTS found: two errors a sweep at 94.5 (the model is
+        // checked against the logged residual in camera_crop_tests.cpp).
+        const auto platform = zoom::digital_zoom_sweep({0, 0, 2016, 1512}, row.formatMaximum);
+        require(platform.total() > 0 && (row.formatMaximum != 94.5f || platform.total() == 2),
+                "at the platform's own maximum the sweep fails: " + platform.steps);
+        // The back camera's array is the sensor's and its zoom the anchor's recommendation, unchanged.
+        const auto& back = ofPlatformCamera(cameras, 0);
+        require(back.wire.pixel_array_width == 4032 && back.wire.pixel_array_height == 3024, "the back camera's array is the sensor's");
+        require(back.wire.zoom_max_q16 == 6 * one && back.info.zoomMaximum == 6.0f, "the back camera zooms to the anchor's 6");
+        require(sweepOf(back).total() == 0, "the sweep of the back camera has no error");
+    }
+}
+
+// The bound is the arithmetic of the sweep. The model leaves a crop of 26 pixels or more on the shorter side within 5
+// percent through the camera service and the HAL, and a crop below that fails on its rounding, in whatever shape the array
+// is; 32 is the margin. Every array of every common shape and size is honoured to its stated maximum, and a bound of the
+// shorter side over 24 fails the real arrays, so the bound does not hold by being low.
+void testTheMaximumZoomOfAPixelArrayHoldsTheSweepInEveryShape()
+{
+    require(maximumZoomOfPixelArray(2016, 1512) == 47.25f, "the front camera's array");
+    require(maximumZoomOfPixelArray(4032, 3024) == 94.5f, "a 12 MP array");
+    require(maximumZoomOfPixelArray(1512, 2016) == 47.25f, "a portrait array");
+    require(maximumZoomOfPixelArray(1920, 1080) == 33.75f && maximumZoomOfPixelArray(3840, 2160) == 67.5f, "16:9 arrays");
+    require(maximumZoomOfPixelArray(0, 0) == 1.0f && maximumZoomOfPixelArray(640, 0) == 1.0f && maximumZoomOfPixelArray(16, 16) == 1.0f &&
+                maximumZoomOfPixelArray(32, 32) == 1.0f && maximumZoomOfPixelArray(64, 64) == 2.0f,
+            "an array too small to zoom has no zoom, and never a ratio below 1");
+    const std::pair<int, int> shapes[] = {{4, 3}, {16, 9}, {16, 10}, {3, 2}, {5, 4}, {1, 1}, {3, 4}, {9, 16}};
+    // The shapes' arrays of whole even sides (several units make one array of a shape whose width is a multiple of 16).
+    std::set<std::pair<std::uint32_t, std::uint32_t>> arrays;
+    for (const auto& [wide, high] : shapes)
+        for (int unit = 120; unit <= 2016; unit += 8) {
+            const std::uint32_t width = std::uint32_t(unit / wide * wide) & ~1u, height = std::uint32_t(unit / wide * high) & ~1u;
+            if (width < 256 || height < 256 || width > 8064 || height > 8064) continue;
+            if (!arrays.emplace(width, height).second) continue;
+            const float maximum = maximumZoomOfPixelArray(width, height);
+            // The shorter side over 32 never falls below the ratio 1: the sweep of 15 steps is only for a camera that zooms.
+            const auto errors = zoom::digital_zoom_sweep({0, 0, std::int32_t(width), std::int32_t(height)}, maximum);
+            require(errors.total() == 0, "the sweep of a " + std::to_string(width) + "x" + std::to_string(height) +
+                                             " array at its maximum " + std::to_string(maximum) + ": " + errors.steps);
+        }
+    require(arrays.size() == 1464, "many arrays were swept");
+    // On the real arrays no maximum from 2 up to the bound fails (the bound is not a lucky one; a range under about 1.05 has
+    // steps of under two pixels, which the strict shrinking of the sweep fails), and the sweep fails at some maximum between
+    // the bound and the shorter side over 24 (the arithmetic is not met by a lower bound than 32).
+    for (const auto& [width, height] : {std::pair<std::int32_t, std::int32_t> {2016, 1512}, {3088, 2316}, {4032, 3024}}) {
+        const float bound = maximumZoomOfPixelArray(std::uint32_t(width), std::uint32_t(height));
+        for (float maximum = 2.0f; maximum <= bound; maximum += 0.25f)
+            require(zoom::digital_zoom_sweep({0, 0, width, height}, maximum).total() == 0,
+                    "the sweep of a " + std::to_string(width) + "x" + std::to_string(height) + " array at " + std::to_string(maximum));
+        bool failed = false;
+        for (float maximum = bound + 0.25f; maximum <= float(std::min(width, height)) / 24.0f; maximum += 0.25f)
+            failed = failed || zoom::digital_zoom_sweep({0, 0, width, height}, maximum).total() > 0;
+        require(failed, "a bound of the shorter side over 24 would fail the real arrays, and the sweep shows it");
+    }
+}
+
+// The camera whose array is the sensor's keeps the platform's zoom whatever its size: nothing was fitted, so nothing
+// is said of the zoom. (A camera that keeps a Bayer still keeps the sensor's array too, and so its zoom.)
+void testAnArrayThatWasNotFittedKeepsThePlatformsZoom()
+{
+    constexpr std::uint32_t one = 65536;
+    // A back camera whose sensor is the 2016x1512 of its largest photo: nothing to fit, so nothing is said of the zoom.
+    CameraInfo small;
+    small.identifier = "small-back";
+    small.position = CameraPosition::back;
+    small.lens = CameraLensKind::wide;
+    small.pixelArrayWidth = 2016;
+    small.pixelArrayHeight = 1512;
+    small.zoomMaximum = 128.875f;
+    small.captureFormats = {{1920, 1440, {{1, 30}}, {{2016, 1512}, {1920, 1440}}, true, false}};
+    small.captureFormats[0].maximumZoom = 94.5f;
+    small.videoFormats.push_back({1920, 1440, 1, 30, false});
+    small.stillSizes = {{2016, 1512}, {1920, 1440}};
+    const auto kept = arrangeCameras(std::vector<CameraInfo> {small}, {}, "phone", CalibrationStore(), {});
+    require(kept.size() == 1 && kept[0].wire.pixel_array_width == 2016 && kept[0].wire.pixel_array_height == 1512,
+            "its array is its largest photo's, as the sensor gave it");
+    require(kept[0].wire.zoom_max_q16 == std::uint32_t(94.5f * float(one)), "and its zoom is the platform's");
+    // The same camera on a 4032x3024 sensor has its array fitted to the photos, and so its zoom.
+    auto sensor = small;
+    sensor.pixelArrayWidth = 4032;
+    sensor.pixelArrayHeight = 3024;
+    const auto fitted = arrangeCameras(std::vector<CameraInfo> {sensor}, {}, "phone", CalibrationStore(), {});
+    require(fitted.size() == 1 && fitted[0].wire.pixel_array_width == 2016 && fitted[0].wire.pixel_array_height == 1512 &&
+                fitted[0].wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "fitted to 2016x1512, it is stated up to 47.25");
+    // The cap is a ceiling and not a value: a zoom under it is the platform's, and a camera that does not zoom stays one.
+    sensor.captureFormats[0].maximumZoom = 10.0f;
+    const auto low = arrangeCameras(std::vector<CameraInfo> {sensor}, {}, "phone", CalibrationStore(), {});
+    require(low.size() == 1 && low[0].wire.pixel_array_width == 2016 && low[0].wire.zoom_max_q16 == 10 * one,
+            "a zoom the array honours is left as it is");
+    sensor.captureFormats[0].maximumZoom = 1.0f;
+    sensor.zoomMaximum = 1.0f;
+    const auto flat = arrangeCameras(std::vector<CameraInfo> {sensor}, {}, "phone", CalibrationStore(), {});
+    require(flat.size() == 1 && flat[0].wire.zoom_min_q16 == one && flat[0].wire.zoom_max_q16 == one,
+            "a camera without a zoom has none after the fit, and its range holds 1.0");
+    // A small array is stated up to its own shorter side over 32 pixels, and one too small to zoom at all at 1.0, never below.
+    for (const auto& [width, height, expected] : {std::tuple<std::uint32_t, std::uint32_t, float> {160, 120, 3.75f}, {32, 24, 1.0f}}) {
+        CameraInfo tiny = sensor;
+        tiny.identifier = "tiny";
+        tiny.zoomMaximum = 128.875f;
+        tiny.captureFormats = {{width, height, {{1, 30}}, {{width, height}}, true, false}};
+        tiny.captureFormats[0].maximumZoom = 94.5f;
+        tiny.videoFormats = {{width, height, 1, 30, false}};
+        tiny.stillSizes = {{width, height}};
+        const auto cut = arrangeCameras(std::vector<CameraInfo> {tiny}, {}, "phone", CalibrationStore(), {});
+        require(cut.size() == 1 && cut[0].wire.pixel_array_width == width && cut[0].wire.zoom_min_q16 == one &&
+                    cut[0].wire.zoom_max_q16 == std::uint32_t(expected * float(one)),
+                "a small fitted array is stated up to its shorter side over 32 pixels, and never under 1.0");
+    }
+    // The ceiling never takes the range under its own minimum.
+    CameraInfo raised = sensor;
+    raised.identifier = "raised";
+    raised.zoomMinimum = 2.0f;
+    raised.zoomMaximum = 128.875f;
+    raised.captureFormats = {{32, 24, {{1, 30}}, {{32, 24}}, true, false}};
+    raised.captureFormats[0].maximumZoom = 94.5f;
+    raised.videoFormats = {{32, 24, 1, 30, false}};
+    raised.stillSizes = {{32, 24}};
+    const auto floor = arrangeCameras(std::vector<CameraInfo> {raised}, {}, "phone", CalibrationStore(), {});
+    require(floor.size() == 1 && floor[0].wire.zoom_min_q16 == 2 * one && floor[0].wire.zoom_max_q16 == 2 * one,
+            "a ceiling under the range's own minimum leaves the minimum");
+}
+
+// A camera that lists no capture formats, of a sensor of the size given, that offers the photo and video sizes given and whose
+// platform zoom is far beyond any array's (200).
+CameraInfo cameraOfASensor(CameraPosition position, std::uint32_t width, std::uint32_t height, std::vector<CameraStillSize> stills,
+                           std::vector<CameraVideoFormat> video, float zoomMaximum = 200.0f)
+{
+    CameraInfo info;
+    info.identifier = "sensor";
+    info.position = position;
+    info.lens = CameraLensKind::wide;
+    info.pixelArrayWidth = width;
+    info.pixelArrayHeight = height;
+    info.zoomMaximum = zoomMaximum;
+    info.stillSizes = std::move(stills);
+    info.videoFormats = std::move(video);
+    return info;
+}
+
+CameraDescription describedAlone(const CameraInfo& info, CameraTier tier, const CalibrationStore& store = CalibrationStore())
+{
+    ArrangementOptions options;
+    options.tier = tier;
+    const auto cameras = arrangeCameras(std::vector<CameraInfo> {info}, {}, "sensor", store, options);
+    require(cameras.size() == 1, "the camera is described");
+    return cameras[0];
+}
+
+// The cap engages where the platform's zoom is beyond what the array honours, which no synthetic camera's is: a front camera
+// of a 48 MP sensor takes the array of its largest photo or its largest video, whichever the tier lets be larger, and its zoom
+// ends at the shorter side of that array over 32, in the tier that makes the array larger as in the one that makes it smaller.
+// A portrait array is cropped by its shorter side, which is its width. Neither the platform's zoom nor the sensor's array states
+// any of it.
+void testAFittedArrayIsCappedInEveryTierAndShape()
+{
+    constexpr std::uint32_t one = 65536;
+    const auto front = cameraOfASensor(CameraPosition::front, 8064, 6048, {{8064, 6048}, {2016, 1512}, {1008, 756}},
+                                       {{640, 480, 1, 30, false}, {1920, 1080, 1, 60, false}, {3840, 2160, 1, 30, false}});
+    struct Row {
+        CameraTier tier;
+        std::uint32_t width, height;
+        float zoom;
+    };
+    for (const auto& row : {Row {CameraTier::small, 2016, 1512, 47.25f}, Row {CameraTier::large, 3840, 2880, 90.0f}}) {
+        const auto camera = describedAlone(front, row.tier);
+        const std::string which = row.tier == CameraTier::small ? "small tier: " : "large tier: ";
+        require(camera.wire.pixel_array_width == row.width && camera.wire.pixel_array_height == row.height, which + "the array is fitted");
+        require(camera.wire.zoom_max_q16 == std::uint32_t(row.zoom * float(one)) && camera.info.zoomMaximum == row.zoom,
+                which + "the zoom ends at the shorter side of the array over 32, and not at the platform's 200");
+        require(sweepOf(camera).total() == 0, which + "and the sweep holds: " + sweepOf(camera).steps);
+        require(zoom::digital_zoom_sweep({0, 0, std::int32_t(row.width), std::int32_t(row.height)}, 200.0f).total() > 0,
+                which + "the platform's 200 would fail it");
+    }
+
+    // A portrait array: the same photos and video turned, from a sensor that is taller than it is wide.
+    const auto portrait = cameraOfASensor(CameraPosition::back, 3024, 4032, {{1512, 2016}, {756, 1008}}, {{640, 480, 1, 30, false}}, 94.5f);
+    for (const auto tier : {CameraTier::small, CameraTier::large}) {
+        const auto camera = describedAlone(portrait, tier);
+        require(camera.wire.pixel_array_width == 1512 && camera.wire.pixel_array_height == 2016, "the portrait array is fitted");
+        require(camera.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+                "a portrait array zooms as far as its width, the shorter side, honours: 47.25, and not its height's 63");
+        require(sweepOf(camera).total() == 0 && zoom::digital_zoom_sweep({0, 0, 1512, 2016}, 94.5f).total() > 0,
+                "the sweep holds at 47.25 and fails at the platform's 94.5");
+    }
+    // A square one, whose sides are the same.
+    const auto square = describedAlone(cameraOfASensor(CameraPosition::back, 4032, 4032, {{1512, 1512}}, {{640, 480, 1, 30, false}}),
+                                       CameraTier::small);
+    require(square.wire.pixel_array_width == 1512 && square.wire.pixel_array_height == 1512 &&
+                square.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "a square array's shorter side is either");
+
+    // A camera that lists its formats, in the large tier: the formats of the phone's front camera.
+    const auto infos = frontCamerasWithTheFormatsZoom(uml::testing::phoneFrontFormats(), 94.5f);
+    ArrangementOptions options;
+    options.tier = CameraTier::large;
+    const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "phone", CalibrationStore(), options);
+    const auto& anchored = ofPlatformCamera(cameras, 1);
+    require(anchored.anchor && anchored.wire.pixel_array_width == 2016 && anchored.wire.pixel_array_height == 1512 &&
+                anchored.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "an anchored front camera of the large tier is fitted and capped as well");
+    require(sweepOf(anchored).total() == 0, "and the sweep holds: " + sweepOf(anchored).steps);
+}
+
+// A camera whose RAW is advertised keeps the sensor's array (the Bayer still's own size states it), and so the platform's
+// zoom, even where the zoom is beyond what the array of its photos would honour: the same camera without RAW is fitted and
+// capped.
+void testACalibratedRawCameraKeepsItsZoom()
+{
+    constexpr std::uint32_t one = 65536;
+    auto back = cameraOfASensor(CameraPosition::back, 8064, 6048, {{8064, 6048}, {4032, 3024}, {2016, 1512}}, {{640, 480, 1, 30, false}},
+                                128.875f);
+    back.rawStills = true;
+    back.rawStillSize = {2016, 1512};
+    CalibrationStore store;
+    const auto uncalibrated = describedAlone(back, CameraTier::small, store);
+    require(!uncalibrated.raw() && uncalibrated.wire.pixel_array_width == 4032 && uncalibrated.wire.pixel_array_height == 3024 &&
+                uncalibrated.wire.zoom_max_q16 == std::uint32_t(94.5f * float(one)),
+            "without RAW the array is fitted to the largest photo of the tier, and the zoom is capped to 94.5");
+    require(store.save("sensor", CalibrationStore::lensKey(back), colorOf(2016, 1512)), "calibrate the camera");
+    const auto calibrated = describedAlone(back, CameraTier::small, store);
+    require(calibrated.raw() && calibrated.wire.pixel_array_width == 8064 && calibrated.wire.pixel_array_height == 6048,
+            "with RAW the sensor's array is left as it is");
+    require(calibrated.wire.zoom_max_q16 == std::uint32_t(128.875f * float(one)) && calibrated.info.zoomMaximum == 128.875f,
+            "and so is the platform's zoom, which is more than the same camera's fitted array honours");
+    require(sweepOf(calibrated).total() == 0, "which the sweep of the sensor's array holds: " + sweepOf(calibrated).steps);
+}
+
+// A camera described again is described as it was: what the description states of a camera (its info) is a camera the device
+// describes the same. The zoom of a fitted camera must not come back: the system recommends a zoom for the format a camera runs
+// in (94.5 on the phone's front camera, in the frames of its format), which is more than its fitted array honours.
+void testAFittedCameraDescribedAgainKeepsItsZoom()
+{
+    constexpr std::uint32_t one = 65536;
+    const auto describedAgain = [](const std::vector<CameraDescription>& cameras, const std::vector<std::vector<std::size_t>>& sets) {
+        std::vector<CameraInfo> infos;
+        for (const auto& camera : cameras) infos.push_back(camera.info);
+        return arrangeCameras(infos, sets, "phone", CalibrationStore(), {});
+    };
+    // The phone's front camera with a recommendation for every one of its formats, and the back camera's own.
+    auto infos = frontCamerasWithTheFormatsZoom(uml::testing::phoneFrontFormats(), 94.5f);
+    for (auto& format : infos[1].captureFormats) format.recommendedZoomMaximum = 94.5f;
+    const std::vector<std::vector<std::size_t>> sets {{0, 1}};
+    const auto first = arrangeCameras(infos, sets, "phone", CalibrationStore(), {});
+    const auto& front = ofPlatformCamera(first, 1);
+    require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512 &&
+                front.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "the front camera is fitted and capped to 47.25, whatever the system recommends of its format");
+    const auto second = describedAgain(first, sets);
+    const auto third = describedAgain(second, sets);
+    for (const auto* again : {&second, &third}) {
+        const auto& camera = ofPlatformCamera(*again, 1);
+        require(camera.wire.pixel_array_width == 2016 && camera.wire.pixel_array_height == 1512,
+                "described again, its array is the one it was fitted to");
+        require(camera.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)) && camera.info.zoomMaximum == 47.25f,
+                "and its zoom is still 47.25 and not the system's 94.5");
+        require(sweepOf(camera).total() == 0, "so the sweep still holds: " + sweepOf(camera).steps);
+        require(ofPlatformCamera(*again, 0).wire.zoom_max_q16 == 6 * one, "the back camera's zoom is its own");
+        require(again->size() == first.size(), "the same cameras");
+        for (std::size_t index = 0; index < first.size(); ++index)
+            require(std::memcmp(&(*again)[index].wire, &first[index].wire, sizeof(virtio_video_camera_desc)) == 0,
+                    "and every camera is stated as it was");
+    }
+    // A camera of no formats, whose zoom is the platform's and whose array is fitted to its photos, is described the same.
+    const auto plain = cameraOfASensor(CameraPosition::front, 4032, 3024, {{2016, 1512}, {1008, 756}}, {{640, 480, 1, 30, false}}, 94.5f);
+    const auto alone = describedAlone(plain, CameraTier::small);
+    const auto aloneAgain = describedAlone(alone.info, CameraTier::small);
+    require(alone.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)) && aloneAgain.wire.zoom_max_q16 == alone.wire.zoom_max_q16,
+            "a camera with no formats keeps its zoom as well");
+}
+
+// Every synthetic host: whatever zoom a described camera is stated up to, the sweep of the CTS holds on the array it is
+// stated with, with the tier's caps on the photos and on the array.
+void testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours()
+{
+    std::size_t swept = 0;
+    for (const auto profile : {SyntheticCameraProfile::phone, SyntheticCameraProfile::tablet,
+                               SyntheticCameraProfile::tabletDualFront, SyntheticCameraProfile::laptop}) {
+        const Host host(profile);
+        for (const auto tier : {CameraTier::small, CameraTier::large})
+            for (const auto& camera : host.arrange(tier)) {
+                const auto errors = sweepOf(camera);
+                require(errors.total() == 0, "the sweep of a described camera's zoom: " + errors.steps);
+                // A back camera keeps the zoom its lens is stated with: the array's bound is not what ends its range.
+                if (camera.info.position == CameraPosition::back)
+                    require(maximumDigitalZoomOf(camera) < maximumZoomOfPixelArray(camera.wire.pixel_array_width, camera.wire.pixel_array_height),
+                            "the array's bound is not the end of a back camera's range");
+                swept += maximumDigitalZoomOf(camera) > 1.0f;
+            }
+    }
+    require(swept > 0, "cameras that zoom were swept");
+}
+
+// The range of sensitivities the guest is told is the camera's anchor's (a value only another format takes is refused by
+// the device), and every sensitivity a frame or a photo states is held within it: a photo's
+// ISO speed rating (it counts the gain a fusion adds) and a device between formats read what the anchor does not take, and
+// an application checks every result against the one range.
+void testASensitivityIsStatedWithinTheRangeTheGuestWasTold()
+{
+    // The iPhone's front camera: its 1920x1440 multi-camera anchor takes 20 to 1920 and its other formats up to 3202, and the
+    // device's own range is the union.
+    auto infos = frontCamerasWithTheFormatsZoom(uml::testing::phoneFrontFormats(), 94.5f);
+    auto& front = infos[1];
+    front.manualExposure = true;
+    front.exposureMinimumNanoseconds = 20'000;
+    front.exposureMaximumNanoseconds = 1'000'000'000;
+    front.isoMinimum = 20;
+    front.isoMaximum = 3202;
+    for (auto& format : front.captureFormats) {
+        format.isoMinimum = 25;
+        format.isoMaximum = 3202;
+    }
+    for (auto& format : front.captureFormats)
+        if (format.width == 1920 && format.height == 1440 && format.multiCamera) {
+            format.isoMinimum = 20;
+            format.isoMaximum = 1920;
+        }
+    const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "phone", CalibrationStore(), {});
+    const auto& described = ofPlatformCamera(cameras, 1);
+    require(described.anchor && front.captureFormats[*described.anchor].isoMaximum == 1920, "the front camera runs in the 1920x1440 format");
+    require(described.wire.iso_min == 20 && described.wire.iso_max == 1920, "it is stated with its anchor's 20 to 1920");
+    const auto& wire = described.wire;
+    require(sensitivityRangeOf(wire).lowest == 20 && sensitivityRangeOf(wire).highest == 1920, "and the range the guest is told is that");
+    require(sensitivityWithinRange(wire, 3202) == 1920, "3202, a reading of another format or of a photo, is stated as the most it takes");
+    require(sensitivityWithinRange(wire, 1921) == 1920 && sensitivityWithinRange(wire, 1920) == 1920, "to the last value");
+    require(sensitivityWithinRange(wire, 19) == 20 && sensitivityWithinRange(wire, 20) == 20 && sensitivityWithinRange(wire, 1) == 20,
+            "and 19 as the least");
+    require(sensitivityWithinRange(wire, 800) == 800 && sensitivityWithinRange(wire, 21) == 21 && sensitivityWithinRange(wire, 1919) == 1919,
+            "a sensitivity within the range is as it was");
+    require(sensitivityWithinRange(wire, 0) == 0, "a reading not given is not given");
+    require(sensitivityWithinRange(wire, 0xffffffffu) == 1920, "whatever the reading");
+
+    // The range the camera HAL states: the camera's own, widened to hold 100.
+    virtio_video_camera_desc narrow {};
+    narrow.iso_min = 200;
+    narrow.iso_max = 3200;
+    require(sensitivityRangeOf(narrow).lowest == 100 && sensitivityRangeOf(narrow).highest == 3200 &&
+                sensitivityWithinRange(narrow, 50) == 100 && sensitivityWithinRange(narrow, 150) == 150,
+            "a range that starts above 100 is widened down to it");
+    narrow.iso_min = 25;
+    narrow.iso_max = 50;
+    require(sensitivityRangeOf(narrow).lowest == 25 && sensitivityRangeOf(narrow).highest == 100 && sensitivityWithinRange(narrow, 400) == 100,
+            "and one that ends below it up to it");
+    virtio_video_camera_desc none {};
+    require(sensitivityRangeOf(none).lowest == 1 && sensitivityRangeOf(none).highest == 100 && sensitivityWithinRange(none, 3202) == 100 &&
+                sensitivityWithinRange(none, 1) == 1,
+            "a camera that states none is told 1 to 100, and no more is stated of it");
+
+    // Every camera of every host: no sensitivity leaves its range, and the range holds 100.
+    std::size_t seen = 0;
+    for (const auto profile : {SyntheticCameraProfile::phone, SyntheticCameraProfile::tablet,
+                               SyntheticCameraProfile::tabletDualFront, SyntheticCameraProfile::laptop}) {
+        const Host host(profile);
+        for (const auto tier : {CameraTier::small, CameraTier::large})
+            for (const auto& camera : host.arrange(tier)) {
+                const auto range = sensitivityRangeOf(camera.wire);
+                require(range.lowest >= 1 && range.lowest <= 100 && range.highest >= 100 && range.lowest <= range.highest,
+                        "the range holds 100");
+                for (const std::uint32_t reading : {1u, 24u, 99u, 100u, 101u, 1000u, 3200u, 3202u, 6400u, 1'000'000u}) {
+                    const auto stated = sensitivityWithinRange(camera.wire, reading);
+                    require(stated >= range.lowest && stated <= range.highest, "a stated sensitivity is within the range");
+                    require(stated == reading || reading < range.lowest || reading > range.highest, "and only a reading outside it is changed");
+                }
+                ++seen;
+            }
+    }
+    require(seen > 0, "cameras were seen");
+}
+
+// The range the guest is told is the range the camera HAL states from the same description: the formula is written twice, in the
+// host and in the HAL, and a camera's wire read by the HAL (its own copy of the layout) gives the same range, whatever the
+// description holds. The cameras of every host and a grid of ranges, from none to above 100 at both ends.
+void testTheSensitivityRangeIsTheOneTheHalStates()
+{
+    static_assert(sizeof(virtio_video_camera_desc) == sizeof(andarium::camera::abi::Desc), "the HAL's copy of the wire");
+    const auto same = [](const virtio_video_camera_desc& wire) {
+        andarium::camera::abi::Desc desc;
+        std::memcpy(&desc, &wire, sizeof(desc));
+        const auto range = sensitivityRangeOf(wire);
+        return range.lowest == std::uint32_t(andarium::camera::sensitivity_min(desc)) &&
+               range.highest == std::uint32_t(andarium::camera::sensitivity_max(desc));
+    };
+    std::size_t checked = 0;
+    for (const auto profile : {SyntheticCameraProfile::phone, SyntheticCameraProfile::tablet, SyntheticCameraProfile::tabletDualFront,
+                               SyntheticCameraProfile::laptop})
+        for (const auto& camera : Host(profile).arrange(CameraTier::small)) {
+            require(same(camera.wire), "a described camera's range is the HAL's");
+            ++checked;
+        }
+    // The HAL's maximum is a signed value, so the grid's highest stays within it; its minimum is clamped to 100 and takes the
+    // largest unsigned one.
+    const std::uint32_t lows[] = {0, 1, 20, 25, 32, 99, 100, 101, 200, 800, 1920, 3200, 102400, 2'000'000'000u, 0xffffffffu};
+    const std::uint32_t highs[] = {0, 1, 20, 25, 32, 99, 100, 101, 200, 800, 1920, 3200, 102400, 2'000'000'000u};
+    for (const auto low : lows)
+        for (const auto high : highs) {
+            virtio_video_camera_desc wire {};
+            wire.iso_min = low;
+            wire.iso_max = high;
+            require(same(wire), "the range of " + std::to_string(low) + " to " + std::to_string(high) + " is the HAL's");
+            ++checked;
+        }
+    require(checked > 100, "many ranges were compared");
+}
+
 } // namespace
 
 int main()
@@ -1272,6 +1936,7 @@ int main()
     testTiers();
     testOfferedStillsFollowTheAnchor();
     testZoomFollowsTheAnchorsRecommendation();
+    testTheExposureRangeIsTheAnchorsOwn();
     testTheFramesAnAnchorDeliversNeverExceedTheReservesBuffer();
     testAConcurrentCameraKeepsItsOfferOrRunsAlone();
     testTheGuestIsToldNoMoreThanTheDeviceRuns();
@@ -1289,10 +1954,20 @@ int main()
     testRates();
     testAnAnchoredCamerasRates();
     testLayout();
-    testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView();
+    testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem();
+    testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos();
     testTheFrontStillLimitChangesNoConcurrency();
     testTheFrontStillLimitOnTheSecondRealFrontTable();
     testAFormatThatTheLimitLeavesWithNoPhotoMayStillBeTheAnchor();
     testAFrontCameraWithoutFormatsIsLimitedToo();
+    testTheZoomOfAFittedArrayIsWhatTheArrayHonours();
+    testTheMaximumZoomOfAPixelArrayHoldsTheSweepInEveryShape();
+    testAnArrayThatWasNotFittedKeepsThePlatformsZoom();
+    testAFittedArrayIsCappedInEveryTierAndShape();
+    testACalibratedRawCameraKeepsItsZoom();
+    testAFittedCameraDescribedAgainKeepsItsZoom();
+    testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours();
+    testASensitivityIsStatedWithinTheRangeTheGuestWasTold();
+    testTheSensitivityRangeIsTheOneTheHalStates();
     return 0;
 }

@@ -74,15 +74,12 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import collections
 import dataclasses
-import glob
 import hashlib
 import os
 import pathlib
 import re
 import shutil
 import signal
-import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -95,6 +92,7 @@ from run_android_guest_proc import Failure  # noqa: E402
 
 sys.path.insert(0, str(guest_proc.REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
+from guest_console import GuestConsole, console_argument  # noqa: E402
 
 # Outside a guest slot: ports of their own, beside the other runners' (test_slot_port_defaults.py).
 DEFAULT_ADB_PORT = 5596
@@ -464,17 +462,15 @@ def guest_faults(observation: Observation) -> list[str]:
     return []
 
 
-def common_problems(observation: Observation) -> list[str]:
-    """What is wrong with one boot's frames and EDID. A row that compares two boots asks it of both: a reference
-    whose screen was in motion agrees with a candidate whose most common frame happens to be the same."""
+def stability_problems(name: str, frames: Frames) -> list[str]:
+    """What is wrong with one boot's frames as evidence: nothing held before the boot completed, or no screen
+    that was still after it."""
     problems: list[str] = []
-    name = observation.name
-    if len(observation.frames.held) < MIN_HELD_FRAMES:
+    if len(frames.held) < MIN_HELD_FRAMES:
         problems.append(
-            f"{name}: the boot animation held {len(observation.frames.held)} frame(s) before the boot "
-            f"completed ({observation.frames.sampled} samples), not {MIN_HELD_FRAMES} or more"
+            f"{name}: the boot animation held {len(frames.held)} frame(s) before the boot "
+            f"completed ({frames.sampled} samples), not {MIN_HELD_FRAMES} or more"
         )
-    frames = observation.frames
     if frames.screen is None or frames.screen_count < STABLE_SAMPLES:
         problems.append(
             f"{name}: no stable screen frame (the most common had {frames.screen_count} of "
@@ -485,6 +481,14 @@ def common_problems(observation: Observation) -> list[str]:
             f"{name}: no resting screen frame (the most common had {frames.screen_count} samples, the "
             f"next {frames.top[1][1]})"
         )
+    return problems
+
+
+def common_problems(observation: Observation) -> list[str]:
+    """What is wrong with one boot's frames and EDID. A row that compares two boots asks it of both: a reference
+    whose screen was in motion agrees with a candidate whose most common frame happens to be the same."""
+    name = observation.name
+    problems = stability_problems(name, observation.frames)
     edid = decode_edid(observation.edid)
     problems += [f"{name} EDID: {problem}" for problem in edid.problems]
     return problems
@@ -767,42 +771,19 @@ class Sampler(threading.Thread):
 
 
 class Console:
-    """The guest's management console: one datagram request, one reply (the host's own suspend and wake)."""
-
-    MAGIC, VERSION, DATA = 0xCAFEBABE, 2, 512
+    """The guest's management console, as the test's one client of it (the host's own suspend and wake)."""
 
     def __init__(self, scratch: pathlib.Path) -> None:
-        self.scratch = scratch
-
-    def socket_path(self) -> pathlib.Path:
-        found = sorted(glob.glob(str(self.scratch / "uml-kern*" / "mconsole")))
-        if len(found) != 1:
-            raise Failure(f"the guest's management console is {found!r}, not one socket")
-        return pathlib.Path(found[0])
+        self.guest_console = GuestConsole(scratch)
 
     def exchange(self, command: str, seconds: float = 30) -> tuple[int, str]:
-        """One request on a fresh socket: the reply's error flag and text."""
-        reply = self.scratch / "mc-reply"
-        endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        """One request: the reply's error flag and text."""
         try:
-            reply.unlink(missing_ok=True)
-            endpoint.bind(str(reply))
-            data = command.encode()
-            endpoint.sendto(
-                struct.pack("<III", self.MAGIC, self.VERSION, len(data))
-                + data.ljust(self.DATA, b"\0"),
-                str(self.socket_path()),
-            )
-            endpoint.settimeout(seconds)
-            try:
-                answer = endpoint.recv(12 + self.DATA)
-            except socket.timeout:
-                raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
-            error, _, length = struct.unpack_from("<III", answer)
-            return error, answer[12 : 12 + length].decode(errors="replace").rstrip("\0")
-        finally:
-            endpoint.close()
-            reply.unlink(missing_ok=True)
+            return self.guest_console.exchange(command, seconds)
+        except TimeoutError:
+            raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
+        except OSError as problem:
+            raise Failure(f"mconsole {command}: {problem}") from None
 
     def request(self, command: str, seconds: float = 30) -> str:
         error, text = self.exchange(command, seconds)
@@ -907,6 +888,7 @@ def observe(name: str, options: argparse.Namespace, adb: str, scratch: pathlib.P
     ]
     if options.release:
         launch += ["--release", str(options.release)]
+    arguments = [*arguments, console_argument(private)]
     launch += [f"--launcher-argument={argument}" for argument in arguments]
     sampler = Sampler(options.vnc_port)
     guest: subprocess.Popen | None = None

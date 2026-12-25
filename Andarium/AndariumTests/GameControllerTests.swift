@@ -59,10 +59,19 @@ struct GameControllerMappingTests {
     }
 
     @Test func aProductCategoryChoosesTheGuestDevice() {
-        #expect(GamepadInputMapper.family(productCategory: GCProductCategoryDualSense, name: "DualSense Wireless Controller") == .dualSense)
-        #expect(GamepadInputMapper.family(productCategory: GCProductCategoryDualSense, name: "DualSense Edge Wireless Controller") == .dualSenseEdge)
-        #expect(GamepadInputMapper.family(productCategory: GCProductCategoryDualShock4, name: "DUALSHOCK 4 Wireless Controller") == .dualShock4)
-        #expect(GamepadInputMapper.family(productCategory: GCProductCategoryXboxOne, name: "Xbox Wireless Controller") == .xbox)
+        #expect(
+            GamepadInputMapper.family(
+                productCategory: GCProductCategoryDualSense, name: "DualSense Wireless Controller") == .dualSense)
+        #expect(
+            GamepadInputMapper.family(
+                productCategory: GCProductCategoryDualSense, name: "DualSense Edge Wireless Controller")
+                == .dualSenseEdge)
+        #expect(
+            GamepadInputMapper.family(
+                productCategory: GCProductCategoryDualShock4, name: "DUALSHOCK 4 Wireless Controller") == .dualShock4)
+        #expect(
+            GamepadInputMapper.family(productCategory: GCProductCategoryXboxOne, name: "Xbox Wireless Controller")
+                == .xbox)
         for category in [GCProductCategoryMFi, GCProductCategoryHID, GCProductCategoryArcadeStick, "Anything"] {
             #expect(GamepadInputMapper.family(productCategory: category, name: "Pad") == .generic, "\(category)")
         }
@@ -120,7 +129,8 @@ struct GameControllerMappingTests {
     }
 
     @Test func aTargetUsesTheSourceOfItsOwnActuator() {
-        let sources = HapticEngineSources(device: Failing(code: .notSupported), controllers: Failing(code: .engineNotRunning))
+        let sources = HapticEngineSources(
+            device: Failing(code: .notSupported), controllers: Failing(code: .engineNotRunning))
         func code(_ target: HapticTarget) -> CHHapticError.Code? {
             do { _ = try sources.engine(for: target) } catch let error as CHHapticError { return error.code } catch {}
             return nil
@@ -305,6 +315,29 @@ struct GameControllersTests {
         #expect(menu.preferredSystemGestureState == .enabled)
     }
 
+    /// The Guide button notice is told which controllers there are, when it asks
+    /// and whenever that changes.
+    @Test func theConnectedControllersAreSaidByKind() async {
+        let said = Said()
+        let software = GCController.withExtendedGamepad()
+        let controllers = make(Relay(), center: NotificationCenter(), controllers: { [software] in [software] })
+        controllers.onControllerKindsChanged { kinds in said.add(kinds) }
+        #expect(await eventually { said.last == [] })
+        controllers.update(running: true, booted: false, foreground: false)
+        let kind = GamepadControllerKind(
+            name: software.vendorName ?? "", category: software.productCategory)
+        #expect(await eventually { said.last == [kind] })
+        controllers.update(running: false, booted: false, foreground: false)
+        #expect(await eventually { said.last == [] })
+    }
+
+    private nonisolated final class Said: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [[GamepadControllerKind]] = []
+        func add(_ kinds: [GamepadControllerKind]) { lock.withLock { all.append(kinds) } }
+        var last: [GamepadControllerKind]? { lock.withLock { all.last } }
+    }
+
     @Test func aControllerThatIsAlreadyConnectedIsMadeWhenTheRelayAnswers() async throws {
         let relay = Relay()
         let software = GCController.withExtendedGamepad()
@@ -326,6 +359,41 @@ struct GameControllersTests {
         #expect(report.first == 1)
         controllers.update(running: false, booted: false, foreground: false)
         #expect(await relay.closedByHost())
+    }
+
+    /// iOS calls a controller's input handler as an empty queue of states
+    /// fills. A controller that already holds states when it is taken, as one
+    /// connected before the guest is ready does, is never called for them.
+    @Test func statesThatWaitWhenAControllerIsTakenReachTheGuest() async throws {
+        nonisolated final class Waiting: @unchecked Sendable {
+            private let lock = NSLock()
+            private var states: [GamepadState]
+            init(_ states: [GamepadState]) { self.states = states }
+            func next() -> GamepadState? { lock.withLock { states.isEmpty ? nil : states.removeFirst() } }
+        }
+        let heldState = GamepadState(buttons: .south, leftStick: GamepadStick(x: 0.5, y: -0.25), rightTrigger: 0.8)
+        let waiting = Waiting([heldState])
+        let relay = Relay()
+        let software = GCController.withExtendedGamepad()
+        let controllers = GameControllers(
+            player: Player(), engines: GameControllerEngines(), opener: relay, center: NotificationCenter(),
+            discover: { [software] in [software] }, readState: { _ in waiting.next() }, retryDelay: .milliseconds(10),
+            wake: {})
+        var encoder = GamepadProfiles.profile(
+            family: .generic, name: "ExtendedGamepad",
+            elements: GamepadInputMapper.elements(of: software.physicalInputProfile)
+        ).makeEncoder()
+        let heldReport = try #require(encoder.reports(for: heldState, after: nil).first)
+
+        controllers.update(running: true, booted: false, foreground: true)
+        #expect(await eventually { relay.connections == 1 })
+        relay.send(.hello(version: 1, slotCount: 8))
+        _ = await relay.next()
+        relay.send(.created(slot: 0, result: 0))
+        relay.send(.event(slot: 0, event: .start))
+        // The handler of a software controller is never called.
+        #expect(inputReports(await relay.frames(quiet: 0.6)).last == heldReport)
+        controllers.update(running: false, booted: false, foreground: false)
     }
 
     /// What a controller holds that the guest is shown on the return to the
@@ -397,7 +465,8 @@ struct GameControllersTests {
         held.hold(pad)
         // What the guest holds for a state, as the device's own encoder says.
         var encoder = GamepadProfiles.profile(
-            family: .generic, name: "ExtendedGamepad", elements: GamepadInputMapper.elements(of: controller.physicalInputProfile)
+            family: .generic, name: "ExtendedGamepad",
+            elements: GamepadInputMapper.elements(of: controller.physicalInputProfile)
         ).makeEncoder()
         let releasedReport = try #require(encoder.reports(for: .neutral, after: nil).first)
 
@@ -416,7 +485,8 @@ struct GameControllersTests {
 
         // The application leaves the front: the guest is told, once.
         controllers.update(running: true, booted: false, foreground: false)
-        #expect(inputReports(await relay.frames()) == [releasedReport], "\(held) is let go of when the application leaves")
+        #expect(
+            inputReports(await relay.frames()) == [releasedReport], "\(held) is let go of when the application leaves")
         let captures = controller.counting.captures
         // And returns to it: the guest is told again, by the return's own report, and nothing is read.
         controllers.update(running: true, booted: false, foreground: true)
@@ -459,7 +529,8 @@ struct GameControllersTests {
         let reads = Reads()
         let controllers = GameControllers(
             player: Player(), engines: GameControllerEngines(), opener: relay, center: NotificationCenter(),
-            discover: { [software] in [software] }, readState: { _ in reads.next() }, retryDelay: .milliseconds(10), wake: {})
+            discover: { [software] in [software] }, readState: { _ in reads.next() }, retryDelay: .milliseconds(10),
+            wake: {})
         controllers.update(running: true, booted: false, foreground: true)
         #expect(await eventually { relay.connections == 1 })
         relay.send(.hello(version: 1, slotCount: 8))
@@ -469,13 +540,15 @@ struct GameControllersTests {
         guard case .input(0, let neutral)? = await relay.next() else { Issue.record("no state was sent"); return }
         _ = await relay.frames(quiet: 0.6)
         var encoder = GamepadProfiles.profile(
-            family: .generic, name: "ExtendedGamepad", elements: GamepadInputMapper.elements(of: software.physicalInputProfile)
+            family: .generic, name: "ExtendedGamepad",
+            elements: GamepadInputMapper.elements(of: software.physicalInputProfile)
         ).makeEncoder()
         let heldState = GamepadState(buttons: .south, leftStick: GamepadStick(x: 0.5, y: -0.25), rightTrigger: 0.8)
         let heldReport = try #require(encoder.reports(for: heldState, after: nil).first)
         #expect(heldReport != neutral)
         // A second state buffered behind it, as a button pressed after the first.
-        let laterState = GamepadState(buttons: [.south, .east], leftStick: GamepadStick(x: 0.5, y: -0.25), rightTrigger: 0.8)
+        let laterState = GamepadState(
+            buttons: [.south, .east], leftStick: GamepadStick(x: 0.5, y: -0.25), rightTrigger: 0.8)
         let laterReport = try #require(encoder.reports(for: laterState, after: nil).first)
         #expect(laterReport != heldReport)
 
@@ -582,7 +655,8 @@ struct GameControllersTests {
         // The host may list other controllers: only this one is taken.
         let identity = ObjectIdentifier(controller)
         let controllers = GameControllers(
-            player: Player(), engines: GameControllerEngines(), opener: relay, include: { ObjectIdentifier($0) == identity },
+            player: Player(), engines: GameControllerEngines(), opener: relay,
+            include: { ObjectIdentifier($0) == identity },
             retryDelay: .milliseconds(10), wake: {})
         controllers.update(running: true, booted: false, foreground: true)
         #expect(await eventually { controllers.table.all.count == 1 })
@@ -597,7 +671,8 @@ struct GameControllersTests {
         relay.send(.created(slot: own, result: 0))
         relay.send(.event(slot: own, event: .start))
         let elements = GamepadInputMapper.elements(of: controller.physicalInputProfile)
-        var encoder = GamepadProfiles.profile(family: .generic, name: controller.vendorName ?? "", elements: elements).makeEncoder()
+        var encoder = GamepadProfiles.profile(family: .generic, name: controller.vendorName ?? "", elements: elements)
+            .makeEncoder()
         let pressedReport = encoder.reports(for: GamepadState(buttons: .south), after: nil)[0]
         guard case .input(own, let first)? = await relay.next() else { Issue.record("no state was sent"); return }
         #expect(first == pressedReport)
@@ -646,7 +721,8 @@ struct GameControllersTests {
         let charge = Charge()
         let controllers = GameControllers(
             player: Player(), engines: GameControllerEngines(), opener: relay, center: NotificationCenter(),
-            discover: { [software] in [software] }, readBattery: { _ in charge.read() }, batteryInterval: .milliseconds(20),
+            discover: { [software] in [software] }, readBattery: { _ in charge.read() },
+            batteryInterval: .milliseconds(20),
             retryDelay: .milliseconds(10), wake: {})
         controllers.update(running: true, booted: false, foreground: true)
         #expect(await eventually { relay.connections == 1 })
@@ -655,7 +731,9 @@ struct GameControllersTests {
         relay.send(.created(slot: 0, result: 0))
         relay.send(.event(slot: 0, event: .start))
         // The state when it is ready, and the one the device is sent again once it has settled.
-        guard case .input? = await relay.next(), case .input? = await relay.next() else { Issue.record("no state"); return }
+        guard case .input? = await relay.next(), case .input? = await relay.next() else {
+            Issue.record("no state"); return
+        }
         // The timer reads again and again; a reading that changes is a report.
         #expect(await eventually { charge.reads >= 2 })
         charge.set(GamepadBattery(level: 0.5, state: .discharging))

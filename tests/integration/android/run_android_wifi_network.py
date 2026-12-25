@@ -182,6 +182,7 @@ BOOT_SCRIPT = (
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import gpu_suspend_log  # noqa: E402
 import slot_ports  # noqa: E402
+from guest_console import GuestConsole, console_argument  # noqa: E402
 from launcher_sample import sample_launcher  # noqa: E402
 
 
@@ -342,7 +343,6 @@ WARNING_SECONDS = 90
 WARNING_HOLD_SECONDS = 60
 SHORT_HOLD_SECONDS = 30
 PAGE_BYTES = 2048
-MAGIC, VERSION, DATA = 0xCAFEBABE, 2, 512
 
 
 class Failure(RuntimeError):
@@ -1033,7 +1033,7 @@ class ProbeServer:
 
     MODES = ("redirect", "page", "expected")
 
-    def __init__(self) -> None:
+    def __init__(self, *, poll_interval: float = 0.5) -> None:
         self.mode = "expected"
         self.seen: list[tuple[float, str, int]] = []
         self.lock = threading.Lock()
@@ -1077,7 +1077,11 @@ class ProbeServer:
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        # Keep the standard library default for real runs; tooling tests pass a
+        # shorter interval so closing dozens of servers does not wait 0.5 s each.
+        self.thread = threading.Thread(
+            target=lambda: self.httpd.serve_forever(poll_interval=poll_interval), daemon=True
+        )
         self.thread.start()
 
     @staticmethod
@@ -1167,35 +1171,19 @@ class ProbeServer:
 
 
 class Console:
-    """The guest's management console: one datagram request, one reply."""
+    """The guest's management console, as the test's one client of it."""
 
-    def __init__(self, directory: pathlib.Path, reply_directory: pathlib.Path) -> None:
-        self.directory = directory
-        self.reply = reply_directory / "mc"
+    def __init__(self, private: pathlib.Path) -> None:
+        self.guest_console = GuestConsole(private)
 
     def request(self, command: str, seconds: float = 90) -> str:
-        endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         try:
-            self.reply.unlink(missing_ok=True)
-            endpoint.bind(str(self.reply))
-            data = command.encode()
-            endpoint.sendto(
-                struct.pack("<III", MAGIC, VERSION, len(data)) + data.ljust(DATA, b"\0"),
-                str(self.directory / "mconsole"),
-            )
-            endpoint.settimeout(seconds)
-            try:
-                answer = endpoint.recv(12 + DATA)
-            except socket.timeout:
-                raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
-            error, _, length = struct.unpack_from("<III", answer)
-            text = answer[12 : 12 + length].decode(errors="replace").rstrip("\0")
-            if error:
-                raise Failure(f"mconsole {command} failed: {text!r}")
-            return text
-        finally:
-            endpoint.close()
-            self.reply.unlink(missing_ok=True)
+            error, text = self.guest_console.exchange(command, seconds)
+        except TimeoutError:
+            raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
+        if error:
+            raise Failure(f"mconsole {command} failed: {text!r}")
+        return text
 
 
 # The echo server that the guest runs on its Wi-Fi address (see GUEST_WIFI_ADDRESS): the first line of a connection
@@ -1856,6 +1844,7 @@ def start_guest(
             "null",
             "--engine",
             "gadgets",
+            f"--launcher-argument={console_argument(private)}",
         ]
     )
     emulator = boot_android.resolve_executable(boot_options.emulator)
@@ -1886,9 +1875,7 @@ def start_guest(
             env={**os.environ, "TMPDIR": str(private), "PYTHONDONTWRITEBYTECODE": "1"},
         )
     serial = f"127.0.0.1:{options.adb_port}"
-    guest = Guest(
-        adb, serial, process, log, Console(private / f"uml-kern{process.pid}", private), private
-    )
+    guest = Guest(adb, serial, process, log, Console(private), private)
     guest.forward_port = options.forward_port
     try:
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)

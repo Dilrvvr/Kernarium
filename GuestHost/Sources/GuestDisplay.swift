@@ -13,13 +13,14 @@ struct GuestDisplayGeometry {
 }
 
 /// What VoiceOver makes of the guest's display, in the application's words.
-/// Without `directTouch` the display is one element: VoiceOver's own gestures
-/// work over it. With `directTouch` it is a container of one element that
-/// covers it, a direct-touch area: its touches reach the guest, so a screen
-/// reader in the guest takes them, and VoiceOver says nothing of them. The
-/// element is a child of the display, not the display itself, because
-/// VoiceOver passes touches on only to a child element. Activating the
-/// element, a VoiceOver double-tap, sends the guest no touch.
+/// The display is a container of one element that covers it. Without
+/// `directTouch` VoiceOver's own gestures work over it. With `directTouch` it
+/// is a direct-touch area: its touches reach the guest, so a screen reader in
+/// the guest takes them, and VoiceOver says nothing of them. The element is a
+/// child of the display, not the display itself, because VoiceOver passes
+/// touches on only to a child element, and asks only a container what is under
+/// a finger (`GuestMetalView.accessibilityHitTest`). Activating the element, a
+/// VoiceOver double-tap, sends the guest no touch.
 struct GuestDisplayAccessibility: Equatable {
     var label: String
     /// What the display says of the guest, as its value.
@@ -30,6 +31,22 @@ struct GuestDisplayAccessibility: Equatable {
     /// appears: false while another screen covers the display or an
     /// announcement is still being spoken.
     var takesFocus = false
+    /// VoiceOver's focus is being taken elsewhere on purpose, to an element
+    /// of the application that the display shares the screen with: the
+    /// element does not take it as it appears or as the cover goes, and the
+    /// end of this is not such a moment.
+    var focusKept = false
+    /// Each rise of this number moves VoiceOver to the direct-touch element, once, where it may take
+    /// focus and no key bar keeps it.
+    var focusRequests = 0
+    /// The name of an action VoiceOver offers on the element, beside its own
+    /// gestures; nil for none. `GuestDisplayView.accessibilityAction` runs it.
+    var actionName: String?
+    /// Whether the touches that begin on the display are kept from the guest,
+    /// each to its end: the display is the direct-touch area already and the
+    /// screen reader that is to take its touches is not on yet. A touch that
+    /// began before is the guest's still.
+    var holdsTouches = false
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
@@ -45,17 +62,32 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     /// What VoiceOver makes of the display; nil leaves it out of VoiceOver,
     /// as while another screen covers it.
     var accessibility: GuestDisplayAccessibility?
+    /// What of the window over the display takes its touches itself, in the
+    /// window's coordinates: a finger there finds no display
+    /// (`GuestMetalView.accessibilityHitTest`). VoiceOver takes a touch
+    /// anywhere in a direct-touch element's frame without asking what is over
+    /// it, so that element also keeps to a part of the display that none of
+    /// these reach. Asked each time VoiceOver wants to know, so what moves over
+    /// the display needs no update of it.
+    var accessibilityCovers: (@MainActor () -> [CGRect])?
+    /// What VoiceOver's action on the display does
+    /// (`GuestDisplayAccessibility.actionName`).
+    var accessibilityAction: (@MainActor () -> Void)?
     /// Told each time touches begin on the display, after their contacts have
     /// gone to the guest. An application that draws controls over the display
     /// uses it to put them away when a touch lands on the guest instead.
     var touchDidBegin: (@MainActor () -> Void)?
     /// The hardware keyboard and mouse. A display with one takes the keys the
     /// system delivers to it and the system pointer's hover, buttons and
-    /// scroll; a display without leaves them to the system, as Kernarium's
-    /// does.
+    /// scroll; a display without leaves them to the system. Kernarium's
+    /// display, which has the on-screen keyboard's text input, then takes the
+    /// characters of a hardware keyboard through it.
     var hardwareInput: GuestHardwareInput?
     /// Whether the display holds the keyboard focus the hardware keys need:
-    /// the application says no while a sheet or an alert has the keys.
+    /// the application says no while a sheet or an alert has the keys. A
+    /// display with the on-screen keyboard's text input and no hardware input
+    /// takes the characters of the keys with this focus alone, and shows no
+    /// keyboard for it.
     var hardwareFocus = false
     /// The guest's stylus, when it has one: a display with it sends an Apple
     /// Pencil's touches, hover, double tap and squeeze to it, and every other
@@ -65,6 +97,17 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     /// Told of each contact sent to the guest's touchscreen: its slot, and
     /// whether it is down. A test uses it to see which touches the guest got.
     var contactDidChange: (@MainActor (_ slot: Int, _ pressed: Bool) -> Void)?
+    /// The guest's display size in pixels where it is fixed for the run: an
+    /// application whose guest picks its resolution once, when it starts, and
+    /// keeps it through a turn of the screen, a Split View or a window resize.
+    /// Such a display draws into a drawable of exactly this size, reports its
+    /// first layout once and nothing after it (no geometry, no hold on the
+    /// guest's mode), and leaves the compositor to scale the frames it has
+    /// presented into the view's new bounds. The view should have the shape of
+    /// the display, as the pointer's mapping assumes. Nil, the default, is a
+    /// display that follows the view: Andarium's, and Kernarium's with its
+    /// resize setting.
+    var fixedDisplaySize: CGSize?
     let viewDidLayout: @MainActor (
         GuestMetalView,
         GuestDisplayGeometry
@@ -107,6 +150,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.viewDidLayout = viewDidLayout
         view.touchDidBegin = touchDidBegin
         view.contactDidChange = contactDidChange
+        view.fixedDisplaySize = fixedDisplaySize
         view.scale = scale
         view.isPaused = true
         view.enableSetNeedsDisplay = true
@@ -114,6 +158,8 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.isMultipleTouchEnabled = true
         view.hardwareInput = hardwareInput
         view.stylus = stylus
+        view.accessibilityActionHandler = accessibilityAction
+        view.accessibilityCovers = accessibilityCovers
         view.applyAccessibility(accessibility)
         let coordinator = context.coordinator
         coordinator.keyboardVisible = keyboardVisible
@@ -128,13 +174,20 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         let view = controller.metalView
         view.touchDidBegin = touchDidBegin
         view.contactDidChange = contactDidChange
+        view.fixedDisplaySize = fixedDisplaySize
         view.scale = scale
         view.hardwareInput = hardwareInput
         view.stylus = stylus
+        view.accessibilityActionHandler = accessibilityAction
+        view.accessibilityCovers = accessibilityCovers
         view.applyAccessibility(accessibility)
         context.coordinator.keyboardVisible = keyboardVisible
         view.setKeyboardFocus(softwareVisible: context.coordinator.softwareKeyboardWanted, hardwareFocus: hardwareFocus)
-        view.reportLayout()
+        // While the display is described to VoiceOver the guest's screen is up, and an update that leaves the size, the
+        // scale and the screen as they are, as one of the description alone does, is no new layout: Andarium ends a
+        // request for Face ID whose place may have changed. Without a description every update is reported: a start
+        // that was refused or has to wait is asked for again with the next layout (Kernarium's `EmulatorLauncher`).
+        if accessibility == nil || view.layoutChanged { view.reportLayout() }
     }
 
     static func dismantleUIViewController(
@@ -201,6 +254,12 @@ final class GuestDisplayViewController: UIViewController {
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         metalView.endStylusHover()
+        // A display of a fixed size has no mode to hold: the turn is the
+        // compositor's alone.
+        guard metalView.followsHostSize else {
+            super.viewWillTransition(to: size, with: coordinator)
+            return
+        }
         let (token, action) = resizeHold.transitionWillBegin()
         perform(action)
         super.viewWillTransition(to: size, with: coordinator)
@@ -222,7 +281,7 @@ final class GuestDisplayViewController: UIViewController {
     }
 
     private func updateSceneGeometryObservation() {
-        guard followsScene else { return }
+        guard followsScene, metalView.followsHostSize else { return }
         let scene = metalView.window?.windowScene
         bindSceneGeometry(scene === disconnectedScene ? nil : scene)
     }
@@ -260,6 +319,7 @@ final class GuestDisplayViewController: UIViewController {
     }
 
     func sceneInteractiveResizeChanged(_ resizing: Bool) {
+        guard metalView.followsHostSize else { return }
         perform(resizeHold.interactiveResizeChanged(resizing))
     }
 
@@ -274,10 +334,18 @@ final class GuestDisplayViewController: UIViewController {
 
 
 
-/// The display's accessibility element while a screen reader in the guest is
-/// on: it covers the display and takes no activation.
+/// The display's accessibility element: it covers the display and takes no
+/// activation. Its frame is the display's to say each time it is read.
 final class GuestDisplayElement: UIAccessibilityElement {
     override func accessibilityActivate() -> Bool { true }
+
+    override var accessibilityFrameInContainerSpace: CGRect {
+        get {
+            (accessibilityContainer as? GuestMetalView)?.displayElementFrame
+                ?? super.accessibilityFrameInContainerSpace
+        }
+        set { super.accessibilityFrameInContainerSpace = newValue }
+    }
 }
 
 private extension Notification.Name {
@@ -294,6 +362,10 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         GuestMetalView,
         GuestDisplayGeometry
     ) -> Void)?
+    /// What VoiceOver's action on the display's element does.
+    var accessibilityActionHandler: (@MainActor () -> Void)?
+    /// What takes its own touches over the display (`GuestDisplayView.accessibilityCovers`).
+    var accessibilityCovers: (@MainActor () -> [CGRect])?
     var touchDidBegin: (@MainActor () -> Void)?
     var contactDidChange: (@MainActor (_ slot: Int, _ pressed: Bool) -> Void)?
     var scale = GuestDisplayScale.points
@@ -304,7 +376,18 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     fileprivate var softwareKeyboardDidResign: (@MainActor (GuestMetalView) -> Void)?
     private var touchContacts = GuestTouchContacts<ObjectIdentifier>()
     private var guestContentSize: CGSize?
-    private var hardwareFocusWanted = false
+    /// The usable `fixedDisplaySize`: a display of that size, laid out and
+    /// reported once.
+    var fixedDisplaySize: CGSize? {
+        didSet {
+            guard fixedDisplay != oldValue.flatMap(Self.usable) else { return }
+            fixedLayoutReported = false
+            if let fixed = fixedDisplay { drawableSize = fixed }
+            setNeedsLayout()
+        }
+    }
+    private var fixedLayoutReported = false
+    fileprivate private(set) var hardwareFocusWanted = false
     fileprivate private(set) var softwareKeyboardWanted = false
     private var hoverRecognizer: UIHoverGestureRecognizer?
     private var scrollRecognizers: [UIPanGestureRecognizer] = []
@@ -313,6 +396,9 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// mouse: the rest of such a touch is the mouse's whatever the routing
     /// became meanwhile, and a touch that began as a finger stays one.
     private var pointerTouchIDs = Set<ObjectIdentifier>()
+    /// The touches that began while the display held them back
+    /// (`GuestDisplayAccessibility.holdsTouches`).
+    private var heldTouchIDs = Set<ObjectIdentifier>()
     private var windowObserver: NSObjectProtocol?
     /// Which touches are the stylus's; see `stylus`.
     private var stylusRouting = GuestStylusRouting<ObjectIdentifier>()
@@ -324,10 +410,14 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private var stylusObservers: [NSObjectProtocol] = []
     /// What the mouse's hover recogniser takes while the guest has no stylus.
     private var mouseHoverTouchTypes: [NSNumber]?
-    /// The direct-touch element while the display describes itself that way,
-    /// and whether the focus was last allowed to go to it.
-    private var directTouchElement: GuestDisplayElement?
+    /// The display's element while the display describes itself, and whether
+    /// the focus was last allowed to go to it as a direct-touch element.
+    private var displayElement: GuestDisplayElement?
     private var focusWasAllowed = false
+    /// How VoiceOver's focus is taken to the direct-touch element, and whether VoiceOver runs; a test answers
+    /// for both.
+    var postsScreenChange: (Any) -> Void = { UIAccessibility.post(notification: .screenChanged, argument: $0) }
+    var voiceOverRunning: () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// What the display last described itself as, for `didMoveToWindow`.
     private var appliedAccessibility: GuestDisplayAccessibility?
 
@@ -410,13 +500,39 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        directTouchElement?.accessibilityFrameInContainerSpace = bounds
         reportLayout()
         checkStylusMapping()
         pointerStyleDidChange()
     }
 
+    private static func usable(_ size: CGSize) -> CGSize? {
+        size.width.isFinite && size.height.isFinite && size.width >= 1 && size.height >= 1 ? size : nil
+    }
+
+    private var fixedDisplay: CGSize? { fixedDisplaySize.flatMap(Self.usable) }
+
+    /// Whether the guest's display follows the size of this view (the default),
+    /// or has a size of its own (`fixedDisplaySize`).
+    var followsHostSize: Bool { fixedDisplay == nil }
+
+    /// What the last layout reported was made from.
+    private struct ReportedLayout: Equatable {
+        let size: CGSize
+        let scale: GuestDisplayScale
+        let screen: ObjectIdentifier
+    }
+
+    private var reportedLayout: ReportedLayout?
+
+    private var currentLayout: ReportedLayout? {
+        window.map { ReportedLayout(size: bounds.size, scale: scale, screen: ObjectIdentifier($0.screen)) }
+    }
+
+    /// Whether the size, the scale or the screen is another than when a layout was last reported.
+    fileprivate var layoutChanged: Bool { currentLayout != reportedLayout }
+
     func reportLayout() {
+        reportedLayout = currentLayout
         guard let screen = window?.screen,
               // SwiftUI supplies safe-area-excluded point bounds, which the
               // scale turns into guest pixels, fractional native scales
@@ -424,6 +540,19 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
               let layout = GuestDisplayLayout(
                   scale: scale, points: bounds.size, nativeScale: Double(screen.nativeScale)
               ) else { return }
+        if let fixed = fixedDisplay {
+            // The drawable is the display's own from the first layout on and
+            // the geometry is told once: what the view's size does after that
+            // is the compositor's to show, and neither the renderer nor the
+            // guest hears of it.
+            guard !fixedLayoutReported else { return }
+            fixedLayoutReported = true
+            if drawableSize != fixed { drawableSize = fixed }
+            viewDidLayout?(
+                self,
+                GuestDisplayGeometry(pixelSize: fixed, dotsPerInch: UInt32(layout.dotsPerInch)))
+            return
+        }
         drawableSize = layout.pixelSize
         viewDidLayout?(
             self,
@@ -472,49 +601,99 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     }
 
     func applyAccessibility(_ accessibility: GuestDisplayAccessibility?) {
+        let requested = appliedAccessibility.map { (accessibility?.focusRequests ?? 0) > $0.focusRequests } ?? false
         appliedAccessibility = accessibility
-        guard let accessibility, accessibility.directTouch else {
-            directTouchElement = nil
+        guard let accessibility else {
+            displayElement = nil
             focusWasAllowed = false
             accessibilityElements = nil
-            isAccessibilityElement = accessibility != nil
-            accessibilityLabel = accessibility?.label
-            accessibilityValue = accessibility?.value
-            accessibilityHint = accessibility?.hint
-            accessibilityTraits = .none
             return
         }
-        isAccessibilityElement = false
-        accessibilityLabel = nil
-        accessibilityValue = nil
-        accessibilityHint = nil
-        accessibilityTraits = .none
-        let appeared = directTouchElement == nil
-        let element = directTouchElement ?? GuestDisplayElement(accessibilityContainer: self)
+        // Another element as direct touch begins and as it ends, not the old
+        // one with another trait.
+        let traits: UIAccessibilityTraits = accessibility.directTouch ? .allowsDirectInteraction : .none
+        let kept = displayElement.flatMap { $0.accessibilityTraits == traits ? $0 : nil }
+        let element = kept ?? GuestDisplayElement(accessibilityContainer: self)
         element.accessibilityLabel = accessibility.label
         element.accessibilityValue = accessibility.value
         element.accessibilityHint = accessibility.hint
         // The trait first: the options apply to a direct-touch element.
-        element.accessibilityTraits = .allowsDirectInteraction
-        element.accessibilityDirectTouchOptions = .silentOnTouch
-        element.accessibilityFrameInContainerSpace = bounds
-        directTouchElement = element
+        element.accessibilityTraits = traits
+        if accessibility.directTouch { element.accessibilityDirectTouchOptions = .silentOnTouch }
+        // Set only as the name changes: VoiceOver keeps the action it is on.
+        if element.accessibilityCustomActions?.first?.name != accessibility.actionName {
+            element.accessibilityCustomActions = accessibility.actionName.map { name in
+                [UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                    guard let handler = self?.accessibilityActionHandler else { return false }
+                    handler()
+                    return true
+                }]
+            }
+        }
+        displayElement = element
         accessibilityElements = [element]
+        guard accessibility.directTouch else {
+            focusWasAllowed = false
+            return
+        }
         // VoiceOver's focus is on the element before the first touch, as the
         // element appears or as nothing covers it any more, so that touch is
         // not spent moving the focus there. A post before the view is in a
         // window is lost: it waits for `didMoveToWindow`.
         let mayPost = accessibility.takesFocus && window != nil
-        if mayPost, appeared || !focusWasAllowed, UIAccessibility.isVoiceOverRunning {
-            UIAccessibility.post(notification: .screenChanged, argument: element)
+        if mayPost, !accessibility.focusKept, kept == nil || !focusWasAllowed || requested, voiceOverRunning() {
+            postsScreenChange(element)
         }
         focusWasAllowed = mayPost
     }
 
-    /// A VoiceOver activation of the display is no touch: the default would tap
-    /// the guest at the element's activation point.
-    override func accessibilityActivate() -> Bool {
-        isAccessibilityElement ? true : super.accessibilityActivate()
+    /// The element covers the display, but for what takes its own touches
+    /// while it is a direct-touch element (`GuestDisplayView.accessibilityCovers`).
+    fileprivate var displayElementFrame: CGRect {
+        guard appliedAccessibility?.directTouch == true, let accessibilityCovers else { return bounds }
+        return Self.largestPart(of: bounds, beside: accessibilityCovers().map { convert($0, from: nil) })
+    }
+
+    /// The largest rectangle of `area` that nothing in `covered` is over. The covers count together: below the
+    /// message bar there can be more of the display than above it, and the keyboard is over all of that.
+    static func largestPart(of area: CGRect, beside covered: [CGRect]) -> CGRect {
+        let covered = covered.map { area.intersection($0) }.filter { !$0.isEmpty }
+        guard !covered.isEmpty else { return area }
+        // Each side of a largest rectangle is on a side of the area or of a cover.
+        let xs = ([area.minX, area.maxX] + covered.flatMap { [$0.minX, $0.maxX] }).sorted()
+        let ys = ([area.minY, area.maxY] + covered.flatMap { [$0.minY, $0.maxY] }).sorted()
+        var largest = CGRect(origin: area.origin, size: .zero)
+        for (first, left) in xs.enumerated() {
+            for right in xs[first...] {
+                for (second, top) in ys.enumerated() {
+                    for bottom in ys[second...] {
+                        let part = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+                        // The sides are compared as they are: the part's own far sides are sums, a bit off.
+                        let isOver = { (cover: CGRect) in
+                            cover.minX < right && cover.maxX > left && cover.minY < bottom && cover.maxY > top
+                        }
+                        if part.width * part.height > largest.width * largest.height, !covered.contains(where: isOver) {
+                            largest = part
+                        }
+                    }
+                }
+            }
+        }
+        return largest
+    }
+
+    /// VoiceOver reads the display only where a finger would touch it. Asked
+    /// for what is under a finger, UIKit answers with the first element in
+    /// reading order that is there, and the display is read before the
+    /// application's own views over it. The window's hit test alone does not
+    /// say so on iOS 26: there it answers with the display under SwiftUI's
+    /// views too, though their touches are theirs.
+    override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
+        guard let window, let displayElement else { return super.accessibilityHitTest(point, event: event) }
+        let place = convert(point, to: nil)
+        if accessibilityCovers?().contains(where: { $0.contains(place) }) == true { return nil }
+        let touched = window.hitTest(place, with: nil)
+        return touched?.isDescendant(of: self) == true ? displayElement : nil
     }
 
     // MARK: Touches
@@ -524,7 +703,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         reclaimHardwareFocus()
         // A Pencil's touch is the stylus's before it can be a finger's or the
         // mouse's, whatever the application gives the display.
-        let (stylusTouches, others) = splitStylus(touches, beginning: true)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: true), beginning: true)
         for touch in stylusTouches { stylusTouchBegan(touch) }
         let (pointerTouches, fingers) = split(others, beginning: true)
         for touch in fingers where touch.type == .indirectPointer {
@@ -543,7 +722,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: false), beginning: false)
         for touch in stylusTouches { stylusTouchMoved(touch, event) }
         let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
@@ -564,7 +743,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: false), beginning: false)
         for touch in stylusTouches {
             stylusTouchEnded(touch)
             stylusRouting.finish(ObjectIdentifier(touch))
@@ -578,7 +757,10 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             ))
         }
         forward(pointerTouches, .ended, event)
-        for touch in touches { pointerTouchIDs.remove(ObjectIdentifier(touch)) }
+        for touch in touches {
+            pointerTouchIDs.remove(ObjectIdentifier(touch))
+            heldTouchIDs.remove(ObjectIdentifier(touch))
+        }
     }
 
     override func touchesCancelled(
@@ -586,7 +768,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         with event: UIEvent?
     ) {
         super.touchesCancelled(touches, with: event)
-        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(guestTouches(touches, beginning: false), beginning: false)
         for touch in stylusTouches {
             stylusTouchCancelled(touch)
             stylusRouting.finish(ObjectIdentifier(touch))
@@ -596,7 +778,26 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             sendTouchEvents(touchContacts.cancel(ObjectIdentifier(touch)))
         }
         forward(pointerTouches, .cancelled, event)
-        for touch in touches { pointerTouchIDs.remove(ObjectIdentifier(touch)) }
+        for touch in touches {
+            pointerTouchIDs.remove(ObjectIdentifier(touch))
+            heldTouchIDs.remove(ObjectIdentifier(touch))
+        }
+    }
+
+    /// The touches of `touches` that are the guest's: none of one that began
+    /// while the display held touches back.
+    private func guestTouches(_ touches: Set<UITouch>, beginning: Bool) -> Set<UITouch> {
+        if beginning {
+            let holds = appliedAccessibility?.holdsTouches == true
+            for touch in touches {
+                if holds {
+                    heldTouchIDs.insert(ObjectIdentifier(touch))
+                } else {
+                    heldTouchIDs.remove(ObjectIdentifier(touch))
+                }
+            }
+        }
+        return touches.filter { !heldTouchIDs.contains(ObjectIdentifier($0)) }
     }
 
     /// The touches of the system pointer's buttons go to the guest's mouse
@@ -649,7 +850,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         )
     }
 
-    private func pointerMapping() -> GuestPointerMapping? {
+    func pointerMapping() -> GuestPointerMapping? {
         GuestPointerMapping(
             boundsSize: bounds.size,
             drawableSize: drawableSize,
@@ -721,11 +922,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private func updateSoftwareKeyboardWanted(_ wanted: Bool) {
         guard wanted != softwareKeyboardWanted else { return }
         softwareKeyboardWanted = wanted
-        (self as? TextGuestMetalView)?.updateAssistantBar()
+        (self as? TextGuestMetalView)?.softwareKeyboardChanged()
     }
 
+    /// Whether the system's hardware keys reach the guest through this view:
+    /// as positions, with a hardware input, or as the characters of a text
+    /// view.
+    fileprivate var takesHardwareKeys: Bool { hardwareInput != nil }
+
     func setHardwareFocus(_ wanted: Bool) {
-        hardwareFocusWanted = wanted && hardwareInput != nil
+        hardwareFocusWanted = wanted && takesHardwareKeys
         if hardwareFocusWanted || softwareKeyboardWanted {
             claimKeyboardFocus()
         } else if isFirstResponder {
@@ -967,11 +1173,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 /// Kernarium's guest view, which also takes the characters of the system
 /// keyboard: the on-screen keyboard types into the guest through the Linux
 /// keyboard map, by character. Andarium's view takes no text, and its keys
-/// are positions (`GuestHardwareInput`).
+/// are positions (`GuestHardwareInput`). The keyboard repeats a held Delete
+/// for a `UITextInput` with text before its caret (`GuestKeyboardText`).
 final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     private lazy var emptyInputView = UIView(frame: .zero)
     private let sendKey: @MainActor (UInt16, Bool) -> Void
     private var savedAssistantGroups: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
+    var keyboardText = GuestKeyboardText()
+    weak var inputDelegate: (any UITextInputDelegate)?
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+    private(set) lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
 
     init(
         frame: CGRect, device: MTLDevice?,
@@ -981,11 +1192,49 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     ) {
         self.sendKey = sendKey
         super.init(frame: frame, device: device)
+        addInteraction(UIScribbleInteraction(delegate: self))
         updateAssistantBar()
     }
 
     required init(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// The keyboard opens on a text it has typed none of, and a composition
+    /// does not outlive it.
+    fileprivate func softwareKeyboardChanged() {
+        keyboardText.marked = ""
+        forgetTypedText()
+        updateAssistantBar()
+    }
+
+    /// The guest's caret may have moved: the keyboard is told that nothing is
+    /// before it but a line break.
+    func forgetTypedText() {
+        guard !keyboardText.typed.isEmpty || keyboardText.selection != nil else { return }
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+        keyboardText.forget()
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
+    }
+
+    private lazy var touchNotice: GuestTouchNotice = {
+        let notice = GuestTouchNotice()
+        notice.began = { [weak self] in self?.forgetTypedText() }
+        return notice
+    }()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        touchNotice.view?.removeGestureRecognizer(touchNotice)
+        window?.addGestureRecognizer(touchNotice)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // A hardware key may move the guest's caret.
+        if presses.contains(where: { $0.key != nil }) { forgetTypedText() }
+        super.pressesBegan(presses, with: event)
     }
 
     fileprivate func updateAssistantBar() {
@@ -1002,24 +1251,39 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
         }
     }
 
+    fileprivate override var takesHardwareKeys: Bool { true }
+
+    /// Characters are the guest's keys while the on-screen keyboard is
+    /// wanted, and while the view holds the hardware keyboard's focus and has
+    /// no input of its own that takes the keys as positions (which keeps them
+    /// from UIKit's text input).
+    private var wantsCharacters: Bool { softwareKeyboardWanted || (hardwareFocusWanted && hardwareInput == nil) }
+
     // Replace the system keyboard, not the first responder, while only
     // hardware keys are wanted.
     override var inputView: UIView? { softwareKeyboardWanted ? nil : emptyInputView }
-    var hasText: Bool { softwareKeyboardWanted }
+    var hasText: Bool { wantsCharacters }
     var keyboardType: UIKeyboardType = .asciiCapable
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
     var smartDashesType: UITextSmartDashesType = .no
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var inlinePredictionType: UITextInlinePredictionType = .no
 
+    /// A character the guest's map cannot type is dropped with nothing logged:
+    /// it may be part of a password.
     func insertText(_ text: String) {
-        guard softwareKeyboardWanted else { return }
-        for character in text {
-            guard let stroke = LinuxKeyboard.stroke(for: character) else {
-                print("Kernarium: unsupported keyboard character \(character)")
-                continue
-            }
+        guard wantsCharacters else { return }
+        inputDelegate?.textWillChange(self)
+        defer { inputDelegate?.textDidChange(self) }
+        // What commits a composition takes its place.
+        keyboardText.marked = ""
+        keyboardText.selection = nil
+        for character in LinuxKeyboard.asciiForm(of: text) {
+            guard let stroke = LinuxKeyboard.stroke(for: character) else { continue }
+            keyboardText.type(character)
             if stroke.shifted {
                 sendKey(LinuxKeyboard.leftShift, true)
             }
@@ -1032,9 +1296,22 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     }
 
     func deleteBackward() {
-        guard softwareKeyboardWanted else { return }
-        sendKey(LinuxKeyboard.backspace, true)
-        sendKey(LinuxKeyboard.backspace, false)
+        guard wantsCharacters else { return }
+        inputDelegate?.textWillChange(self)
+        defer { inputDelegate?.textDidChange(self) }
+        // A selection of typed text goes whole.
+        let selected = keyboardText.selection.map { keyboardText.typedCount(in: $0) } ?? 0
+        keyboardText.selection = nil
+        // What is being composed has not reached the guest.
+        if keyboardText.marked.isEmpty {
+            for _ in 0..<max(1, selected) {
+                keyboardText.deleteLast()
+                sendKey(LinuxKeyboard.backspace, true)
+                sendKey(LinuxKeyboard.backspace, false)
+            }
+        } else {
+            keyboardText.marked.removeLast()
+        }
     }
 }
 

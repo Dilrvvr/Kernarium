@@ -76,6 +76,13 @@ struct CameraCaptureFormat {
     // CameraInfo::zoomMaximum, which is the device's largest over all its formats; zero where the host states none.
     // Advice as well: a camera whose format has no recommendation is stated up to it.
     float maximumZoom {};
+    // The sensitivity and the exposure time the format takes, in the terms of CameraInfo's own range (the shortest
+    // time rounded up, the longest down); zero where the host states none. The device takes the range of the format
+    // it runs in, so the camera that runs in this one (its anchor) is stated with it.
+    std::uint32_t isoMinimum {};
+    std::uint32_t isoMaximum {};
+    std::uint64_t exposureMinimumNanoseconds {};
+    std::uint64_t exposureMaximumNanoseconds {};
     // The dynamic aspect ratios the device lists for the format (a mask of
     // aspectRatioBit; zero for a format with none) and, once the format is
     // described as the guest is offered it (presentedFormatOf), the one the
@@ -160,6 +167,9 @@ struct CameraInfo {
     // The full field of view, in pixels, and its horizontal angle in degrees.
     std::uint32_t pixelArrayWidth {};
     std::uint32_t pixelArrayHeight {};
+    // The largest zoom the pixel array honours, where the device made the array smaller than the sensor's (a camera
+    // arranged again keeps it); zero from a platform, whose array and zoomMaximum are the sensor's own.
+    float pixelArrayZoomMaximum {};
     float horizontalFieldOfView {};
     float aperture {};                // f-number; zero when unknown
     float minimumFocusDistanceMillimetres {};  // zero for a fixed focus
@@ -211,8 +221,13 @@ struct CameraExposure {
     // The lens that made the exposure: an index of cameras().
     std::uint32_t activeCamera {};
     float aperture {};
+    // What the platform measured, where it did (a still's Exif). The device states the camera's own figure, as
+    // its characteristics do.
     float focalLengthMillimetres {};
+    // A video frame: the torch is lit in it. A still: the flash fired for it, or the torch was lit.
     bool flashFired {};
+    // The camera's torch cannot be lit now (a hot or low device refuses it): asking for it leaves it out.
+    bool torchUnavailable {};
     // Stills only.
     std::array<float, 3> neutralPoint {};
     std::array<float, 8> noiseProfile {};  // (S, O) per colour channel; zero when unknown
@@ -288,6 +303,9 @@ struct CameraSettings {
     // holds where the scan ends, or goes back to continuous focus in
     // continuousAuto.
     std::uint32_t focusTriggerSerial {};
+    // A change ends a scan that is under way: the lens holds where it is (the scan's result is what the lens had when
+    // it ended), and only then does the focus mode apply again.
+    std::uint32_t focusStopSerial {};
     // A change moves the lens in manual mode; an unchanged value leaves the lens alone.
     std::uint32_t focusDistanceSerial {};
     CameraWhiteBalanceMode whiteBalanceMode {CameraWhiteBalanceMode::continuousAuto};
@@ -442,8 +460,8 @@ public:
     // host does not say.
     [[nodiscard]] virtual std::uint32_t stillWorkingBytesPerPixel() const noexcept { return 0; }
     // The working storage beyond that, in bytes for each pixel of a JPEG still, that this host's source holds while it
-    // turns the still of a camera whose pictures it presents half around (`CameraInfo::presentationTurn` 180): the device
-    // counts it in the capture's cost for such a camera. `systemCameraTurnedStillWorkingBytesPerPixel` for the system's
+    // encodes a still itself (turned half around, `CameraInfo::presentationTurn` 180, or scaled from a smaller photo while
+    // a video is stabilized): the device counts it in the capture's cost for such a still. `systemCameraTurnedStillWorkingBytesPerPixel` for the system's
     // camera; zero where the source turns nothing or its figure above covers it.
     [[nodiscard]] virtual std::uint32_t turnedStillWorkingBytesPerPixel() const noexcept { return 0; }
     // Opens a capture session, or returns null when the system has not granted

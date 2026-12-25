@@ -27,7 +27,8 @@ public struct SessionRecord: Equatable, Sendable {
     public var running: Bool
     /// The runtime's word for the end: running, powered-off, restarted,
     /// stopped, failed, guest-panic, kernel-abort, kernel-exit,
-    /// hibernation-restore-failed, process-exit or host-fault.
+    /// hibernation-restore-failed, process-exit, host-fault or restart-loop
+    /// (the guest kept restarting until the runtime stopped it).
     public var end: String
     public var status: Int
     public var processID: Int
@@ -273,8 +274,12 @@ public struct SessionRecord: Equatable, Sendable {
 
     /// What Home says at the next launch, or nil for an orderly end. A record
     /// still running whose process ended out of the foreground is iOS
-    /// closing a paused guest, which the pause marker reports instead.
-    public func notice(endedOutOfForeground: Bool) -> SessionEndNotice? {
+    /// closing a paused guest, which the pause marker reports instead. A
+    /// record still running that the start's record (`start`, the one of this
+    /// session) says an uncaught exception ended is Andarium's own crash, not
+    /// iOS ending the process: it says so, wherever the process was.
+    public func notice(endedOutOfForeground: Bool, start: StartRecord? = nil) -> SessionEndNotice? {
+        if running, let start, start.belongs(to: self), start.exception != nil { return Self.crashNotice }
         if orderly || (running && endedOutOfForeground) { return nil }
         switch end {
         case "guest-panic":
@@ -315,13 +320,7 @@ public struct SessionRecord: Equatable, Sendable {
                     localized: "Android’s memory could not be restored, so it starts again from boot.", bundle: .module,
                     comment: "Home's card after a start that could not bring back the memory Android saved when it was paused."))
         case "host-fault", "process-exit":
-            return SessionEndNotice(
-                title: String(
-                    localized: "Andarium crashed", bundle: .module,
-                    comment: "Title of Home's card after Andarium itself crashed while Android was running."),
-                text: String(
-                    localized: "Andarium stopped on an error of its own while Android was running.", bundle: .module,
-                    comment: "Home's card after Andarium itself crashed while Android was running."))
+            return Self.crashNotice
         case "running" where nearMemoryLimit:
             return SessionEndNotice(
                 title: String(
@@ -351,14 +350,37 @@ public struct SessionRecord: Equatable, Sendable {
     }
 }
 
+extension SessionRecord {
+    /// Home's card after Andarium itself crashed while Android was running.
+    fileprivate static var crashNotice: SessionEndNotice {
+        SessionEndNotice(
+            title: String(
+                localized: "Andarium crashed", bundle: .module,
+                comment: "Title of Home's card after Andarium itself crashed while Android was running."),
+            text: String(
+                localized: "Andarium stopped on an error of its own while Android was running.", bundle: .module,
+                comment: "Home's card after Andarium itself crashed while Android was running."),
+            textAskingForFeedback: String(
+                localized:
+                    "Andarium stopped on an error of its own while Android was running. Sending feedback helps fix it.",
+                bundle: .module,
+                comment: "Home's card after Andarium itself crashed while Android was running, above its Send feedback button."))
+    }
+}
+
 /// Home's card after a session that ended badly.
 public struct SessionEndNotice: Equatable, Sendable {
     public var title: String
     public var text: String
+    /// The words where feedback helps and the application can send it: the
+    /// card then shows them with a Send feedback button. Nil where it asks
+    /// for none.
+    public var textAskingForFeedback: String?
 
-    public init(title: String, text: String) {
+    public init(title: String, text: String, textAskingForFeedback: String? = nil) {
         self.title = title
         self.text = text
+        self.textAskingForFeedback = textAskingForFeedback
     }
 }
 
@@ -401,7 +423,9 @@ public enum PreviousSession {
     {
         let current = diagnostics.appendingPathComponent(BugReportAttachments.sessionRecord)
         guard let record = SessionRecord.read(at: current) else { return nil }
-        return (record, record.notice(endedOutOfForeground: endedOutOfForeground).map { .sessionEnded($0) })
+        let start = StartRecord.read(at: diagnostics.appendingPathComponent(BugReportAttachments.startRecord))
+        let notice = record.notice(endedOutOfForeground: endedOutOfForeground, start: start)
+        return (record, notice.map { .sessionEnded($0) })
     }
 
     /// Keeps the record `read` returned as `previous-session.txt` for the bug

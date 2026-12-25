@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The fonts of the image, from [core] and [extra] of the pinned Arch Linux Archive day: every
+# script Noto covers except Chinese, Japanese and Korean, the emoji font Plasma requires, and
+# Adobe's Source Han Sans for Chinese, Japanese and Korean, one family in seven weights with the
+# regional forms of all four writing systems.
+noto-fonts
+noto-fonts-emoji
+adobe-source-han-sans-otc-fonts

@@ -8,6 +8,7 @@
 #if UML_A32_LIBRARY_EXIT_COUNTERS
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 #endif
+#include "memory/guest_copy.hpp"
 
 #include <array>
 #include <cstring>
@@ -45,7 +46,7 @@ void copy_in(void *destination, const std::byte *host, std::size_t size) noexcep
 			reinterpret_cast<const std::uint64_t *>(host), __ATOMIC_RELAXED);
 		std::memcpy(destination, &value, 8);
 	} else {
-		std::memcpy(destination, host, size);
+		::uml::memory::load_from_guest(destination, host, size);
 	}
 }
 
@@ -68,7 +69,7 @@ void copy_out(std::byte *host, const void *source, std::size_t size) noexcept
 		__atomic_store_n(reinterpret_cast<std::uint64_t *>(host), value,
 			__ATOMIC_RELAXED);
 	} else {
-		std::memcpy(host, source, size);
+		::uml::memory::store_to_guest(host, source, size);
 	}
 }
 
@@ -284,10 +285,12 @@ StepResult execute_a32(CpuState &cpu, const Instruction &instruction,
 		return StepResult{.event = StepEvent::undefined};
 	const FormInfo &form = instruction.info();
 	const OpInfo &info = op_info(instruction.form);
-	/* A reserved hint is a pseudo-form that retires as a NOP; every other
-	 * form is a table row, which the library covers when it has an
-	 * operation for it. */
-	if (instruction.form != Form::ReservedHint && !covered(form, info)) [[unlikely]]
+	/* A reserved hint is a pseudo-form that retires as a NOP, and so does a
+	 * form that the profile leaves out but whose one word a Cortex-A72 runs
+	 * as a NOP (SETEND LE); every other form is a table row, which the
+	 * library covers when it has an operation for it. */
+	if (instruction.form != Form::ReservedHint && instruction.status != Status::nop
+		&& !covered(form, info)) [[unlikely]]
 		return fatal;
 
 	Exec x(cpu, instruction, memory);
@@ -325,7 +328,7 @@ StepResult step_a32(CpuState &cpu, A32Memory &memory, const Profile &profile) no
 			result.fault_address = address;
 			return false;
 		}
-		std::memcpy(out, host, size);
+		::uml::memory::load_from_guest(out, host, size);
 		return true;
 	};
 	Instruction instruction;

@@ -98,13 +98,30 @@ uml_add_tooling_test(
             ${PROJECT_SOURCE_DIR}/kernel/common/artifacts/KernelArtifact.cmake
         --carrier-verifier
             ${PROJECT_SOURCE_DIR}/Kernarium/scripts/verify-signed-kernel-carrier.py
+        --info-plist ${PROJECT_SOURCE_DIR}/Kernarium/Runtime/Info.plist.in
+        --apple-toolchain ${PROJECT_SOURCE_DIR}/cmake/toolchains/Apple.cmake
+        --release-check ${PROJECT_SOURCE_DIR}/scripts/check-runtime-kernel-release.py
     LABELS kernel;audit
     TIMEOUT 30
 )
 
 uml_add_tooling_test(
+    NAME kernel-uml-crc32
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_uml_crc32.py
+    LABELS kernel
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
     NAME kernel-darwin-irq-edge
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_darwin_irq_edge.py
+    LABELS kernel
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
+    NAME kernel-darwin-idle-dispatch
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_darwin_idle_dispatch.py
     LABELS kernel
     TIMEOUT 120
 )

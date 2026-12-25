@@ -102,10 +102,10 @@ cannot drop its network access; nothing is left that can post.
  delete mode 100644 src/org/lineageos/lineageparts/lineagestats/Utilities.java
 
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index 9931ddc143aa17309598adbe4bec47b4da22b4d1..fb613531a5e4d228f1d9502be325d82e62440511 100644
+index 410dfee454c83f2644a9ad8c51fc5ebf379de311..47ed1e5d8885e976b9a7bd3dae4cb74627b48a6e 100644
 --- a/AndroidManifest.xml
 +++ b/AndroidManifest.xml
-@@ -326,28 +326,6 @@
+@@ -358,28 +358,6 @@
                  android:resource="@string/summary_empty" />
          </activity-alias>
  
@@ -147,10 +147,10 @@ index 36f29e8337b5cc9dfef7faf4297bc45a4ef8e54d..69ab9a813d897dc9979894ee2b08445d
  -keep class org.lineageos.lineageparts.notificationlight.*
  -keep class org.lineageos.lineageparts.power.*
 diff --git a/res/values-af/strings.xml b/res/values-af/strings.xml
-index ba0691200e4fbbdd6ba3943687f96287b7a009fc..10c488c359df5826fdc9c026ce9a08642bdb27c3 100644
+index 9ee40b358788bd5eaca063bd243cadfcbfdf84d8..7c7d0bd8229b5ec76c4e0e4cd7edcae6de17d8a3 100644
 --- a/res/values-af/strings.xml
 +++ b/res/values-af/strings.xml
-@@ -331,21 +331,6 @@
+@@ -337,21 +337,6 @@
      <string name="contributors_cloud_failed_message">Kan nie bydraersdata laai nie</string>
      <string name="contributor_info_menu">Bydraersinligting</string>
      <string name="contributions_info_menu">Inligting oor bydraë</string>
@@ -173,10 +173,10 @@ index ba0691200e4fbbdd6ba3943687f96287b7a009fc..10c488c359df5826fdc9c026ce9a0864
      <string name="display_rotation_title">Rotasie instellings</string>
      <string name="display_rotation_enabled">Outo-rotasie is geaktiveer</string>
 diff --git a/res/values-ar/strings.xml b/res/values-ar/strings.xml
-index 114bad728ede79aab07cb1154e4fdcf87e6a4517..85e7527e0726c0e5f3d2d0e14a5a67621edd2904 100644
+index 1ab2261471f886aa5a7e8c3fbc47c2c4f456cdfa..ddff4aa7ba05654641e8fec28ef5efc335e2bc4b 100644
 --- a/res/values-ar/strings.xml
 +++ b/res/values-ar/strings.xml
-@@ -382,21 +382,6 @@
+@@ -389,21 +389,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>إجمالي المساهمين:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   إجمالي الالتزامات:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>آخر تحديث:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -199,10 +199,10 @@ index 114bad728ede79aab07cb1154e4fdcf87e6a4517..85e7527e0726c0e5f3d2d0e14a5a6762
      <string name="display_rotation_title">إعدادات التدوير</string>
      <string name="display_rotation_enabled">التدوير التلقائي مُفعل</string>
 diff --git a/res/values-ast-rES/strings.xml b/res/values-ast-rES/strings.xml
-index 2ff5115b5dae9e579715ef3d26b4980f74867917..ce53563ed5effc33659b044e0b349855f3a9a2e5 100644
+index bd7f963c814bd16403f60b8e8f04bccb2588c81e..c232e50fba37483da75249259cf1242b82ac8db6 100644
 --- a/res/values-ast-rES/strings.xml
 +++ b/res/values-ast-rES/strings.xml
-@@ -205,15 +205,6 @@
+@@ -207,15 +207,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Collaboradores totales:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Unvios totales:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Últimu anovamientu:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -219,10 +219,10 @@ index 2ff5115b5dae9e579715ef3d26b4980f74867917..ce53563ed5effc33659b044e0b349855
      <string name="display_rotation_0_title">0 graos</string>
      <string name="display_rotation_90_title">90 graos</string>
 diff --git a/res/values-az/strings.xml b/res/values-az/strings.xml
-index 302601137f0ae4bf9592889dfbd4e55f48fe5719..5ba8398909c19dc74469a5138a44a8d52087721e 100644
+index 6d6583b3b5231161da52ded288b8d4d890c422fe..7247bd9d7994393ed2c5b39a2c3cba8066b33804 100644
 --- a/res/values-az/strings.xml
 +++ b/res/values-az/strings.xml
-@@ -427,23 +427,6 @@
+@@ -434,23 +434,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Cəmi töhfə verənlər:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Cəmi daxil edilənlər:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Son güncəlləmə:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -247,10 +247,10 @@ index 302601137f0ae4bf9592889dfbd4e55f48fe5719..5ba8398909c19dc74469a5138a44a8d5
      <string name="display_rotation_title">Döndərmə ayarları</string>
      <string name="display_rotation_enabled">Avto-döndərmə fəaldır</string>
 diff --git a/res/values-be/strings.xml b/res/values-be/strings.xml
-index 4d0a23aa65ca78d192975f0c8358581e5c088b13..8cb5519231daaaad4fab116b529e9fd53b468398 100644
+index 240e80d982e0c4a2461fb51da5df10a1454d3f84..09d93aadafae9e1a08ae708b793250819395ce13 100644
 --- a/res/values-be/strings.xml
 +++ b/res/values-be/strings.xml
-@@ -274,12 +274,6 @@
+@@ -279,12 +279,6 @@
      <string name="network_traffic_show_units_compact">Кампактна</string>
      <string name="network_traffic_show_units_summary">Паказваць хуткасць перадачы даных у панэлі стану</string>
      <string name="contributions_info_menu">Агульная статыстыка</string>
@@ -264,10 +264,10 @@ index 4d0a23aa65ca78d192975f0c8358581e5c088b13..8cb5519231daaaad4fab116b529e9fd5
      <string name="display_rotation_enabled">Аўтапаварот уключаны</string>
      <string name="display_rotation_disabled">Аўтапаварот адключаны</string>
 diff --git a/res/values-bg/strings.xml b/res/values-bg/strings.xml
-index d1c4ae3172b595f4dbfe1f1ed46120eebeae6916..fd26cbd1fa4263ab10a666d1cd34172723a1c6c1 100644
+index ca6417ffb9a1818fa563e7f94f7fe890f17a165f..6d32ed04dbd066e53802e0f643f51ce7c8135e69 100644
 --- a/res/values-bg/strings.xml
 +++ b/res/values-bg/strings.xml
-@@ -417,21 +417,6 @@
+@@ -424,21 +424,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Брой сътрудници:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Общо промени:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Последна актуализация:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -290,10 +290,10 @@ index d1c4ae3172b595f4dbfe1f1ed46120eebeae6916..fd26cbd1fa4263ab10a666d1cd341727
      <string name="display_rotation_title">Настройки на завъртане</string>
      <string name="display_rotation_enabled">Автоматичното завъртене е активирано</string>
 diff --git a/res/values-ca/strings.xml b/res/values-ca/strings.xml
-index 68d8490f2a75752ed24a07ab6aaad6d1a19038bd..939c7c9bf985fe8b92691838f94e916fe29a91ec 100644
+index 7ae498c60ee629ac5353446333d8e22204cc10d9..affab7d8eb6af7f054621697e9e65c3dfe0d9bfe 100644
 --- a/res/values-ca/strings.xml
 +++ b/res/values-ca/strings.xml
-@@ -428,21 +428,6 @@
+@@ -458,21 +458,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Col·laboradors totals:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Aportacions totals:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Darrera actualització:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -316,10 +316,10 @@ index 68d8490f2a75752ed24a07ab6aaad6d1a19038bd..939c7c9bf985fe8b92691838f94e916f
      <string name="display_rotation_title">Configuració de rotació</string>
      <string name="display_rotation_enabled">L\'auto-rotació està habilitada</string>
 diff --git a/res/values-ckb/strings.xml b/res/values-ckb/strings.xml
-index 3194eeda5321a1fe8d961cac6f5e6088e1be8914..4b6e0a91befa8c305b8ec995cd99333221bf4538 100644
+index b0bae57e9faecd89fb851632f8b19eaca21a7afe..6a94e1ac46ec0e273eab019774de5b40747f09de 100644
 --- a/res/values-ckb/strings.xml
 +++ b/res/values-ckb/strings.xml
-@@ -431,21 +431,6 @@
+@@ -438,21 +438,6 @@
      <string name="contributor_info_msg"><![CDATA[ <b>ناو:</b> <xliff:g id="name">%1$s</xliff:g><br/><br/> <b>ناسناو:</b> <xliff:g id="nick">%2$s</xliff:g><br/><br/> <b>بەشدارییەکان:</b> <xliff:g id="commits">%3$s</xliff:g> ]]></string>
      <string name="contributions_info_menu">زانیاری گشتی بەشدارییەکان</string>
      <string name="contributions_info_msg"><![CDATA[ <b>کۆی هاوبەشەکان:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/> <b>کۆی بەشدارییەکان:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/> <b>دواین نوێکاری:</b> <xliff:g id="date">%3$s</xliff:g> ]]></string>
@@ -342,10 +342,10 @@ index 3194eeda5321a1fe8d961cac6f5e6088e1be8914..4b6e0a91befa8c305b8ec995cd993332
      <string name="display_rotation_title">ڕێکخستنەکانی خولانەوە</string>
      <string name="display_rotation_enabled">خولانەوەی خۆکار چالاکە</string>
 diff --git a/res/values-cs/strings.xml b/res/values-cs/strings.xml
-index 62681f4926242635810b9c22536cbaa76ca57b72..a679613f52d9ecc1494b12c2d38ca6b4d3a94e82 100644
+index 2036e7bfc42bc01c81b747380eb35e4cdb4da2e2..1599b882ec858c54ad4aa2a9c39058726ea334a6 100644
 --- a/res/values-cs/strings.xml
 +++ b/res/values-cs/strings.xml
-@@ -416,21 +416,6 @@
+@@ -423,21 +423,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Celkem přispěvatelů:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Celkem příspěvků:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Poslední aktualizace:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -368,10 +368,10 @@ index 62681f4926242635810b9c22536cbaa76ca57b72..a679613f52d9ecc1494b12c2d38ca6b4
      <string name="display_rotation_title">Nastavení otáčení</string>
      <string name="display_rotation_enabled">Automatické otáčení povoleno</string>
 diff --git a/res/values-cy/strings.xml b/res/values-cy/strings.xml
-index 81bf0e53812b6fb0ab8738bbc8ff52ea325ebba2..fbaa122863d99cbfe037227790e0918364361923 100644
+index 541e38d5490c74452a3b5b19b0a6d6ad2b4a4231..32ad8a976860d344c28abfc5a89a5139a07ae0ed 100644
 --- a/res/values-cy/strings.xml
 +++ b/res/values-cy/strings.xml
-@@ -419,21 +419,6 @@
+@@ -426,21 +426,6 @@
  <b>Nifer cyfranwyr:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Nifer o gyfraniadau (commits):</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Diweddariad diwethaf:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -394,10 +394,10 @@ index 81bf0e53812b6fb0ab8738bbc8ff52ea325ebba2..fbaa122863d99cbfe037227790e09183
      <string name="display_rotation_title">Gosodiadau cylchdroi</string>
      <string name="display_rotation_enabled">Mae cylchdroi yn awtomatig wedi\'i alluogi</string>
 diff --git a/res/values-da/strings.xml b/res/values-da/strings.xml
-index d93ab426d3a2be1328c6e74e4e2a80e88c7234ab..020f7a58889baa6461779100fc5e29a13a841ff3 100644
+index 0ba9f0c348a53f6f379afbe769c500d2fb25ea80..4ce9082ff81ab350b4b6c5e62c486261e85bcbe1 100644
 --- a/res/values-da/strings.xml
 +++ b/res/values-da/strings.xml
-@@ -400,23 +400,6 @@
+@@ -407,23 +407,6 @@
                   <b>Nick:</b> <xliff:g id="nick">%2$s</xliff:g><br/><br/>
                   <b>Forpligter sig:</b> <xliff:g id="commits">%3$s</xliff:g>]]></string>
      <string name="contributions_info_menu">Bidrag-info</string>
@@ -422,10 +422,10 @@ index d93ab426d3a2be1328c6e74e4e2a80e88c7234ab..020f7a58889baa6461779100fc5e29a1
      <string name="display_rotation_title">Rotationsindstillinger</string>
      <string name="display_rotation_enabled">Auto-rotation er aktiveret</string>
 diff --git a/res/values-de/strings.xml b/res/values-de/strings.xml
-index eb4cba8b0a62015709a556cdc42896c6b6face4f..77368f6023827319793c0736f6cce2da18e01525 100644
+index 9281ee865a22b529da7619f6bfb871a9fca378ea..4b9f0f9dea1279135227870d777bdcd5a8cf7e6a 100644
 --- a/res/values-de/strings.xml
 +++ b/res/values-de/strings.xml
-@@ -425,21 +425,6 @@
+@@ -432,21 +432,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Mitwirkende insgesamt:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Beiträge insgesamt:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Letzte Aktualisierung:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -448,10 +448,10 @@ index eb4cba8b0a62015709a556cdc42896c6b6face4f..77368f6023827319793c0736f6cce2da
      <string name="display_rotation_title">Bildschirmausrichtung</string>
      <string name="display_rotation_enabled">Automatisch drehen ist aktiviert</string>
 diff --git a/res/values-el/strings.xml b/res/values-el/strings.xml
-index 1b77ac2b198a9f1ff540495f19357647b62f0c01..30fc917995cb81b3679376ecb515e68edef85644 100644
+index 387486e655ac3b0cce35863b7335d91f141009c3..22f6a5ea132797f8f3df4dd00bc3e2b7cb75b90d 100644
 --- a/res/values-el/strings.xml
 +++ b/res/values-el/strings.xml
-@@ -426,25 +426,6 @@
+@@ -433,25 +433,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Σύνολο συνεισφερόντων:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Σύνολο συνεισφορών:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Τελευταία ενημέρωση:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -478,10 +478,10 @@ index 1b77ac2b198a9f1ff540495f19357647b62f0c01..30fc917995cb81b3679376ecb515e68e
      <string name="display_rotation_title">Ρυθμίσεις περιστροφής</string>
      <string name="display_rotation_enabled">Η αυτόματη περιστροφή είναι ενεργοποιημένη</string>
 diff --git a/res/values-en-rAU/strings.xml b/res/values-en-rAU/strings.xml
-index c37e7b647798f302702e3733bfea2f9f91b82bc6..d52a99bd5f5ac8d9eb09f2108476db24202119a2 100644
+index e7e843bc440bfa8e51b32c1e76bd81db87b9d14a..dc0fff7beecc84205f70b9f96a6a12f63af96c56 100644
 --- a/res/values-en-rAU/strings.xml
 +++ b/res/values-en-rAU/strings.xml
-@@ -426,23 +426,6 @@
+@@ -433,23 +433,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total contributors:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total commits:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Last update:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -506,10 +506,10 @@ index c37e7b647798f302702e3733bfea2f9f91b82bc6..d52a99bd5f5ac8d9eb09f2108476db24
      <string name="display_rotation_title">Rotation settings</string>
      <string name="display_rotation_enabled">Auto-rotation is enabled</string>
 diff --git a/res/values-en-rCA/strings.xml b/res/values-en-rCA/strings.xml
-index a2ebd964ec88e0274bf7c382436d43fe573e67bb..3344491d6cc260ae8686dfcc8f3154ee0dbc7094 100644
+index 54c6d804f8f1e7e8246a89e91103f9ea363558f5..db58085119d06f49fa59b8693942b9cee75138f7 100644
 --- a/res/values-en-rCA/strings.xml
 +++ b/res/values-en-rCA/strings.xml
-@@ -426,23 +426,6 @@
+@@ -433,23 +433,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total contributors:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total commits:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Last update:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -534,10 +534,10 @@ index a2ebd964ec88e0274bf7c382436d43fe573e67bb..3344491d6cc260ae8686dfcc8f3154ee
      <string name="display_rotation_title">Rotation settings</string>
      <string name="display_rotation_enabled">Auto-rotation is enabled</string>
 diff --git a/res/values-en-rGB/strings.xml b/res/values-en-rGB/strings.xml
-index 8ee05900d90f4ec2b3d484d14e88275bc63bd503..1004e5ea5cb16af1f64da7e28c83377909167c95 100644
+index 6f0ed28ed03bf884242ea0429607951fa6e5c257..af17571c1e733853889cba1fd5a68e195ea27b4d 100644
 --- a/res/values-en-rGB/strings.xml
 +++ b/res/values-en-rGB/strings.xml
-@@ -426,23 +426,6 @@
+@@ -433,23 +433,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total contributors:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total commits:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Last update:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -562,10 +562,10 @@ index 8ee05900d90f4ec2b3d484d14e88275bc63bd503..1004e5ea5cb16af1f64da7e28c833779
      <string name="display_rotation_title">Rotation settings</string>
      <string name="display_rotation_enabled">Auto-rotation is enabled</string>
 diff --git a/res/values-en-rIN/strings.xml b/res/values-en-rIN/strings.xml
-index 2d637baeb72b6b8e1ff8870af458dbdb146bf5b1..e1af4ac0e3f15a889399dc9aac3692283df766b8 100644
+index cf29cd5ceab781cab189b8bd3e5b2b84cc9ff95f..343b031eadbdbe5cffed3559779da25288bd6b73 100644
 --- a/res/values-en-rIN/strings.xml
 +++ b/res/values-en-rIN/strings.xml
-@@ -426,23 +426,6 @@
+@@ -433,23 +433,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total contributors:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total commits:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Last update:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -590,10 +590,10 @@ index 2d637baeb72b6b8e1ff8870af458dbdb146bf5b1..e1af4ac0e3f15a889399dc9aac369228
      <string name="display_rotation_title">Rotation settings</string>
      <string name="display_rotation_enabled">Auto-rotation is enabled</string>
 diff --git a/res/values-es-rUS/strings.xml b/res/values-es-rUS/strings.xml
-index bc4d10c410476b53cb892fa8290b095eaa71c683..8a442dff8a8403411899328b9dddca73b1096dbf 100644
+index b86e120716d627109ab3db851786b6e8e6883eb5..a48878c74247bd06eaed7db6e9395ecef5b21b3c 100644
 --- a/res/values-es-rUS/strings.xml
 +++ b/res/values-es-rUS/strings.xml
-@@ -369,21 +369,6 @@
+@@ -376,21 +376,6 @@
      <string name="contributors_cloud_failed_message">No se pueden cargar los datos de colaboradores</string>
      <string name="contributor_info_menu">Información del colaborador</string>
      <string name="contributions_info_menu">Información de las contribuciones</string>
@@ -616,10 +616,10 @@ index bc4d10c410476b53cb892fa8290b095eaa71c683..8a442dff8a8403411899328b9dddca73
      <string name="display_rotation_title">Ajustes de rotación</string>
      <string name="display_rotation_enabled">Rotación automática activada</string>
 diff --git a/res/values-es/strings.xml b/res/values-es/strings.xml
-index b1fbe01ad49d78947926b6c2a9519f6d25437cfd..317ac6e640fa7f80a04bf9b613fce7100df2f90b 100644
+index 79614268511aa846c3dabc7f92ab5d1c83df833b..9f0404a6d0ef97f1eff6648812d9e10f862ef41f 100644
 --- a/res/values-es/strings.xml
 +++ b/res/values-es/strings.xml
-@@ -428,21 +428,6 @@
+@@ -435,21 +435,6 @@
  <b>Contribuyentes totales:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Contribuciones totales:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Última actualización:</b> <xliff:g id="date">%3$s</xliff:g>>]]></string>
@@ -642,10 +642,10 @@ index b1fbe01ad49d78947926b6c2a9519f6d25437cfd..317ac6e640fa7f80a04bf9b613fce710
      <string name="display_rotation_title">Ajustes de rotación</string>
      <string name="display_rotation_enabled">Rotación automática activada</string>
 diff --git a/res/values-et/strings.xml b/res/values-et/strings.xml
-index a062200ac7b66f9c9e9cb32cdc9c2c360f4090f3..d3546b22ae929ca4c1ad109593aeae59e1203770 100644
+index 5a69a6e9dea0457bca9553389b4e7bd99b983a52..da200ec36e6b386e1a84b90fd6fc6f73e02e3fd6 100644
 --- a/res/values-et/strings.xml
 +++ b/res/values-et/strings.xml
-@@ -384,24 +384,6 @@
+@@ -391,24 +391,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Panustajaid kokku:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Commite kokku:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Viimane uuendus:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -671,10 +671,10 @@ index a062200ac7b66f9c9e9cb32cdc9c2c360f4090f3..d3546b22ae929ca4c1ad109593aeae59
      <string name="display_rotation_title">Pööramise seaded</string>
      <string name="display_rotation_enabled">Automaatne pööramine lubatud</string>
 diff --git a/res/values-eu/strings.xml b/res/values-eu/strings.xml
-index 5e8f21e4e4c38fa54ff4d409a11a4eb0cfc45e2c..a01f1488f5301d6e27d8e496145f931aa80fa3a7 100644
+index 8b4ce66a86371eb53b1fcfbdb7114823733c65b7..30532b02a83f77ae9847076d5bfb3773958c8d25 100644
 --- a/res/values-eu/strings.xml
 +++ b/res/values-eu/strings.xml
-@@ -362,22 +362,6 @@
+@@ -369,22 +369,6 @@
      <string name="contributors_cloud_failed_message">Ezin izan dira parte-hartzaileen datuak kargatu</string>
      <string name="contributor_info_menu">Parte-hartzailearen informazioa</string>
      <string name="contributions_info_menu">Parte-hartzeen informazioa</string>
@@ -698,10 +698,10 @@ index 5e8f21e4e4c38fa54ff4d409a11a4eb0cfc45e2c..a01f1488f5301d6e27d8e496145f931a
      <string name="display_rotation_title">Biratzearen ezarpenak</string>
      <string name="display_rotation_enabled">Biratze automatikoa gaituta dago</string>
 diff --git a/res/values-fa/strings.xml b/res/values-fa/strings.xml
-index e280310229438a0c015b7ff70c60f39688a91be7..e2f3a32448fc42ae5cc19412137cf890fceacd03 100644
+index 29c9227e393db27fc7be35dcc7086cab3a651379..eb3b10af7a49adff15da0847db3999a86ab06c55 100644
 --- a/res/values-fa/strings.xml
 +++ b/res/values-fa/strings.xml
-@@ -429,23 +429,6 @@
+@@ -450,23 +450,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>کل مشارکت کنندگان:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>کل تعهدات:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>آخرین بروزرسانی:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -726,10 +726,10 @@ index e280310229438a0c015b7ff70c60f39688a91be7..e2f3a32448fc42ae5cc19412137cf890
      <string name="display_rotation_title">تنظیمات چرخش</string>
      <string name="display_rotation_enabled">چرخش خودکار فعال</string>
 diff --git a/res/values-fi/strings.xml b/res/values-fi/strings.xml
-index 4c03c7c22b7685a1e629845490843c82d9c2a620..e01bab6ea8dfdf3d158f2e5990eb7be1dcfe6dad 100644
+index cf5153ae48d666d362b54ba5a9faf8f8d75b83d0..772f5e5fc6608aa218f6fb3b0a82e7124d9e92c7 100644
 --- a/res/values-fi/strings.xml
 +++ b/res/values-fi/strings.xml
-@@ -385,21 +385,6 @@
+@@ -392,21 +392,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Kehittäjiä yhteensä:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Muutoksia yhteensä:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Päivitetty:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -752,10 +752,10 @@ index 4c03c7c22b7685a1e629845490843c82d9c2a620..e01bab6ea8dfdf3d158f2e5990eb7be1
      <string name="display_rotation_title">Asennon asetukset</string>
      <string name="display_rotation_enabled">Automaattinen kierto on käytössä</string>
 diff --git a/res/values-fr/strings.xml b/res/values-fr/strings.xml
-index bf807343976afc0f4fcfea1a0e4a5307a5afb958..0b3ecf74494584b5448350d353ef7e5a0ac204d8 100644
+index f574435f82861556d3c4909b0b8dabcdeec87592..eff52ecc661bb07513b3e520fd72f2babc5c6976 100644
 --- a/res/values-fr/strings.xml
 +++ b/res/values-fr/strings.xml
-@@ -427,21 +427,6 @@
+@@ -434,21 +434,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Nombre de contributeurs :</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Nombre de contributions :</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Dernière mise à jour :</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -778,10 +778,10 @@ index bf807343976afc0f4fcfea1a0e4a5307a5afb958..0b3ecf74494584b5448350d353ef7e5a
      <string name="display_rotation_title">Paramètres de rotation</string>
      <string name="display_rotation_enabled">Rotation automatique activée</string>
 diff --git a/res/values-fur-rIT/strings.xml b/res/values-fur-rIT/strings.xml
-index c5ff3c6252aa5d017d9f514d3a3c9a31a1aef84d..40c88c0e1a29199363f461321701366365ba7c49 100644
+index f71d77975d9c8937f1466323fe99758a3a97e310..9d74d0ae017bffe4325d9118ed22d1d8bf47ed75 100644
 --- a/res/values-fur-rIT/strings.xml
 +++ b/res/values-fur-rIT/strings.xml
-@@ -416,23 +416,6 @@
+@@ -423,23 +423,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Totâl colaboradôrs:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Totâl contribûts:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Ultin inzornament:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -806,10 +806,10 @@ index c5ff3c6252aa5d017d9f514d3a3c9a31a1aef84d..40c88c0e1a29199363f4613217013663
      <string name="display_rotation_title">Impostazions de rotazion</string>
      <string name="display_rotation_enabled">La rotazion automatiche e je ative</string>
 diff --git a/res/values-fy-rNL/strings.xml b/res/values-fy-rNL/strings.xml
-index 19993daa3f2270d43dee9e64dbe4186cd13cca68..9b41c371d5c9c26fa5100a6a41a67c854d876289 100644
+index 2c2904d1db128ea004c0fcddb0da25ad974b3cd5..4b0dc2d099744a6e507062eb4f763e0dbd44138d 100644
 --- a/res/values-fy-rNL/strings.xml
 +++ b/res/values-fy-rNL/strings.xml
-@@ -364,21 +364,6 @@
+@@ -371,21 +371,6 @@
      <string name="contributors_cloud_failed_message">Kin ynformaasje oer meiwurkers net lade</string>
      <string name="contributor_info_menu">Meiwurkersynformaasje</string>
      <string name="contributions_info_menu">Meiwurkersynformaasje</string>
@@ -832,10 +832,10 @@ index 19993daa3f2270d43dee9e64dbe4186cd13cca68..9b41c371d5c9c26fa5100a6a41a67c85
      <string name="display_rotation_title">Rotaasje-ynstellingen</string>
      <string name="display_rotation_enabled">Auto-rotaasje is ynskeakele</string>
 diff --git a/res/values-ga-rIE/strings.xml b/res/values-ga-rIE/strings.xml
-index 94724f6a7eb1251ebb1453c87ae13706c704f67c..b001296a74ff7ac808a65f8990bc62a62c0730f9 100644
+index 5202d8df6c7fb1ac24431290dcf7d67340dad43f..bf3f688cd8231e696ec10c830f4fc3e73ea5d2ec 100644
 --- a/res/values-ga-rIE/strings.xml
 +++ b/res/values-ga-rIE/strings.xml
-@@ -427,23 +427,6 @@
+@@ -455,23 +455,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Iomlán ranníocóirí:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Tiomnaíonn tiomáintí:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Nuashonrú is déanaí:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -860,10 +860,10 @@ index 94724f6a7eb1251ebb1453c87ae13706c704f67c..b001296a74ff7ac808a65f8990bc62a6
      <string name="display_rotation_title">Socruithe rothlaithe</string>
      <string name="display_rotation_enabled">Tá uath-uainíocht cumasaithe</string>
 diff --git a/res/values-gd/strings.xml b/res/values-gd/strings.xml
-index 79311163faec3b966a3c8eda3842b734e400908d..d67962ad8fa1491bf8835e52679252adb09c156e 100644
+index 483bee1d5cfb35c10b0c6d1c20c0586f1716d76e..0154d28ad21a5580211b9c76d4740a8b42e1e657 100644
 --- a/res/values-gd/strings.xml
 +++ b/res/values-gd/strings.xml
-@@ -390,23 +390,6 @@
+@@ -397,23 +397,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Com-pàirtichean iomlan:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Commits iomlan:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>An t-ùrachadh mu dheireadh:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -888,10 +888,10 @@ index 79311163faec3b966a3c8eda3842b734e400908d..d67962ad8fa1491bf8835e52679252ad
      <string name="display_rotation_title">Roghainnean a’ chuairteachaidh</string>
      <string name="display_rotation_enabled">Tha an cuairteachadh fèin-obrachail an comas</string>
 diff --git a/res/values-gl/strings.xml b/res/values-gl/strings.xml
-index 05959fe60474c2f0a628681fe5fdac9a371feb71..cdc8b6bcaebca9c453de4338c6a19b0b45d722b3 100644
+index b6ee38285ce4485ec3cf4586f7daf4c67428cdf7..9ec8f8fdfce402b268388d3b523a0ea80c64dcba 100644
 --- a/res/values-gl/strings.xml
 +++ b/res/values-gl/strings.xml
-@@ -391,21 +391,6 @@
+@@ -398,21 +398,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Colaboradores totais:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total de contribucións:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Última actualización:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -914,10 +914,10 @@ index 05959fe60474c2f0a628681fe5fdac9a371feb71..cdc8b6bcaebca9c453de4338c6a19b0b
      <string name="display_rotation_title">Axustes de rotación</string>
      <string name="display_rotation_enabled">Rotación automática activada</string>
 diff --git a/res/values-hr/strings.xml b/res/values-hr/strings.xml
-index 0040679beac28b6828d0669610f75f601aa4df24..c43f13aee9d7c3da6eecf72898a906afabf95614 100644
+index 91c4210e97aa50d40883bb0a2de6ad5c5b932b34..12ef01aef746d9e12124350c4378701396b130dc 100644
 --- a/res/values-hr/strings.xml
 +++ b/res/values-hr/strings.xml
-@@ -375,21 +375,6 @@
+@@ -381,21 +381,6 @@
  <b>Svi suradnici:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Ukupno obveza</b><xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Zadnje ažuriranje</b><xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -940,10 +940,10 @@ index 0040679beac28b6828d0669610f75f601aa4df24..c43f13aee9d7c3da6eecf72898a906af
      <string name="display_rotation_title">Postavke rotacije</string>
      <string name="display_rotation_enabled">Autom. rotacija je omogućena</string>
 diff --git a/res/values-hu/strings.xml b/res/values-hu/strings.xml
-index e4964c4906a477e0baa160364094a153280e5dcd..0df353f3c2415b80c24187a8e7cd63d9508d713b 100644
+index b083f05917b388befc10499cfb32759a3c6258c9..f875af648119eb759ea5a8c51bdf5c20804e1e20 100644
 --- a/res/values-hu/strings.xml
 +++ b/res/values-hu/strings.xml
-@@ -428,21 +428,6 @@
+@@ -435,21 +435,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Összes közreműködő:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Összes feladat:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Utolsó frissítés:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -966,10 +966,10 @@ index e4964c4906a477e0baa160364094a153280e5dcd..0df353f3c2415b80c24187a8e7cd63d9
      <string name="display_rotation_title">Forgatási beállítások</string>
      <string name="display_rotation_enabled">Automatikus forgatás engedélyezve</string>
 diff --git a/res/values-in/strings.xml b/res/values-in/strings.xml
-index 7b3767c49882f58d6e274db102d20bec0e009dfd..f7ab897e06e4b39adb539971a525bfeead2182f5 100644
+index 6e5928f20b9a66724f74b3bfc5976ed27ca93322..d7244940dcf09b7b9aed5bb9eab85c13a0046b42 100644
 --- a/res/values-in/strings.xml
 +++ b/res/values-in/strings.xml
-@@ -418,21 +418,6 @@
+@@ -425,21 +425,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total kontributor:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total commit:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Diperbarui:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -992,10 +992,10 @@ index 7b3767c49882f58d6e274db102d20bec0e009dfd..f7ab897e06e4b39adb539971a525bfee
      <string name="display_rotation_title">Setelan rotasi</string>
      <string name="display_rotation_enabled">Rotasi otomatis aktif</string>
 diff --git a/res/values-is/strings.xml b/res/values-is/strings.xml
-index f5f82e0a86bdee544a71909dd19b7264461144a1..90ccba59169416e872b4df409f3b5028d22ffbcf 100644
+index 79e8882d1eb6bb204078eae231c2af5c2e6fdeb9..2dd083245930fd7be961956799af77813a80e45b 100644
 --- a/res/values-is/strings.xml
 +++ b/res/values-is/strings.xml
-@@ -398,22 +398,6 @@
+@@ -405,22 +405,6 @@
      <string name="contributors_cloud_failed_message">Gat ekki hlaðið inn upplýsingum um framlög</string>
      <string name="contributor_info_menu">Upplýsingar um þátttakanda</string>
      <string name="contributions_info_menu">Upplýsingar um framlög</string>
@@ -1019,10 +1019,10 @@ index f5f82e0a86bdee544a71909dd19b7264461144a1..90ccba59169416e872b4df409f3b5028
      <string name="display_rotation_title">Stillingar á snúningi</string>
      <string name="display_rotation_enabled">Sjálfvirkur snúningur er virkur</string>
 diff --git a/res/values-it/strings.xml b/res/values-it/strings.xml
-index 6d583bc21e886fa6572c42e0a24e481faf7f61e7..92fb10c8982da075a6b48e77cef7dedb75d9d6f7 100644
+index 777512959430c7e407dfbd24133a1c07cd742ce7..47ba0e5039865c31d6d2ede1822938ebb8763b20 100644
 --- a/res/values-it/strings.xml
 +++ b/res/values-it/strings.xml
-@@ -427,21 +427,6 @@
+@@ -438,21 +438,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Totale collaboratori:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Totale commit:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Ultimo aggiornamento:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1045,10 +1045,10 @@ index 6d583bc21e886fa6572c42e0a24e481faf7f61e7..92fb10c8982da075a6b48e77cef7dedb
      <string name="display_rotation_title">Impostazioni rotazione</string>
      <string name="display_rotation_enabled">La rotazione automatica è attivata</string>
 diff --git a/res/values-iw/strings.xml b/res/values-iw/strings.xml
-index a2b1e00bb4e8794dbaf3ee6747d00ab84724b46b..89fa2b9316be960e7fa6dbeba7d353e1de6a2604 100644
+index 7a600ac7e9046936525b932cbb931003623cf8c4..5f75eb43ba0cf0685cc276c79b25996f884ef1ea 100644
 --- a/res/values-iw/strings.xml
 +++ b/res/values-iw/strings.xml
-@@ -427,21 +427,6 @@
+@@ -434,21 +434,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>סה"כ תורמים:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>סה"כ שינויים:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>עדכון אחרון:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1071,10 +1071,10 @@ index a2b1e00bb4e8794dbaf3ee6747d00ab84724b46b..89fa2b9316be960e7fa6dbeba7d353e1
      <string name="display_rotation_title">הגדרות סיבוב</string>
      <string name="display_rotation_enabled">סיבוב אוטומטי מופעל</string>
 diff --git a/res/values-ja/strings.xml b/res/values-ja/strings.xml
-index 7bab5a99f2efa18d1431220c53d922609d157256..43a10bbcda1be7f4f7a6e5beaf8ccecc842eddcf 100644
+index 87b4273cb28a057919fbd444c47dbf79058480e4..8bb72a1cb05c35d2f6a98c5062ad2dec844974e5 100644
 --- a/res/values-ja/strings.xml
 +++ b/res/values-ja/strings.xml
-@@ -427,21 +427,6 @@
+@@ -448,21 +448,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>協力者の合計:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>コミットの合計:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>最終更新:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1097,10 +1097,10 @@ index 7bab5a99f2efa18d1431220c53d922609d157256..43a10bbcda1be7f4f7a6e5beaf8ccecc
      <string name="display_rotation_title">回転</string>
      <string name="display_rotation_enabled">画面の自動回転は有効になっています</string>
 diff --git a/res/values-ka/strings.xml b/res/values-ka/strings.xml
-index d680dbd2bbc293ab67587731a5848b97d777c01d..3cc21cec665d96513eae3328d29d68868e57ba82 100644
+index 16aa5d0a421a37e9672fd5255fe59c276e0f476c..5dc64ca3246f2045ec0fac7665a4a47ba64ad337 100644
 --- a/res/values-ka/strings.xml
 +++ b/res/values-ka/strings.xml
-@@ -420,23 +420,6 @@
+@@ -427,23 +427,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>მონაწილე ჯამში:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>შეტანილი წვლილი ჯამში:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>ბოლო განახლება:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1125,10 +1125,10 @@ index d680dbd2bbc293ab67587731a5848b97d777c01d..3cc21cec665d96513eae3328d29d6886
      <string name="display_rotation_title">შებრუნების პარამეტრები</string>
      <string name="display_rotation_enabled">თვითშებრუნება ჩართულია</string>
 diff --git a/res/values-kab-rDZ/strings.xml b/res/values-kab-rDZ/strings.xml
-index 523da35b41d681becb277122508f34dd40c8b0b9..7a91eb70706b177c958dd3a52b6776443102cc26 100644
+index 9b01efee90c85946c89cb12d8e9fc63d10201f68..60cdc5508ea4bb44c8255e21b3ddfd6a773cf5d7 100644
 --- a/res/values-kab-rDZ/strings.xml
 +++ b/res/values-kab-rDZ/strings.xml
-@@ -259,15 +259,6 @@
+@@ -266,15 +266,6 @@
      <string name="network_traffic_show_units_on">Rmed</string>
      <string name="protected_apps_manager_title">Isnasen immestnen</string>
      <string name="contributors_cloud_fragment_title">Iwiziwen</string>
@@ -1145,10 +1145,10 @@ index 523da35b41d681becb277122508f34dd40c8b0b9..7a91eb70706b177c958dd3a52b677644
      <string name="display_rotation_category_title">Iskaren n tuzzya</string>
      <string name="display_rotation_0_title">0 n tifesniwin</string>
 diff --git a/res/values-kn/strings.xml b/res/values-kn/strings.xml
-index 548bd4acf1aba75efa01007eda1e615958df27fa..6c82d298f0575b24353d8912a85d1f0fee51c05d 100644
+index c23ae8f593c7fe6c5bb2c10909df4020e2eb7b32..a714f30b17c40e2495cf5918d9148bfb623ee4c1 100644
 --- a/res/values-kn/strings.xml
 +++ b/res/values-kn/strings.xml
-@@ -359,21 +359,6 @@
+@@ -366,21 +366,6 @@
      <string name="contributors_cloud_failed_message">ನೆರವಾದವರ ದತ್ತಾಂಶವನ್ನು ಭರಿಸಲಾಗುತ್ತಿಲ್ಲ</string>
      <string name="contributor_info_menu">ನೆರವಾದವರ ಮಾಹಿತಿ</string>
      <string name="contributions_info_menu">ನೆರವುಗಳ ಮಾಹಿತಿ</string>
@@ -1171,10 +1171,10 @@ index 548bd4acf1aba75efa01007eda1e615958df27fa..6c82d298f0575b24353d8912a85d1f0f
      <string name="display_rotation_title">ಆವರ್ತನೆಯ ಅಳವಡಿಕೆಗಳು</string>
      <string name="display_rotation_enabled">ಸ್ವಯಂ-ಆವರ್ತನೆ ಸಶಕ್ತ</string>
 diff --git a/res/values-ko/strings.xml b/res/values-ko/strings.xml
-index c0ad06b952e752edcef1f025d6d8e1909248f627..f33f686a6ba3b88df545dd97d2cc2199d580e1bc 100644
+index 705f287e23ccb6c65ee0718272211623c5a426b4..18884383fb03ce749312851f9bc71fa62ff3e787 100644
 --- a/res/values-ko/strings.xml
 +++ b/res/values-ko/strings.xml
-@@ -425,21 +425,6 @@
+@@ -432,21 +432,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>총 기여자:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>총 변경 사항:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>마지막 업데이트:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1197,10 +1197,10 @@ index c0ad06b952e752edcef1f025d6d8e1909248f627..f33f686a6ba3b88df545dd97d2cc2199
      <string name="display_rotation_title">회전 설정</string>
      <string name="display_rotation_enabled">자동 회전 켜짐</string>
 diff --git a/res/values-mk/strings.xml b/res/values-mk/strings.xml
-index 6fdcf3de9bf1440f112451716a54d5dc1422a43a..2410c79ded3f44f72bbb994693fd8a7fb24a52d1 100644
+index 048e1cc88487bb520a4d2d2cf325d28cef89b571..0a6f68230b32d07ed348a0ad2999d5ae1e19ec57 100644
 --- a/res/values-mk/strings.xml
 +++ b/res/values-mk/strings.xml
-@@ -331,21 +331,6 @@
+@@ -337,21 +337,6 @@
      <string name="contributors_cloud_failed_message">Не може да се вчитаат податоците за соработниците</string>
      <string name="contributor_info_menu">Информации за соработникот</string>
      <string name="contributions_info_menu">Информации за придонеси</string>
@@ -1223,10 +1223,10 @@ index 6fdcf3de9bf1440f112451716a54d5dc1422a43a..2410c79ded3f44f72bbb994693fd8a7f
      <string name="display_rotation_title">Поставувања за ротација</string>
      <string name="display_rotation_enabled">Автоматската ротација е овозможена</string>
 diff --git a/res/values-nb/strings.xml b/res/values-nb/strings.xml
-index d6294bd2b9127130061b3f3a6317d614ee4911a5..cfb216507b60fdc55f0dc8edddbf1d9060932553 100644
+index d778bb880c390501a93e4e6ebaaf4453d17cadec..9d1988c43ff6c32d3b6be85e0562c8fadf07772a 100644
 --- a/res/values-nb/strings.xml
 +++ b/res/values-nb/strings.xml
-@@ -331,21 +331,6 @@
+@@ -337,21 +337,6 @@
      <string name="contributors_cloud_failed_message">Kunne ikke laste inn data over bidragsytere</string>
      <string name="contributor_info_menu">Bidragsytersinformasjon</string>
      <string name="contributions_info_menu">Bidragsinfo</string>
@@ -1249,10 +1249,10 @@ index d6294bd2b9127130061b3f3a6317d614ee4911a5..cfb216507b60fdc55f0dc8edddbf1d90
      <string name="display_rotation_title">Rotasjonsinnstillinger</string>
      <string name="display_rotation_enabled">Auto-rotasjon er aktivert</string>
 diff --git a/res/values-nl/strings.xml b/res/values-nl/strings.xml
-index 70bc7773db905b633b92cad0abe97ac1e777ea92..a0c17ac6a914ebec6efe25a34347e0aa5c2657f8 100644
+index e367083a2d90770dcb7feef828022057f5279f32..3d61f3936e6fa26585e7711ab7ebfccb12857850 100644
 --- a/res/values-nl/strings.xml
 +++ b/res/values-nl/strings.xml
-@@ -416,21 +416,6 @@
+@@ -423,21 +423,6 @@
                   <b>Totaal aantal commits:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Laatste update:</b> <xliff:g id="date">%3$s</xliff:g>
  ]]></string>
@@ -1275,10 +1275,10 @@ index 70bc7773db905b633b92cad0abe97ac1e777ea92..a0c17ac6a914ebec6efe25a34347e0aa
      <string name="display_rotation_title">Rotatie-instellingen</string>
      <string name="display_rotation_enabled">Auto-rotatie is ingeschakeld</string>
 diff --git a/res/values-nn-rNO/strings.xml b/res/values-nn-rNO/strings.xml
-index d63c05d6c0672158645ce24cc2922e3f983e77b9..c3e441ace98e11a74361c02ae75f094d3dcbdbb5 100644
+index 664e175bc8037bd9c9f89a19ecc1869ecc8e23d8..cc133ea0ad530baa1b7b6ec3dfffd32ca57bc7f7 100644
 --- a/res/values-nn-rNO/strings.xml
 +++ b/res/values-nn-rNO/strings.xml
-@@ -427,21 +427,6 @@
+@@ -434,21 +434,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Bidragsytarar totalt:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Bidrag totalt:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Siste oppdatering:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1301,10 +1301,10 @@ index d63c05d6c0672158645ce24cc2922e3f983e77b9..c3e441ace98e11a74361c02ae75f094d
      <string name="display_rotation_title">Innstillingar for rotering</string>
      <string name="display_rotation_enabled">Automatisk rotering er på</string>
 diff --git a/res/values-pl/strings.xml b/res/values-pl/strings.xml
-index fa7ad3edb7dc296fd6ab874c45074ecc2bfb102d..fb01a165af38b4540552789c16c3dd2fc9bafd07 100644
+index a11d3b22b2f58ebea1f40d568696dee055f09f31..fe34342496332466489dc5d5356d9f96211fde01 100644
 --- a/res/values-pl/strings.xml
 +++ b/res/values-pl/strings.xml
-@@ -427,23 +427,6 @@
+@@ -455,23 +455,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Łączna liczba współtwórców:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Łączna liczba poprawek:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Ostatnia aktualizacja:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1329,10 +1329,10 @@ index fa7ad3edb7dc296fd6ab874c45074ecc2bfb102d..fb01a165af38b4540552789c16c3dd2f
      <string name="display_rotation_title">Ustawienia obracania</string>
      <string name="display_rotation_enabled">Automatyczna rotacja jest włączona</string>
 diff --git a/res/values-pt-rBR/strings.xml b/res/values-pt-rBR/strings.xml
-index 3e08bdb11207d5b42e00798833e49c3f063827ab..e2ca141c3b617be38b4cdea9e48fd32985fab81b 100644
+index 65e95a531f4409a1dfd7eb39c4334214975ee70c..b2c5d9d04edb9fc525554bb8526e33242f3ab3cf 100644
 --- a/res/values-pt-rBR/strings.xml
 +++ b/res/values-pt-rBR/strings.xml
-@@ -426,21 +426,6 @@
+@@ -433,21 +433,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total de colaboradores:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total de commits:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Última atualização:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1355,10 +1355,10 @@ index 3e08bdb11207d5b42e00798833e49c3f063827ab..e2ca141c3b617be38b4cdea9e48fd329
      <string name="display_rotation_title">Configurações de rotação</string>
      <string name="display_rotation_enabled">A rotação automática está ativada</string>
 diff --git a/res/values-pt-rPT/strings.xml b/res/values-pt-rPT/strings.xml
-index eaacadacb29755b089501fd737b9aebadd1a3aae..5a9295b8765e3487ca98d63e5f87a460301017be 100644
+index bca3df4b5f1b333623a43fc9c79d25a485a8d523..d79e8157348fb5ff2cad0e717d4d4aafe89d11c0 100644
 --- a/res/values-pt-rPT/strings.xml
 +++ b/res/values-pt-rPT/strings.xml
-@@ -427,21 +427,6 @@
+@@ -455,21 +455,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total de colaboradores:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total de contribuições:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Última atualização:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1381,10 +1381,10 @@ index eaacadacb29755b089501fd737b9aebadd1a3aae..5a9295b8765e3487ca98d63e5f87a460
      <string name="display_rotation_title">Definições de rotação</string>
      <string name="display_rotation_enabled">A rotação automática está ativada</string>
 diff --git a/res/values-ro/strings.xml b/res/values-ro/strings.xml
-index dda2d31f67a41ab211aaaf5224b8aefe4a81a401..6b173d65b9577177f14b7eb7d74eada4543a4d5a 100644
+index a9e91ed574078775469f5efa97ee095c1f917e2c..064e58f5b4d67157aef68fac4ab6b7ae56006e04 100644
 --- a/res/values-ro/strings.xml
 +++ b/res/values-ro/strings.xml
-@@ -427,23 +427,6 @@
+@@ -455,23 +455,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total contribuitori:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total commit-uri:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Ultima actualizare:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1409,10 +1409,10 @@ index dda2d31f67a41ab211aaaf5224b8aefe4a81a401..6b173d65b9577177f14b7eb7d74eada4
      <string name="display_rotation_title">Setări de rotaţie</string>
      <string name="display_rotation_enabled">Auto-rotaţia este activată</string>
 diff --git a/res/values-ru/strings.xml b/res/values-ru/strings.xml
-index 45df1cce8b2051f29ea9ffc116438dd7a8dbc6a4..6b54ef6c470c3dda2a51279ccad48463b1e619b6 100644
+index 6e0ec6a2e8151781c7e53490a25d49a4c7cc11ff..9e5ec8c53c8e4ef4f042644a354170b6bc228d68 100644
 --- a/res/values-ru/strings.xml
 +++ b/res/values-ru/strings.xml
-@@ -427,21 +427,6 @@
+@@ -446,21 +446,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Всего участников:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Всего коммитов:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Последнее обновление:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1435,10 +1435,10 @@ index 45df1cce8b2051f29ea9ffc116438dd7a8dbc6a4..6b54ef6c470c3dda2a51279ccad48463
      <string name="display_rotation_title">Параметры вращения</string>
      <string name="display_rotation_enabled">Автоповорот включен</string>
 diff --git a/res/values-sc-rIT/strings.xml b/res/values-sc-rIT/strings.xml
-index 1ace97fd73c7c035211947819ab8beb97ebeb75d..10c664ed5ed864068c67fe8a860e66dcbdfa0eca 100644
+index de7d054d473e8b01cb5fa244997f779d088d19f4..6a3c9735e717ebbcff8a4d0f9389cc1f0d68e832 100644
 --- a/res/values-sc-rIT/strings.xml
 +++ b/res/values-sc-rIT/strings.xml
-@@ -421,23 +421,6 @@
+@@ -428,23 +428,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Totale collaboratziones:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Totale contributos:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Ùrtima atualizatzione:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1463,10 +1463,10 @@ index 1ace97fd73c7c035211947819ab8beb97ebeb75d..10c664ed5ed864068c67fe8a860e66dc
      <string name="display_rotation_title">Cunfiguratziones de rotatzione</string>
      <string name="display_rotation_enabled">Rotatzione automàtica ativada</string>
 diff --git a/res/values-sk/strings.xml b/res/values-sk/strings.xml
-index 96d90a4ad57b2c80a9b6ca844416e10064d3bb92..4b2419bc3322dbd9a6045f54bbadf50812b281de 100644
+index 061f53a1346373a25453b1f16d1147ab42b821ad..5c335f84550427aca34ca7f9177d0477f6487361 100644
 --- a/res/values-sk/strings.xml
 +++ b/res/values-sk/strings.xml
-@@ -385,21 +385,6 @@
+@@ -392,21 +392,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Celkom prispievateľov:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Celkom príspevkov:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Posledná aktualizácia:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1489,10 +1489,10 @@ index 96d90a4ad57b2c80a9b6ca844416e10064d3bb92..4b2419bc3322dbd9a6045f54bbadf508
      <string name="display_rotation_title">Nastavenia otáčania</string>
      <string name="display_rotation_enabled">Automatické otáčanie je povolené</string>
 diff --git a/res/values-sl/strings.xml b/res/values-sl/strings.xml
-index 2c9fc145324ccf78c47d28814d7ffe3dc792a066..b962837babefaf115d9a68b6584cbb4f37f179a9 100644
+index e92cb4531d126cf8c78febae09961aecd7e34a78..cef5e6d1768b3f0881d12610acf649723a5ff04e 100644
 --- a/res/values-sl/strings.xml
 +++ b/res/values-sl/strings.xml
-@@ -427,23 +427,6 @@
+@@ -455,23 +455,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Skupaj sodelavcev:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Skupaj prispevkov:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Zadnja posodobitev:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1517,10 +1517,10 @@ index 2c9fc145324ccf78c47d28814d7ffe3dc792a066..b962837babefaf115d9a68b6584cbb4f
      <string name="display_rotation_title">Nastavitve sukanja</string>
      <string name="display_rotation_enabled">Samodejno sukanje je omogočeno</string>
 diff --git a/res/values-sq/strings.xml b/res/values-sq/strings.xml
-index aa5d68698c9fa51ec91fa2b49d43fd77b154680e..f7d12a9e43eaae35eb5aa8316eb9b8b43062b1d1 100644
+index 95d18f4e3b1be64d51248bed02950c452e918b1b..fd6e7b8378d5c9b96a0c48b24d0c6cea9d4ccf05 100644
 --- a/res/values-sq/strings.xml
 +++ b/res/values-sq/strings.xml
-@@ -425,21 +425,6 @@
+@@ -432,21 +432,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Kontribuesit total:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Totali i angazhimeve:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Përditësimet e fundit:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1543,10 +1543,10 @@ index aa5d68698c9fa51ec91fa2b49d43fd77b154680e..f7d12a9e43eaae35eb5aa8316eb9b8b4
      <string name="display_rotation_title">Parametrat e rrotullimit</string>
      <string name="display_rotation_enabled">Rrotullimi automatik është i aktivizuar</string>
 diff --git a/res/values-sr/strings.xml b/res/values-sr/strings.xml
-index b7acf6d0789b7a49f1ad51bef103290c282fe8af..713454e3ac68eb6b49e671c63990e3d72057c8ed 100644
+index c79d1a9e03c3c4ba7804eaddd78e66b1c2d984ac..d5614d60d556cfe0de04a817365279a5f8b9e3c0 100644
 --- a/res/values-sr/strings.xml
 +++ b/res/values-sr/strings.xml
-@@ -361,21 +361,6 @@
+@@ -368,21 +368,6 @@
      <string name="contributors_cloud_failed_message">Не могу да учитам податке о сарадницима.</string>
      <string name="contributor_info_menu">Подаци о сарадницима</string>
      <string name="contributions_info_menu">Општа статистика</string>
@@ -1569,10 +1569,10 @@ index b7acf6d0789b7a49f1ad51bef103290c282fe8af..713454e3ac68eb6b49e671c63990e3d7
      <string name="display_rotation_title">Подешавања ротације</string>
      <string name="display_rotation_enabled">Аутоматска ротација је омогућена.</string>
 diff --git a/res/values-sv/strings.xml b/res/values-sv/strings.xml
-index 78b148cb98c97d796b108b3690ce40459117b1b9..84699e09a15c4878b52b7f6448faf11ab63101e0 100644
+index c2563cddf9311d451958e1349109ee7a8313dba1..f25ce8d059fc1405a1dc5f86f182a7b31c90334f 100644
 --- a/res/values-sv/strings.xml
 +++ b/res/values-sv/strings.xml
-@@ -383,20 +383,6 @@
+@@ -390,20 +390,6 @@
      <string name="contributors_cloud_failed_message">Det gick inte att läsa in bidragsgivardata</string>
      <string name="contributor_info_menu">Bidragsgivarinformation</string>
      <string name="contributions_info_menu">Bidragsinformation</string>
@@ -1594,10 +1594,10 @@ index 78b148cb98c97d796b108b3690ce40459117b1b9..84699e09a15c4878b52b7f6448faf11a
      <string name="display_rotation_unit">grader</string>
      <string name="display_lockscreen_rotation_title">Rotera låsskärmen</string>
 diff --git a/res/values-ta/strings.xml b/res/values-ta/strings.xml
-index 05f8d10974b3258c63d87d35b463469f00696270..8af8dc536883a5b98fb48ee20933300b58b1ca69 100644
+index fa6b0d5cfd8fc9032aa390f2fcd46435833331de..6c8125ce2b2ec7d62d09f87bfed123fd3163c346 100644
 --- a/res/values-ta/strings.xml
 +++ b/res/values-ta/strings.xml
-@@ -317,9 +317,6 @@
+@@ -323,9 +323,6 @@
      <string name="contributors_cloud_loading_message">பங்களிப்பாளர் தரவு ஏற்றுகின்றது\u2026</string>
      <string name="contributor_info_menu">பங்களிப்பாளர் தகவல்</string>
      <string name="contributions_info_menu">பங்களிப்புத் தகவல்</string>
@@ -1608,10 +1608,10 @@ index 05f8d10974b3258c63d87d35b463469f00696270..8af8dc536883a5b98fb48ee20933300b
      <string name="display_rotation_90_title">90 பாகைகள்</string>
      <string name="display_rotation_180_title">180 பாகைகள்</string>
 diff --git a/res/values-th/strings.xml b/res/values-th/strings.xml
-index c979f68181a873f5bb63845615e4b54eafc82811..cfc9411cb8bd85bc4f7e46879729e7c4998d4943 100644
+index 2d3fa277443f9e4671dc27bbb60d8dd85646d403..4513587853d8a91c6fdd022572a6da498299e90d 100644
 --- a/res/values-th/strings.xml
 +++ b/res/values-th/strings.xml
-@@ -373,21 +373,6 @@
+@@ -380,21 +380,6 @@
      <string name="contributors_cloud_failed_message">ไม่สามารถโหลดข้อมูลผู้ร่วมพัฒนา</string>
      <string name="contributor_info_menu">ข้อมูลผู้ร่วมพัฒนา</string>
      <string name="contributions_info_menu">ข้อมูลผู้ร่วมพัฒนา</string>
@@ -1634,10 +1634,10 @@ index c979f68181a873f5bb63845615e4b54eafc82811..cfc9411cb8bd85bc4f7e46879729e7c4
      <string name="display_rotation_title">การตั้งค่าการหมุน</string>
      <string name="display_rotation_enabled">การหมุนอัตโนมัติ เปิดอยู่</string>
 diff --git a/res/values-tr/strings.xml b/res/values-tr/strings.xml
-index 46d9020c77fb0cfabf887cc6de70061e9dc17160..3214475e578b859226ef8f10ec76e8b1610e422d 100644
+index b1e67c8d7526861fd2e05a40222993e7f66e89cc..7fd15e11c827704004fe46819ea50f16470f5546 100644
 --- a/res/values-tr/strings.xml
 +++ b/res/values-tr/strings.xml
-@@ -421,23 +421,6 @@
+@@ -428,23 +428,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Tüm katkı sağlayanlar:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Toplam girdi:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Son güncelleme:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1662,10 +1662,10 @@ index 46d9020c77fb0cfabf887cc6de70061e9dc17160..3214475e578b859226ef8f10ec76e8b1
      <string name="display_rotation_title">Döndürme ayarları</string>
      <string name="display_rotation_enabled">Otomatik döndürme etkin</string>
 diff --git a/res/values-ug/strings.xml b/res/values-ug/strings.xml
-index 37a4fc914b22c4f253e18f49875bcd5c8c4b0dbd..c2796275a3ff8a626cea4f2c61cbd1d4d7cc7850 100644
+index 8d1776bac48b83f55427b757a16b4efa70ccb100..855c8e18ff2a1d2e08711458a5f0ea314843e3c7 100644
 --- a/res/values-ug/strings.xml
 +++ b/res/values-ug/strings.xml
-@@ -427,23 +427,6 @@
+@@ -455,23 +455,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>جەمئىي تۆھپىكار سانى:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>جەمئىي تاپشۇرغىنى:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>ئاخىرقى يېڭىلاش:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1690,10 +1690,10 @@ index 37a4fc914b22c4f253e18f49875bcd5c8c4b0dbd..c2796275a3ff8a626cea4f2c61cbd1d4
      <string name="display_rotation_title">ئايلاندۇرۇش تەڭشىكى</string>
      <string name="display_rotation_enabled">ئۆزلۈكىدىن ئايلاندۇرۇش قوزغىتىلغان</string>
 diff --git a/res/values-uk/strings.xml b/res/values-uk/strings.xml
-index 09876cba8bc554cd1fa75ca31edf685a8de6a240..7f306ebe817e7572223c4a6ff38a24297e35be1b 100644
+index 873cbea35010b3041f1990385ef3cb68dbc12e5c..2b613da6fbd540f6f928a883a15149d3d6b26c32 100644
 --- a/res/values-uk/strings.xml
 +++ b/res/values-uk/strings.xml
-@@ -359,21 +359,6 @@
+@@ -366,21 +366,6 @@
      <string name="contributors_cloud_failed_message">Не вдалося завантажити дані учасників</string>
      <string name="contributor_info_menu">Інформація учасника</string>
      <string name="contributions_info_menu">Загальна статистика</string>
@@ -1716,10 +1716,10 @@ index 09876cba8bc554cd1fa75ca31edf685a8de6a240..7f306ebe817e7572223c4a6ff38a2429
      <string name="display_rotation_title">Параметри обертання</string>
      <string name="display_rotation_enabled">Автоповорот увімкнуто</string>
 diff --git a/res/values-vi/strings.xml b/res/values-vi/strings.xml
-index ea2e3f21505d37f35eb4bbf8b46ad78a0c5fa0e6..6a172870d74adb174694586a4bf037fb2407b06e 100644
+index 8f04c7549bc8bd14b66ee51451c51b57481f8062..61d42fe47e1120ddc1dc7b83219c2397a844ad80 100644
 --- a/res/values-vi/strings.xml
 +++ b/res/values-vi/strings.xml
-@@ -427,21 +427,6 @@
+@@ -455,21 +455,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Tổng những người đóng góp:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Tổng đóng góp:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Cập nhật mới nhất:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1742,10 +1742,10 @@ index ea2e3f21505d37f35eb4bbf8b46ad78a0c5fa0e6..6a172870d74adb174694586a4bf037fb
      <string name="display_rotation_title">Cài đặt xoay</string>
      <string name="display_rotation_enabled">Tự động xoay được bật</string>
 diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
-index 9346c3b3e87b65a04720bc0f6d6432759e639333..61b71c9a8b50ecb4d5d177bc38dc9e5bfdbe5c88 100644
+index ccc6fc9b7774d7407731387231ab2c6421359577..d6ffc9893e909f44272f3766abed7d92ce6a4a32 100644
 --- a/res/values-zh-rCN/strings.xml
 +++ b/res/values-zh-rCN/strings.xml
-@@ -427,21 +427,6 @@
+@@ -434,21 +434,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>贡献者总数:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>提交总数:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>上次更新:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1768,10 +1768,10 @@ index 9346c3b3e87b65a04720bc0f6d6432759e639333..61b71c9a8b50ecb4d5d177bc38dc9e5b
      <string name="display_rotation_title">旋转设置</string>
      <string name="display_rotation_enabled">启用自动旋转</string>
 diff --git a/res/values-zh-rTW/strings.xml b/res/values-zh-rTW/strings.xml
-index c70692c5f4e475932d7190a4fe082622ef6fd03e..dcc1db6f434d1adbd7760b23afc0cb78d25716a4 100644
+index bb47b902fe9a85db3bbbabc162f73726608d5e75..87976b44ec500be1fb8e2f487ca7265639b1dd36 100644
 --- a/res/values-zh-rTW/strings.xml
 +++ b/res/values-zh-rTW/strings.xml
-@@ -411,23 +411,6 @@
+@@ -418,23 +418,6 @@
      <string name="contributor_info_msg"><![CDATA[<b>名稱：</b><xliff:g id="name">%1$s</xliff:g>                 <b>暱稱：</b><xliff:g id="nick">%2$s</xliff:g>                 <b>提交：</b><xliff:g id="commits">%3$s</xliff:g>]]></string>
      <string name="contributions_info_menu">貢獻者名單</string>
      <string name="contributions_info_msg"><![CDATA[<b>總貢獻者：</b><xliff:g id="total_contributors"><xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>                 <b>總提交：</b><xliff:g id="total_commits">%2$s</xliff:g><br/><br/>                 <b>最近更新：</b><xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1810,10 +1810,10 @@ index 65a9e1fc92034b2139f2dead414a5023388346bb..4b17fedf2f4fb6e503249820db047a3f
           The array should be sorted in the same order as the
           touchscreen gestures advertised by the device's LineageHW impl. -->
 diff --git a/res/values/strings.xml b/res/values/strings.xml
-index 92ae00dbd8a37a9e907b6939e30b6e2099fb5ee7..bf56e6b86489812e83c1077c35a550133fc32959 100644
+index 955324bdf1450fea0ec0b736cbc46c2fc41083f3..ad5fb37a3f380bdc8e5c3d8e8d140705c60f6da6 100644
 --- a/res/values/strings.xml
 +++ b/res/values/strings.xml
-@@ -551,28 +551,6 @@
+@@ -593,28 +593,6 @@
                   <b>Total commits:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Last update:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
  
@@ -1872,10 +1872,10 @@ index e3286f574b52155d80f0a625e18d38bbdb1c36cf..00000000000000000000000000000000
 -
 -</PreferenceScreen>
 diff --git a/res/xml/parts_catalog.xml b/res/xml/parts_catalog.xml
-index 8906d2f0847b1c7b4fab5d1a56ce68fb41241a83..0d370a2bc14b6cf684604f81e664eef91b15bf14 100644
+index aed9849db96f8100189dbf881f640bc36476bc66..4170750aadaca71cb7c8d674b55656a9dbceb1ae 100644
 --- a/res/xml/parts_catalog.xml
 +++ b/res/xml/parts_catalog.xml
-@@ -64,11 +64,6 @@
+@@ -69,11 +69,6 @@
            android:fragment="org.lineageos.lineageparts.statusbar.StatusBarSettings"
            lineage:xmlRes="@xml/status_bar_settings" />
  
@@ -1937,10 +1937,10 @@ index 536e446405af5ebdfc6d75580d07b1a86a514e03..00000000000000000000000000000000
 -</PreferenceScreen>
 -
 diff --git a/res/xml/trust_preferences.xml b/res/xml/trust_preferences.xml
-index 045a4bd3bae0a6fcadfbf1633bfca934b2d0ffbd..9b023e98359e20447f2d08865cfb9337bbde4c46 100644
+index aa4abc61213f141770dc185d7b91a4c9c48f0445..2c538809e1403bf4832469d9d25c58e9180e2292 100644
 --- a/res/xml/trust_preferences.xml
 +++ b/res/xml/trust_preferences.xml
-@@ -36,8 +36,6 @@
+@@ -32,8 +32,6 @@
              android:entryValues="@array/trust_restrict_usb_values"
              android:defaultValue="0" />
  

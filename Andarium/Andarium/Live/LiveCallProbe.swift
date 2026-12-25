@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_BACKGROUND_MODES
+
 import CallKit
 import Foundation
 
@@ -33,3 +35,11 @@ final class LiveCallProbe: NSObject, CXCallObserverDelegate {
         return observer.calls.contains { !$0.hasEnded }
     }
 }
+
+#else
+
+// A build without background modes (`NO_BACKGROUND_MODES`) keeps no guest
+// running behind the screen, so there is no call for one to give way to: this
+// file declares nothing and the build does not load CallKit.
+
+#endif

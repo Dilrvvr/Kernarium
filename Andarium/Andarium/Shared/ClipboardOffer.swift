@@ -14,9 +14,15 @@ struct ClipboardOffer: Equatable, Identifiable {
     /// The offer's number. Each offer draws a fresh control: iOS refuses a control that was made before the
     /// application came to the front, and the control of an offer that was replaced must not live on.
     let id: Int
+    /// When VoiceOver was told of this offer, or of the one this replaced unsaid.
+    let saidAt: ContinuousClock.Instant
 
     /// How long an offer stays when nothing touches it.
     static let lingerFor = Duration.seconds(8)
+
+    /// A card that replaces one VoiceOver was told of this recently, while nothing has touched it, is the same news:
+    /// a copy replaced just after it was read comes to the next look at the pasteboard.
+    static let sayAgainAfter = Duration.milliseconds(1_500)
 }
 
 extension AppModel {
@@ -25,8 +31,10 @@ extension AppModel {
         // Open side keys and their shade can lie over the card, and iOS asks permission for a tap on a covered control.
         session.closeSideKeys()
         clipboardOfferNumber += 1
-        clipboardOffer = ClipboardOffer(id: clipboardOfferNumber)
-        announce(ClipboardWords.offerAnnouncement)
+        let now = ContinuousClock.now
+        let saidJustNow = clipboardOffer.flatMap { now - $0.saidAt < ClipboardOffer.sayAgainAfter ? $0.saidAt : nil }
+        clipboardOffer = ClipboardOffer(id: clipboardOfferNumber, saidAt: saidJustNow ?? now)
+        if saidJustNow == nil { announce(ClipboardWords.offerAnnouncement) }
         clipboardOfferExpiry?.cancel()
         clipboardOfferExpiry = nil
         // A person on VoiceOver or Switch Control is not hurried: the card stays until a tap, a close or the next
@@ -68,6 +76,7 @@ struct ClipboardOfferBanner: View {
             ClipboardPasteControl(paste: paste, hint: ClipboardWords.offerHint, unavailable: close)
                 .fixedSize()
                 .accessibilityIdentifier("clipboard-offer-paste")
+                .turnedReadingOrder(TurnedReadingRank.primary)
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.footnote.weight(.semibold))
@@ -80,6 +89,7 @@ struct ClipboardOfferBanner: View {
             .padding(-8)
             .accessibilityLabel(AndroidAppsWords.dismiss)
             .accessibilityIdentifier("clipboard-offer-close")
+            .turnedReadingOrder(TurnedReadingRank.close)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
@@ -88,5 +98,6 @@ struct ClipboardOfferBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("clipboard-offer")
+        .turnedSlot(.paste)
     }
 }

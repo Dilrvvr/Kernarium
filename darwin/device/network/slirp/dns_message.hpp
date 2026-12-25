@@ -18,11 +18,15 @@
 
 namespace uml::network::dns {
 
+inline constexpr std::uint16_t type_a = 1;
 inline constexpr std::uint16_t type_cname = 5;
+inline constexpr std::uint16_t type_aaaa = 28;
 inline constexpr std::uint16_t type_opt = 41;
 inline constexpr std::uint16_t type_ixfr = 251;
 inline constexpr std::uint16_t type_axfr = 252;
 inline constexpr std::uint16_t type_any = 255;
+
+inline constexpr std::uint16_t class_in = 1;
 
 inline constexpr std::uint8_t rcode_noerror = 0;
 inline constexpr std::uint8_t rcode_formerr = 1;
@@ -69,6 +73,8 @@ struct Parsed final {
 	Query query;
 };
 
+/* A question for one of link_service_name's names is answered NXDOMAIN, with
+ * no look up. */
 [[nodiscard]] Parsed parse_query(std::span<const std::uint8_t> message);
 
 struct Record final {
@@ -104,8 +110,31 @@ struct Record final {
 [[nodiscard]] bool same_name(std::span<const std::uint8_t> left,
 			     std::span<const std::uint8_t> right) noexcept;
 
+/*
+ * A name of the link's service discovery: under `.local`, with a label that
+ * begins with an underscore (a service type, the type list, an instance). The
+ * system resolver would ask the local network about it, which is the guest's
+ * only through the discovery switch (mdns_bridge.hpp), so the name server has no
+ * such name. A host name under `.local` is looked up as any other.
+ */
+[[nodiscard]] bool link_service_name(
+	std::span<const std::uint8_t> wire) noexcept;
+
 /* The target of a CNAME record's RDATA, which dns_sd passes uncompressed. */
 [[nodiscard]] std::optional<std::vector<std::uint8_t>> cname_target(
 	std::span<const std::uint8_t> data);
+
+/*
+ * The system resolver reports a name that does not exist like a name without
+ * the asked record, so a negative answer (`rcode` with no records, after
+ * `aliases` CNAMEs) to an A or AAAA question in class IN is told apart by
+ * asking for the other address type: the type to ask, or zero for an answer
+ * that needs no such question. The root name and a name that led to an alias
+ * are left out because they exist, and any rcode but NOERROR already says what
+ * the name is.
+ */
+[[nodiscard]] std::uint16_t sibling_query_type(const Query &query,
+					       unsigned int aliases,
+					       std::uint16_t rcode) noexcept;
 
 } // namespace uml::network::dns

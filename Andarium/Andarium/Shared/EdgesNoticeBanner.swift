@@ -37,8 +37,7 @@ struct EdgesNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("edges-notice")
-        // It appears over the guest unasked; VoiceOver says so without
-        // moving from where the person is.
-        .onAppear { VoiceOver.announce("\(kind.title). \(kind.detail)") }
+        .turnedSlot(.edges)
+        .announcedNotice("\(kind.title). \(kind.detail)")
     }
 }

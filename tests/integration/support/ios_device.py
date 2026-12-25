@@ -27,17 +27,22 @@ from dataclasses import dataclass
 import json
 import os
 import pathlib
+import plistlib  # noqa: E402
 import re
 import signal
 import subprocess
 import threading
 import time
 from typing import IO
+from xml.parsers.expat import ExpatError  # noqa: E402
 
 import aot_start
 
 
 PROGRESS_INTERVAL_SECONDS = 60
+# What a launch gets to end by itself after the run's end, when its exit status
+# is asked for.
+LAUNCH_END_SECONDS = 60
 DEVICE_ID = (
     rb"(?<![0-9a-f])[0-9a-f]{8}-(?:[0-9a-f]{16}|(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![0-9a-f])"
 )
@@ -67,8 +72,54 @@ class Application:
     process_name: str
 
 
+# The device route: when the device is cabled to another Mac, this names an executable
+# that takes devicectl's own words for the closed set the runners use and prints
+# devicectl's own shapes (the program is the site's, kept outside the repository). Set,
+# every devicectl call of the runners goes through it, and a summary says so.
+ROUTE_VARIABLE = "UML_IOS_DEVICE_ROUTE"
+# The transport the route reports: the device is not on this Mac's USB cable.
+ROUTE_TRANSPORT = "route"
+
+
+def device_route() -> str | None:
+    """The device route's executable, or None when devices are on this Mac's cable."""
+    return os.environ.get(ROUTE_VARIABLE) or None
+
+
 def device_command(*arguments: str) -> list[str]:
+    route = device_route()
+    if route is not None:
+        return [route, *arguments]
     return ["xcrun", "devicectl", *arguments]
+
+
+def route_record(wall_clock_fields: tuple[str, ...]) -> dict[str, object] | None:
+    """What a summary says of a run made through the device route, or None for a run
+    that was not: the fields named are wall clock on this Mac around a device call, so
+    they include the hop to the other Mac and are not comparable with earlier rows."""
+    if device_route() is None:
+        return None
+    return {
+        "routed": True,
+        "comparable_wall_clock": False,
+        "wall_clock_includes_the_hop": list(wall_clock_fields),
+    }
+
+
+def require_bundle_identifier(
+    app: pathlib.Path, expected: str, error: type[Exception] = DeviceError
+) -> None:
+    """Refuse an application the run would not launch: one of another
+    identifier installs beside the one the runner launches, and the run would
+    measure that one. A bundle whose identifier cannot be read is refused
+    too."""
+    try:
+        with (app / "Info.plist").open("rb") as stream:
+            identifier = plistlib.load(stream).get("CFBundleIdentifier")
+    except (OSError, ValueError, ExpatError, AttributeError) as failure:
+        raise error(f"cannot read the Info.plist of {app}: {failure}") from None
+    if identifier != expected:
+        raise error(f"{app} is {identifier!r}, but the runner launches {expected!r}")
 
 
 def device_redactor(device: str) -> Redact:
@@ -160,14 +211,46 @@ class DeviceLog:
             stdin=subprocess.DEVNULL,
             env=env,
         )
-        assert process.stdout is not None
-        self.reader = threading.Thread(
-            target=self.copy,
-            args=(process.stdout,),
-            daemon=True,
-        )
-        self.reader.start()
+        reader = None
+        try:
+            assert process.stdout is not None
+            reader = threading.Thread(
+                target=self.copy,
+                args=(process.stdout,),
+                daemon=True,
+            )
+            reader.start()
+        except BaseException:
+            self.reader = None
+            self.abandon(process, reader)
+            raise
+        self.reader = reader
         return process
+
+    @staticmethod
+    def abandon(process: subprocess.Popen[bytes], reader: threading.Thread | None) -> None:
+        """Ends a tool whose log could not be started. The tool is ended first:
+        a reader that already waits for its next line holds the pipe, so
+        closing it would wait for that line. A child of the tool can keep the
+        pipe open, so the reader is waited for only so long, and the pipe is
+        left to a reader that is still in it."""
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # The failure to start the log is what the caller hears.
+        if reader is not None and reader.ident is not None:
+            reader.join(timeout=5)
+        if process.stdout is not None and (reader is None or not reader.is_alive()):
+            try:
+                process.stdout.close()
+            except OSError:
+                pass
 
     def copy(self, source: IO[bytes]) -> None:
         with source:
@@ -316,6 +399,89 @@ def device_lock_state(device: str, timeout: int = 60) -> str:
     return "unknown"
 
 
+# What devicectl calls a device on this Mac's own USB cable; the other transport
+# it reports is ``localNetwork``.
+WIRED = "wired"
+TRANSPORT_WORDS = {
+    "localNetwork": "reached over the network",
+    ROUTE_TRANSPORT: "on another Mac's cable (the device route)",
+}
+
+
+class NotOnCable(DeviceError):
+    """A USB-only tool was refused for a device that is not on this Mac's USB
+    cable. The message names no device, so a caller may repeat it."""
+
+
+def transport_of(details: bytes | str) -> str | None:
+    """The transport devicectl reports in the JSON of ``device info details``,
+    or None when the text does not say. devicectl deprecates the
+    ``connectionProperties`` key for the ``properties`` dictionary (and
+    ``--omit-deprecated-fields-in-json`` leaves it out), so both are read."""
+    try:
+        result = json.loads(details)["result"]
+        for node in (
+            result.get("connectionProperties"),
+            (result.get("properties") or {}).get("connection"),
+        ):
+            transport = (node or {}).get("transportType")
+            if isinstance(transport, str) and transport:
+                return transport
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def device_transport(device: str, timeout: int = 30) -> str | None:
+    """``wired`` for a device on this Mac's USB cable, another word for a device
+    reached some other way, None when devicectl does not say."""
+    try:
+        completed = subprocess.run(
+            device_command(
+                "device",
+                "info",
+                "details",
+                "--device",
+                device,
+                "--json-output",
+                "-",
+                "--quiet",
+                "--timeout",
+                str(timeout),
+            ),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout + 30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return transport_of(completed.stdout) if completed.returncode == 0 else None
+
+
+def require_usb_cable(
+    device: str,
+    tool: str,
+    *,
+    transport: Callable[[str], str | None] | None = None,
+) -> None:
+    """Refuse a USB-only ``tool`` (``iproxy`` and ``idevicecrashreport`` are
+    libimobiledevice clients, which reach a device through this Mac's usbmuxd)
+    for a device that is not on this Mac's cable: started anyway it would
+    time out. A transport that cannot be read refuses too. The message names no
+    device."""
+    found = (transport or device_transport)(device)
+    if found == WIRED:
+        return
+    if found is None:
+        reason = "the device's transport could not be read"
+    else:
+        reason = f"this device is {TRANSPORT_WORDS.get(found, 'not connected by it')}"
+    raise NotOnCable(
+        f"{tool} reaches a device only over this Mac's USB cable, and {reason}; "
+        f"{tool} was not started"
+    )
+
+
 def install_app(
     device: str,
     app: pathlib.Path,
@@ -383,6 +549,32 @@ def runtime_result(application: Application, transcript: str) -> int | None:
     return int(results[-1]) if results else None
 
 
+def launch_command(
+    device: str,
+    application: Application,
+    *,
+    start_stopped: bool = False,
+    arguments: tuple[str, ...] = (),
+) -> list[str]:
+    """The devicectl command that launches the application with its console held.
+
+    ``arguments`` are the application's own command-line arguments; devicectl
+    takes them only after ``--``, and reads them as its own options before it.
+    """
+    return device_command(
+        "device",
+        "process",
+        "launch",
+        "--device",
+        device,
+        "--console",
+        "--terminate-existing",
+        *(["--start-stopped"] if start_stopped else []),
+        application.bundle_id,
+        *(["--", *arguments] if arguments else []),
+    )
+
+
 class Console:
     """The console of a launched application, held until the block ends.
 
@@ -406,19 +598,12 @@ class Console:
         *,
         start_stopped: bool = False,
         redact: Redact | None = None,
+        arguments: tuple[str, ...] = (),
     ) -> None:
         self.log = log
         self._redact = redact if redact is not None else device_redactor(device)
-        self._command = device_command(
-            "device",
-            "process",
-            "launch",
-            "--device",
-            device,
-            "--console",
-            "--terminate-existing",
-            *(["--start-stopped"] if start_stopped else []),
-            application.bundle_id,
+        self._command = launch_command(
+            device, application, start_stopped=start_stopped, arguments=arguments
         )
         self._environment = device_launch_environment(application, settings)
         self._capture: aot_start.Capture | None = None
@@ -495,6 +680,14 @@ class Console:
         self._output.finish()
         return False
 
+    def exit_status(self, timeout: float) -> int | None:
+        """The launch's exit status, if it ends by itself within ``timeout``."""
+        assert self._process is not None
+        try:
+            return self._process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
 
 def run_device_console(
     device: str,
@@ -507,12 +700,17 @@ def run_device_console(
     label: str,
     finished: Callable[[str], bool] | None = None,
     redact: Redact | None = None,
+    ended: Callable[[int], None] | None = None,
 ) -> str:
     """Launch the application and hold its console until the run ends.
 
     The run ends at the application's own runtime-result line or when
     ``finished`` accepts the transcript. The wait is bounded by an overall
     deadline and by a stall deadline that only a growing console resets.
+
+    With ``ended``, the launch then gets ``LAUNCH_END_SECONDS`` to end by
+    itself, ``ended`` is told the exit status of one that did, and the
+    transcript is the whole console.
     """
     console = Console(device, application, settings, log, redact=redact)
     started = time.monotonic()
@@ -527,9 +725,15 @@ def run_device_console(
             if result.search(transcript) is not None or (
                 finished is not None and finished(transcript)
             ):
-                return transcript
+                if ended is None:
+                    return transcript
+                status = console.exit_status(LAUNCH_END_SECONDS)
+                break
             if not console.running():
-                return console.transcript()
+                if ended is None:
+                    return console.transcript()
+                status = console.exit_status(0)
+                break
             now = time.monotonic()
             size = console.size()
             if size > observed:
@@ -548,3 +752,6 @@ def run_device_console(
                 )
                 next_update = now + PROGRESS_INTERVAL_SECONDS
             time.sleep(1.0)
+    if status is not None:
+        ended(status)
+    return console.final()[0]

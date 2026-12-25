@@ -24,7 +24,7 @@ budget to show the room is worth it.
  4 files changed, 37 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
-index 6f6a89107ec4e3cb96a66ee04e067598f29641d6..4a8723ed94231c5ba08879076158843a2c84b250 100644
+index 2d089ed844597436a1a8fb253a086a571d0551f7..cc4fc5e74e5e5ab828f4f51864f7e119f8101f22 100644
 --- a/src/gallium/drivers/zink/zink_bo.c
 +++ b/src/gallium/drivers/zink/zink_bo.c
 @@ -145,6 +145,7 @@ bo_destroy(struct zink_screen *screen, struct zink_bo *bo)
@@ -90,7 +90,7 @@ index 35c25b3e0b2ed3dd8273cbc96b30c85312cf5d39..41a1963d51ee1142b6813878cac14d68
        memcpy(map, data, size);
        zink_buffer_unmap(ctx, transfer);
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index b485f93a650434d4c9ee9e3ae1e948456f24b4c8..cf2c2c2adf8d1233b21b1e4a00f183635e07652e 100644
+index 30f655907f3a4dacd54a973cb5e352ae0c0aef88..54840ac953c7118783ba9d44ed0b7e03aa0a6f73 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -1592,6 +1592,12 @@ zink_release_cached_memory(struct pipe_screen *pscreen)
@@ -106,7 +106,7 @@ index b485f93a650434d4c9ee9e3ae1e948456f24b4c8..cf2c2c2adf8d1233b21b1e4a00f18363
  static void
  zink_set_damage_region(struct pipe_screen *pscreen, struct pipe_resource *pres, unsigned int nrects, const struct pipe_box *rects)
  {
-@@ -3810,6 +3816,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3814,6 +3820,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
     screen->base.get_driver_query_info = zink_get_driver_query_info;
     screen->base.set_damage_region = zink_set_damage_region;
     screen->base.release_cached_memory = zink_release_cached_memory;

@@ -88,12 +88,30 @@ VIDEO_DECODER_PROPERTIES = {
     "ro.vendor.v4l2_codec2.decoder.supported.hevc": "true",
     "ro.vendor.v4l2_codec2.decoder.supported.vp9": "true",
     "ro.vendor.v4l2_codec2.decode_concurrent_instances": "4",
-    "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "456192000",
+    "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "400000000",
 }
 # CTS demands that the use of the largest published performance point be at least this share of
 # the capacity (VideoEncoderAvailabilityTest and VideoDecoderAvailabilityTest, resource
 # consumption for performance points), so a capacity cannot be far above what the codec publishes.
 VIDEO_MIN_CAPACITY_SHARE = 0.6
+# Android's standard performance points, as width, height and frame rate: the SD_24 to UHD_240
+# constants of MediaCodecInfo.VideoCapabilities.PerformancePoint (frameworks/base/media/java/
+# android/media/MediaCodecInfo.java), the list that verifyPerformancePoints walks in CTS's
+# MediaCodecListTest (cts/tests/tests/media/misc/src/android/media/misc/cts/MediaCodecListTest.
+# java). The 25 and 50 fps points of SD are 720x576, the others 720x480.
+VIDEO_STANDARD_PERFORMANCE_POINTS = {
+    "SD_24": (720, 480, 24),
+    "SD_25": (720, 576, 25),
+    "SD_30": (720, 480, 30),
+    "SD_48": (720, 480, 48),
+    "SD_50": (720, 576, 50),
+    "SD_60": (720, 480, 60),
+    **{
+        f"{label}_{rate}": (width, height, rate)
+        for label, width, height in (("HD", 1280, 720), ("FHD", 1920, 1080), ("UHD", 3840, 2160))
+        for rate in (24, 25, 30, 50, 60, 100, 120, 200, 240)
+    },
+}
 # The smallest picture and the lowest bit rate of the encoders: the floors that the host lists
 # (the platform's kVideoEncodeMinimumSide and the bit rate control's minimum), below which its
 # streams fail CTS's quality bar. The codec list states exactly them.
@@ -275,8 +293,21 @@ SPEECH_RELAY_BINARY = "/" + SPEECH_RELAY_ENTRY.lower()
 SPEECH_SOCKET = "/dev/socket/kernarium_speech"
 SPEECH_SOCKET_TYPE = "kernarium_speech_socket"
 SPEECH_PACKAGE = "android.kernarium.speech"
-# The engine's one activity: the page Android's speech settings open from the engine's metadata.
+# The page Android's speech settings open from the engine's metadata.
 SPEECH_PAGE = f"{SPEECH_PACKAGE}.SpeechAboutActivity"
+# The two activities that Android's Text-to-speech settings ask of an engine before they list its languages and play
+# a sample, each with the one action it answers.
+SPEECH_ANSWERS = {
+    f"{SPEECH_PACKAGE}.SpeechVoiceDataActivity": "android.speech.tts.engine.CHECK_TTS_DATA",
+    f"{SPEECH_PACKAGE}.SpeechSampleTextActivity": "android.speech.tts.engine.GET_SAMPLE_TEXT",
+}
+# The image has no Bluetooth: no file of etc/permissions or etc/sysconfig declares either feature as available
+# (BLUETOOTH_FEATURES), and the inherited product's exclusion file, which SystemConfig reads from etc/permissions,
+# names the classic one as unavailable. The base's file carries that one entry; the image declares no Low Energy
+# feature, so nothing needs a second entry to cancel it.
+BLUETOOTH_FEATURES = ("android.hardware.bluetooth", "android.hardware.bluetooth_le")
+BLUETOOTH_EXCLUDED_FEATURE = "android.hardware.bluetooth"
+BLUETOOTH_EXCLUSION_FILE = "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml"
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
     "VENDOR/etc/sensors/hals.conf",
@@ -286,19 +317,18 @@ REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.vibrator-service.andarium",
     "VENDOR/etc/init/android.hardware.vibrator-service.andarium.rc",
     "ODM/etc/vintf/manifest_haptics.xml",
+    "ODM/etc/vintf/manifest_biometric.xml",
+    "ODM/etc/vintf/manifest_haptics_biometric.xml",
+    "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
+    "VENDOR/etc/init/android.hardware.biometrics.fingerprint-service.andarium.rc",
+    "VENDOR/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml",
+    "VENDOR/etc/permissions/kernarium_biometric/kernarium_biometric_settings.xml",
     "VENDOR/bin/hw/android.hardware.gnss-service.andarium",
     "VENDOR/etc/init/android.hardware.gnss-service.andarium.rc",
     "VENDOR/etc/vintf/manifest/android.hardware.gnss-service.andarium.xml",
     "VENDOR/bin/hw/android.hardware.thermal-service.andarium",
     "VENDOR/etc/init/android.hardware.thermal-service.andarium.rc",
     "VENDOR/etc/vintf/manifest/android.hardware.thermal-service.andarium.xml",
-    "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
-    "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc",
-    "VENDOR/etc/vintf/manifest/android.hardware.bluetooth-service.andarium.xml",
-    "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml",
-    "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml",
-    "VENDOR/etc/permissions/kernarium_bluetooth/kernarium_bluetooth_settings.xml",
-    "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc",
     "VENDOR/etc/displayconfig/default.xml",
     "VENDOR/bin/kernarium_gamepad",
     "VENDOR/etc/init/kernarium_gamepad.rc",
@@ -347,6 +377,8 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_reclaim_boot_apps.rc",
     "SYSTEM_EXT/bin/kernarium_time_zone.sh",
     "SYSTEM_EXT/etc/init/kernarium_time_zone.rc",
+    "SYSTEM_EXT/bin/kernarium_language.sh",
+    "SYSTEM_EXT/etc/init/kernarium_language.rc",
     "SYSTEM_EXT/bin/kernarium_keyboard_default.sh",
     "SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc",
     SAFE_MODE_RC,
@@ -382,12 +414,14 @@ REQUIRED_ENTRIES = {
     f"VENDOR/etc/seccomp_policy/{VIDEO_ENCODER_SECCOMP_EXTENDED}",
     f"VENDOR/etc/vintf/manifest/{VIDEO_ENCODER_SERVICE}.xml",
     "VENDOR/lib64/libc2plugin_store.so",
+    BLUETOOTH_EXCLUSION_FILE,
     "VENDOR/etc/permissions/handheld_core_hardware.xml",
     "VENDOR/etc/primary_audio_policy_configuration.xml",
     "VENDOR/etc/r_submix_audio_policy_configuration.xml",
     "VENDOR/etc/selinux/vendor_file_contexts",
     "VENDOR/etc/selinux/vendor_property_contexts",
     "VENDOR/etc/selinux/vendor_sepolicy.cil",
+    "VENDOR/etc/selinux/vendor_service_contexts",
     "VENDOR/etc/ueventd.rc",
     "VENDOR/etc/vintf/compatibility_matrix.xml",
     "VENDOR/etc/vintf/manifest.xml",
@@ -504,9 +538,6 @@ TARGET_PARTITIONS = {"SYSTEM", "SYSTEM_EXT", "PRODUCT", "VENDOR", "ODM"}
 # built for both ABIs: the bootstrap linker that starts the first processes.
 ELF32_BIN_EXCEPTIONS = {"SYSTEM/bin/bootstrap/linker"}
 FORBIDDEN_STATIC_ENTRIES = {
-    # The inherited product's unavailable-feature file for Bluetooth would take the
-    # features back that the kernarium_bluetooth directory declares for a host that offers it.
-    "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
     "IMAGES/super.img",
     "IMAGES/super_empty.img",
     "IMAGES/system_other.img",
@@ -516,11 +547,13 @@ FORBIDDEN_STATIC_ENTRIES = {
     "META/ab_partitions.txt",
     "PRODUCT/app/QuickSearchBox/QuickSearchBox.apk",
     "PRODUCT/etc/init/init.rc",
+    "PRODUCT/etc/permissions/org.lineageos.accessories.xml",
     "PRODUCT/etc/permissions/privapp-permissions-org.fdroid.fdroid.privileged.xml",
     "PRODUCT/overlay/cuttlefish_overlay_uwb.apk",
     "SYSTEM_EXT/etc/permissions/privapp-permissions-com.android.threadnetwork.demoapp.xml",
     "SYSTEM_EXT/priv-app/ThreadNetworkDemoApp/ThreadNetworkDemoApp.apk",
     "SYSTEM/bin/wificond",
+    "VENDOR/apex/com.android.hardware.biometrics.fingerprint.virtual.apex",
     "VENDOR/apex/com.android.hardware.boot.apex",
     "VENDOR/apex/com.android.hardware.contexthub.apex",
     "VENDOR/apex/com.android.hardware.gnss.apex",
@@ -582,6 +615,7 @@ FORBIDDEN_EXECUTABLE_FILENAMES = {
     "snapuserd",
     "socket_vsock_proxy",
     "tombstone_transmit",
+    "trusty_security_vm_launcher",
     "update_engine",
     "update_engine_client",
     "update_verifier",
@@ -609,9 +643,10 @@ FORBIDDEN_APP_DIRECTORIES = {
     "F-DroidPrivilegedExtension",
     "Gallery2",
     "Jelly",
-    # In-tree test applications (tests/integration/android/{gamepad,keymouse,location,motion,sms,webgl,storage}):
-    # `m <module>` leaves them in the shared product output, and none belongs
+    # In-tree test applications (tests/integration/android/{biometric,gamepad,keymouse,location,motion,sms,webgl,
+    # storage}): `m <module>` leaves them in the shared product output, and none belongs
     # in an image, whichever partition or DATA/app path it would reach.
+    "AndariumBiometricProbe",
     "AndariumGamepadProbe",
     "AndariumKeyMouseProbe",
     "AndariumLocationProbe",
@@ -693,12 +728,12 @@ def camera_layout_files() -> frozenset[str]:
     return frozenset(camera_layouts.installed())
 
 
-# The Bluetooth features are not in this set: they are declared in one directory of their own
-# and nowhere else (BLUETOOTH_FEATURES).
+# The fingerprint feature is not in this set: it is declared in one directory of its own and nowhere
+# else (FINGERPRINT_FEATURE).
 FORBIDDEN_FEATURE_NAMES = {
+    *BLUETOOTH_FEATURES,
     "android.hardware.context_hub",
     "android.hardware.ethernet",
-    "android.hardware.fingerprint",
     "android.hardware.telephony",
     "android.hardware.usb.accessory",
     "android.hardware.usb.host",
@@ -1032,6 +1067,46 @@ TIME_ZONE_TRANSITION = re.compile(
     rb"kernarium_time_zone\)$",
     re.MULTILINE,
 )
+# A new guest starts in the language of the host's person. Before the framework starts, init runs a
+# script that stores the language the host application passed (ro.boot.kernarium.language) as the
+# guest's language setting (persist.sys.locale), in a core domain of its own on system_ext
+# (overlay/tools/kernarium_language.sh, overlay/sepolicy/system_ext/private). It acts only while the
+# guest holds no language and Android has never run on its data, which it tells from the package
+# database the framework writes first. It runs from init's post-fs-data action, after init.rc has
+# loaded the persistent properties and before the zygote starts, and it sets nothing but the
+# platform's language setting. The host's hint is the person's own, so it has a property type of its
+# own that only the script reads. The packaged script and init file are the tracked ones, which the
+# tests ran.
+LANGUAGE_SERVICE = ("kernarium_language", "/system_ext/bin/kernarium_language.sh")
+LANGUAGE_TRIGGER = "post-fs-data"
+LANGUAGE_PROPERTY = "persist.sys.locale"
+LANGUAGE_PROPERTY_TYPE = "locale_prop"
+LANGUAGE_HINT = "ro.boot.kernarium.language"
+LANGUAGE_HINT_TYPE = "kernarium_language_boot_prop"
+LANGUAGE_TIMEOUT_MAX = 30
+LANGUAGE_OVERLAY = Path(__file__).resolve().parents[1] / "overlay/tools"
+LANGUAGE_SCRIPT_REQUIRED = (
+    LANGUAGE_HINT,
+    "getprop persist.sys.locale",
+    "/data/system/packages.xml",
+    "/data/system/packages-backup.xml",
+    "/data/system/packages.xml.reservecopy",
+    "No such file or directory",
+    'setprop persist.sys.locale "$language"',
+)
+LANGUAGE_SCRIPT_FORBIDDEN = (
+    "settings ",
+    "cmd ",
+    "svc ",
+    "persist.sys.language",
+    "persist.sys.country",
+    "rm ",
+)
+LANGUAGE_TRANSITION = re.compile(
+    rb"^\(typetransition init(?:_[0-9]+)? kernarium_language_exec process "
+    rb"kernarium_language\)$",
+    re.MULTILINE,
+)
 # Android hides its on-screen keyboard while a hardware keyboard is attached unless the user's
 # "Show on-screen keyboard" (Settings.Secure.show_ime_with_hard_keyboard) is on. The product's
 # default is off, which SettingsProvider writes only when it first creates a guest's settings, so
@@ -1254,8 +1329,8 @@ def reject_nonstatic_payload(path: PurePosixPath) -> None:
         fail(f"unneeded built-in application payload is forbidden: {path}")
     if (
         path.name in FORBIDDEN_FEATURE_DECLARATIONS
-        and "permissions" in path.parts
-        and canonical not in BLUETOOTH_FEATURE_FILES
+        and ("permissions" in path.parts or "sysconfig" in path.parts)
+        and canonical != FINGERPRINT_FEATURE_FILE
     ):
         fail(f"absent hardware feature declaration is forbidden: {path}")
 
@@ -1284,21 +1359,23 @@ def check_apex_payload_filesystem(archive: zipfile.ZipFile, info: zipfile.ZipInf
                 prefix = source.read(APEX_PAYLOAD_MAGIC_SIZE)
                 # SystemConfig reads the permission files of every APEX with the flags that allow features:
                 # the .xml files of a payload stay readable in its bytes (the compress hints), and a declaration
-                # of either Bluetooth feature there would give a host that offers none an adapter.
+                # of the fingerprint feature there would give a host without a sensor one.
                 chunk, carry = prefix, b""
                 while chunk:
                     window = carry + chunk
-                    if BLUETOOTH_FEATURE_DECLARATION.search(window):
-                        fail(
-                            f"APEX {info.filename} declares a Bluetooth feature: only {BLUETOOTH_PERMISSION_DIRECTORY} does"
-                        )
                     # A window of raw bytes cannot tell a comment from an element (a comment may open in an earlier
                     # window, or in another file of the payload), so a match inside a comment is refused too: the
-                    # safe side. A file that parses is read by its elements (overrides_bluetooth_settings).
-                    if BLUETOOTH_COMPONENT_OVERRIDE.search(window):
+                    # safe side. Only the files of the biometric permission directory may state the fingerprint
+                    # feature or the Settings pages that the sensor decides.
+                    if FINGERPRINT_FEATURE_DECLARATION.search(window):
                         fail(
-                            f"APEX {info.filename} overrides a Settings page that needs Bluetooth: only "
-                            f"{BLUETOOTH_SETTINGS_FILE} does"
+                            f"APEX {info.filename} declares the fingerprint feature: only "
+                            f"{FINGERPRINT_PERMISSION_DIRECTORY} does"
+                        )
+                    if FINGERPRINT_COMPONENT_OVERRIDE.search(window):
+                        fail(
+                            f"APEX {info.filename} overrides a Settings page that the fingerprint sensor decides: "
+                            f"only {FINGERPRINT_SETTINGS_FILE} does"
                         )
                     carry = window[-512:]
                     chunk = source.read(1 << 20)
@@ -1762,6 +1839,12 @@ def check_boot_policy(
         ),
         read_small(archive, infos["SYSTEM_EXT/bin/kernarium_time_zone.sh"]),
     )
+    check_language(
+        read_small(archive, infos["SYSTEM_EXT/etc/init/kernarium_language.rc"]).decode(
+            "utf-8", errors="strict"
+        ),
+        read_small(archive, infos["SYSTEM_EXT/bin/kernarium_language.sh"]),
+    )
     check_keyboard_default(
         read_small(archive, infos["SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc"]).decode(
             "utf-8", errors="strict"
@@ -2183,6 +2266,43 @@ def check_accessibility(infos: dict[str, zipfile.ZipInfo]) -> None:
                 f"{module}.apk is missing from the image: the image build supplies TalkBack "
                 "and eSpeak NG (external/talkback and external/espeak-ng)"
             )
+
+
+FRAMEWORK_RES_APK = "SYSTEM/framework/framework-res.apk"
+
+
+def language_table_tool():
+    """The generator of the host's language table, which sits beside this script."""
+    import guest_language_table
+
+    return guest_language_table
+
+
+def check_guest_language_table(
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo], tracked: Path | None
+) -> None:
+    """The table of languages a new guest can start in (Andarium's GuestLanguageTable.swift) is
+    this release's: the languages its framework is translated in."""
+    generator = language_table_tool()
+    tracked = tracked or generator.REPOSITORY / generator.TABLE_FILE
+    info = infos.get(FRAMEWORK_RES_APK)
+    if info is None:
+        fail(f"{FRAMEWORK_RES_APK} is missing")
+    framework = generator.resource_table(
+        io.BytesIO(read_small(archive, info, STATISTICS_APK_LIMIT))
+    )
+    try:
+        text = generator.swift_source(generator.rows(framework))
+        current = tracked.read_text(encoding="utf-8")
+    except (generator.TableError, OSError, UnicodeError) as error:
+        fail(f"the table of languages cannot be checked against the release: {error}")
+    if current != text:
+        fail(
+            f"{tracked.name} is not the table of this release's languages: a new guest would start "
+            "in a language its framework lacks, or skip one it has; run "
+            "android/lineage-24/tools/guest_language_table.py --write on the release's "
+            f"{FRAMEWORK_RES_APK}"
+        )
 
 
 def check_navigation_mode(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
@@ -3194,11 +3314,23 @@ SERVICES_JAR_MARKERS = (
         "the SystemConfig topic that reads the compass feature for a host with a magnetometer",
     ),
     (b"kernarium_compass", "the directory that SystemConfig topic reads"),
+    (b"kernarium_biometric", "the directory that the SystemConfig fingerprint topic reads"),
     (
-        b"ro.boot.kernarium.bluetooth",
-        "the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth",
+        b"Fingerprint registration ",
+        "the fingerprint topic that bounds the HAL lookups and the registration",
     ),
-    (b"kernarium_bluetooth", "the directory that SystemConfig topic reads"),
+    (
+        b"Not reconciling user ",
+        "the fingerprint topic that reconciles a user's records before use",
+    ),
+    (
+        b"Rejecting the authentication: template ",
+        "the fingerprint topic that checks each template against the credential",
+    ),
+    (
+        b"KernariumSecureUserId",
+        "the fingerprint topic that checks the credential's secure user id",
+    ),
     (
         b"kernarium: no reminder for a camera that the hardware toggle blocks",
         "the SensorPrivacyService topic that withholds the reminder of a camera under the hardware toggle",
@@ -3414,6 +3546,28 @@ def check_adbd_launch_properties(
             f"{ADBD_APEX} holds an adbd without the key rule of route p0011 "
             f"({ADBD_REFUSAL_MARKER.decode()!r} is not in bin/adbd): it would offer every "
             "key a prompt while debugging is off"
+        )
+
+
+# The non-secure KeyMint process serves the private token calls of the fingerprint sensor on a biometric
+# boot (route p0005). The payload hints store its binary uncompressed, so the name of the service that it
+# registers is in the payload's bytes: a build without the topics would leave the sensor with nothing to
+# ask, and no other check would notice.
+KEYMINT_APEX = "VENDOR/apex/com.android.hardware.keymint.rust_nonsecure.apex"
+KEYMINT_BINARY = "bin/hw/android.hardware.security.keymint-service.nonsecure"
+KEYMINT_TOKENS_SERVICE = b"kernarium.fingerprint.IFingerprintTokens/default"
+
+
+def check_keymint_token_service(
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]
+) -> None:
+    payload = read_apex_payload(archive, infos, KEYMINT_APEX, "the software KeyMint")
+    check_payload_regular_file(payload, KEYMINT_BINARY, KEYMINT_APEX, "the KeyMint service")
+    if KEYMINT_TOKENS_SERVICE not in payload:
+        fail(
+            f"{KEYMINT_APEX} holds a KeyMint service that does not register "
+            f"{KEYMINT_TOKENS_SERVICE.decode()}: the p0005 topics are missing from the build, or the "
+            "payload hints no longer store the service uncompressed"
         )
 
 
@@ -3732,22 +3886,25 @@ def check_motion_properties_in_init(
             if (
                 len(command) >= 2
                 and command[0] == "setprop"
-                and command[1]
-                in (MOTION_ORIENTATION_PROPERTY, MOTION_COMPASS_PROPERTY, BLUETOOTH_PROPERTY)
+                and command[1] in (MOTION_ORIENTATION_PROPERTY, MOTION_COMPASS_PROPERTY)
             ):
                 fail(
                     f"{name} sets {command[1]}: the launch alone states whether the host feeds the "
-                    "device-orientation sensor, has a magnetometer and offers Bluetooth"
+                    "device-orientation sensor and has a magnetometer"
                 )
 
 
-# The vibrator HAL exists only on a device with haptics. The host passes the "haptics" ODM SKU for
-# one; the SKU's manifest is the one place that declares a vibrator, and the service's init script
-# starts it for that SKU alone. Cuttlefish's vibrator (an APEX of the AOSP example HAL) is not
-# installed, and no other manifest, fragment or APEX declares the HAL.
+# The host chooses one of three ODM SKUs at boot: "haptics" (a vibrator), "biometric" (a fingerprint
+# sensor whose scans the host approves) and "haptics_biometric" (both). The manifest of a SKU is the
+# one place that declares the HALs of that SKU, and the init script of each service starts it for the
+# SKUs that have it alone. Cuttlefish's vibrator and fingerprint HALs (APEXes of the AOSP example HALs)
+# are not installed, and no other manifest, fragment or APEX declares either HAL.
 VIBRATOR_HAL_NAME = "android.hardware.vibrator"
-VIBRATOR_SKU = "haptics"
-VIBRATOR_SKU_MANIFEST = f"ODM/etc/vintf/manifest_{VIBRATOR_SKU}.xml"
+FINGERPRINT_HAL_NAME = "android.hardware.biometrics.fingerprint"
+ODM_SKUS = ("haptics", "biometric", "haptics_biometric")
+VIBRATOR_SKUS = ("haptics", "haptics_biometric")
+FINGERPRINT_SKUS = ("biometric", "haptics_biometric")
+ODM_SKU_MANIFESTS = {sku: f"ODM/etc/vintf/manifest_{sku}.xml" for sku in ODM_SKUS}
 VIBRATOR_SERVICE = "android.hardware.vibrator-service.andarium"
 VIBRATOR_INTERFACE = "android.hardware.vibrator.IVibrator/default"
 # The file_contexts line itself is a regular expression, so the check looks for its text.
@@ -3755,6 +3912,11 @@ VIBRATOR_FILE_CONTEXT = re.compile(
     re.escape(rb"/(vendor|system/vendor)/bin/hw/android\.hardware\.vibrator-service\.andarium")
     + rb"\s+u:object_r:hal_vibrator_default_exec:s0"
 )
+# What each SKU's manifest declares, per HAL: (name, version, interface).
+ODM_SKU_HALS = {
+    VIBRATOR_HAL_NAME: ("4", "IVibrator/default"),
+    FINGERPRINT_HAL_NAME: ("5", "IFingerprint/default"),
+}
 
 
 def declared_hals(root: ET.Element) -> list[tuple[str | None, str | None, list[str]]]:
@@ -3771,7 +3933,10 @@ def declared_hals(root: ET.Element) -> list[tuple[str | None, str | None, list[s
     return hals
 
 
-def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+def check_odm_sku_manifests(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The ODM SKU manifests and the HALs they alone declare: the vibrator for the haptics SKUs and the
+    fingerprint sensor for the biometric ones; no other manifest in any partition declares either."""
+    sku_manifests = set(ODM_SKU_MANIFESTS.values())
     for name, info in infos.items():
         path = PurePosixPath(name)
         if (
@@ -3780,47 +3945,74 @@ def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.Zi
             or path.parts[0] not in TARGET_PARTITIONS
             or path.parts[1:3] != ("etc", "vintf")
             or not (path.name.startswith("manifest") or "manifest" in path.parts)
-            or name == VIBRATOR_SKU_MANIFEST
+            or name in sku_manifests
         ):
             continue
         try:
             root = ET.fromstring(read_small(archive, info))
         except ET.ParseError as error:
             fail(f"cannot parse VINTF manifest {name}: {error}")
-        if any(hal_name == VIBRATOR_HAL_NAME for hal_name, _, _ in declared_hals(root)):
-            fail(
-                f"{name} declares a vibrator HAL: only {VIBRATOR_SKU_MANIFEST} may, so that a "
-                "device without haptics has none"
+        for hal_name, _, _ in declared_hals(root):
+            if hal_name == VIBRATOR_HAL_NAME:
+                fail(
+                    f"{name} declares a vibrator HAL: only the manifests of the haptics SKUs "
+                    f"({', '.join(ODM_SKU_MANIFESTS[sku] for sku in VIBRATOR_SKUS)}) may, so that a "
+                    "device without haptics has none"
+                )
+            if hal_name == FINGERPRINT_HAL_NAME:
+                fail(
+                    f"{name} declares a fingerprint HAL: only the manifests of the biometric SKUs "
+                    f"({', '.join(ODM_SKU_MANIFESTS[sku] for sku in FINGERPRINT_SKUS)}) may, so that a "
+                    "device whose host does not approve scans has none"
+                )
+    for sku, manifest_name in ODM_SKU_MANIFESTS.items():
+        try:
+            manifest = ET.fromstring(read_small(archive, infos[manifest_name]))
+        except ET.ParseError as error:
+            fail(f"cannot parse {manifest_name}: {error}")
+        expected = [
+            hal_name
+            for hal_name, skus in (
+                (VIBRATOR_HAL_NAME, VIBRATOR_SKUS),
+                (FINGERPRINT_HAL_NAME, FINGERPRINT_SKUS),
             )
-    try:
-        manifest = ET.fromstring(read_small(archive, infos[VIBRATOR_SKU_MANIFEST]))
-    except ET.ParseError as error:
-        fail(f"cannot parse {VIBRATOR_SKU_MANIFEST}: {error}")
-    hals = declared_hals(manifest)
-    if (
-        len(hals) != 1
-        or hals[0][0] != VIBRATOR_HAL_NAME
-        or hals[0][1] != "4"
-        or hals[0][2] != ["IVibrator/default"]
-        or any(hal.get("format") != "aidl" for hal in manifest.iter("hal"))
-    ):
-        fail(
-            f"{VIBRATOR_SKU_MANIFEST} must declare exactly the AIDL IVibrator/default at version 4: {hals}"
-        )
+            if sku in skus
+        ]
+        hals = declared_hals(manifest)
+        if (
+            sorted(hal[0] or "" for hal in hals) != sorted(expected)
+            or any(
+                hal[1] != ODM_SKU_HALS[hal[0] or ""][0] or hal[2] != [ODM_SKU_HALS[hal[0] or ""][1]]
+                for hal in hals
+            )
+            or any(hal.get("format") != "aidl" for hal in manifest.iter("hal"))
+        ):
+            wanted = " and ".join(
+                f"the AIDL {ODM_SKU_HALS[name][1]} at version {ODM_SKU_HALS[name][0]}"
+                for name in expected
+            )
+            fail(f"{manifest_name} must declare exactly {wanted}: {hals}")
     skus = sorted(
         PurePosixPath(name).name
         for name in infos
         if re.fullmatch(r"ODM/etc/vintf/manifest_[^/]+\.xml", name)
     )
-    if skus != [PurePosixPath(VIBRATOR_SKU_MANIFEST).name]:
-        fail(f"the ODM SKU manifests must be exactly the {VIBRATOR_SKU} one: {skus}")
+    if skus != sorted(PurePosixPath(name).name for name in sku_manifests):
+        fail(f"the ODM SKU manifests must be exactly the {', '.join(ODM_SKUS)} ones: {skus}")
     skus_line = [
         line
         for line in read_small(archive, infos["META/misc_info.txt"]).decode("utf-8").splitlines()
         if line.startswith("vintf_odm_manifest_skus=")
     ]
-    if skus_line != [f"vintf_odm_manifest_skus={VIBRATOR_SKU}"]:
-        fail(f"META/misc_info.txt must name only the {VIBRATOR_SKU} ODM manifest SKU: {skus_line}")
+    if len(skus_line) != 1 or sorted(skus_line[0].split("=", 1)[1].split()) != sorted(ODM_SKUS):
+        fail(
+            f"META/misc_info.txt must name exactly the ODM manifest SKUs {', '.join(ODM_SKUS)}: "
+            f"{skus_line}"
+        )
+
+
+def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    check_odm_sku_manifests(archive, infos)
     script = read_small(archive, infos[f"VENDOR/etc/init/{VIBRATOR_SERVICE}.rc"]).decode(
         "utf-8", errors="strict"
     )
@@ -3837,17 +4029,20 @@ def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.Zi
     for required in (f"interface aidl {VIBRATOR_INTERFACE}", "disabled"):
         if required not in lines:
             fail(
-                f"the vibrator service must carry '{required}': it starts for the haptics SKU alone"
+                f"the vibrator service must carry '{required}': it starts for the haptics SKUs alone"
             )
     name = service[0].split()[1]
-    trigger = f"on boot && property:ro.boot.product.hardware.sku={VIBRATOR_SKU}"
-    if trigger not in lines:
-        fail(f"the vibrator service must start on '{trigger}'")
-    after = lines[lines.index(trigger) + 1 :]
-    if after[:2] != [f"enable {name}", f"start {name}"]:
-        fail(f"'{trigger}' must enable and start {name}")
-    if any(line.startswith("on ") for line in lines if line != trigger):
-        fail("the vibrator init script may have no trigger but the haptics SKU's boot trigger")
+    triggers = [f"on boot && property:ro.boot.product.hardware.sku={sku}" for sku in VIBRATOR_SKUS]
+    for trigger in triggers:
+        if trigger not in lines:
+            fail(f"the vibrator service must start on '{trigger}'")
+        after = lines[lines.index(trigger) + 1 :]
+        if after[:2] != [f"enable {name}", f"start {name}"]:
+            fail(f"'{trigger}' must enable and start {name}")
+    if any(line.startswith("on ") for line in lines if line not in triggers):
+        fail(
+            "the vibrator init script may have no trigger but the boot triggers of the haptics SKUs"
+        )
     if not VIBRATOR_FILE_CONTEXT.search(
         read_small(archive, infos["VENDOR/etc/selinux/vendor_file_contexts"])
     ):
@@ -4043,111 +4238,9 @@ def check_thermal_hal(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo
     check_default_display_config(archive, infos)
 
 
-# Bluetooth (overlay/bluetooth) is offered only to a host that says so at boot
-# (androidboot.kernarium.bluetooth=1, ro.boot.kernarium.bluetooth in the guest): then init starts the
-# Bluetooth HAL, a platform rc sets the stack to Low Energy GATT alone, and SystemConfig (the p0007
-# topic) reads the permission directory below, which holds the two features that make system_server
-# start the Bluetooth service and which nothing else reads. Nothing else may declare either feature
-# or take it away, since either would give a host without Bluetooth an adapter or a host with it
-# none; the HAL's fragment declares IBluetoothHci/default on every boot (an AIDL service that is not
-# declared cannot register) and no other Bluetooth HAL is declared. The launch alone sets the property.
-BLUETOOTH_HAL_NAME = "android.hardware.bluetooth"
-BLUETOOTH_SERVICE = "android.hardware.bluetooth-service.andarium"
-BLUETOOTH_BINARY = f"VENDOR/bin/hw/{BLUETOOTH_SERVICE}"
-BLUETOOTH_FRAGMENT = f"VENDOR/etc/vintf/manifest/{BLUETOOTH_SERVICE}.xml"
-BLUETOOTH_INTERFACE = "android.hardware.bluetooth.IBluetoothHci/default"
-BLUETOOTH_PROPERTY = "ro.boot.kernarium.bluetooth"
-BLUETOOTH_FEATURES = ("android.hardware.bluetooth", "android.hardware.bluetooth_le")
-BLUETOOTH_PERMISSION_DIRECTORY = "VENDOR/etc/permissions/kernarium_bluetooth"
-BLUETOOTH_FEATURE_FILES = {
-    f"{BLUETOOTH_PERMISSION_DIRECTORY}/{feature}.xml": feature for feature in BLUETOOTH_FEATURES
-}
-# The Settings pages that need Bluetooth are disabled in the application's manifest and enabled for a
-# host that offers it by a component override in the same directory (SystemConfig applies it to the
-# packages as they are scanned, so no component state is written and none outlives a boot).
-BLUETOOTH_SETTINGS_FILE = f"{BLUETOOTH_PERMISSION_DIRECTORY}/kernarium_bluetooth_settings.xml"
-BLUETOOTH_SETTINGS_PACKAGE = "com.android.settings"
-BLUETOOTH_SETTINGS_COMPONENTS = frozenset(
-    {
-        "com.android.settings.Settings$ConnectedDeviceDashboardActivity",
-        "com.android.settings.Settings$AdvancedConnectedDeviceActivity",
-        "com.android.settings.Settings$BluetoothDashboardActivity",
-        "com.android.settings.Settings$BluetoothDeviceDetailActivity",
-        "com.android.settings.Settings$PreviouslyConnectedDeviceActivity",
-        "com.android.settings.bluetooth.BluetoothSettings",
-        "com.android.settings.Settings$BluetoothSettingsActivity",
-    }
-)
 # An attribute of an XML start tag; a quoted value may hold a '>'. The patterns below read raw bytes, so
 # they match the attributes of a tag in any order.
 XML_ATTRIBUTE = rb"""\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*')"""
-# A <component> of one of those pages, in the raw bytes of an XML file (a window of an APEX payload, a file that
-# does not parse), spelt in full or, as SystemConfig also reads it, relative to the package (".Settings$X").
-# A file that parses is read by its elements: overrides_bluetooth_settings.
-BLUETOOTH_COMPONENT_OVERRIDE = re.compile(
-    rb"<component(?:"
-    + XML_ATTRIBUTE
-    + rb")*?\s+class\s*=\s*[\"'](?:"
-    + b"|".join(
-        re.escape(spelling.encode())
-        for name in sorted(BLUETOOTH_SETTINGS_COMPONENTS)
-        for spelling in (name, name[len(BLUETOOTH_SETTINGS_PACKAGE) :])
-    )
-    + rb")[\"']"
-)
-BLUETOOTH_STACK_RC = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
-BLUETOOTH_BOOT_TRIGGER = ["on", "boot", "&&", f"property:{BLUETOOTH_PROPERTY}=1"]
-BLUETOOTH_STACK_TRIGGER = ["on", "early-init", "&&", f"property:{BLUETOOTH_PROPERTY}=1"]
-# What the platform rc sets, for a host that offers Bluetooth, and nothing else: GATT on, every other
-# profile of the inherited product off, and no vendor commands on the host's controller.
-BLUETOOTH_PROFILES_OFF = (
-    "a2dp.source",
-    "asha.central",
-    "avrcp.target",
-    "bap.broadcast.assist",
-    "bap.unicast.client",
-    "bas.client",
-    "ccp.server",
-    "csip.set_coordinator",
-    "hap.client",
-    "hfp.ag",
-    "hid.device",
-    "hid.host",
-    "map.server",
-    "mcp.server",
-    "opp",
-    "pan.nap",
-    "pan.panu",
-    "pbap.server",
-    "vcp.controller",
-)
-BLUETOOTH_STACK_PROPERTIES = (
-    {"bluetooth.profile.gatt.enabled": "true"}
-    | {f"bluetooth.profile.{profile}.enabled": "false" for profile in BLUETOOTH_PROFILES_OFF}
-    | {
-        "bluetooth.core.le.vendor_capabilities.enabled": "false",
-        "bluetooth.ble.vnd.included": "false",
-    }
-)
-# The options of the service block, and no others (init's order is free, a repeated one is a second option).
-BLUETOOTH_SERVICE_OPTIONS = (
-    ("class", "hal"),
-    ("disabled",),
-    ("group", "bluetooth"),
-    ("interface", "aidl", BLUETOOTH_INTERFACE),
-    ("user", "bluetooth"),
-)
-# A declaration of either Bluetooth feature, in the raw bytes of an XML file, whatever the order of its attributes.
-BLUETOOTH_FEATURE_DECLARATION = re.compile(
-    rb"<(?:unavailable-)?feature(?:"
-    + XML_ATTRIBUTE
-    + rb")*?\s+name\s*=\s*[\"']android\.hardware\.bluetooth(?:_le)?[\"']"
-)
-BLUETOOTH_MODE = 0o755
-BLUETOOTH_FILE_CONTEXT = re.compile(
-    re.escape(rb"/(vendor|system/vendor)/bin/hw/android\.hardware\.bluetooth-service\.andarium")
-    + rb"\s+u:object_r:hal_bluetooth_default_exec:s0"
-)
 
 
 FILESYSTEM_CONFIG_NAME = re.compile(r"META/(\w+_)?filesystem_config\.txt")
@@ -4186,101 +4279,123 @@ def filesystem_config(
     return records, count
 
 
-def overrides_bluetooth_settings(raw: bytes) -> bool:
-    """True when an XML file overrides the enabled state of a Settings page that needs Bluetooth: a
-    <component-override> of the Settings package that has a <component> of one of them. A comment, another
-    component of the package and an override of another package do not count. A file that does not parse is
-    read as raw bytes, since SystemConfig applies what it has read before an error."""
+# The fingerprint sensor (overlay/biometric) exists only on a device whose host approves scans: the
+# host passes the "biometric" ODM SKU (or "haptics_biometric" with haptics), the manifest of the SKU
+# alone declares the HAL (check_odm_sku_manifests), and the service's init script alone starts it.
+# SystemConfig (route p0007) reads one permission directory for those SKUs alone: the fingerprint feature,
+# which makes the framework start its fingerprint service, and a component override that enables the
+# fingerprint settings page and disables the Identity Check promotions. The service's code is
+# the one place that answers the framework's HAL calls, and it runs as system with the one capability that
+# its vsock port needs; the init script gives it no interface line (it registers itself once the port
+# is bound).
+FINGERPRINT_SERVICE = "android.hardware.biometrics.fingerprint-service.andarium"
+FINGERPRINT_BINARY = f"VENDOR/bin/hw/{FINGERPRINT_SERVICE}"
+FINGERPRINT_RC = f"VENDOR/etc/init/{FINGERPRINT_SERVICE}.rc"
+FINGERPRINT_FEATURE = "android.hardware.fingerprint"
+FINGERPRINT_PERMISSION_DIRECTORY = "VENDOR/etc/permissions/kernarium_biometric"
+FINGERPRINT_FEATURE_FILE = f"{FINGERPRINT_PERMISSION_DIRECTORY}/{FINGERPRINT_FEATURE}.xml"
+FINGERPRINT_SETTINGS_FILE = f"{FINGERPRINT_PERMISSION_DIRECTORY}/kernarium_biometric_settings.xml"
+FINGERPRINT_SETTINGS_PACKAGE = "com.android.settings"
+# The Settings components of a device with a sensor: the fingerprint page is disabled by the manifest
+# and enabled here; Identity Check (a watch and a primary-device state that this device never sets) is
+# enabled by the manifest and disabled here, so its Safety Center source and promotion screens offer
+# nothing that cannot work.
+FINGERPRINT_SETTINGS_COMPONENTS = {
+    "com.android.settings.Settings$FingerprintSettingsActivity": "true",
+    "com.android.settings.safetycenter.IdentityCheckSafetySource": "false",
+    "com.android.settings.biometrics.IdentityCheckPromoCardActivity": "false",
+    "com.android.settings.biometrics.IdentityCheckNotificationPromoCardActivity": "false",
+}
+FINGERPRINT_COMPONENT_OVERRIDE = re.compile(
+    rb"<component(?:"
+    + XML_ATTRIBUTE
+    + rb")*?\s+class\s*=\s*[\"'](?:"
+    + b"|".join(
+        re.escape(spelling.encode())
+        for name in sorted(FINGERPRINT_SETTINGS_COMPONENTS)
+        for spelling in (name, name[len(FINGERPRINT_SETTINGS_PACKAGE) :])
+    )
+    + rb")[\"']"
+)
+FINGERPRINT_FEATURE_DECLARATION = re.compile(
+    rb"<(?:unavailable-)?feature(?:"
+    + XML_ATTRIBUTE
+    + rb")*?\s+name\s*=\s*[\"']android\.hardware\.fingerprint[\"']"
+)
+FINGERPRINT_BOOT_TRIGGERS = [
+    ["on", "boot", "&&", f"property:ro.boot.product.hardware.sku={sku}"] for sku in FINGERPRINT_SKUS
+]
+# The options of the service block, and no others (init's order is free, a repeated one is a second option).
+FINGERPRINT_SERVICE_OPTIONS = (
+    ("capabilities", "NET_BIND_SERVICE"),
+    ("class", "hal"),
+    ("disabled",),
+    ("group", "system"),
+    ("oneshot",),
+    ("user", "system"),
+)
+FINGERPRINT_MODE = 0o755
+FINGERPRINT_FILE_CONTEXT = re.compile(
+    re.escape(
+        rb"/(vendor|system/vendor)/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.andarium"
+    )
+    + rb"\s+u:object_r:hal_fingerprint_default_exec:s0"
+)
+# The sensor's private token service, served by KeyMint's process (overlay/sepolicy/vendor/service_contexts): the
+# label that the policy rules name must be the one its name gets, and no other entry may cover the name.
+FINGERPRINT_TOKENS_SERVICE_NAME = "kernarium.fingerprint.IFingerprintTokens/default"
+FINGERPRINT_TOKENS_SERVICE_CONTEXT = "u:object_r:kernarium_fingerprint_tokens_service:s0"
+
+
+def service_context_labels(contexts: bytes, name: str) -> list[str]:
+    """The labels that the entries of a service_contexts file give to `name`: those of its exact entries and of
+    the entries that end in a wildcard and cover it, in the order of the file. A comment and a blank line carry
+    none."""
+    labels = []
+    for line in contexts.decode("utf-8", errors="replace").splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) < 2:
+            continue
+        pattern = fields[0]
+        if pattern == name or (pattern.endswith("*") and name.startswith(pattern[:-1])):
+            labels.append(fields[1])
+    return labels
+
+
+def overrides_fingerprint_settings(raw: bytes) -> bool:
+    """True when an XML file overrides the enabled state of a Settings component that the sensor decides: a
+    <component-override> of the Settings package with a <component> of one of them. A file that does not
+    parse is read as raw bytes, since SystemConfig applies what it has read before an error."""
     try:
         root = ET.fromstring(raw)
     except ET.ParseError:
-        return BLUETOOTH_COMPONENT_OVERRIDE.search(raw) is not None
-    # SystemConfig expands a class name that starts with a dot against the override's package.
+        return FINGERPRINT_COMPONENT_OVERRIDE.search(raw) is not None
     return any(
-        (BLUETOOTH_SETTINGS_PACKAGE + name if name.startswith(".") else name)
-        in BLUETOOTH_SETTINGS_COMPONENTS
+        (FINGERPRINT_SETTINGS_PACKAGE + name if name.startswith(".") else name)
+        in FINGERPRINT_SETTINGS_COMPONENTS
         for override in root.iter("component-override")
-        if override.get("package") == BLUETOOTH_SETTINGS_PACKAGE
+        if override.get("package") == FINGERPRINT_SETTINGS_PACKAGE
         for component in override.iter("component")
         for name in [component.get("class") or ""]
     )
 
 
-def check_bluetooth(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
-    # The HAL: one fragment, and no other Bluetooth HAL in any manifest (the Cuttlefish HAL's APEX
-    # and the audio HAL's module are not installed).
-    for name, info in infos.items():
-        path = PurePosixPath(name)
-        if (
-            info.is_dir()
-            or path.suffix != ".xml"
-            or path.parts[0] not in TARGET_PARTITIONS
-            or path.parts[1:3] != ("etc", "vintf")
-            or not (path.name.startswith("manifest") or "manifest" in path.parts)
-            or name == BLUETOOTH_FRAGMENT
-        ):
-            continue
-        try:
-            root = ET.fromstring(read_small(archive, info))
-        except ET.ParseError as error:
-            fail(f"cannot parse VINTF manifest {name}: {error}")
-        for declared, _, _ in declared_hals(root):
-            if declared is not None and declared.startswith(BLUETOOTH_HAL_NAME):
-                fail(
-                    f"{name} declares {declared}: only {BLUETOOTH_FRAGMENT} declares a Bluetooth HAL"
-                )
-    try:
-        fragment = ET.fromstring(read_small(archive, infos[BLUETOOTH_FRAGMENT]))
-    except ET.ParseError as error:
-        fail(f"cannot parse {BLUETOOTH_FRAGMENT}: {error}")
-    hals = declared_hals(fragment)
-    if (
-        len(hals) != 1
-        or hals[0][0] != BLUETOOTH_HAL_NAME
-        or hals[0][1] not in (None, "1")
-        or hals[0][2] != ["IBluetoothHci/default"]
-        or any(hal.get("format") != "aidl" for hal in fragment.iter("hal"))
-    ):
-        fail(
-            f"{BLUETOOTH_FRAGMENT} must declare exactly the AIDL IBluetoothHci/default at version 1: {hals}"
-        )
-
-    # The service starts only under the launch's property, for no one else.
-    script = read_small(archive, infos[f"VENDOR/etc/init/{BLUETOOTH_SERVICE}.rc"]).decode(
-        "utf-8", errors="strict"
-    )
-    lines = [
-        line.strip()
-        for line in script.splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    service = [line for line in lines if line.startswith("service ")]
-    if len(service) != 1 or not re.fullmatch(
-        rf"service \S+ /vendor/bin/hw/{re.escape(BLUETOOTH_SERVICE)}", service[0]
-    ):
-        fail(
-            "the Bluetooth init script must define one service that runs the Andarium Bluetooth HAL"
-        )
-    for required in (
-        f"interface aidl {BLUETOOTH_INTERFACE}",
-        "class hal",
-        "user bluetooth",
-        "group bluetooth",
-        "disabled",
-    ):
-        if required not in lines:
-            fail(
-                f"the Bluetooth service must carry '{required}': it starts for a host that offers Bluetooth alone"
-            )
-    if "oneshot" in lines or "critical" in lines:
-        fail(
-            "the Bluetooth service is neither oneshot nor critical: init restarts it when it exits"
-        )
-    service_name = service[0].split()[1]
+def check_fingerprint_sensor(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    # The service starts for the biometric SKUs alone, for no one else, and runs as the system user
+    # with the one capability its port needs and no interface line.
+    script = read_small(archive, infos[FINGERPRINT_RC]).decode("utf-8", errors="strict")
     commands = init_commands(script)
-    # The service block is these options and no others: a second class, a seclabel, capabilities or another
-    # user would give the HAL more than the policy and the design allow it.
-    first = next(index for index, command in enumerate(commands) if command[:1] == ["service"])
+    services = [command for command in commands if command[:1] == ["service"]]
+    if (
+        len(services) != 1
+        or len(services[0]) != 3
+        or services[0][2] != (f"/vendor/bin/hw/{FINGERPRINT_SERVICE}")
+    ):
+        fail(
+            "the fingerprint init script must define one service that runs the Andarium fingerprint HAL"
+        )
+    service_name = services[0][1]
+    first = commands.index(services[0])
     last = next(
         (
             index
@@ -4290,123 +4405,112 @@ def check_bluetooth(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo])
         len(commands),
     )
     if sorted(tuple(command) for command in commands[first + 1 : last]) != sorted(
-        BLUETOOTH_SERVICE_OPTIONS
+        FINGERPRINT_SERVICE_OPTIONS
     ):
         fail(
-            f"the Bluetooth service must have exactly the options {[' '.join(option) for option in BLUETOOTH_SERVICE_OPTIONS]}: "
+            f"the fingerprint service must have exactly the options "
+            f"{[' '.join(option) for option in FINGERPRINT_SERVICE_OPTIONS]}: "
             f"{[' '.join(command) for command in commands[first + 1 : last]]}"
         )
-    triggers = [index for index, command in enumerate(commands) if command[:1] == ["on"]]
-    if len(triggers) != 1 or commands[triggers[0]] != BLUETOOTH_BOOT_TRIGGER:
-        fail(f"the Bluetooth init script has no trigger but '{' '.join(BLUETOOTH_BOOT_TRIGGER)}'")
-    if commands[triggers[0] + 1 :] != [["enable", service_name], ["start", service_name]]:
+    expected_actions = [
+        command
+        for trigger in FINGERPRINT_BOOT_TRIGGERS
+        for command in (trigger, ["enable", service_name], ["start", service_name])
+    ]
+    if commands[last:] != expected_actions or commands[:first]:
         fail(
-            f"'{' '.join(BLUETOOTH_BOOT_TRIGGER)}' must enable and start {service_name}, and do nothing else"
+            "the fingerprint init script must be the service and one action per biometric SKU "
+            f"({', '.join(' '.join(trigger) for trigger in FINGERPRINT_BOOT_TRIGGERS)}) that enables and "
+            f"starts {service_name}, and nothing else"
         )
-    if not BLUETOOTH_FILE_CONTEXT.search(
+    if not FINGERPRINT_FILE_CONTEXT.search(
         read_small(archive, infos["VENDOR/etc/selinux/vendor_file_contexts"])
     ):
         fail(
-            "vendor_file_contexts does not give the Bluetooth HAL its hal_bluetooth_default_exec label"
+            "vendor_file_contexts does not give the fingerprint HAL its hal_fingerprint_default_exec label"
+        )
+    token_labels = service_context_labels(
+        read_small(archive, infos["VENDOR/etc/selinux/vendor_service_contexts"]),
+        FINGERPRINT_TOKENS_SERVICE_NAME,
+    )
+    if token_labels != [FINGERPRINT_TOKENS_SERVICE_CONTEXT]:
+        fail(
+            f"vendor_service_contexts must label {FINGERPRINT_TOKENS_SERVICE_NAME} "
+            f"{FINGERPRINT_TOKENS_SERVICE_CONTEXT} and no other entry may cover the name: {token_labels}"
         )
 
     # The binary is a program: an AArch64 ELF with content, runnable by its mode in the image's own
     # filesystem configuration (a listing that is too short to be the image's says nothing of it).
-    binary = infos[BLUETOOTH_BINARY]
+    binary = infos[FINGERPRINT_BINARY]
     prefix = None if binary.is_dir() or binary.file_size == 0 else read_elf_prefix(archive, binary)
     if prefix is None:
-        fail(f"{BLUETOOTH_BINARY} is empty or not an ELF file: the HAL would not start")
+        fail(f"{FINGERPRINT_BINARY} is empty or not an ELF file: the HAL would not start")
     elf_type, machine = struct.unpack_from("<HH", prefix, 16)
     if elf_type != ET_DYN or machine != android_image.EM_AARCH64:
-        fail(f"{BLUETOOTH_BINARY} is not an AArch64 executable (ET_DYN)")
+        fail(f"{FINGERPRINT_BINARY} is not an AArch64 executable (ET_DYN)")
     records, listed = filesystem_config(archive, infos)
-    record = records.get(f"vendor/bin/hw/{BLUETOOTH_SERVICE}")
+    record = records.get(f"vendor/bin/hw/{FINGERPRINT_SERVICE}")
     if record is None and listed >= FILESYSTEM_CONFIG_COMPLETE:
-        fail(f"the filesystem configuration ({listed} records) has no record of {BLUETOOTH_BINARY}")
-    if record is not None and record[2] != BLUETOOTH_MODE:
         fail(
-            f"{BLUETOOTH_BINARY} has mode {record[2]:04o} in the filesystem configuration, not {BLUETOOTH_MODE:04o}"
+            f"the filesystem configuration ({listed} records) has no record of {FINGERPRINT_BINARY}"
+        )
+    if record is not None and record[2] != FINGERPRINT_MODE:
+        fail(
+            f"{FINGERPRINT_BINARY} has mode {record[2]:04o} in the filesystem configuration, "
+            f"not {FINGERPRINT_MODE:04o}"
         )
 
-    # No other init file starts, enables or defines the service, or sets what the stack's own platform rc
-    # sets: such a command would start the HAL, or turn a profile on, for a host that did not offer Bluetooth
-    # (or after the early-init action did its work).
-    hal_rc = f"VENDOR/etc/init/{BLUETOOTH_SERVICE}.rc"
+    # No other init file starts, enables or defines the service: it would run for a host that does not
+    # approve scans.
     interface_trigger = ("ctl.start", "ctl.restart", "ctl.interface_start")
     for name in sorted(infos):
-        if name in (hal_rc, BLUETOOTH_STACK_RC) or infos[name].is_dir() or not name.endswith(".rc"):
+        if name == FINGERPRINT_RC or infos[name].is_dir() or not name.endswith(".rc"):
             continue
         for command in init_commands(
             read_small(archive, infos[name]).decode("utf-8", errors="replace")
         ):
             if command[:1] in (["start"], ["enable"], ["restart"]) and service_name in command[1:2]:
                 fail(
-                    f"{name} runs '{' '.join(command)}': only the Bluetooth HAL's own boot action starts it"
+                    f"{name} runs '{' '.join(command)}': only the fingerprint HAL's own boot actions start it"
                 )
             if command[:1] == ["service"] and (
                 command[1:2] == [service_name]
-                or f"/vendor/bin/hw/{BLUETOOTH_SERVICE}" in command[2:3]
+                or f"/vendor/bin/hw/{FINGERPRINT_SERVICE}" in command[2:3]
             ):
-                fail(f"{name} defines the Bluetooth HAL's service again: {' '.join(command)}")
+                fail(f"{name} defines the fingerprint HAL's service again: {' '.join(command)}")
             if (
                 command[:1] == ["setprop"]
                 and len(command) >= 3
-                and (
-                    (
-                        command[1] in interface_trigger
-                        and (service_name in command[2] or BLUETOOTH_INTERFACE in command[2])
-                    )
-                    or command[1] in BLUETOOTH_STACK_PROPERTIES
-                    or command[1].startswith("bluetooth.profile.")
-                )
+                and command[1] in interface_trigger
+                and (service_name in command[2] or FINGERPRINT_HAL_NAME in command[2])
             ):
                 fail(
-                    f"{name} sets {command[1]}: the stack's profiles are set by {BLUETOOTH_STACK_RC} alone"
+                    f"{name} sets {command[1]}: only the fingerprint HAL's own boot actions start it"
                 )
 
-    # The stack's profile set: a platform rc (init sets any property from it), under the same property.
-    text = read_small(archive, infos[BLUETOOTH_STACK_RC]).decode("utf-8", errors="strict")
-    commands = init_commands(text)
-    if not commands or commands[0] != BLUETOOTH_STACK_TRIGGER:
-        fail(f"{BLUETOOTH_STACK_RC} must be one '{' '.join(BLUETOOTH_STACK_TRIGGER)}' action")
-    properties: dict[str, str] = {}
-    for command in commands[1:]:
-        if len(command) != 3 or command[0] != "setprop" or command[1] in properties:
-            fail(
-                f"{BLUETOOTH_STACK_RC} has a command that is not one setprop of a property once: {command}"
-            )
-        properties[command[1]] = command[2]
-    if properties != BLUETOOTH_STACK_PROPERTIES:
-        fail(
-            f"{BLUETOOTH_STACK_RC} must set exactly GATT on, every other profile off and no vendor "
-            f"commands (differs: {sorted(set(properties.items()) ^ set(BLUETOOTH_STACK_PROPERTIES.items()))})"
-        )
-
-    # The features: one directory, two files, each declaring its feature alone.
-    for feature_file, feature in BLUETOOTH_FEATURE_FILES.items():
-        try:
-            root = ET.fromstring(read_small(archive, infos[feature_file]))
-        except ET.ParseError as error:
-            fail(f"cannot parse {feature_file}: {error}")
-        children = list(root)
-        if (
-            root.tag != "permissions"
-            or len(children) != 1
-            or children[0].tag != "feature"
-            or children[0].attrib != {"name": feature}
-            or any(
-                element.tag.rsplit("}", 1)[-1] == "unavailable-feature" for element in root.iter()
-            )
-        ):
-            fail(f'{feature_file} is not one <feature name="{feature}"/> in <permissions>')
-    # The Settings pages: one override of the Settings package that enables exactly the pages that need
-    # Bluetooth, read for a host that offers it alone.
+    # The permission directory: the feature, and the Settings override of the device with a sensor.
+    feature_file = infos[FINGERPRINT_FEATURE_FILE]
     try:
-        settings_root = ET.fromstring(read_small(archive, infos[BLUETOOTH_SETTINGS_FILE]))
+        root = ET.fromstring(read_small(archive, feature_file))
     except ET.ParseError as error:
-        fail(f"cannot parse {BLUETOOTH_SETTINGS_FILE}: {error}")
+        fail(f"cannot parse {FINGERPRINT_FEATURE_FILE}: {error}")
+    children = list(root)
+    if (
+        root.tag != "permissions"
+        or len(children) != 1
+        or children[0].tag != "feature"
+        or children[0].attrib != {"name": FINGERPRINT_FEATURE}
+        or any(element.tag.rsplit("}", 1)[-1] == "unavailable-feature" for element in root.iter())
+    ):
+        fail(
+            f'{FINGERPRINT_FEATURE_FILE} is not one <feature name="{FINGERPRINT_FEATURE}"/> in <permissions>'
+        )
+    try:
+        settings_root = ET.fromstring(read_small(archive, infos[FINGERPRINT_SETTINGS_FILE]))
+    except ET.ParseError as error:
+        fail(f"cannot parse {FINGERPRINT_SETTINGS_FILE}: {error}")
     overrides = list(settings_root)
-    listed = (
+    listed_components = (
         [(component.attrib, len(component)) for component in overrides[0]]
         if len(overrides) == 1 and overrides[0].tag == "component-override"
         else []
@@ -4415,65 +4519,61 @@ def check_bluetooth(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo])
         settings_root.tag != "permissions"
         or len(overrides) != 1
         or overrides[0].tag != "component-override"
-        or overrides[0].attrib != {"package": BLUETOOTH_SETTINGS_PACKAGE}
+        or overrides[0].attrib != {"package": FINGERPRINT_SETTINGS_PACKAGE}
         or any(component.tag != "component" for component in overrides[0])
         or any(
-            attrib.keys() != {"class", "enabled"} or attrib["enabled"] != "true" or children
-            for attrib, children in listed
+            attrib.keys() != {"class", "enabled"} or children
+            for attrib, children in listed_components
         )
-        or len(listed) != len(BLUETOOTH_SETTINGS_COMPONENTS)
-        or {attrib["class"] for attrib, _ in listed} != BLUETOOTH_SETTINGS_COMPONENTS
+        or len(listed_components) != len(FINGERPRINT_SETTINGS_COMPONENTS)
+        or {attrib["class"]: attrib["enabled"] for attrib, _ in listed_components}
+        != FINGERPRINT_SETTINGS_COMPONENTS
     ):
         fail(
-            f'{BLUETOOTH_SETTINGS_FILE} must be one <component-override package="{BLUETOOTH_SETTINGS_PACKAGE}"> '
-            f"in <permissions> that enables exactly {sorted(BLUETOOTH_SETTINGS_COMPONENTS)}"
+            f'{FINGERPRINT_SETTINGS_FILE} must be one <component-override package="{FINGERPRINT_SETTINGS_PACKAGE}"> '
+            f"in <permissions> with exactly these components (class: enabled) {FINGERPRINT_SETTINGS_COMPONENTS}"
         )
-    allowed_in_directory = set(BLUETOOTH_FEATURE_FILES) | {BLUETOOTH_SETTINGS_FILE}
+    allowed_in_directory = {FINGERPRINT_FEATURE_FILE, FINGERPRINT_SETTINGS_FILE}
     for name in sorted(infos):
         if (
-            name.startswith(f"{BLUETOOTH_PERMISSION_DIRECTORY}/")
+            name.startswith(f"{FINGERPRINT_PERMISSION_DIRECTORY}/")
             and name not in allowed_in_directory
         ):
             fail(
-                f"{name} is in {BLUETOOTH_PERMISSION_DIRECTORY}, which holds the two Bluetooth features "
+                f"{name} is in {FINGERPRINT_PERMISSION_DIRECTORY}, which holds the fingerprint feature "
                 "and the Settings component override alone"
             )
-        # Another file that overrides the Settings package would enable or disable those pages for every
-        # launch: SystemConfig applies a component override from every directory it reads, whatever the flags.
-        other_path = PurePosixPath(name)
-        if (
-            name != BLUETOOTH_SETTINGS_FILE
-            and not infos[name].is_dir()
-            and other_path.suffix == ".xml"
-            and ("permissions" in other_path.parts or "sysconfig" in other_path.parts)
-            and overrides_bluetooth_settings(read_small(archive, infos[name]))
-        ):
-            fail(
-                f"{name} overrides a Settings page that needs Bluetooth: only "
-                f"{BLUETOOTH_SETTINGS_FILE} does, for a host that offers Bluetooth"
-            )
-        # SystemConfig reads etc/sysconfig of every partition with the flags that allow features: a
-        # declaration or an unavailable-feature there would be read for every launch.
         path = PurePosixPath(name)
-        if infos[name].is_dir() or path.suffix != ".xml" or "sysconfig" not in path.parts:
+        if (
+            name in allowed_in_directory
+            or infos[name].is_dir()
+            or path.suffix != ".xml"
+            or not ("permissions" in path.parts or "sysconfig" in path.parts)
+        ):
             continue
+        # SystemConfig applies a component override from every directory it reads, whatever the flags, and
+        # reads a feature or an unavailable-feature of a sysconfig directory for every launch.
         raw = read_small(archive, infos[name])
+        if overrides_fingerprint_settings(raw):
+            fail(
+                f"{name} overrides a Settings component that the fingerprint sensor decides: only "
+                f"{FINGERPRINT_SETTINGS_FILE} does, for a device with a sensor"
+            )
         try:
             other = ET.fromstring(raw)
         except ET.ParseError as error:
-            # SystemConfig applies a feature as soon as its element is read and only logs a later error: a file
-            # that does not parse may still declare one.
-            if BLUETOOTH_FEATURE_DECLARATION.search(raw):
-                fail(
-                    f"the sysconfig file {name} does not parse ({error}) and declares a Bluetooth feature"
-                )
+            if FINGERPRINT_FEATURE_DECLARATION.search(raw):
+                fail(f"{name} does not parse ({error}) and declares the fingerprint feature")
             continue
         if any(
             element.tag.rsplit("}", 1)[-1] in ("feature", "unavailable-feature")
-            and element.attrib.get("name") in BLUETOOTH_FEATURES
+            and element.attrib.get("name") == FINGERPRINT_FEATURE
             for element in other.iter()
         ):
-            fail(f"a Bluetooth feature is declared or taken away in the sysconfig file {name}")
+            fail(
+                f"the fingerprint feature is declared or taken away in {name}: only "
+                f"{FINGERPRINT_FEATURE_FILE} declares it, for a device with a sensor"
+            )
 
 
 # The host's cameras (overlay/camera; routes p0030 and p0031). The camera device gives the guest V4L2
@@ -5096,11 +5196,55 @@ def check_default_display_config(
         )
 
 
+def check_bluetooth_exclusion(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The inherited exclusion file is there and names the classic Bluetooth feature as unavailable. The ban on
+    declaring either feature as available is check_hardware_features'."""
+    info = infos.get(BLUETOOTH_EXCLUSION_FILE)
+    if info is None or info.is_dir():
+        fail(
+            f"{BLUETOOTH_EXCLUSION_FILE} is missing: the image would not say that it has no Bluetooth"
+        )
+    try:
+        root = ET.fromstring(read_small(archive, info))
+    except ET.ParseError as error:
+        fail(f"cannot parse {BLUETOOTH_EXCLUSION_FILE}: {error}")
+    unavailable = {
+        element.attrib.get("name")
+        for element in root.iter()
+        if element.tag.rsplit("}", 1)[-1] == "unavailable-feature"
+    }
+    if BLUETOOTH_EXCLUDED_FEATURE not in unavailable:
+        fail(
+            f"{BLUETOOTH_EXCLUSION_FILE} does not name {BLUETOOTH_EXCLUDED_FEATURE} as unavailable: "
+            f"{sorted(unavailable)}"
+        )
+
+
+def check_sysconfig_has_no_bluetooth(
+    archive: zipfile.ZipFile, name: str, info: zipfile.ZipInfo
+) -> None:
+    """SystemConfig reads etc/sysconfig of every partition with the flags that allow features, as it reads
+    etc/permissions: a Bluetooth feature declared there would be read for every launch."""
+    try:
+        root = ET.fromstring(read_small(archive, info))
+    except ET.ParseError:
+        return
+    for element in root.iter():
+        if (
+            element.tag.rsplit("}", 1)[-1] == "feature"
+            and element.attrib.get("name") in BLUETOOTH_FEATURES
+        ):
+            fail(f"absent hardware feature is advertised in {name}: {element.attrib.get('name')}")
+
+
 def check_hardware_features(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
     declared: set[str] = set()
     deqp_levels: list[str | None] = []
+    check_bluetooth_exclusion(archive, infos)
     for name, info in infos.items():
         path = PurePosixPath(name)
+        if not info.is_dir() and path.suffix == ".xml" and "sysconfig" in path.parts:
+            check_sysconfig_has_no_bluetooth(archive, name, info)
         if info.is_dir() or path.suffix != ".xml" or "permissions" not in path.parts:
             continue
         try:
@@ -5108,14 +5252,6 @@ def check_hardware_features(archive: zipfile.ZipFile, infos: dict[str, zipfile.Z
         except ET.ParseError as error:
             fail(f"cannot parse hardware permission XML {name}: {error}")
         for element in root.iter():
-            if (
-                element.tag.rsplit("}", 1)[-1] == "unavailable-feature"
-                and element.attrib.get("name") in BLUETOOTH_FEATURES
-            ):
-                fail(
-                    f"{name} takes the Bluetooth feature {element.attrib.get('name')} away: it would "
-                    "cancel the declaration that a host which offers Bluetooth reads"
-                )
             if element.tag.rsplit("}", 1)[-1] != "feature":
                 continue
             feature = element.attrib.get("name")
@@ -5130,11 +5266,11 @@ def check_hardware_features(archive: zipfile.ZipFile, infos: dict[str, zipfile.Z
                     f"a camera feature is declared outside the camera layouts in {name}: {feature}; "
                     "the host's cameras decide it, through the permission directory of the layout"
                 )
-            if feature in BLUETOOTH_FEATURES and BLUETOOTH_FEATURE_FILES.get(name) != feature:
+            if feature == FINGERPRINT_FEATURE and name != FINGERPRINT_FEATURE_FILE:
                 fail(
-                    f"the Bluetooth feature {feature} is declared outside {BLUETOOTH_PERMISSION_DIRECTORY} "
-                    f"in {name}: only a host that offers Bluetooth has an adapter, and SystemConfig reads "
-                    "that directory for such a host alone"
+                    f"the fingerprint feature is declared outside {FINGERPRINT_PERMISSION_DIRECTORY} in "
+                    f"{name}: only a device whose host approves scans has a sensor, and SystemConfig reads "
+                    "that directory for such a device alone"
                 )
             if feature == COMPASS_FEATURE and name != COMPASS_FEATURE_FILE:
                 fail(
@@ -5343,6 +5479,13 @@ def check_selinux_policy(
                 (platform_policy, vendor_policy, system_ext_policy),
                 f"{entry}: ",
             )
+    check_language_policy(
+        contexts,
+        (platform_policy, vendor_policy, system_ext_policy)
+        + tuple(read_small(archive, infos[name]) for name in APP_POLICY_CIL if name in infos),
+        system_ext_policy,
+        read_small(archive, infos["SYSTEM_EXT/etc/selinux/system_ext_file_contexts"]),
+    )
     check_adbd_launch_policy(
         contexts,
         (platform_policy, vendor_policy, system_ext_policy)
@@ -5380,6 +5523,7 @@ def check_selinux_policy(
         build_variant,
         speech_profile,
     )
+    check_fingerprint_policy(app_policies)
     check_speech_policy(
         app_policies, seapp_files, check_speech_app(archive, infos, speech_profile), speech_profile
     )
@@ -5900,6 +6044,168 @@ def check_time_zone_policy(
         fail(f"system_ext property contexts do not label {TIME_ZONE_MARKER}")
 
 
+def check_language(rc_payload: str, script: bytes) -> None:
+    """The script that starts a new guest in the host's language runs inside post-fs-data and only sets the language."""
+    name, executable = LANGUAGE_SERVICE
+    service = init_services(rc_payload).get(name)
+    if service is None or service[0] != executable:
+        fail(f"system_ext init policy does not declare the {name} service at {executable}")
+    for option in ("oneshot", "disabled"):
+        if option not in service[1]:
+            fail(f"system_ext init policy does not declare {name} as {option}")
+    timeouts = [option for option in service[1] if option.startswith("timeout_period ")]
+    if not timeouts:
+        fail(f"system_ext init policy does not bound {name} with a timeout_period")
+    for option in timeouts:
+        seconds = option.split()[1] if len(option.split()) == 2 else ""
+        if not seconds.isdigit() or not 0 < int(seconds) <= LANGUAGE_TIMEOUT_MAX:
+            fail(
+                f"system_ext init policy bounds {name} with '{option}', not 1 to "
+                f"{LANGUAGE_TIMEOUT_MAX} seconds: init waits for it before it starts the zygote"
+            )
+    actions = init_actions(rc_payload)
+    for trigger, commands in actions.items():
+        if f"exec_start {name}" in commands and trigger != LANGUAGE_TRIGGER:
+            fail(f"system_ext init policy runs {name} under '{trigger}'")
+        if f"start {name}" in commands:
+            fail(f"system_ext init policy starts {name} without waiting for it ('{trigger}')")
+    if f"exec_start {name}" not in actions.get(LANGUAGE_TRIGGER, []):
+        fail(f"system_ext init policy does not run {name} in {LANGUAGE_TRIGGER}")
+    code = "\n".join(
+        line
+        for line in script.decode("utf-8", errors="strict").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    for token in LANGUAGE_SCRIPT_REQUIRED:
+        if token not in code:
+            fail(f"{executable} does not contain '{token}'")
+    for token in LANGUAGE_SCRIPT_FORBIDDEN:
+        if token in code:
+            fail(
+                f"{executable} contains '{token}': it may only read the boot property and the "
+                "language setting, look for the package database and set the language setting"
+            )
+    for packaged, tracked in (
+        (script, "kernarium_language.sh"),
+        (rc_payload.encode("utf-8"), "kernarium_language.rc"),
+    ):
+        if packaged != (LANGUAGE_OVERLAY / tracked).read_bytes():
+            fail(
+                f"the packaged {tracked} is not overlay/tools/{tracked}: the tests exercised the "
+                "tracked script and init file, and the package carries another"
+            )
+
+
+def cil_settable_types(policies: tuple[bytes, ...], domain: str) -> set[str]:
+    """The types of the properties a domain may set, with the attributes that stand for them
+    replaced by their members: the rules that reach the domain directly or through its attributes.
+    An attribute defined by a set expression stays as '(name: set expression)'."""
+    sources = cil_types_and_attributes(policies, domain)
+    targets = {
+        cil_type_name(target)
+        for policy in policies
+        for source, target, _object_class, permissions in cil_rules(policy, CIL_PROPERTY_SET_RULE)
+        if cil_type_name(source) in sources and b"set" in permissions
+    }
+    lists = {
+        attribute: members
+        for policy in policies
+        for attribute, members in cil_attribute_sets(policy)[0]
+    }
+    expressions = {
+        attribute for policy in policies for attribute, _members in cil_attribute_sets(policy)[1]
+    }
+    found: set[str] = set()
+    pending = sorted(targets)
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in lists:
+            pending.extend(sorted(lists[name]))
+        elif name in expressions:
+            found.add(f"({name}: set expression)")
+        else:
+            found.add(name)
+    return found
+
+
+def application_domains(policies: tuple[bytes, ...]) -> list[str]:
+    """The domains that run applications, the names a rule is most likely to use first."""
+    members = {
+        member
+        for policy in policies
+        for attribute in ADB_KEY_APP_ATTRIBUTES
+        for member in cil_attribute_members(policy, attribute)
+    }
+    if not any(cil_attribute_members(policy, "appdomain") for policy in policies):
+        fail(
+            "the policy lists no type for appdomain: the check could not tell who runs applications"
+        )
+    return [*ADB_KEY_APP_DOMAINS, *sorted(members - set(ADB_KEY_APP_DOMAINS))]
+
+
+def check_language_policy(
+    contexts: list[str],
+    policies: tuple[bytes, ...],
+    system_ext_policy: bytes,
+    system_ext_file_contexts: bytes,
+) -> None:
+    """The script runs in its own core domain, sets only the platform's language setting and alone
+    reads the host's hint, which no application may."""
+    domain = LANGUAGE_SERVICE[0]
+    if file_context_label(system_ext_file_contexts, LANGUAGE_SERVICE[1]) != (
+        f"u:object_r:{domain}_exec:s0"
+    ):
+        fail(f"system_ext file contexts do not label {LANGUAGE_SERVICE[1]}")
+    if not LANGUAGE_TRANSITION.search(system_ext_policy):
+        fail("system_ext policy does not move init into the language domain")
+    if "coredomain" not in cil_types_and_attributes(policies, domain):
+        fail(
+            f"the policy does not put {domain} in coredomain: it would be a vendor domain, and "
+            f"could not set {LANGUAGE_PROPERTY}"
+        )
+    settable = cil_settable_types(policies, domain)
+    if settable != {LANGUAGE_PROPERTY_TYPE}:
+        fail(
+            f"the policy lets the language domain set {sorted(settable)}, not only "
+            f"{LANGUAGE_PROPERTY_TYPE} ({LANGUAGE_PROPERTY}), through its own rules, an attribute it "
+            "belongs to or an attribute it names"
+        )
+    hint_label = property_label(LANGUAGE_HINT, contexts) or "default_prop"
+    if hint_label != LANGUAGE_HINT_TYPE:
+        fail(
+            f"{LANGUAGE_HINT} is labelled {hint_label}, not {LANGUAGE_HINT_TYPE} "
+            "(overlay/sepolicy/system_ext/private/property_contexts): every application could read "
+            "the language of the host's person"
+        )
+    if not property_entry_is_exact(LANGUAGE_HINT, contexts):
+        fail(
+            f"{LANGUAGE_HINT_TYPE} labels {LANGUAGE_HINT} as a prefix: it would label every longer "
+            "name too, and the entry is exact in the product's property contexts"
+        )
+    if LANGUAGE_HINT_TYPE not in cil_attribute_members(
+        system_ext_policy, "system_internal_property_type"
+    ):
+        fail(
+            f"{LANGUAGE_HINT_TYPE} is not a system_internal_prop: the platform would let "
+            "application domains that are not core domains read it"
+        )
+    if not cil_allows_file_read(policies, domain, hint_label):
+        fail(
+            f"{domain} may not read {LANGUAGE_HINT}, labelled {hint_label}: it would not know the "
+            "language to start in"
+        )
+    for application in application_domains(policies):
+        if cil_allows_file_read(policies, application, hint_label):
+            fail(
+                f"{application} may read {LANGUAGE_HINT}, labelled {hint_label}: an application "
+                "could read the language of the host's person"
+            )
+
+
 def check_keyboard_default(rc_payload: str, script: bytes) -> None:
     """The script that moves an older guest to the on-screen keyboard default runs once after boot."""
     name, executable = KEYBOARD_DEFAULT_SERVICE
@@ -6293,9 +6599,18 @@ def check_speech_app(
         ):
             fail(f"{SPEECH_APK}: unexpected {path[-1]} element")
     if speech_profile:
-        check_speech_page(
-            package, nodes, required("manifest/application/activity"), metadata["resource"]
-        )
+        activities = speech_activities(nodes)
+        classes = [
+            manifest_component_class(SPEECH_PACKAGE, own.get("name")) for own, _ in activities
+        ]
+        wanted = {SPEECH_PAGE, *SPEECH_ANSWERS}
+        if len(classes) != len(wanted) or set(classes) != wanted:
+            fail(f"{SPEECH_APK}: expected the engine's activities {', '.join(sorted(wanted))}")
+        for (own, below), name in zip(activities, classes, strict=True):
+            if name == SPEECH_PAGE:
+                check_speech_page(package, below, own, metadata["resource"])
+            else:
+                check_speech_answer(name, own, below)
     certificates = []
     for line in read_small(archive, infos[APKCERTS]).decode("utf-8", errors="strict").splitlines():
         fields = dict(re.findall(r'(\w+)="([^"]*)"', line))
@@ -6312,7 +6627,38 @@ def check_speech_app(
     return target_sdk
 
 
-def check_speech_page(package: bytes, nodes: list, page: dict, metadata_resource: int) -> None:
+def speech_activities(nodes: list) -> list[tuple[dict, list]]:
+    """The package's activities in manifest order, each with the elements below it (their paths from the activity)."""
+    activities: list[tuple[dict, list]] = []
+    for path, attributes in nodes:
+        if path == ("manifest", "application", "activity"):
+            activities.append((attributes, []))
+        elif activities and path[:3] == ("manifest", "application", "activity"):
+            activities[-1][1].append((path[3:], attributes))
+    return activities
+
+
+def check_speech_answer(name: str, activity: dict, below: list) -> None:
+    """An activity that answers Android's question of the engine: exported and Direct Boot aware, with one intent
+    filter for the one action it answers."""
+    if (
+        activity.get("exported") is not True
+        or activity.get("directBootAware") is not True
+        or activity.get("enabled", True) is not True
+    ):
+        fail(f"{SPEECH_APK}: expected {name} exported, enabled and Direct Boot aware")
+    for key in ("permission", "process", "label"):
+        if key in activity:
+            fail(f"{SPEECH_APK}: unexpected {key} attribute on {name}")
+    if below != [
+        (("intent-filter",), {}),
+        (("intent-filter", "action"), {"name": SPEECH_ANSWERS[name]}),
+        (("intent-filter", "category"), {"name": "android.intent.category.DEFAULT"}),
+    ]:
+        fail(f"{SPEECH_APK}: expected {name} to answer {SPEECH_ANSWERS[name]} alone")
+
+
+def check_speech_page(package: bytes, below: list, page: dict, metadata_resource: int) -> None:
     """The engine's read-only description page, and the speech-engine metadata that names it."""
     if (
         manifest_component_class(SPEECH_PACKAGE, page.get("name")) != SPEECH_PAGE
@@ -6325,9 +6671,8 @@ def check_speech_page(package: bytes, nodes: list, page: dict, metadata_resource
     for key in ("permission", "process", "label"):
         if key in page:
             fail(f"{SPEECH_APK}: unexpected {key} attribute on the engine page")
-    for path, _ in nodes:
-        if len(path) > 3 and path[:3] == ("manifest", "application", "activity"):
-            fail(f"{SPEECH_APK}: unexpected {path[-1]} element in the engine page")
+    for path, _ in below:
+        fail(f"{SPEECH_APK}: unexpected {path[-1]} element in the engine page")
     try:
         with zipfile.ZipFile(io.BytesIO(package)) as apk:
             member = resource_file(apk.read("resources.arsc"), metadata_resource, "xml")
@@ -6643,7 +6988,14 @@ def check_oldapp_switch_policy(
 # follows the display's orientation and wakes it too. The three have no key layout or character map
 # of their own: Android's keyboard layout choice belongs to the user.
 INPUT_SIDE_KEY_LAYOUT = "VENDOR/usr/keylayout/Vendor_1af4_Product_0002.kl"
-INPUT_SIDE_KEYS = {116: "POWER", 115: "VOLUME_UP", 114: "VOLUME_DOWN", 158: "BACK", 172: "HOME"}
+INPUT_SIDE_KEYS = {
+    116: "POWER",
+    115: "VOLUME_UP",
+    114: "VOLUME_DOWN",
+    158: "BACK",
+    172: "HOME",
+    580: "APP_SWITCH",
+}
 INPUT_DEVICE_CONFIGURATIONS = {
     "VENDOR/usr/idc/Vendor_1af4_Product_0003.idc": {"device.internal": "0"},
     "VENDOR/usr/idc/Vendor_1af4_Product_0004.idc": {"device.internal": "0"},
@@ -6687,7 +7039,7 @@ def check_input_device_configuration(
         keys[int(fields[1])] = fields[2]
     if keys != INPUT_SIDE_KEYS:
         fail(
-            f"{INPUT_SIDE_KEY_LAYOUT} must map the five side keys alone ({INPUT_SIDE_KEYS}), so that "
+            f"{INPUT_SIDE_KEY_LAYOUT} must map the six side keys alone ({INPUT_SIDE_KEYS}), so that "
             f"Android does not count the side-key keyboard as a full keyboard: {keys}"
         )
     for path, expected in INPUT_DEVICE_CONFIGURATIONS.items():
@@ -7242,8 +7594,8 @@ VSOCK_SOCKET_TYPES = frozenset(
         "compos_verify_virtualizationmanager",
         "composd_virtualizationmanager",
         "early_virtmgr_vendor",
-        "hal_bluetooth_default",
         "hal_camera_default",
+        "hal_fingerprint_default",
         "hal_graphics_composer_default",
         "hal_light_cuttlefish",
         "hal_sensors_default",
@@ -8154,6 +8506,144 @@ def check_speech_rules(
             )
 
 
+# The fingerprint sensor (overlay/biometric) is the one process that holds vsock port 706. A port below
+# 1024 needs CAP_NET_BIND_SERVICE, which no domain that may bind a vsock socket holds besides the sensor
+# and the two platform launchers of early virtual machines, so that nothing an application or the shell
+# can reach takes the port first. Neither launcher runs here: the product starts no early virtual
+# machine, and the Trusty security VM launcher is forbidden in it. It reaches KeyMint's private token
+# service (a vendor type that the platform's wildcard finders can look up, and that the service itself
+# limits to the framework's uid) through a binder call that its own rule allows, and the KeyMint process
+# alone may publish that service.
+FINGERPRINT_DOMAIN = "hal_fingerprint_default"
+FINGERPRINT_PLATFORM_PORT_BINDERS = frozenset(
+    {"early_virtmgr_vendor", "trusty_security_vm_launcher_early_virtmgr"}
+)
+FINGERPRINT_KEYMINT_DOMAIN = "hal_keymint_default"
+FINGERPRINT_TOKENS_SERVICE = "kernarium_fingerprint_tokens_service"
+# What the platform's own rules let reach the three: the domains that find the token service (its wildcard finders,
+# besides the two ends), and those that call the binder of KeyMint's process and of the sensor, as compiled for the
+# product. Everything else, above all every application domain not named, stays out; the token service itself
+# limits its callers to the framework's uid as well. A name that ends in a vendor-interface version (a mapping
+# type, platform_app_36) counts as the platform type it maps.
+FINGERPRINT_TOKENS_FINDERS = frozenset(
+    {
+        FINGERPRINT_DOMAIN,
+        FINGERPRINT_KEYMINT_DOMAIN,
+        "atrace",
+        "dumpstate",
+        "shell",
+        "system_app",
+        "traceur_app",
+    }
+)
+FINGERPRINT_KEYMINT_CALLERS = frozenset(
+    {
+        FINGERPRINT_DOMAIN,
+        "credstore",
+        "dumpstate",
+        "hal_identity_default",
+        "hwservicemanager",
+        "keystore",
+        "rkpdapp",
+        "shell",
+        "system_server",
+    }
+)
+FINGERPRINT_SENSOR_CALLERS = frozenset(
+    {"dumpstate", "hwservicemanager", "platform_app", "servicemanager", "system_server"}
+)
+
+
+def check_fingerprint_policy(policies: tuple[bytes, ...]) -> None:
+    """The policy rules the fingerprint sensor's isolation rests on: only its domain holds
+    net_bind_service among the domains that may bind a vsock socket; the token service is a service
+    type that only the KeyMint process may add and the sensor may find; the sensor may call the
+    KeyMint process. Every grant counts, through attributes and set expressions."""
+    sets = CilSets(policies)
+
+    def rules_of(
+        object_class: str,
+    ) -> list[tuple[frozenset[str], frozenset[str] | None, frozenset[str]]]:
+        wanted = object_class.encode()
+        return [
+            (
+                sets.members(cil_type_name(source)),
+                None if target == b"self" else sets.members(cil_type_name(target)),
+                frozenset(permission.decode() for permission in permissions),
+            )
+            for policy in policies
+            for source, target, rule_class, permissions in cil_rules(policy, CIL_ALLOW_RULE)
+            if rule_class == wanted
+        ]
+
+    def holders(object_class: str, wanted: str) -> set[str]:
+        found: set[str] = set()
+        for sources, targets, permissions in rules_of(object_class):
+            if wanted in permissions:
+                found |= sources if targets is None else sources & targets
+        return found
+
+    binders = holders("vsock_socket", "bind")
+    capable = holders("capability", "net_bind_service") | holders("cap_userns", "net_bind_service")
+    if FINGERPRINT_DOMAIN not in binders or FINGERPRINT_DOMAIN not in capable:
+        fail(
+            f"{FINGERPRINT_DOMAIN} lacks vsock bind or net_bind_service: it could not take port 706"
+        )
+    others = (binders & capable) - {FINGERPRINT_DOMAIN} - FINGERPRINT_PLATFORM_PORT_BINDERS
+    if others:
+        fail(
+            f"{sorted(others)} may bind a vsock socket and hold net_bind_service: only "
+            f"{FINGERPRINT_DOMAIN} and the platform's early-VM launchers may, since the sensor must be "
+            "the one to take port 706"
+        )
+    if FINGERPRINT_TOKENS_SERVICE not in sets.members("service_manager_type"):
+        fail(f"{FINGERPRINT_TOKENS_SERVICE} is not a service_manager_type")
+
+    def platform_types(names: set[str]) -> set[str]:
+        return {re.sub(r"_\d+$", "", name) for name in names}
+
+    for permission, allowed in (("add", {FINGERPRINT_KEYMINT_DOMAIN}), ("find", None)):
+        found: set[str] = set()
+        for sources, targets, permissions in rules_of("service_manager"):
+            if (
+                permission in permissions
+                and targets is not None
+                and FINGERPRINT_TOKENS_SERVICE in targets
+            ):
+                found |= sources
+        if allowed is not None and found != allowed:
+            fail(
+                f"{sorted(found)} may {permission} {FINGERPRINT_TOKENS_SERVICE}: only "
+                f"{sorted(allowed)} may"
+            )
+        if allowed is None and FINGERPRINT_DOMAIN not in found:
+            fail(f"{FINGERPRINT_DOMAIN} may not {permission} {FINGERPRINT_TOKENS_SERVICE}")
+        if allowed is None and platform_types(found) - FINGERPRINT_TOKENS_FINDERS:
+            fail(
+                f"{sorted(platform_types(found) - FINGERPRINT_TOKENS_FINDERS)} may find "
+                f"{FINGERPRINT_TOKENS_SERVICE}: only {sorted(FINGERPRINT_TOKENS_FINDERS)} may"
+            )
+
+    def binder_callers(domain: str) -> set[str]:
+        return {
+            source
+            for sources, targets, permissions in rules_of("binder")
+            if "call" in permissions and targets is not None and domain in targets
+            for source in sources
+        }
+
+    keymint_callers = binder_callers(FINGERPRINT_KEYMINT_DOMAIN)
+    if FINGERPRINT_DOMAIN not in keymint_callers:
+        fail(f"{FINGERPRINT_DOMAIN} may not call {FINGERPRINT_KEYMINT_DOMAIN}'s binder")
+    for domain, callers, reviewed in (
+        (FINGERPRINT_KEYMINT_DOMAIN, keymint_callers, FINGERPRINT_KEYMINT_CALLERS),
+        (FINGERPRINT_DOMAIN, binder_callers(FINGERPRINT_DOMAIN), FINGERPRINT_SENSOR_CALLERS),
+    ):
+        unreviewed = platform_types(callers) - reviewed
+        if unreviewed:
+            fail(f"{sorted(unreviewed)} may call {domain}'s binder: only {sorted(reviewed)} may")
+
+
 def check_sms_policy(
     contexts: list[str],
     policies: tuple[bytes, ...],
@@ -8917,17 +9407,7 @@ def check_adbd_launch_policy(contexts: list[str], policies: tuple[bytes, ...]) -
             "(overlay/sepolicy/system_ext/private/property_contexts): every application could read "
             "the key that the host makes for the installation"
         )
-    members = {
-        member
-        for policy in policies
-        for attribute in ADB_KEY_APP_ATTRIBUTES
-        for member in cil_attribute_members(policy, attribute)
-    }
-    if not any(cil_attribute_members(policy, "appdomain") for policy in policies):
-        fail(
-            "the policy lists no type for appdomain: the check could not tell who runs applications"
-        )
-    for domain in (*ADB_KEY_APP_DOMAINS, *sorted(members - set(ADB_KEY_APP_DOMAINS))):
+    for domain in application_domains(policies):
         if cil_allows_file_read(policies, domain, key_label):
             fail(
                 f"{domain} may read {ADB_KEY_PROPERTY}, labelled {key_label}: an application could "
@@ -9117,6 +9597,16 @@ FALSE_PROPERTY_VALUES = {"0", "n", "no", "off", "false"}
 # revoke the computers they allowed. The Cuttlefish topic (route p0001) drops the entry when the
 # product sets UML_ANDROID_KEEP_ADB_SECURE.
 ADB_SECURE_PROPERTY = "ro.adb.secure"
+# The inherited Cuttlefish configuration names a remote key provisioning server and makes the
+# TEE KeyMint take remote provisioned keys only. The product's KeyMint is the software one,
+# which no server registers: a key generation with an attestation challenge asks the server, is
+# refused, and may not fall back to KeyMint's own attestation keys, so it fails. The Cuttlefish
+# topic (route p0001) drops both entries when the product sets
+# UML_ANDROID_DISABLE_REMOTE_PROVISIONING.
+REMOTE_PROVISIONING_PROPERTIES = (
+    "remote_provisioning.hostname",
+    "remote_provisioning.tee.rkp_only",
+)
 # Incremental installs (adb install --incremental, the Incremental FS service) need this
 # vendor property and the kernel's incfs.
 INCREMENTAL_PROPERTY = "ro.incremental.enable"
@@ -9159,6 +9649,11 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
             fail(f"Virtual A/B property is forbidden in {info.filename}: {key}")
         if key == "ro.build.ab_update" and value == "true":
             fail(f"A/B update property is enabled in {info.filename}")
+        if key in REMOTE_PROVISIONING_PROPERTIES:
+            fail(
+                f"{info.filename} sets {key}={value}: no server registers the software KeyMint, "
+                "so key generation with an attestation challenge would fail"
+            )
         abi_property = ABI_PROPERTY.fullmatch(key)
         if abi_property is not None:
             expected = EXPECTED_ABIS[abi_property.group(1)]
@@ -9192,23 +9687,6 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
             fail(
                 f"{info.filename} sets {key}={value}: the launch alone states whether the host has a "
                 "magnetometer, which lists the sensor and declares the compass feature"
-            )
-        if key == BLUETOOTH_PROPERTY:
-            fail(
-                f"{info.filename} sets {key}={value}: the launch alone states whether the host offers "
-                "Bluetooth; a property file that set it would start the HAL and declare the features at "
-                "every boot"
-            )
-        if (
-            key.startswith("bluetooth.profile.")
-            and key.endswith(".enabled")
-            and key not in BLUETOOTH_STACK_PROPERTIES
-            and value.lower() not in FALSE_PROPERTY_VALUES
-        ):
-            fail(
-                f"{info.filename} enables {key}: the stack's profile set is GATT alone, and "
-                f"{BLUETOOTH_STACK_RC} turns off only the profiles it names, so another enabled profile "
-                "would run for a host that offers Bluetooth"
             )
         if key == "persist.sys.usb.config":
             fail(
@@ -9489,6 +9967,114 @@ def check_userdata_quota(fstab: bytes, label: str) -> None:
             fail(f"UML fstab userdata entry lacks the fs_mgr quota flag: {label}")
 
 
+def video_performance_point(
+    width: int, height: int, frame_rate: int, max_frame_rate: int
+) -> tuple[int, int, int]:
+    """What PerformancePoint.covers compares, in 16x16 blocks: the most blocks in a picture, the
+    most pictures a second, and the most blocks a second (VideoCapabilities.cpp, init). The
+    range of a codec list entry is the frame rate and the most frame rate."""
+    blocks = -(-max(width, 1) // 16) * -(-max(height, 1) // 16)
+    rate = max(frame_rate, 1)
+    return (blocks, max(rate, max_frame_rate, 1), rate * blocks)
+
+
+def video_performance_point_covers(
+    point: tuple[int, int, int], other: tuple[int, int, int]
+) -> bool:
+    return all(mine >= theirs for mine, theirs in zip(point, other, strict=True))
+
+
+def is_decimal(text: str) -> bool:
+    """Whether the text is ASCII digits and nothing else. The framework reads a number with
+    Java's parser, which takes no space beside the digits where Python's int() takes it."""
+    return text.isascii() and text.isdigit()
+
+
+def read_video_range(codec_name: str, name: str, value: str | None) -> tuple[int, int]:
+    """The two bounds of a published range, each a whole number from 1, the lower not above the
+    upper: the framework drops an entry whose range it cannot read. The framework also reads a
+    single number as a range of one; the codec list always states both bounds."""
+    lower, dash, upper = (value or "").partition("-")
+    if not (dash and is_decimal(lower) and is_decimal(upper) and 1 <= int(lower) <= int(upper)):
+        fail(f"{codec_name} publishes a malformed {name}: {value!r}")
+    return int(lower), int(upper)
+
+
+def check_video_performance_points(codec: ET.Element) -> list[tuple[str, int, int, int, int]]:
+    """The performance points of one hardware codec as (limit, width, height, lower, upper), after
+    the rules CTS's MediaCodecListTest applies to them: a standard point is not covered by another
+    listed standard point, and a point that is not standard covers no standard point that a listed
+    standard point does not, and is covered by no other listed point. A range below the slowest
+    standard frame rate, such as the HEVC encoder's 4K one, covers no standard point."""
+    codec_name = codec.get("name", "")
+    points = []
+    seen = set()
+    for limit in codec.iterfind("./Limit"):
+        name = limit.get("name", "")
+        # The codec list parser keeps one value for a name.
+        if name in seen:
+            fail(f"{codec_name} publishes {name} more than once")
+        seen.add(name)
+        if name == "block-size":
+            sides = (limit.get("value") or "").split("x")
+            shown = limit.get("value")
+            if len(sides) != 2 or not all(is_decimal(side) for side in sides):
+                fail(f"{codec_name} publishes a malformed block size: {shown!r}")
+            # The framework refuses a codec whose block sides are not powers of two, and counts
+            # in blocks of 16x16 at most.
+            if not all(int(side) > 0 and int(side) & (int(side) - 1) == 0 for side in sides):
+                fail(f"{codec_name} publishes a block size that is not a power of two: {shown!r}")
+            if any(int(side) > 16 for side in sides):
+                fail(f"{codec_name} publishes a block size above 16x16: {shown!r}")
+        for prefix in ("performance-point-", "measured-frame-rate-"):
+            if not name.startswith(prefix):
+                continue
+            size = name[len(prefix) :].split("x")
+            if len(size) != 2 or not all(is_decimal(side) and int(side) > 0 for side in size):
+                fail(f"{codec_name} publishes a malformed {name}: {limit.get('range')!r}")
+            lower, upper = read_video_range(codec_name, name, limit.get("range"))
+            if prefix == "performance-point-":
+                points.append((name, int(size[0]), int(size[1]), lower, upper))
+    standard = {
+        label: video_performance_point(width, height, rate, rate)
+        for label, (width, height, rate) in VIDEO_STANDARD_PERFORMANCE_POINTS.items()
+    }
+    values = [
+        video_performance_point(width, height, lower, upper)
+        for _, width, height, lower, upper in points
+    ]
+
+    def standard_label(value: tuple[int, int, int]) -> str | None:
+        return next((label for label, wanted in standard.items() if wanted == value), None)
+
+    covers = video_performance_point_covers
+    for index, (name, _, _, lower, upper) in enumerate(points):
+        shown = f"{name} {lower}-{upper}"
+        label = standard_label(values[index])
+        for other_index, (other_name, _, _, other_lower, other_upper) in enumerate(points):
+            if other_index == index or not covers(values[other_index], values[index]):
+                continue
+            other_shown = f"{other_name} {other_lower}-{other_upper}"
+            if label is None:
+                fail(f"{codec_name} lists {shown}, which {other_shown} covers")
+            elif standard_label(values[other_index]) is not None:
+                fail(
+                    f"{codec_name} lists the standard point {other_shown} that covers "
+                    f"the standard point {shown}"
+                )
+        if label is not None:
+            continue
+        for wanted, value in sorted(standard.items(), key=lambda item: item[1], reverse=True):
+            if covers(values[index], value) and not any(
+                standard_label(other) is not None and covers(other, value) for other in values
+            ):
+                fail(
+                    f"{codec_name} lists {shown}, which covers the standard point {wanted} "
+                    "that no listed standard point covers"
+                )
+    return points
+
+
 def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
     """The codec list names the hardware encoders and decoders, and only they are enabled."""
     try:
@@ -9553,6 +10139,7 @@ def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipI
     hardware_codecs = list(codecs.iterfind("./Encoders/MediaCodec")) + [
         codec for codec in decoders if codec.get("name") in VIDEO_DECODER_CODECS
     ]
+    performance_points = {}
     for codec in hardware_codecs:
         limits = [limit.get("name", "") for limit in codec.iterfind("./Limit")]
         for prefix in ("performance-point-", "measured-frame-rate-"):
@@ -9561,6 +10148,7 @@ def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipI
                     f"{codec.get('name')} publishes no {prefix}* limit: "
                     "a hardware codec states its performance"
                 )
+        performance_points[codec.get("name")] = check_video_performance_points(codec)
 
     vendor = parse_properties(
         read_small(archive, infos["VENDOR/build.prop"]).decode("utf-8", errors="strict")
@@ -9589,17 +10177,7 @@ def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipI
         capacity = int(vendor[key])
         largest = 0
         for codec in group:
-            for limit in codec.iterfind("./Limit"):
-                name = limit.get("name", "")
-                if not name.startswith("performance-point-"):
-                    continue
-                try:
-                    width, height = (int(side) for side in name.rpartition("-")[2].split("x"))
-                    frame_rate = int((limit.get("range") or "").partition("-")[2])
-                except ValueError:
-                    fail(
-                        f"{codec.get('name')} publishes a malformed {name}: {limit.get('range')!r}"
-                    )
+            for name, width, height, _, frame_rate in performance_points[codec.get("name")]:
                 if width * height * frame_rate > capacity:
                     fail(
                         f"{codec.get('name')} publishes {name} above the {direction} capacity "
@@ -10041,6 +10619,11 @@ def main() -> None:
         help="the target files are the signed archive of a release: check that they trust the "
         "release certificate alone",
     )
+    parser.add_argument(
+        "--guest-language-table",
+        type=Path,
+        help="the tracked table of the languages a new guest can start in (default: Andarium's)",
+    )
     args = parser.parse_args()
     build_variant = args.build_variant or configured_build_variant(
         Path(__file__).resolve().parents[1]
@@ -10103,12 +10686,14 @@ def main() -> None:
         check_hardware_features(archive, infos)
         check_motion_sensors(archive, infos)
         check_haptics_vibrator(archive, infos)
+        check_fingerprint_sensor(archive, infos)
         check_gnss_hal(archive, infos)
         check_discrete_ops(archive, infos)
         check_default_wallpaper(archive, infos)
         check_no_statistics_uploader(archive, infos)
         check_setup_wizard_branding(archive, infos)
         check_navigation_mode(archive, infos)
+        check_guest_language_table(archive, infos, args.guest_language_table)
         check_easter_egg(infos)
         check_accessibility(infos)
         check_launcher_workspace(archive, infos)
@@ -10120,7 +10705,6 @@ def main() -> None:
         speech_profile = speech_version(archive) is not None
         check_application_manifests(archive, infos, build_variant)
         check_thermal_hal(archive, infos)
-        check_bluetooth(archive, infos)
         check_camera(archive, infos)
         check_gamepad_relay(archive, infos)
         check_edges_power_save(archive, infos)
@@ -10130,6 +10714,7 @@ def main() -> None:
         check_cas_hal(archive, infos)
         check_wifi_hals(archive, infos)
         check_adbd_launch_properties(archive, infos)
+        check_keymint_token_service(archive, infos)
         check_adb_root_service(archive, infos)
         check_lmkd_gpu_reclaim(archive, infos)
         check_services_jar(archive, infos)

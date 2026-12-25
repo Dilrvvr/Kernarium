@@ -348,14 +348,14 @@ enum FeedbackPreview {
         return renderer.uiImage?.jpegData(compressionQuality: 0.85)
     }
 
-    /// The mock Android home screen at the display's own pixels.
+    /// The mock Android home screen at the display's own pixels, as a PNG file.
     @MainActor
-    private static func guestPicture() -> UIImage? {
+    private static func guestPicture() -> Data? {
         guard let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen else { return nil }
         let size = screen.bounds.size
         let renderer = ImageRenderer(content: GuestHomeScreen().frame(width: size.width, height: size.height))
         renderer.scale = screen.nativeScale
-        return renderer.uiImage
+        return renderer.uiImage?.pngData()
     }
 }
 

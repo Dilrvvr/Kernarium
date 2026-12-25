@@ -50,6 +50,12 @@ def load_sealer() -> Any:
 sealer = load_sealer()
 
 
+def runtime_components(profile: dict[str, Any]) -> tuple[str, ...]:
+    """The pinned sources a profile's runtime is built from: all but the loader where it builds none."""
+    return tuple(name for name in RUNTIME_COMPONENTS
+                 if profile["builds_loader"] or name != "vulkan-loader")
+
+
 def dpkg_owners(root: Path) -> dict[str, str]:
     """Map an installed path to its owning package without running dpkg."""
     owners: dict[str, str] = {}
@@ -64,16 +70,80 @@ def dpkg_owners(root: Path) -> dict[str, str]:
     return owners
 
 
+def pacman_owners(root: Path) -> dict[str, str]:
+    """Map an installed file's absolute path to its owning package without running pacman.
+
+    A directory entry is left out: packages share directories, and only a
+    closure library, which the closure reports at its resolved path under
+    `/usr`, is ever looked up. Two packages claiming one file is a corrupt
+    database.
+    """
+    owners: dict[str, str] = {}
+    for name, (_, entry) in sorted(sealer.pacman_local_entries(root).items()):
+        for relative in sealer.read_pacman_sections(entry / "files").get("%FILES%", []):
+            parts = relative.rstrip("/").split("/")
+            if (relative.startswith("/") or "\x00" in relative
+                    or any(part in {"", ".", ".."} for part in parts)):
+                sealer.fail(f"pacman file list has an unnormalized path: {name}: {relative!r}")
+            if relative.endswith("/"):
+                continue
+            path = f"/{relative}"
+            if owners.setdefault(path, name) != name:
+                sealer.fail(f"{path} is claimed by both {owners[path]} and {name}")
+    return owners
+
+
+def require_closure_root(root: Path, layout: str) -> None:
+    """The closure root must be a root of the distribution the layout names."""
+    if layout == "arch":
+        if not (root / "var/lib/pacman/local").is_dir():
+            sealer.fail(f"closure root is not an Arch root: {root}")
+    elif not (root / "var/lib/dpkg/status").is_file():
+        sealer.fail(f"closure root is not a Debian root: {root}")
+
+
+def closure_base(
+    root: Path, layout: str, closure: list[dict[str, Any]], runtime_paths: set[str]
+) -> tuple[list[str], dict[str, str]]:
+    """The base libraries the closure needs and the installed packages that own them."""
+    # The closure reports each library at its resolved path, so a library the
+    # loader reached through /lib64 or /lib on a merged-/usr root is looked up
+    # at its real /usr location.
+    owners = pacman_owners(root) if layout == "arch" else dpkg_owners(root)
+    external = sorted({record["resolved_path"] for record in closure
+                       if record["resolved_path"] not in runtime_paths})
+    unowned = [path for path in external if path not in owners]
+    if unowned:
+        sealer.fail(f"runtime depends on unpackaged base libraries: {unowned}")
+    names = {owners[path] for path in external}
+    if layout == "arch":
+        return external, sealer.parse_pacman_local(root, names)
+    return external, sealer.parse_dpkg_status(root, names)
+
+
+def architecture_record(profile: dict[str, Any]) -> dict[str, str]:
+    """The receipt's architecture: Debian's name for it, plus the layout where it is not Debian's."""
+    record = {
+        "debian": profile["debian_architecture"],
+        "triplet": profile["triplet"],
+        "library_directory": profile["guest_libraries"],
+    }
+    if profile["layout"] != sealer.DEFAULT_LAYOUT:
+        record["layout"] = profile["layout"]
+    return record
+
+
 def install_runtime_files(
     profile: dict[str, Any],
     mesa_stage: Path,
-    loader_library: Path,
+    loader_library: Path | None,
     root: Path,
 ) -> None:
     """Materialize exactly the runtime the receipt will describe."""
-    for relative in sorted(profile["mesa_stage_files"]):
+    for relative in sorted(profile["mesa_runtime_files"]):
         sealer.copy_file(mesa_stage / relative, root, f"/{relative}")
-    sealer.copy_file(loader_library, root, profile["loader_runtime"])
+    if loader_library is not None:
+        sealer.copy_file(loader_library, root, profile["loader_runtime"])
     links = {
         **{f"/{relative}": target
            for relative, target in profile["mesa_guest_symlinks"].items()},
@@ -101,6 +171,12 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
         default=sealer.DEFAULT_ARCHITECTURE,
         choices=sorted(sealer.MULTIARCH_TRIPLETS),
     )
+    parser.add_argument(
+        "--layout",
+        default=sealer.DEFAULT_LAYOUT,
+        choices=sealer.LAYOUTS,
+        help="the closure root's library layout: debian (usr/lib/<triplet>) or arch (usr/lib)",
+    )
     parser.add_argument("--mesa-build-root", type=Path)
     parser.add_argument("--mesa-stage-root", type=Path)
     parser.add_argument("--runtime-root", type=Path, required=True)
@@ -120,7 +196,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 def stage(options: argparse.Namespace) -> dict[str, Any]:
     if os.geteuid() != 0:
         sealer.fail("stage-runtime.py must run as root to inspect a guest root")
-    profile = sealer.architecture_profile(options.architecture)
+    layout = getattr(options, "layout", sealer.DEFAULT_LAYOUT)
+    profile = sealer.architecture_profile(options.architecture, layout)
     work_root = options.work_root.resolve(strict=True)
     metadata_root = options.metadata_root.resolve(strict=True)
     outer_root = options.outer_root.resolve(strict=True)
@@ -129,8 +206,7 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
     closure_root = options.closure_root.resolve(strict=True)
     sealer.require_new_path(runtime_root, "runtime root")
     sealer.require_new_path(receipt_path, "output receipt")
-    if not (closure_root / "var/lib/dpkg/status").is_file():
-        sealer.fail(f"closure root is not a Debian root: {closure_root}")
+    require_closure_root(closure_root, layout)
 
     sealer.run(
         (metadata_root / "verify-inputs.py", "--metadata-root", metadata_root,
@@ -141,7 +217,7 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
             for row in sealer.read_tsv(metadata_root / "sources.tsv")}
     sources: dict[str, Any] = {}
     trees: dict[str, Path] = {}
-    for component in RUNTIME_COMPONENTS:
+    for component in runtime_components(profile):
         sources[component], trees[component] = sealer.verify_source(
             work_root, metadata_root, rows[component]
         )
@@ -159,8 +235,12 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
     mesa_stage = sealer.require_within(
         work_root, options.mesa_stage_root or work_root / "stage/mesa",
         "Mesa stage root")
+    cross_file = None
+    if profile["cross_file"] is not None:
+        cross_file = sealer.require_within(
+            work_root, work_root / sealer.MESON_CROSS_FILE_NAME, "Meson cross file")
     mesa_configure_argv = sealer.verify_mesa_build_stage(
-        trees["mesa"], mesa_build_root, mesa_stage, protocol_build, profile
+        trees["mesa"], mesa_build_root, mesa_stage, protocol_build, profile, cross_file
     )
     (
         headers_build_root,
@@ -181,7 +261,10 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
     closure = sealer.dynamic_closure(closure_root, profile["closure_consumers"])
 
     mesa_files = [sealer.file_record(runtime_root, f"/{relative}")
-                  for relative in sorted(profile["mesa_stage_files"])]
+                  for relative in sorted(profile["mesa_runtime_files"])]
+    # What this build also made and does not install: the amd64 runtime brings these, and they must be the same bytes.
+    shared_files = [sealer.host_file_record(mesa_stage / relative, f"/{relative}")
+                    for relative in sorted(profile["mesa_shared_files"])]
     symlinks = {
         **{f"/{relative}": target
            for relative, target in profile["mesa_guest_symlinks"].items()},
@@ -190,25 +273,14 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
     # A dependency the runtime itself provides is not something the importing
     # image has to supply, even where it replaces a distribution path.
     runtime_paths = {record["path"] for record in mesa_files}
-    runtime_paths.add(profile["loader_runtime"])
+    if profile["builds_loader"]:
+        runtime_paths.add(profile["loader_runtime"])
     runtime_paths.update(symlinks)
-    owners = dpkg_owners(closure_root)
-    external = sorted({record["resolved_path"] for record in closure
-                       if record["resolved_path"] not in runtime_paths})
-    unowned = [path for path in external if path not in owners]
-    if unowned:
-        sealer.fail(f"runtime depends on unpackaged base libraries: {unowned}")
-    base_packages = sealer.parse_dpkg_status(
-        closure_root, {owners[path] for path in external}
-    )
+    external, base_packages = closure_base(closure_root, layout, closure, runtime_paths)
     receipt = {
         "schema_version": SCHEMA_VERSION,
         "artifact": ARTIFACT,
-        "architecture": {
-            "debian": profile["debian_architecture"],
-            "triplet": profile["triplet"],
-            "library_directory": profile["guest_libraries"],
-        },
+        "architecture": architecture_record(profile),
         "claim_scope": {
             "backend": "venus-kosmickrisp",
             "downstream_guest_mesa": True,
@@ -244,7 +316,19 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
                               "--target", "install"],
             "installed_in_guest": False,
         },
-        "vulkan_loader": {
+        "symlinks": symlinks,
+        "selected_icd_manifest": sealer.ICD_MANIFEST,
+        "toolchain": sealer.toolchain_record(profile["debian_architecture"], layout),
+        "install_closure": closure,
+        "closure_base": {
+            "distribution": (closure_root / "etc/os-release")
+            .read_text(encoding="utf-8").strip().splitlines()[0],
+            "required_libraries": external,
+            "packages": base_packages,
+        },
+    }
+    if profile["builds_loader"]:
+        receipt["vulkan_loader"] = {
             **sources["vulkan-loader"],
             "release": rows["vulkan-loader"]["release_ref"],
             "patched": False,
@@ -261,21 +345,14 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
             "soname": "libvulkan.so.1",
             "symlinks": dict(profile["loader_symlinks"]),
             "reported_api_version": "1.4.363",
-        },
-        "symlinks": symlinks,
-        "selected_icd_manifest": sealer.ICD_MANIFEST,
-        "toolchain": sealer.toolchain_record(profile["debian_architecture"]),
-        "install_closure": closure,
-        "closure_base": {
-            "distribution": (closure_root / "etc/os-release")
-            .read_text(encoding="utf-8").strip().splitlines()[0],
-            "required_libraries": external,
-            "packages": base_packages,
-        },
-    }
+        }
+    if shared_files:
+        receipt["shared_files"] = shared_files
+    if profile["cross_file"] is not None:
+        receipt["mesa"]["cross_file"] = profile["cross_file"]
     sealer.write_json(receipt_path, receipt, mode=0o444)
     return {"runtime_root": str(runtime_root), "receipt": str(receipt_path),
-            "files": len(mesa_files) + 1, "symlinks": len(symlinks),
+            "files": len(mesa_files) + profile["builds_loader"], "symlinks": len(symlinks),
             "closure_entries": len(closure),
             "closure_packages": sorted(base_packages)}
 

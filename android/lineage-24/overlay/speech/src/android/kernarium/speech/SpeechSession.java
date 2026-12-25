@@ -21,7 +21,7 @@ final class SpeechSession {
     static final int FRAME_MILLIS = 2000;
     private static final int ACK_MILLIS = 200;
     private static final int PROGRESS_MILLIS = 250;
-    private static final int[] FIRST_MILLIS = {150, 333, 303, 333};
+    private static final int[] FIRST_MILLIS = {150, 600, 303, 600};
     private static final long MAX_ID = 0xffffffffL;
     // Answer records retain only bounded validation state after their output is discarded.
     private static final int ANSWER_MEMORY = 128 * 1024;

@@ -115,6 +115,7 @@ final class LiveRuntime: RuntimeDriver {
     /// Port forwarding on this runtime: the runtime's calls and state reads,
     /// with the return check on the pause's own queue.
     let livePortForwarding: LivePortForwarding
+    let liveLocalDiscovery = LiveLocalDiscovery()
     /// What the policy reads of the run and of the person's choice, which it
     /// is made before this exists.
     private let mediaSettings: LiveMediaSettings
@@ -123,6 +124,7 @@ final class LiveRuntime: RuntimeDriver {
     /// The Picture in Picture window that keeps the guest running behind the
     /// edge (`LiveBackground`).
     let background: LiveBackground
+    #if !NO_BACKGROUND_MODES
     /// Where Android's media is read from, for an image that passes it through:
     /// the client of the image's reader tool (`MediaBridgeChannel`), which needs
     /// the key this boot carries to reach adb. A guest without it has no media
@@ -132,11 +134,16 @@ final class LiveRuntime: RuntimeDriver {
     static let productionMediaSource: (AdbGuestOperations) -> (any MediaSource)? = {
         $0.identity == nil ? nil : MediaBridgeChannel(operations: $0)
     }
+    #endif
     /// Counts the time the guest runs, for the limits of adb operations and
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the
     /// runtime runs (`holdStartClock`).
-    let clock = GuestRunClock()
+    let clock: GuestRunClock
+    /// `clock`'s reading when this boot first completed, which `SpeechDefaultWrite.attemptWindow` counts from.
+    private var bootCompletedAt = Duration.zero
+    /// The boot under way is Android's Recovery, as its console said (`reached`): it has no sensor.
+    private var bootIsRecovery = false
     /// The clock stopped for the application's span in the background before
     /// the runtime ran.
     private var startClockHeld = false
@@ -200,45 +207,63 @@ final class LiveRuntime: RuntimeDriver {
     private lazy var hapticPlayer = CoreHapticsPlayer(
         source: HapticEngineSources(device: DeviceHapticEngines(), controllers: controllerEngines))
     private lazy var haptics = HapticsSession(opener: HapticsConnector(), player: hapticPlayer)
-    /// Whether the Android release this copy carries offers Bluetooth (`ReleaseBootOptions.bluetooth`), set at launch.
-    var bluetoothOffered = false
     /// Whether the Android release this copy carries offers the clipboard (`ReleaseBootOptions.clipboard`), set at launch.
     var clipboardOffered = false
     var speechOffered = false
     private(set) var speech: SpeechBridge?
-    var makeSpeech: @MainActor () -> SpeechBridge = { SpeechBridge(work: SpeechBridge.processResources) }
+    var makeSpeech: @MainActor () -> SpeechBridge = {
+        SpeechBridge(
+            work: SpeechBridge.processResources, startupTags: SpeechBridge.startupVoiceTags,
+            follow: .live)
+    }
     private var speechCheck: SpeechCheckRunner?
     private var speechDefaultWriter: SpeechDefaultWriter?
     private var speechDefaultWriteTask: Task<Void, Never>?
     /// The run's clipboard bridge, the host's half: nil in a run without the capability. It is made at the run's start
     /// and ends with the run.
     private(set) var clipboard: ClipboardSync?
+    /// Whether the Android release this copy carries has the fingerprint sensor (`ReleaseBootOptions.biometric`),
+    /// set at launch, and the key this virtual machine's pairing records are filed under.
+    var faceIDOffered = false
+    var faceIDMachine = "ordinary"
+    /// The run's half of the sensor, when the run asked for it: made at the run's start and ended with the run.
+    private(set) var faceIDLink: FaceIDLinkSync?
+    private var faceIDKeyGate: FaceIDKeyGate?
+    /// The run's watch on how Android has turned its screen (`AndroidTurnWatch`): made at the run's start, ended with
+    /// it.
+    private(set) var androidTurnRunner: AndroidTurnRunner?
+    /// The application is in the background, where nothing of Andarium's is on screen to turn.
+    private var inBackground = UIApplication.shared.applicationState == .background
+    #if DEBUG
+    /// A test's stand-in for the stream and the reads of the watch.
+    var androidTurnSurroundings: AndroidTurnRunner.Surroundings?
+    #endif
+    /// Where the machines' generations are kept; a test supplies its own.
+    var faceIDGenerations: () -> PairingGenerations? = { PairingGenerations.standard() }
+    /// Where a person sees the guest: the window, the scene and the view as one value while they are the same.
+    private lazy var faceIDSeat = FaceIDPresentationTracker { [weak self] in self?.view }
+    /// How a run makes its half of the sensor, given where a person sees the guest; a test supplies its own.
+    var makeFaceIDLink:
+        @MainActor (
+            _ model: AppModel, _ machine: String, _ generations: PairingGenerations,
+            _ presentation: @escaping @MainActor () -> BiometricPresentation?,
+            _ window: @escaping @MainActor () -> FaceIDWindow?
+        ) -> FaceIDLinkSync = { model, machine, generations, presentation, window in
+            FaceIDLinkSync(
+                machine: machine, model: model, generations: generations, presentation: presentation,
+                window: window, makeLink: { BiometricStream(opener: BiometricConnector(), events: $0) })
+        }
     /// How a run makes its bridge, given whether Android's copies reach this device and the way to hand a key to
     /// Android; a test supplies its own.
     var makeClipboard:
-        @MainActor (_ receivesAndroidCopies: Bool, _ deliver: @escaping (UInt32, Bool) -> Void) -> ClipboardSync = {
-            ClipboardSync(capability: true, receivesAndroidCopies: $0, deliver: $1)
-        }
-    #if ANDARIUM_BLUETOOTH
-    /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
-    /// stream to the guest's HAL.
-    private lazy var bluetooth = BluetoothRun(
-        identityFile: { [unowned self] in InstanceFiles(directory: storage.locations.directory).identity },
-        // The access the Bluetooth row holds, which a start reads again first (`SystemBluetoothSource` is the one
-        // place that reads Core Bluetooth's authorization).
-        authorization: { [unowned self] in model?.bluetoothAccess.authorization ?? .notDetermined },
-        // The launch's value, which the model holds: without it the run asks for nothing and says so in the report.
-        availability: { [unowned self] in model?.bluetoothLE ?? .off })
-    #endif
-    #if ANDARIUM_BLUETOOTH && DEBUG
-    /// The run's Bluetooth report on the console, for a harness launch that states its period
-    /// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`); a launch that states none has no loop and prints nothing.
-    let bluetoothReportConsole: BluetoothReportConsole
-    #endif
+        @MainActor (_ receivesAndroidCopies: Bool, _ automatic: Bool, _ deliver: @escaping (UInt32, Bool) -> Void) ->
+            ClipboardSync = {
+                ClipboardSync(capability: true, receivesAndroidCopies: $0, automatic: $1, deliver: $2)
+            }
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
     /// not the device has a Taptic Engine.
-    private lazy var gameControllers = GameControllers(player: hapticPlayer, engines: controllerEngines)
+    private lazy var gameControllers = makeGameControllers()
     /// Tells the guest's thermal HAL how hot the device is; Android lowers
     /// its frame rate for it, and the session says so once. Settings' "When
     /// hot" decides whether Android is told (`setHeatLimit`); the session
@@ -297,9 +322,11 @@ final class LiveRuntime: RuntimeDriver {
                 print("Andarium: display rotation command failed: \(result.text)")
                 throw AdbFailure(message: String(localized: "Close and reopen Andarium to try again."))
             }
-        }, changed: { [weak self] in
+        },
+        changed: { [weak self] in
             self?.updateMotionSensors()
-        }, failure: { [weak self] error in
+        },
+        failure: { [weak self] error in
             print("Andarium: display rotation unavailable: \(error)")
             guard let model = self?.model, model.alert == nil else { return }
             model.alert = AppAlert(
@@ -323,20 +350,27 @@ final class LiveRuntime: RuntimeDriver {
     /// The person asked to shut a guest paused for space down: Android is
     /// not asked anything else, and the space is not watched, as it goes.
     var shuttingDown = false
+    /// Android's completion, and the boot screen's end, that arrived while a shut-down was under way: nothing is
+    /// started on a guest that is going down, and a shut-down that does not end the run takes them up
+    /// (`takeUpHeldBoot`).
+    private var bootCompletionHeld = false
+    private var bootReadyHeld = false
     /// The screen over the session says the space is short, whether Android
     /// is paused or still runs behind it: the space is not watched, and the
     /// guest is asked nothing, until the person answers it.
-    private var spaceAlertOpen = false
+    private var spaceAlertOpen = false { didSet { if !spaceAlertOpen { writeSpeechDefaultIfEligible() } } }
     private var observers: [NSObjectProtocol] = []
     /// Writes what the person sets, for the next launch.
     private let preferences: PreferenceKeeper
     /// What Android is told of the screen's edges (`EdgesRuntime`), over the
     /// guest's own adb shell.
     private(set) lazy var edges: EdgesRuntime = {
-        let runtime = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
-            guard let self else { throw CancellationError() }
-            return try await self.runtimeShell(command, limit: limit)
-        })
+        let runtime = EdgesRuntime(
+            model: model!,
+            shell: { [weak self] command, limit in
+                guard let self else { throw CancellationError() }
+                return try await self.runtimeShell(command, limit: limit)
+            })
         runtime.heldChanged = { [weak self] held in self?.tellNextBoot(held) }
         return runtime
     }()
@@ -374,6 +408,9 @@ final class LiveRuntime: RuntimeDriver {
     /// the run's end is reported.
     private var runStop: RunStop?
     #if DEBUG
+    /// A test's stand-in for the load of the runtime, which answers whether it
+    /// loaded.
+    var loadRuntimeOverride: (@MainActor () -> Bool)?
     /// A test's stand-in for the preparation of the files, where it holds a
     /// start.
     var prepareFilesOverride: (@MainActor (Guest) async throws -> Void)?
@@ -385,6 +422,13 @@ final class LiveRuntime: RuntimeDriver {
     /// test can hold in flight.
     var jitAttachedOverride: (@Sendable () -> Bool)?
     var prepareJitOverride: (@Sendable (Bool, JitShape) async -> JitAnswer)?
+    /// A test's stand-in for the wake of a guest the space paused, which a test holds while things happen to the
+    /// guest that the wake lets run.
+    var wakeGuestOverride: (@MainActor () async -> Void)?
+    /// A test's stand-in for the result of the silent speech check.
+    var speechCheckPassedOverride: Bool?
+    /// The write of the speech default under way, for a test to wait on.
+    var speechDefaultWriteUnderWay: Task<Void, Never>? { speechDefaultWriteTask }
     #endif
     /// The person stopped this start (`stopGuest`); the run's end says so.
     var userStopped = false
@@ -429,19 +473,19 @@ final class LiveRuntime: RuntimeDriver {
         sessionRecord: URL? = nil, cameraDirectory: URL? = nil,
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
         keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment, runClock: GuestRunClock = GuestRunClock()
     ) {
+        clock = runClock
         #if !NO_JIT
         self.jitDebugger = JitDebugger(environment: environment)
         #endif
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        bluetoothReportConsole = BluetoothReportConsole(period: BluetoothReportLaunch.stated(in: environment))
-        #endif
         self.thermalOpener = thermalOpener
         self.model = model
-        self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
-            [weak model] wanted in model?.pointerLockWanted = wanted
-        }
+        self.keyboardMouse =
+            keyboardMouse
+            ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
+                [weak model] wanted in model?.pointerLockWanted = wanted
+            }
         stylus = model.host.hasStylusDevice ? GuestStylusState.forRuntime() : nil
         // Nothing reaches the guest's stylus before a run is in front.
         stylus?.isActive = false
@@ -461,7 +505,14 @@ final class LiveRuntime: RuntimeDriver {
         mediaSettings = settings
         let background = LiveBackground()
         self.background = background
+        #if NO_BACKGROUND_MODES
+        // No guest is kept behind the screen, so no call gives way to one and
+        // the policy has none to ask about (no CallKit in this build).
+        let callActive: () -> Bool? = { nil }
+        #else
         let calls = LiveCallProbe()
+        let callActive: () -> Bool? = { calls.isCallConnected }
+        #endif
         let mediaEffects = LiveMediaEffects(
             queue: effects.queue, bound: bound, owner: effects.owner,
             microphone: { [weak model] closed in model?.microphone?.setClosedInBackground(closed) })
@@ -470,8 +521,9 @@ final class LiveRuntime: RuntimeDriver {
             media: MediaBackground(
                 effects: mediaEffects, timers: LivePauseTimers(), mode: { settings.mode() }, run: { settings.run() },
                 window: { [background] in background.windowState },
-                callActive: { calls.isCallConnected }))
+                callActive: callActive))
         background.pause = pause
+        #if !NO_BACKGROUND_MODES
         // A call that takes no audio session says nothing to the policy but
         // the system's list of calls: a guest kept for a window or for media
         // is paused when one begins.
@@ -479,12 +531,16 @@ final class LiveRuntime: RuntimeDriver {
         background.window.wanted = { [weak self] in self?.windowWanted ?? false }
         mediaEffects.stopWindow = { [background] in background.window.stop() }
         mediaEffects.makeFreezing = { [weak self] in self?.makeHeldGPUFreezing() }
+        #endif
         settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }
         settings.run = { [weak self] in self?.mediaRunConditions ?? MediaRunConditions(booted: false) }
         pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
         pause.onGuestCanBeAskedChanged = { [weak self] canBeAsked in
             self?.clipboard?.setGuestPaused(!canBeAsked)
+            self?.faceIDLink?.setGuestPaused(!canBeAsked)
             self?.speech?.setAskable(canBeAsked)
+            self?.updateAndroidTurnWatch()
+            if canBeAsked { self?.writeSpeechDefaultIfEligible() }
         }
         media.effects = mediaEffects
         // A listener that was lost while the guest slept is opened again once
@@ -525,16 +581,6 @@ final class LiveRuntime: RuntimeDriver {
         // what the host is doing for it (the notice for other apps sharing the
         // screen), delivered on the main queue.
         model.camera = CameraController(model: model, source: SystemCameraSource())
-        #if ANDARIUM_BLUETOOTH
-        // Bluetooth is read once, when the guest starts, as the camera is: reading the access asks nothing and makes
-        // no manager. Without the launch's value there is no controller, so Core Bluetooth is not read at all.
-        if model.bluetoothLE.isOn { model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource()) }
-        #endif
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        bluetoothReportConsole.report = { [weak self] in
-            self?.bluetoothReportEntry().map { String(decoding: $0.data, as: UTF8.self) }
-        }
-        #endif
         kernarium_runtime_loader_set_camera_state_handler { @Sendable [weak model] state in
             MainActor.assumeIsolated { model?.cameraCaptureChanged(Self.cameraCapture(runtimeState: state)) }
         }
@@ -560,6 +606,18 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
+    func withdrawFaceIDConsent() async throws {
+        try await withGuestFiles {
+            storageBusy = true
+            defer { storageBusy = false }
+            // The generation first, as `erase` does: one that cannot be retired leaves the guest as it was.
+            try retireFaceIDGeneration()
+            try storage.withdrawFaceID()
+        }
+    }
+
+    func readGuestBack() throws -> Guest? { try storage.load() }
+
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws {
         defer { model?.host.freeStorageBytes = AppEntry.freeStorageBytes() }
         // The snapshots go with the guest: an operation on them finishes first,
@@ -570,10 +628,14 @@ final class LiveRuntime: RuntimeDriver {
                 snapshotRevision += 1
                 storageBusy = false
             }
+            // The next guest is a new one: no tag of the old one is made again. The generation is retired while the
+            // guest is still whole, so that an erase that stops after its data went leaves none for a new Android to
+            // find; one that cannot retire it leaves the guest as it was. The storage turns the switch off before
+            // it removes anything.
+            try retireFaceIDGeneration()
             try await storage.erase(progress: progress)
             partials.diskErased()
-            speechDefaultWriter?.reset()
-            // The next guest is a new one: it boots with a key of its own.
+            // The next guest boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
         }
@@ -605,7 +667,8 @@ final class LiveRuntime: RuntimeDriver {
             startIfReady()
         }
         await settleGuestFiles()
-        guard !SnapshotRules.runtimeActive(running: runActive, pending: false, launching: launching, preparing: preparing)
+        guard
+            !SnapshotRules.runtimeActive(running: runActive, pending: false, launching: launching, preparing: preparing)
         else { throw GuestFilesTaken() }
         return try await change()
     }
@@ -635,13 +698,9 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func guestIdentifiers() -> GuestIdentifiers {
-        var identifiers = GuestIdentifiers.reading(
+        GuestIdentifiers.reading(
             identityFile: InstanceFiles(directory: storage.locations.directory).identity,
             adbKey: adbIdentity?.publicKeyLine, timeZones: [bootTimeZone, GuestTimeZone.current()].compactMap { $0 })
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.add(to: &identifiers)
-        #endif
-        return identifiers
     }
 
     /// The update's Restore: after the snapshot operation under way, as a
@@ -697,6 +756,7 @@ final class LiveRuntime: RuntimeDriver {
         // A boot that waits for the return is let go: it ends at its stop.
         pauseEffects.launchHold?.open()
         if runActive, let stop = runStop {
+            faceIDLink?.guestIsGoingDown()
             // The run returns, and `finished` reports it as the person's.
             if stop.request() { pauseEffects.deliverStop(stop) }
             return
@@ -718,6 +778,8 @@ final class LiveRuntime: RuntimeDriver {
     /// The display view has a size. The first layout after a run is wanted
     /// starts it.
     func viewDidLayout(_ view: GuestMetalView, _ geometry: GuestDisplayGeometry) {
+        // Where a request was shown may be gone: it ends where the window, the scene or the view changed.
+        faceIDLink?.presentationMayHaveChanged()
         // Removing the guest screen can lay it out once more. A completed
         // run must not take ownership of that retired view again.
         guard pending != nil || launching else { return }
@@ -786,7 +848,9 @@ final class LiveRuntime: RuntimeDriver {
         } catch {
             if launchWasStopped(generation) { return }
             preparing = false
-            end(startFailure: "the disk could not be prepared: \(error.localizedDescription)")
+            end(
+                startFailure: "the disk could not be prepared: \(error.localizedDescription)",
+                cause: isOutOfSpace(error) ? .noSpace : .unpreparedFiles)
             return
         }
         if launchWasStopped(generation) { return }
@@ -818,7 +882,7 @@ final class LiveRuntime: RuntimeDriver {
             jit: decision.jit, jitRecord: decision.record, jitChoice: decision.choice,
             translatedLibraries: Self.translatedLibrariesStart(of: model))
         guard let view, let geometry else {
-            end(startFailure: "the display is not ready")
+            end(startFailure: "the display is not ready", cause: .screenNotReady)
             return
         }
         launch(run, view: view, geometry: geometry, extras: extras)
@@ -934,13 +998,18 @@ final class LiveRuntime: RuntimeDriver {
         model.diskProgress = fraction
     }
 
-    private func end(startFailure: String, memoryRefusedMiB: Int? = nil) {
+    private func end(startFailure: String, memoryRefusedMiB: Int? = nil, cause: StartCause? = nil) {
         print("Andarium: cannot start the guest: \(startFailure)")
         // The start is over: nothing owns the launch any more.
         preparing = false
         launching = false
+        // Every way here is before the runtime ran the guest: what the start changed beforehand, the
+        // root choices, is put back as a Stop on the JIT question puts it back.
         model?.runEnded(
-            RunEnd(result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB), uptimeSeconds: nil)
+            RunEnd(
+                result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB, beforeRuntime: true,
+                cause: cause),
+            uptimeSeconds: nil)
     }
 
     /// What a start decides before the runtime runs, beyond the guest: on a
@@ -972,19 +1041,28 @@ final class LiveRuntime: RuntimeDriver {
         start.statesRelease ? 0 : 1
     }
 
+    /// Loads the runtime this application's guest runs on, and says whether it did.
+    private func loadRuntime() -> Bool {
+        #if DEBUG
+        if let loadRuntimeOverride { return loadRuntimeOverride() }
+        #endif
+        return kernarium_runtime_loader_select(Self.androidFlavor) == 0
+    }
+
     private func launch(
         _ run: PendingRun, view: GuestMetalView, geometry: GuestDisplayGeometry, extras: StartExtras
     ) {
-        guard kernarium_runtime_loader_select(Self.androidFlavor) == 0 else {
-            end(startFailure: "the runtime could not be loaded")
+        guard loadRuntime() else {
+            end(startFailure: "the runtime could not be loaded", cause: .damagedApp)
             return
         }
         let timeline = model?.startTimeline
         let clock = clock
         timeline?.reach(.runtimeLoaded, at: clock.seconds)
         // The runtime is loaded and has no network yet: it holds the forwards
-        // the start handed over before the network is made.
+        // and the device search the start handed over before the network is made.
         livePortForwarding.runtimeLoaded()
+        liveLocalDiscovery.runtimeLoaded()
         // The runtime refuses a size this host does not admit, and the
         // settings never offer one, so this is a safety net: say why rather
         // than end on the runtime's bare result.
@@ -1025,6 +1103,8 @@ final class LiveRuntime: RuntimeDriver {
         runActive = true
         background.guestStarted()
         shuttingDown = false
+        bootCompletionHeld = false
+        bootReadyHeld = false
         bootStartedAt = Date()
         runStartedAt = Date()
         startThermalObservation()
@@ -1038,9 +1118,12 @@ final class LiveRuntime: RuntimeDriver {
         let releasePath = storage.releaseDirectory.path
         let dataGiB = storage.dataGiB(for: run.guest)
         reachedBootCompleted = false
+        bootIsRecovery = run.mode == .recovery
         androidIsGoingDown = false
         edgesMarkerArmedAfterCompletion = false
         normalRun = run.mode == .normal
+        // The boot is watched for the space it writes into (`watchesSpace`).
+        updateSpaceWatch()
         // What Android is told of the screen's shape at this boot: the shape the start decided, for the size the
         // guest's display has now, where the scene still needs it. Nothing Android was told in an earlier run
         // stands, and the person's dismissal of the notice was for that run.
@@ -1059,8 +1142,13 @@ final class LiveRuntime: RuntimeDriver {
         // answers (`learnDisplayGrant`). It holds until the guest powers off;
         // Low Power Mode, or a screen that shows less, then holds what the
         // guest renders to what that screen shows.
-        let asksForHighRefresh = model?.asksForHighRefresh(
-            displaySize: (Int(width), Int(height))) == true
+        let asksForHighRefresh =
+            model?.asksForHighRefresh(
+                displaySize: (Int(width), Int(height))) == true
+        // Wide colour is asked for at the start as well, for the run: the runtime decides once, against the
+        // boot view's own screen, and every boot of the run states it alike. A window that moves to another screen
+        // later changes nothing of it: the glass maps Display P3 for a standard screen at ten bits.
+        let asksForWideColour = model?.asksForWideColour() == true
         runHasHighRefresh = false
         displayGrantKnown = false
         model?.runStarted(withHighRefresh: false)
@@ -1073,28 +1161,26 @@ final class LiveRuntime: RuntimeDriver {
         updateHaptics()
         updateGameControllers()
         updateLocation()
-        updateBluetooth()
         inputRunReady = false
         stylus?.runBegan()
         updateKeyboardMouse()
-        #if ANDARIUM_BLUETOOTH
-        // iOS may have changed the access since Home read it: the start asks for what it allows at this moment.
-        model?.bluetooth?.refresh()
-        let bluetoothRequested = bluetooth.begin(switchOn: run.guest.bluetooth, releaseOffers: bluetoothOffered)
-        #else
-        let bluetoothRequested = false
-        #endif
         // The run's clipboard capability is fixed here, from the release, and every boot of the run carries it. What the
-        // switch decides, whether Android's copies reach this device, is fixed here too.
+        // switch decides, whether copies go both ways by themselves, is fixed here too: not while iOS refuses the reads.
         let clipboardRequested = clipboardOffered
+        let clipboardSyncs =
+            run.guest.clipboard && model?.clipboardStopped == false && model?.clipboardRowShown == true
         beginClipboard(
             requested: clipboardRequested,
-            receivesAndroidCopies: model?.clipboardReceivesAndroidCopies(switchOn: run.guest.clipboard) == true)
+            receivesAndroidCopies: model?.clipboardReceivesAndroidCopies(switchOn: clipboardSyncs) == true,
+            automatic: clipboardSyncs)
         beginSpeech()
+        // The sensor exists for this run only when the release has it and the person turned Face ID on for this guest.
+        let biometricRequested = beginFaceID(for: run.guest)
+        beginAndroidTurn()
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
-            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested,
-            clipboard: clipboardRequested)
+            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested,
+            biometric: biometricRequested, wideColour: asksForWideColour)
         let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
@@ -1114,17 +1200,28 @@ final class LiveRuntime: RuntimeDriver {
         // it while its own automatic time zone is on.
         let timeZone = GuestTimeZone.current()
         bootTimeZone = timeZone
+        // The language a new Android's Setup Wizard starts in: the first of the person's preferred languages Android
+        // has, for a guest that has not finished its first start only (`GuestLanguage.forStart`). The guest takes it
+        // only while it has never run Android and holds no language of its own, and nothing of it shows on screen.
+        let language = GuestLanguage.forStart(
+            kind: run.kind, mode: run.mode, firstBootPending: storage.firstBootPending(), safeBoot: safeBoot)
         let sessionRecordPath = sessionRecord?.path
         // What this start chose, and the engine it runs on (the JIT only when a
         // debugger prepared its memory, which `extras.jit` says), and whether
         // another application hosts the process, beside the runtime's record of
         // the session, for a bug report to say.
+        // An uncaught exception that ends the process adds its name and reason
+        // to the record: the crash report says only "abort() called".
         if let sessionRecord {
+            let startRecord = sessionRecord.deletingLastPathComponent()
+                .appendingPathComponent(BugReportAttachments.startRecord)
             StartRecord(
                 translatedLibraries: extras.translatedLibraries.word, engine: extras.engine.record,
                 processID: Int(getpid()), at: Date(), hosted: HostedRun.current,
-                jit: extras.jitRecord, jitChoice: extras.jitChoice)
-                .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
+                jit: extras.jitRecord, jitChoice: extras.jitChoice
+            )
+            .write(to: startRecord)
+            UncaughtExceptionNote.install(startRecord: startRecord)
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
         // Settings' Stats rows and the capsule say the engine this run is on.
@@ -1166,7 +1263,8 @@ final class LiveRuntime: RuntimeDriver {
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
                 cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
-                safeBoot: safeBoot, edgesValue: edgesTold?.value, stylus: stylusRequested, timeline: timeline, clock: clock
+                safeBoot: safeBoot, edgesValue: edgesTold?.value, language: language, stylus: stylusRequested,
+                timeline: timeline, clock: clock
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -1180,11 +1278,14 @@ final class LiveRuntime: RuntimeDriver {
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
         hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
-        safeBoot: Bool, edgesValue: String?, stylus: Bool, timeline: StartTimeline?, clock: GuestRunClock
+        safeBoot: Bool, edgesValue: String?, language: String?, stylus: Bool, timeline: StartTimeline?,
+        clock: GuestRunClock
     ) -> Int32 {
         // The text lives until the run returns, which is as long as the runtime reads the request.
         let edgesText = edgesValue.flatMap { strdup($0) }
         defer { free(edgesText) }
+        let languageText = language.flatMap { strdup($0) }
+        defer { free(languageText) }
         return dataDiskPath.withCString { dataDisk in
             releasePath.withCString { release in
                 withOptionalCString(adbKeyLine) { adbKey in
@@ -1236,6 +1337,8 @@ final class LiveRuntime: RuntimeDriver {
                                 request.android_safe_mode = safeBoot ? 1 : 0
                                 // The shape of the screen's edges the run's first boot is told (API 53), or none.
                                 request.android_display_edges = UnsafePointer(edgesText)
+                                // The language a new guest's Setup Wizard starts in (API 68), or none.
+                                request.android_language = UnsafePointer(languageText)
                                 return withUnsafePointer(to: &request) {
                                     timeline?.reach(.runEntered, at: clock.seconds)
                                     let result = kernarium_runtime_loader_run(view, $0)
@@ -1261,20 +1364,22 @@ final class LiveRuntime: RuntimeDriver {
     /// (`android_host_features`): a vibrator, on a device with haptics, a
     /// device orientation to follow, where the guest follows it, a magnetic
     /// field, on a device that can give one, a 120 Hz display, where the
-    /// person asked for it and the screen can show it, Bluetooth, where the
-    /// run asked for it (`BluetoothStart`), and the clipboard, where the
-    /// release offers it: a run states it once, and every boot of the run
-    /// carries it alike.
+    /// person asked for it and the screen can show it, and the clipboard, where
+    /// the release offers it, and the fingerprint sensor, where the release has
+    /// it and the person turned Face ID on for this Android, and wide colour,
+    /// where the release names it, the screen shows Display P3 and the setting
+    /// is on: a run states it once, and every boot of the run carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
-        highRefresh: Bool = false, bluetooth: Bool = false, clipboard: Bool = false
+        highRefresh: Bool = false, clipboard: Bool = false, biometric: Bool = false, wideColour: Bool = false
     ) -> UInt32 {
         (hapticsAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) : 0)
             | (followsDeviceOrientation ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) : 0)
             | (compassAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS) : 0)
             | (highRefresh ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) : 0)
-            | (bluetooth ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) : 0)
             | (clipboard ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) : 0)
+            | (biometric ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) : 0)
+            | (wideColour ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) : 0)
     }
 
     /// The camera mode the boot request states. iOS may have changed the
@@ -1349,18 +1454,21 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: Android operations
 
     /// One command in the guest's shell, for what the runtime itself asks of Android (the screen's shape and the
-    /// display's rotation).
-    private func runtimeShell(_ command: String, limit: Duration) async throws -> ShellResult {
+    /// display's rotation). `beforeSend` as in `AdbGuestOperations.shell`.
+    private func runtimeShell(
+        _ command: String, limit: Duration, beforeSend: (@MainActor @Sendable () throws -> Void)? = nil
+    ) async throws -> ShellResult {
         #if DEBUG
-        if let runtimeShellOverride { return try await runtimeShellOverride(command, limit) }
+        if let runtimeShellOverride { return try await runtimeShellOverride(command, limit, beforeSend) }
         #endif
-        return try await operations.shell(command, limit: limit)
+        return try await operations.shell(command, limit: limit, beforeSend: beforeSend)
     }
 
     #if DEBUG
     /// A test's stand-in for the guest's shell, which the runtime asks for the screen's shape and the display's
-    /// rotation.
-    var runtimeShellOverride: (@MainActor (String, Duration) async throws -> ShellResult)?
+    /// rotation; it is given `beforeSend` to run, as the shell does.
+    var runtimeShellOverride:
+        (@MainActor (String, Duration, (@MainActor @Sendable () throws -> Void)?) async throws -> ShellResult)?
     #endif
 
     /// What adb does for the screens, with the key this boot carries.
@@ -1482,10 +1590,13 @@ final class LiveRuntime: RuntimeDriver {
     var guestShell: (any GuestShell)? { AdbGuestShell(operations: operations) }
 
     var portForwarding: (any PortForwardingSource)? { livePortForwarding }
+    var localDiscovery: (any LocalDiscoverySource)? { liveLocalDiscovery }
 
     /// The records of this process's runs, where the runtime writes them.
     private lazy var runRecord: RunRecord? = {
-        guard let sessionRecord, sessionRecord.lastPathComponent == BugReportAttachments.sessionRecord else { return nil }
+        guard let sessionRecord, sessionRecord.lastPathComponent == BugReportAttachments.sessionRecord else {
+            return nil
+        }
         return RunRecord(in: sessionRecord.deletingLastPathComponent())
     }()
 
@@ -1517,6 +1628,20 @@ final class LiveRuntime: RuntimeDriver {
 
     func storageReady() async -> Bool? {
         await operations.storageReady()
+    }
+
+    // MARK: Recovery operations
+
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome {
+        try await operations.rebootFromRecovery(to: target)
+    }
+
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome {
+        try await operations.powerOffFromRecovery()
+    }
+
+    func recoveryGuestLogs() async -> RecoveryGuestLogs {
+        await operations.recoveryGuestLogs()
     }
 
     // MARK: Old app compatibility
@@ -1594,12 +1719,21 @@ final class LiveRuntime: RuntimeDriver {
             Task { @MainActor in self?.model?.reopenAdbListenerIfLost() }
         })
 
-    func startAdbOverNetwork() throws {
+    func startAdbOverNetwork(authenticateWithHostKey: Bool, loopbackOnly: Bool) throws {
+        if authenticateWithHostKey {
+            guard let signer = adbIdentity?.signer else { throw AdbError.keyRejected }
+            network.setGuestSigner(signer)
+        } else {
+            network.setGuestSigner(nil)
+        }
+        network.setBindScope(loopbackOnly ? .loopbackOnly : .allInterfaces)
         try network.start()
     }
 
     func stopAdbOverNetwork() {
         network.stop()
+        network.setGuestSigner(nil)
+        network.setBindScope(.allInterfaces)
     }
 
     var adbListening: Bool { network.isListening }
@@ -1672,7 +1806,9 @@ final class LiveRuntime: RuntimeDriver {
     func androidGoingDown() {
         guard runActive, !androidIsGoingDown else { return }
         androidIsGoingDown = true
+        updateAndroidTurnWatch()
         edges.androidGoingDown()
+        faceIDLink?.guestIsGoingDown()
         updateGuestRotation()
     }
 
@@ -1724,16 +1860,12 @@ final class LiveRuntime: RuntimeDriver {
         if !inputRunReady {
             inputRunReady = true
             updateKeyboardMouse()
-            #if ANDARIUM_BLUETOOTH
-            // The runtime has prepared the installation: the controller's identity is read and the session made.
-            bluetooth.runStarted()
-            updateBluetooth()
-            #endif
         }
         let seconds = Int(Date().timeIntervalSince(bootStartedAt))
         // Before the milestones: the boot screen ends at `.ready` and shows
         // what the guest turned out to be.
         if recoveryStarted {
+            bootIsRecovery = true
             model.bootTracker.noteRecovery()
             // Recovery is told no shape (the runtime leaves the argument out): what a restart in place carried over
             // is not its, so the guest stands in the safe area and nothing is kept for the boot after it.
@@ -1745,28 +1877,68 @@ final class LiveRuntime: RuntimeDriver {
             edgesMarkerArmedAfterCompletion = false
         }
         if bootCompleted {
+            // A restart of Android's framework completes again in the same boot.
+            if !reachedBootCompleted { bootCompletedAt = clock.now }
             reachedBootCompleted = true
             androidIsGoingDown = false
-            clipboard?.guestDidBoot()
-            writeSpeechDefaultIfEligible()
-            // First, so that the command is on its way before a player makes a track.
-            audioHardening?.guestBooted(shell: audioHardeningShell())
+            updateAndroidTurnWatch()
+            // A guest the person is shutting down is asked for nothing more: its completion is recorded below, and
+            // what it starts on the guest waits for a shut-down that does not end the run.
+            let shutDownUnderWay = shuttingDown
+            if shutDownUnderWay { bootCompletionHeld = true }
+            if !shutDownUnderWay {
+                clipboard?.guestDidBoot()
+                writeSpeechDefaultIfEligible()
+                // First, so that the command is on its way before a player makes a track.
+                audioHardening?.guestBooted(shell: audioHardeningShell())
+            }
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
             // told nothing leaves what an earlier boot owes alone.
             if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
             edgesMarkerArmedAfterCompletion = false
-            edges.androidIsUp()
-            partialSweep?.guestBooted()
+            if !shutDownUnderWay {
+                edges.androidIsUp()
+                partialSweep?.guestBooted()
+            }
             updateThermal()
             updateGuestRotation()
             updateSpaceWatch()
             // An update counts as applied once its start has booted, whatever
             // happens to the application after that.
-            do { try storage.bootCompleted() } catch { print("Andarium: the guest's record was not updated: \(error.localizedDescription)") }
+            do {
+                try storage.bootCompleted()
+                // The sensor connects for a normal boot whose record says it booted, never before: until then the
+                // data is tentative, and a tag made on it would outlive an update that is restored. Recovery has no
+                // sensor, whatever its console says.
+                if !bootIsRecovery && !shutDownUnderWay { faceIDLink?.guestDidBoot() }
+            } catch {
+                print("Andarium: the guest's record was not updated: \(error.localizedDescription)")
+                if !bootIsRecovery { faceIDLink?.bootNotRecorded() }
+            }
         }
-        for milestone in milestones where model.bootTracker.reach(milestone, atSeconds: seconds) {
-            print("Andarium: boot reached \(milestone) at \(seconds) s")
+        for milestone in milestones {
+            // The boot screen's end is Android's: the root app step and the start of the session follow it, and
+            // neither is made while the guest is being shut down.
+            if milestone == .ready && shuttingDown {
+                bootReadyHeld = true
+                continue
+            }
+            if model.bootTracker.reach(milestone, atSeconds: seconds) {
+                print("Andarium: boot reached \(milestone) at \(seconds) s")
+            }
         }
+    }
+
+    /// A shut-down that does not end the run leaves the guest as it was, and a completion that arrived meanwhile
+    /// is taken up now (`reached`), unless the person has stopped the guest or Android is going down, which the
+    /// completion would take back.
+    private func takeUpHeldBoot() {
+        let completed = bootCompletionHeld
+        let ready = bootReadyHeld
+        bootCompletionHeld = false
+        bootReadyHeld = false
+        guard runActive, !userStopped, !androidIsGoingDown, completed || ready else { return }
+        reached(ready ? [.ready] : [], bootCompleted: completed, recoveryStarted: false)
     }
 
     /// Gives the runtime the value that the guest's next boot in this run carries (API 53): what Android is taken
@@ -1778,7 +1950,8 @@ final class LiveRuntime: RuntimeDriver {
         var value: String?
         if model?.releaseTakesEdgesAtBoot == true, let held, let geometry {
             let size = GuestInputCoordinateSpace.boundedDisplaySize(geometry.pixelSize)
-            value = EdgesBootValue.value(for: held, width: Int(size.width.rounded(.down)), height: Int(size.height.rounded(.down)))
+            value = EdgesBootValue.value(
+                for: held, width: Int(size.width.rounded(.down)), height: Int(size.height.rounded(.down)))
         }
         toldToNextBoot = value == nil ? nil : held
         nextBootEdgesSink(value)
@@ -1797,7 +1970,13 @@ final class LiveRuntime: RuntimeDriver {
         // reaching sys.boot_completed itself, and its console is read afresh.
         let previousBootCompleted = reachedBootCompleted
         reachedBootCompleted = false
+        // What a shut-down held was the old boot's.
+        bootCompletionHeld = false
+        bootReadyHeld = false
+        // The ramdisk of the boot that follows is picked again, so it is Recovery only if its console says so.
+        bootIsRecovery = false
         androidIsGoingDown = false
+        updateAndroidTurnWatch()
         // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
         edges.begin(told: toldToNextBoot)
         model.edgesBootToldAtStart = edges.link.outcome == .boot
@@ -1818,12 +1997,12 @@ final class LiveRuntime: RuntimeDriver {
         gameControllers.restart()
         thermal.restart()
         location.guestRestarted()
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.guestRestarted()
-        #endif
         // The guest of the clipboard's session is gone, and the one that boots next starts a new session.
         clipboard?.guestDidStop()
         clipboard?.guestWillStart()
+        // The sensor's link ends with the boot it served, and the next boot gets a new one.
+        faceIDLink?.guestDidStop()
+        faceIDLink?.guestWillStart()
         speech?.guestDidStop()
         speech?.guestWillStart()
         cancelSpeechDefaultWrite()
@@ -1852,20 +2031,17 @@ final class LiveRuntime: RuntimeDriver {
         runActive = false
         inputRunReady = false
         endClipboard()
+        endFaceID()
+        endAndroidTurn()
         speech?.end()
         speech = nil
         cancelSpeechDefaultWrite()
         stylus?.release()
         shuttingDown = false
+        bootCompletionHeld = false
+        bootReadyHeld = false
         spaceAlertOpen = false
         motion.stop()
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        // The last report, from what the run still holds: before the Bluetooth ends.
-        bluetoothReportConsole.end()
-        #endif
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.end()
-        #endif
         updateGuestRotation()
         updateSpaceWatch()
         updateThermal()
@@ -1892,7 +2068,9 @@ final class LiveRuntime: RuntimeDriver {
         // power-off is a completed one (`lastCompleted`); the pending update it
         // may have started ended when the start booted.
         if result == 0, reachedBootCompleted {
-            do { try storage.completeRun() } catch { print("Andarium: the guest's record was not updated: \(error.localizedDescription)") }
+            do { try storage.completeRun() } catch {
+                print("Andarium: the guest's record was not updated: \(error.localizedDescription)")
+            }
         }
         let uptime = runStartedAt.map { Int(Date().timeIntervalSince($0)) }
         runStartedAt = nil
@@ -1902,20 +2080,63 @@ final class LiveRuntime: RuntimeDriver {
         let stopped = userStopped
         userStopped = false
         model?.runEnded(
-            Self.runEnd(result: result, memoryMiB: runMemoryMiB, stoppedByUser: stopped), uptimeSeconds: uptime)
+            Self.runEnd(
+                result: result, memoryMiB: runMemoryMiB, stoppedByUser: stopped,
+                boot: model?.bootTracker.milestone ?? .starting),
+            uptimeSeconds: uptime)
     }
 
     /// How a run that returned `result` ended, as the screens tell it.
-    /// `memoryMiB` is the size the run asked for. The runtime says the host
-    /// would not give the guest's memory with a result of its own: the run
-    /// never started its kernel, and a smaller size is what starts. A bare
-    /// out-of-memory status of the library (-2) is not that.
-    static func runEnd(result: Int32, memoryMiB: Int, stoppedByUser: Bool) -> RunEnd {
+    /// `memoryMiB` is the size the run asked for, and `boot` how far the last
+    /// boot got. The runtime says the host would not give the guest's memory
+    /// with a result of its own: the run never started its kernel, and a
+    /// smaller size is what starts. A bare out-of-memory status of the library
+    /// (-2) is not that.
+    static func runEnd(result: Int32, memoryMiB: Int, stoppedByUser: Bool, boot: BootMilestone) -> RunEnd {
         RunEnd(
             result: result,
             restartedInALoop: result == Int32(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP),
+            startFailure: startFailure(result: result),
             stoppedByUser: stoppedByUser,
-            memoryRefusedMiB: result == Int32(KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED) ? memoryMiB : nil)
+            memoryRefusedMiB: result == Int32(KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED) ? memoryMiB : nil,
+            cause: startCause(result: result, stoppedByUser: stoppedByUser, boot: boot))
+    }
+
+    /// What the report says of a status that names its own cause, beside the number; nil for any other, which the
+    /// report names by its number alone. The words are for whoever reads a report: the screen's own words come from
+    /// the cause.
+    private static func startFailure(result: Int32) -> String? {
+        let met: String? =
+            switch result {
+            case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE): "no room for the data disk"
+            case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE): "the data disk could not be prepared"
+            case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY): "the cameras leave no graphics memory"
+            case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE): "the root boot image could not be used"
+            case Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED): "the system is missing or damaged"
+            default: nil
+            }
+        return met.map { "\($0): runtime result \(result)" }
+    }
+
+    /// What the start that returned `result` met, where the failure screen says
+    /// something of its own for it.
+    private static func startCause(result: Int32, stoppedByUser: Bool, boot: BootMilestone) -> StartCause? {
+        switch result {
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE): .noSpace
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE): .unpreparedFiles
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY): .cameraMemory
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE): .rootImage
+        case Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED): .damagedApp
+        // The loader refused the kernel, which then never ran: the same status later is the guest's own.
+        case 126 where boot == .starting: .damagedApp
+        // The library's own statuses (UML_EMULATOR_INVALID_ARGUMENT to UML_EMULATOR_RUNTIME_ERROR of
+        // uml/emulator.h, negated): before Android booted they are a start that failed.
+        case -2 where boot != .ready && !stoppedByUser: .outOfMemory
+        case -3 where boot != .ready && !stoppedByUser: .unsupportedSetup
+        case -4 where boot != .ready && !stoppedByUser: .setupFailed
+        case -1 where boot != .ready && !stoppedByUser: .unexplained
+        default: nil
+        }
     }
 
     // MARK: Keys
@@ -1982,7 +2203,6 @@ final class LiveRuntime: RuntimeDriver {
         updateHaptics()
         updateGameControllers()
         updateLocation()
-        updateBluetooth()
         updateKeyboardMouse()
     }
 
@@ -2026,7 +2246,8 @@ final class LiveRuntime: RuntimeDriver {
     /// guest is in front; a sensor is read only while an application in the
     /// guest uses it (`MotionSession`).
     private func updateMotionSensors() {
-        let foreground = normalRun && reachedBootCompleted && active && !holdsGuestStill
+        let foreground =
+            normalRun && reachedBootCompleted && active && !holdsGuestStill
             && rotation.applied == rotationPolicy
         // Where the interface does not turn and the guest owns rotation, Android
         // follows the device's orientation as iOS reports it, which already
@@ -2062,22 +2283,28 @@ final class LiveRuntime: RuntimeDriver {
         // is awake: a resume that has not run yet leaves its input ring disabled,
         // which discards a stroke drawn meanwhile. Going without them lets go of
         // what it held.
-        stylus?.isActive = GuestStylusAdmission(
-            runIsLive: runActive && inputRunReady, applicationIsActive: active, guestIsAwake: pause.guestIsAwake,
-            heldElsewhere: holdsGuestStill || !(model?.guestHasKeys ?? true)
-        ).isOpen
+        stylus?.isActive =
+            GuestStylusAdmission(
+                runIsLive: runActive && inputRunReady, applicationIsActive: active, guestIsAwake: pause.guestIsAwake,
+                heldElsewhere: holdsGuestStill || !(model?.guestHasKeys ?? true)
+            ).isOpen
     }
 
     /// A sheet, an alert, Settings or the share sheet over the guest takes the
     /// keys, and with them the pointer lock the guest's capture asked for.
+    /// A cover that leaves the keys to the guest (the busy overlay, the low-space screen, the screen reader's
+    /// card) still hides the picture.
     private func observeOverlay() {
         guard let model else { return }
         withObservationTracking {
             _ = model.guestHasKeys
+            _ = model.guestPictureUncovered
         } onChange: {
             Task { @MainActor in
                 guard self.model != nil else { return }
                 self.updateKeyboardMouse()
+                // What a person was asked cannot be seen under the cover: the request is over.
+                if self.model?.guestPictureUncovered == false { self.faceIDLink?.presentationLost() }
                 self.observeOverlay()
             }
         }
@@ -2134,12 +2361,32 @@ final class LiveRuntime: RuntimeDriver {
 
     // MARK: Game controllers
 
+    private func makeGameControllers() -> GameControllers {
+        let controllers = GameControllers(player: hapticPlayer, engines: controllerEngines)
+        controllers.onControllerKindsChanged { [weak self] kinds in
+            MainActor.assumeIsolated { self?.guideButtonControllersChanged(kinds) }
+        }
+        return controllers
+    }
+
+    /// The Guide button notice, made when a controller first shows, which is after this launch's virtual machine
+    /// is chosen: each is told on its own.
+    private func guideButtonControllersChanged(_ kinds: [GamepadControllerKind]) {
+        guard let model else { return }
+        if model.guideButtonNotice == nil, !kinds.isEmpty {
+            model.guideButtonNotice = .system(scope: model.machines?.inUse?.id.rawValue)
+        }
+        model.guideButtonNotice?.controllersChanged(kinds)
+    }
+
     /// The game controllers are the guest's while a normal run is in front and
     /// holds the guest running, and are looked for from the run's start to its
     /// end. The guest's relay starts early, so the connection is made at once.
     private func updateGameControllers() {
         gameControllers.update(
             running: normalRun, booted: reachedBootCompleted, foreground: active && !holdsGuestStill)
+        // The person may have been to Settings.
+        if active { model?.guideButtonNotice?.refresh() }
     }
 
     // MARK: Location
@@ -2162,14 +2409,16 @@ final class LiveRuntime: RuntimeDriver {
         guard speechOffered else { return }
         let bridge = makeSpeech()
         speech = bridge
+        bridge.attach(hint: SpeechUseHint(files: InstanceFiles(directory: storage.locations.directory)))
         bridge.setAskable(pause.guestCanBeAsked)
         bridge.guestWillStart()
     }
 
     func observeSpeechCheck(appVersion: String) {
         guard speechOffered, speechCheck == nil else { return }
-        let check = SpeechCheckRunner(version: SpeechSilentCheck.Version(
-            app: appVersion, os: ProcessInfo.processInfo.operatingSystemVersionString))
+        let check = SpeechCheckRunner(
+            version: SpeechSilentCheck.Version(
+                app: appVersion, os: ProcessInfo.processInfo.operatingSystemVersionString))
         speechCheck = check
         check.observeThermalChanges { [weak self] in self?.updateSpeechCheck() }
         observeSpeechHome()
@@ -2186,33 +2435,46 @@ final class LiveRuntime: RuntimeDriver {
 
     private func updateSpeechCheck() {
         guard let speechCheck else { return }
-        speechCheck.update(home: model?.phase == .home, runActive: runActive,
-                           foreground: active, thermal: ThermalSource.current())
+        speechCheck.update(
+            home: model?.phase == .home, runActive: runActive,
+            foreground: active, thermal: ThermalSource.current())
     }
 
+    private var speechCheckPassed: Bool {
+        #if DEBUG
+        if let speechCheckPassedOverride { return speechCheckPassedOverride }
+        #endif
+        return speechCheck?.passed == true
+    }
+
+    /// Sends the default speech engine where it is owed and Android can be asked: at a boot's end, and again at a
+    /// return to the front, when the guest can be asked again and when the screen about space goes, all within
+    /// `SpeechDefaultWrite.attemptWindow` of the boot's end.
     private func writeSpeechDefaultIfEligible() {
-        guard SpeechDefaultWrite.enabled, speechOffered, speechCheck?.passed == true,
-              normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
-              speechDefaultWriteTask == nil else { return }
+        guard speechOffered, speechCheckPassed,
+            normalRun, runActive, reachedBootCompleted, pause.guestCanBeAsked,
+            speechDefaultWriteTask == nil
+        else { return }
         let boot = runMark
         speechDefaultWriteTask = Task { [weak self] in
             guard let self, !Task.isCancelled, self.runMark == boot else { return }
             defer { if self.runMark == boot { self.speechDefaultWriteTask = nil } }
-            await self.applySpeechDefault(passed: true, enabled: SpeechDefaultWrite.enabled)
+            await self.applySpeechDefault(passed: true)
         }
     }
 
-    func applySpeechDefault(passed: Bool, enabled: Bool) async {
-        guard speechOffered, enabled, passed, normalRun, runActive, reachedBootCompleted else { return }
+    func applySpeechDefault(passed: Bool) async {
+        guard speechOffered, passed, normalRun, runActive, reachedBootCompleted else { return }
         let writer = speechDefaultWriter ?? SpeechDefaultWriter()
         speechDefaultWriter = writer
         let boot = runMark
         await writer.apply(
-            in: storage.locations.directory, offered: speechOffered, passed: passed, enabled: enabled,
+            in: InstanceFiles(directory: storage.locations.directory), offered: speechOffered, passed: passed,
             canAskGuest: {
                 self.runMark == boot && self.runActive && self.pause.guestCanBeAsked
                     && !self.androidIsGoingDown && !self.holdsGuestStill
-            }, shell: { try await self.runtimeShell($0, limit: $1) })
+                    && self.clock.now - self.bootCompletedAt <= SpeechDefaultWrite.attemptWindow
+            }, shell: { try await self.runtimeShell($0, limit: $1, beforeSend: $2) })
     }
 
     private func cancelSpeechDefaultWrite() {
@@ -2225,10 +2487,10 @@ final class LiveRuntime: RuntimeDriver {
     /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise.
     /// The session offers the Paste control for a copy made on this device. The keyboard's keys go to Android as they
     /// are: the bridge's key gate (`GuestKeyGate`) is not installed.
-    private func beginClipboard(requested: Bool, receivesAndroidCopies: Bool) {
+    private func beginClipboard(requested: Bool, receivesAndroidCopies: Bool, automatic: Bool) {
         endClipboard()
         guard requested else { return }
-        let sync = makeClipboard(receivesAndroidCopies) { [keyboardMouse] usage, pressed in
+        let sync = makeClipboard(receivesAndroidCopies, automatic) { [keyboardMouse] usage, pressed in
             // What Android is to see: not through the gate again.
             keyboardMouse.hardwareKey(usage: usage, pressed: pressed)
         }
@@ -2261,26 +2523,152 @@ final class LiveRuntime: RuntimeDriver {
         clipboard = nil
     }
 
-    // MARK: Bluetooth
+    // MARK: Face ID
 
-    /// Sets the Bluetooth session to what is wanted now: the run's request (fixed at its start), whether a normal run
-    /// goes on and has booted, and whether Andarium is in front and not holding the guest still. A build without
-    /// `ANDARIUM_BLUETOOTH` has none.
-    private func updateBluetooth() {
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.update(running: normalRun, booted: reachedBootCompleted, foreground: active && !holdsGuestStill)
-        #endif
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        bluetoothReportConsole.update(normalRun: normalRun)
-        #endif
+    /// The run begins: its half of the sensor exists when the run asks for the sensor, and the answer is whether it
+    /// does (`biometric` in the product name). The run's consent is what the guest says now, whatever mode the run
+    /// starts in: the runtime leaves the sensor out of every Recovery boot (`kernarium::hostfeatures::forBoot`), and
+    /// the link opens only for a normal boot that was recorded (`reached`), so the normal boot a person reboots into
+    /// from Recovery has the sensor the run asked for.
+    func beginFaceID(for guest: Guest) -> Bool {
+        endFaceID()
+        guard let model, model.faceIDRequested(for: guest), let generations = faceIDGenerations() else {
+            return false
+        }
+        let sync = makeFaceIDLink(
+            model, faceIDMachine, generations, { [weak self] in self?.faceIDSeat.read() },
+            { [weak self] in self?.faceIDSeat.window })
+        faceIDLink = sync
+        model.faceIDChecker = sync
+        model.faceIDRunBegan()
+        attachFaceIDInputs(to: model)
+        // Before Android boots.
+        sync.guestWillStart()
+        sync.setGuestPaused(!pause.guestCanBeAsked)
+        // The run starts with the application in front, which no edge will say again.
+        if active { sync.didBecomeActive() }
+        return true
     }
 
-    #if ANDARIUM_BLUETOOTH
-    func bluetoothReportEntry() -> BugReportArchive.Entry? {
-        guard let guest = model?.guest else { return nil }
-        return bluetooth.reportEntry(switchOn: guest.bluetooth, releaseOffers: bluetoothOffered)
+    /// The run is over: the link, its timer and what a person had before them are gone.
+    func endFaceID() {
+        guard let sync = faceIDLink else { return }
+        sync.stop()
+        detachFaceIDInputs()
+        model?.faceIDChecker = SystemFaceIDCheck()
+        faceIDLink = nil
     }
-    #endif
+
+    /// What answers the control besides a tap: Command-Return on a hardware keyboard (through the display's key gate),
+    /// the Home button of a game controller, and what the control shows of them. Each is the control's only while a
+    /// request can take a tap.
+    private func attachFaceIDInputs(to model: AppModel) {
+        let gate = FaceIDKeyGate(
+            deliver: { [keyboardMouse] usage, pressed in keyboardMouse.hardwareKey(usage: usage, pressed: pressed) },
+            claims: { [weak model] in model?.faceIDTapShown },
+            use: { [weak model] shown in model?.useFaceID(expected: shown) })
+        faceIDKeyGate = gate
+        keyboardMouse.input.gate = gate
+        model.faceID.keyboard = keyboardMouse.keyboardConnected
+        keyboardMouse.keyboardPresenceChanged = { [weak model] present in model?.faceID.keyboard = present }
+        model.faceID.controller = gameControllers.hasControllers
+        gameControllers.onControllersChanged { [weak model] present in
+            MainActor.assumeIsolated { model?.faceID.controller = present }
+        }
+        model.faceIDRequestDidChange = { [weak self] in self?.faceIDRequestChanged() }
+    }
+
+    private func detachFaceIDInputs() {
+        model?.faceIDRequestDidChange = nil
+        keyboardMouse.keyboardPresenceChanged = nil
+        gameControllers.onControllersChanged(nil)
+        gameControllers.claimHome(false)
+        if let gate = faceIDKeyGate {
+            // Nothing the gate held back stays held back, and the keys it lifted are not Android's.
+            gate.gateKeysReleased()
+            if keyboardMouse.input.gate === gate { keyboardMouse.input.gate = nil }
+            faceIDKeyGate = nil
+        }
+        guard let model else { return }
+        model.faceID.keyboard = false
+        model.faceID.controller = false
+    }
+
+    /// A request appeared, changed its stage or went: the Home button of a controller is the control's while it can
+    /// take a tap.
+    private func faceIDRequestChanged() {
+        guard let model, faceIDLink != nil else { return }
+        // The press names the showing that was up when the claim was made, which is the one a person saw when
+        // they pressed: the press runs later on the main queue, after whatever Android sent in between.
+        let shown = model.faceIDTapShown
+        gameControllers.claimHome(shown != nil) { [weak model] in
+            MainActor.assumeIsolated {
+                guard let shown else { return }
+                model?.useFaceID(expected: shown)
+            }
+        }
+    }
+
+    /// This virtual machine's tags end with its Android: the generation they were made under is retired. Where it
+    /// cannot be (the store cannot be opened, the file cannot be removed) the erase does not go on.
+    private func retireFaceIDGeneration() throws {
+        guard let generations = faceIDGenerations(), generations.retire(faceIDMachine) else {
+            throw POSIXError(.EIO)
+        }
+    }
+
+    // MARK: Android's turn
+
+    /// The run begins: its watch on how Android has turned its screen exists, and asks for nothing until Android is
+    /// up (`updateAndroidTurnWatch`).
+    private func beginAndroidTurn() {
+        endAndroidTurn()
+        guard let model else { return }
+        var surroundings = AndroidTurnRunner.Surroundings(
+            stream: { [identity = adbIdentity, clock] opened, line in
+                // A short wait to connect: a guest that cannot be reached is tried again after a pause of the watch's
+                // own, and nothing waits on it.
+                let limit = Duration.seconds(4)
+                try await AdbOperationRunner.run(identity: identity, clock: clock, connectLimit: limit) { session in
+                    try session.run { connection in
+                        try AndroidTurnStream.run(on: connection, opened: opened, line: line)
+                    }
+                }
+            },
+            read: { [weak self] in
+                guard let self,
+                    let result = try? await self.runtimeShell(AndroidDisplayRotation.command, limit: .seconds(3)),
+                    result.exitCode == 0
+                else { return nil }
+                return AndroidDisplayRotation.quarterTurns(in: result.text)
+            })
+        #if DEBUG
+        if let androidTurnSurroundings { surroundings = androidTurnSurroundings }
+        #endif
+        androidTurnRunner = AndroidTurnRunner(surroundings: surroundings) { [weak model] turn in
+            model?.androidTurned(to: turn)
+        }
+        model.androidTurnEnded()
+        updateAndroidTurnWatch()
+    }
+
+    /// The run is over: the stream is closed and the views are upright.
+    private func endAndroidTurn() {
+        guard let runner = androidTurnRunner else { return }
+        runner.end()
+        androidTurnRunner = nil
+        model?.androidTurnEnded()
+    }
+
+    /// What the run wants of the watch (`AndroidTurnWatch.wanted`), asked at every change of what it reads.
+    func updateAndroidTurnWatch() {
+        guard let runner = androidTurnRunner else { return }
+        runner.wish(
+            AndroidTurnWatch.wanted(
+                normalRun: normalRun, androidIsUp: reachedBootCompleted, androidIsGoingDown: androidIsGoingDown,
+                hostTurnsGuest: rotationPolicy != .guest, inBackground: inBackground,
+                guestCanBeAsked: pause.guestCanBeAsked))
+    }
 
     // MARK: Microphone
 
@@ -2310,6 +2698,7 @@ final class LiveRuntime: RuntimeDriver {
         await policy.reclaim(from: reading, shell: AdbGuestShell(operations: operations))
     }
 
+    #if !NO_BACKGROUND_MODES
     /// The freezer of the processes that wait on the held GPU, for the run
     /// that holds it: its shell is the guest's, its readings come off the main
     /// thread from the runtime, and it asks the guest only while the guest can
@@ -2343,13 +2732,16 @@ final class LiveRuntime: RuntimeDriver {
                 var entry = table[index]
                 guard entry.pid != 0 else { return nil }
                 let command = withUnsafeBytes(of: &entry.command) { bytes in
-                    String(decoding: bytes.prefix(Int(KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES) - 1).prefix { $0 != 0 }, as: UTF8.self)
+                    String(
+                        decoding: bytes.prefix(Int(KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES) - 1).prefix { $0 != 0 },
+                        as: UTF8.self)
                 }
                 return GPUWaiter(pid: entry.pid, command: command)
             }
         }
         return GPUWaiterReading(held: reading.held != 0, waiters: waiters)
     }
+    #endif
 
     // MARK: Thermal state
 
@@ -2409,6 +2801,13 @@ final class LiveRuntime: RuntimeDriver {
         updateThermal()
     }
 
+    var androidMediaPlays: Bool { pause.mediaState.sessionPlaysMedia }
+
+    func setAudioOutputMix(_ mix: AudioOutputMix) {
+        let result = kernarium_runtime_loader_set_audio_output_mix(Int32(mix.rawValue))
+        if result != 0 { print("Andarium: guest sound could not be told its mix \(mix) (\(result))") }
+    }
+
     /// Android starts to lower its frame rate: the first time in the run that
     /// the device is hot enough and the HAL has heard of it.
     private func thermalCapStarted() {
@@ -2417,12 +2816,13 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func reportThermalState(_ phase: ConsoleReport.ThermalPhase) {
-        // systemUptime is a required-reason API (system boot time) that
-        // Config/PrivacyInfo.xcprivacy does not declare.
-        print(ConsoleReport.thermal(
-            phase: phase, state: ProcessInfo.processInfo.thermalState,
-            uptime: ProcessInfo.processInfo.systemUptime, heatLimitOn: model?.heatLimitOn ?? true
-        ))
+        // `uptime=` counts awake seconds from the process's first reading of
+        // the clock, not from boot: a reader may only subtract two of them.
+        print(
+            ConsoleReport.thermal(
+                phase: phase, state: ProcessInfo.processInfo.thermalState,
+                uptime: MonotonicClock.suspendingSeconds(), heatLimitOn: model?.heatLimitOn ?? true
+            ))
     }
 
     private func startThermalObservation() {
@@ -2449,16 +2849,16 @@ final class LiveRuntime: RuntimeDriver {
     /// says the space is short for: the person decides what happens to it.
     private var holdsGuestStill: Bool { pause.isPausedForSpace || shuttingDown || spaceAlertOpen }
 
-    /// The space is watched while Android runs a normal start it has booted
-    /// and the guest runs: in front, and behind the screen for its media, for
-    /// the Picture in Picture window, where it writes all the same. Before it
-    /// has booted the start check stands for the
-    /// space, and a guest the application paused for the background or for
-    /// space needs no watching.
+    /// The space is watched while the guest runs a normal start: in front, and
+    /// behind the screen for its media, for the Picture in Picture window,
+    /// where it writes all the same. A boot is watched too: the first one
+    /// writes the most, and a disk that fills before Android is up would hold
+    /// the guest's writes with no word of why. A guest the application paused
+    /// for the background or for space needs no watching.
     nonisolated static func watchesSpace(
-        runActive: Bool, normalRun: Bool, booted: Bool, holdsStill: Bool, phase: PauseController.Phase
+        runActive: Bool, normalRun: Bool, holdsStill: Bool, phase: PauseController.Phase
     ) -> Bool {
-        guard runActive, normalRun, booted, !holdsStill else { return false }
+        guard runActive, normalRun, !holdsStill else { return false }
         switch phase {
         case .foreground, .media, .pictureInPicture: return true
         case .paused: return false
@@ -2467,8 +2867,7 @@ final class LiveRuntime: RuntimeDriver {
 
     private var wantsSpaceWatch: Bool {
         Self.watchesSpace(
-            runActive: runActive, normalRun: normalRun, booted: reachedBootCompleted, holdsStill: holdsGuestStill,
-            phase: pause.phase)
+            runActive: runActive, normalRun: normalRun, holdsStill: holdsGuestStill, phase: pause.phase)
     }
 
     func updateSpaceWatch() {
@@ -2505,7 +2904,8 @@ final class LiveRuntime: RuntimeDriver {
     private func pauseForSpace(freeBytes: UInt64) {
         guard pause.beginSpacePause() else { return }
         background.spacePauseChanged()
-        print("Andarium: the guest is pausing: \(Formats.size(bytes: freeBytes)) of the device's space is free")
+        print(
+            "Andarium: the guest is pausing: \(Formats.size(bytes: freeBytes, in: nil)) of the device's space is free")
         spaceAlertOpen = true
         motion.stop()
         updateGuestRotation()
@@ -2554,7 +2954,7 @@ final class LiveRuntime: RuntimeDriver {
         guard RunSpace.allowsResume(freeBytes: free) else { return false }
         await wakeGuest()
         guard !pause.isPausedForSpace else { return false }
-        print("Andarium: the guest resumes: \(Formats.size(bytes: free)) of the device's space is free")
+        print("Andarium: the guest resumes: \(Formats.size(bytes: free, in: nil)) of the device's space is free")
         background.spacePauseChanged()
         spaceAlertOpen = false
         updateGuestRotation()
@@ -2563,16 +2963,30 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func shutDownAfterSpacePause() async throws {
+        // A run that has ended has nothing to shut down, and `stopGuest` would end the start it takes this for.
+        guard runActive else { return }
         shuttingDown = true
+        // Whether Android was up when the person asked decides the way down: a boot that completes while the
+        // guest wakes is stopped as the boot it was asked to stop, which needs no shell.
+        let androidWasUp = reachedBootCompleted
         await wakeGuest()
+        // The woken guest may have ended on its own meanwhile (`finished` reports that and says why).
+        guard runActive else { return }
         guard !pause.isPausedForSpace else {
             shuttingDown = false
+            takeUpHeldBoot()
             throw AdbFailure(message: String(localized: "Android is still paused."))
         }
         do {
-            let result = try await operations.shell("reboot -p", limit: .seconds(30))
-            if let code = result.exitCode, code != 0 {
-                throw AdbFailure(message: String(localized: "Android refused to power off (\(code))."))
+            if androidWasUp {
+                let result = try await operations.shell("reboot -p", limit: .seconds(30))
+                if let code = result.exitCode, code != 0 {
+                    throw AdbFailure(message: String(localized: "Android refused to power off (\(code))."))
+                }
+            } else {
+                // Android is not up, so there is no shell to ask: the boot is stopped as the person's
+                // Stop stops it, and the run's end says whose choice it was.
+                stopGuest()
             }
             // Android powers off after the command returns, which ends the
             // run; the screen goes with it. Until it has, it is going down.
@@ -2583,6 +2997,7 @@ final class LiveRuntime: RuntimeDriver {
             if runActive { try? await waitForRunToEnd(.seconds(5)) }
             guard runActive else { return }
             shuttingDown = false
+            takeUpHeldBoot()
             spaceAlertOpen = false
             updateGuestRotation()
             updateSpaceWatch()
@@ -2602,6 +3017,9 @@ final class LiveRuntime: RuntimeDriver {
 
     /// Wakes the guest the pause holds and returns once it is back.
     private func wakeGuest() async {
+        #if DEBUG
+        if let wakeGuestOverride { return await wakeGuestOverride() }
+        #endif
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             if !pause.resumeFromSpacePause(finished: { continuation.resume() }) { continuation.resume() }
         }
@@ -2611,40 +3029,68 @@ final class LiveRuntime: RuntimeDriver {
 
     private func observeLifecycle() {
         let edges: [(Notification.Name, @MainActor (LiveRuntime) -> Void)] = [
-            (UIApplication.willResignActiveNotification, {
-                // First: the rotation and keyboard updates below let go of the keys through the gate, which runs the
-                // clipboard's due work, and nothing may be written to the pasteboard once the application is inactive.
-                $0.clipboard?.willResignActive()
-                print(ConsoleReport.application(active: false))
-                $0.active = false
-                $0.speechCheck?.cancel()
-                $0.model?.applicationActive = false
-                $0.stylus?.release()
-                $0.motion.stop()
-                $0.updateGuestRotation()
-                $0.pause.willResignActive()
-            }),
-            (UIApplication.didEnterBackgroundNotification, {
-                // The output's state as it is now, which the edge decides by.
-                $0.media.audio?.sync()
-                $0.stylus?.release()
-                $0.pause.didEnterBackground()
-                $0.holdStartClock()
-                $0.updateSpaceWatch()
-            }),
-            (UIApplication.willEnterForegroundNotification, {
-                $0.pause.willEnterForeground()
-                $0.releaseStartClock()
-                $0.updateSpaceWatch()
-            }),
+            (
+                UIApplication.willResignActiveNotification,
+                {
+                    // First: the rotation and keyboard updates below let go of the keys through the gate, which runs the
+                    // clipboard's due work, and nothing may be written to the pasteboard once the application is inactive.
+                    $0.clipboard?.willResignActive()
+                    $0.faceIDLink?.willResignActive()
+                    print(ConsoleReport.application(active: false))
+                    $0.active = false
+                    $0.speechCheck?.cancel()
+                    $0.model?.applicationActive = false
+                    $0.stylus?.release()
+                    $0.motion.stop()
+                    $0.updateGuestRotation()
+                    $0.pause.willResignActive()
+                    // A finger on one of Andarium's views does not end with a touch event now.
+                    $0.model?.ownTouchesLost()
+                }
+            ),
+            (
+                UIApplication.didEnterBackgroundNotification,
+                {
+                    // Whatever keeps the guest running meanwhile (a call, audio, a window), a request a person was
+                    // asked is over, and so is an iOS question that was for it.
+                    $0.clipboard?.didEnterBackground()
+                    $0.faceIDLink?.presentationLost()
+                    #if !NO_BACKGROUND_MODES
+                    // The output's state as it is now, which the edge decides by.
+                    $0.media.audio?.sync()
+                    #endif
+                    $0.stylus?.release()
+                    $0.model?.localDiscoveryEnteredBackground()
+                    $0.pause.didEnterBackground()
+                    $0.inBackground = true
+                    $0.updateAndroidTurnWatch()
+                    $0.holdStartClock()
+                    $0.updateSpaceWatch()
+                }
+            ),
+            (
+                UIApplication.willEnterForegroundNotification,
+                {
+                    $0.pause.willEnterForeground()
+                    $0.inBackground = false
+                    $0.updateAndroidTurnWatch()
+                    $0.releaseStartClock()
+                    $0.updateSpaceWatch()
+                }
+            ),
             (UIApplication.willTerminateNotification, { $0.pause.willTerminate() }),
             // A guest kept running behind its screen is what iOS ends first
             // when memory runs short: what it wrote is on disk before.
-            (UIApplication.didReceiveMemoryWarningNotification, {
-                $0.speechCheck?.cancel()
-                $0.speech?.memoryWarning()
-                $0.memoryWarning()
-            }),
+            (
+                UIApplication.didReceiveMemoryWarningNotification,
+                {
+                    $0.speechCheck?.cancel()
+                    $0.speech?.memoryWarning()
+                    #if !NO_BACKGROUND_MODES
+                    $0.memoryWarning()
+                    #endif
+                }
+            ),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
             // The wall clock was set: what the location session judged by it
             // is in doubt (`LocationSession.clockChanged`).
@@ -2654,6 +3100,24 @@ final class LiveRuntime: RuntimeDriver {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     if let self { edge(self) }
+                }
+            }
+        }
+        // The scene's own edges and the window's key state, for the scene and the window the guest's picture is
+        // in: the scene may go inactive or active before or after the application, and a window that is no
+        // longer the key one is no place for a person to act (`FaceIDWindow.acts`).
+        let seat: [(Notification.Name, @MainActor (LiveRuntime) -> Void)] = [
+            (UIScene.willDeactivateNotification, { $0.faceIDLink?.willResignActive() }),
+            (UIScene.didActivateNotification, { $0.faceIDLink?.didBecomeActive() }),
+            (UIWindow.didResignKeyNotification, { $0.faceIDLink?.presentationMayHaveChanged() }),
+            (UIWindow.didBecomeKeyNotification, { $0.faceIDLink?.presentationMayHaveChanged() }),
+        ]
+        observers += seat.map { name, edge in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let scene = (note.object as? UIScene) ?? (note.object as? UIWindow)?.windowScene
+                    if self.faceIDSeat.isTheScene(scene) { edge(self) }
                 }
             }
         }
@@ -2680,6 +3144,8 @@ final class LiveRuntime: RuntimeDriver {
         // Whether the guest is awake is the pause's to say, after its edges.
         updateKeyboardMouse()
         clipboard?.didBecomeActive()
+        faceIDLink?.didBecomeActive()
+        model.refreshFaceIDAvailability()
         updateSpeechCheck()
         writeSpeechDefaultIfEligible()
         let free = freeSpace()
@@ -2689,7 +3155,6 @@ final class LiveRuntime: RuntimeDriver {
         if model.spacePause != nil { model.spacePause?.freeBytes = free }
         model.microphone?.refresh()
         model.camera?.refresh()
-        model.bluetooth?.refresh()
     }
 
     private func observeRotationPolicy() {
@@ -2700,6 +3165,7 @@ final class LiveRuntime: RuntimeDriver {
             Task { @MainActor in
                 guard self.model != nil else { return }
                 self.updateGuestRotation()
+                self.updateAndroidTurnWatch()
                 self.observeRotationPolicy()
             }
         }
@@ -2724,17 +3190,27 @@ final class LivePauseEffects: PauseEffects {
     var launchHold: LaunchHold?
     /// The runtime's write-back (false) or quiesce (true) of the guest.
     private let settleCall: @Sendable (Bool) -> GuestSettle
+    /// The host's GPU and video work settled for the termination, with the
+    /// time the edge's wait leaves, after the guest was quiesced for it.
+    private let hostSettleCall: @Sendable (DispatchTime?) -> Int32
+
+    /// The reason of the quiesce that precedes the process's end.
+    static let terminatingReason = "terminating"
 
     init(
         bound: GuestGPUHoldBound = GuestGPUHoldBound(),
         owner: GuestRunOwner = GuestRunOwner(),
         gpuHold: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_set_gpu_hold($0) },
-        settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() }
+        settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() },
+        hostSettleCall: @escaping @Sendable (DispatchTime?) -> Int32 = {
+            GuestSettle.settleHostForTermination(until: $0)
+        }
     ) {
         self.bound = bound
         self.owner = owner
         self.gpuHold = gpuHold
         self.settleCall = settleCall
+        self.hostSettleCall = hostSettleCall
     }
 
     func holdGuestGPU() {
@@ -2823,6 +3299,14 @@ final class LivePauseEffects: PauseEffects {
         }
     }
 
+    /// Settles the host's GPU and video work for the termination of a guest
+    /// that is suspended already, paused for space or in the background: its
+    /// storage is written back, and a quiesce would write its RAM to a device
+    /// that may be short of space.
+    func settleHostForTermination(until deadline: DispatchTime?) {
+        settle(reason: Self.terminatingReason, quiesce: false, hostOnly: true, until: deadline)
+    }
+
     /// Set by the runtime that owns this: where the guest's statistics come
     /// from, on their own queue.
     var statistics: (@MainActor () async -> StatsSample?)?
@@ -2833,21 +3317,31 @@ final class LivePauseEffects: PauseEffects {
 
     /// Writes the guest's storage back, and suspends the guest when asked,
     /// under an assertion that keeps the process scheduled until it is done.
-    private func settle(reason: String, quiesce: Bool, until deadline: DispatchTime?, ownedBy run: Int? = nil) {
+    private func settle(
+        reason: String, quiesce: Bool, hostOnly: Bool = false, until deadline: DispatchTime?, ownedBy run: Int? = nil
+    ) {
         let assertion = PauseTaskAssertion(named: "guest-sync")
         let finished = DispatchSemaphore(value: 0)
         let owner = owner
         let call = settleCall
+        let hostSettle = hostSettleCall
+        let terminating = hostOnly || (quiesce && reason == Self.terminatingReason)
         queue.async {
             if let run, !owner.owns(run) {
                 finished.signal()
                 Task { @MainActor in assertion.end() }
                 return
             }
-            let settle = call(quiesce)
+            let settle = hostOnly ? nil : call(quiesce)
+            // The process ends after this: what the host's GPU and video work
+            // holds is settled while the edge still waits.
+            let host = terminating ? hostSettle(deadline) : nil
             finished.signal()
             Task { @MainActor in
-                print("Andarium: " + settle.logLine(reason: reason))
+                if let settle { print("Andarium: " + settle.logLine(reason: reason)) }
+                if let host {
+                    print("Andarium: the host's GPU and video work settled on \(reason) (\(host))")
+                }
                 assertion.end()
             }
         }
@@ -2916,7 +3410,11 @@ extension LiveRuntime: SnapshotDriver {
             // A cancellation reaches the measure, which stops between two
             // files and answers unmeasured.
             let reading = Task.detached(priority: .utility) { storage.snapshotListing(measured: measured && !quick) }
-            var listing = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
+            var listing = await withTaskCancellationHandler {
+                await reading.value
+            } onCancel: {
+                reading.cancel()
+            }
             // An operation that started or finished while this one read makes
             // it older than the files: read again.
             guard quick || (snapshotOperation == nil && !storageBusy && snapshotRevision == revision) else { continue }

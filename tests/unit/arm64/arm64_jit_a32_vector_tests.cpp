@@ -4,7 +4,9 @@
  * guest's FPCR and an Advanced SIMD one under the Standard FPSCR value, across
  * a conditional arm, a direct branch (a chained block), an exit and the
  * executor's own re-entry, which leave the host FPCR as it is. The
- * cumulative saturation flag. The vector memory forms: that they stay out of
+ * cumulative saturation flag, and Advanced SIMD floating point after a
+ * saturating instruction that follows an exit, on either engine in turn
+ * over one CpuState. The vector memory forms: that they stay out of
  * the semantic library on an ordinary access, and take it, with its data and
  * its faults, on a page crossing, a misalignment and an unmapped page. The
  * words were assembled with LLVM MC at authoring time.
@@ -422,6 +424,95 @@ void saturation_flag() {
   require(result.reason == ExitReason::system_call);
   require(cpu.registers[0] == fpscr_qc);
   require((cpu.fpsr & fpscr_qc) != 0U);
+}
+
+/* A saturating Advanced SIMD instruction needs the native environment only
+ * for QC in the host FPSR, so after an exit it activates the environment
+ * under the guest's FPCR, and CpuState::a32_fp_standard says so whatever an
+ * earlier run left in it. Advanced SIMD floating point that follows it, in a
+ * run that begins at the saturating instruction, still runs under the
+ * Standard value (it flushes a denormal, makes a NaN the default one and
+ * raises the flags that go with it) and a VFP instruction after that keeps
+ * the guest's FPCR. The earlier run of Advanced SIMD floating point and this
+ * one are on the JIT or on the gadget engine in each combination, over one
+ * CpuState, as a thread that has both engines runs them. */
+void a_saturating_instruction_after_an_exit_keeps_neon_float_standard() {
+  // Not a guarded one (a guarded VADD, VMAX and the like return to the
+  // guest's FPCR when their operands need the Standard value), so the first
+  // run ends with the Standard value native and recorded.
+  constexpr std::uint32_t neon_first = 0xf201'0e02U;  // vceq.f32 d0, d1, d2
+  constexpr std::uint32_t vqadd = 0xf20a'901bU;       // vqadd.s8 d9, d10, d11
+  constexpr std::uint32_t vqabs = 0xf3b0'970bU;       // vqabs.s8 d9, d11
+  constexpr std::uint32_t vfp_add_s8 = 0xee31'4a02U;  // vadd.f32 s8, s2, s4
+  struct Case {
+    std::uint32_t word;
+    std::uint32_t n, m;
+    std::uint32_t result;
+    std::uint32_t flags; // IDC and IOC of FPSR
+  };
+  // Under the guest's FPCR (no flush, no default NaN) each gives the other
+  // result and raises no flag.
+  const Case cases[] = {
+      {0xf204'3d05U, 0x0000'0001U, 0x0000'0001U, 0x0000'0000U, 0x80}, // vadd.f32 d3, d4, d5
+      {0xf204'3d05U, 0x7fc0'1234U, 0x3f80'0000U, 0x7fc0'0000U, 0},
+      {0xf304'3d15U, 0x0000'0001U, 0x3f80'0000U, 0x0000'0000U, 0x80}, // vmul.f32
+      {0xf204'3d15U, 0x0000'0001U, 0x3f80'0000U, 0x0000'0000U, 0x80}, // vmla.f32
+      {0xf204'3e05U, 0x0000'0001U, 0x0000'0000U, 0xffff'ffffU, 0x80}, // vceq.f32
+      {0xf204'3f05U, 0x7fc0'1234U, 0x3f80'0000U, 0x7fc0'0000U, 0},    // vmax.f32
+  };
+  auto gadgets = ::uml::cpu::make_cpu_engine(::uml::cpu::EngineKind::gadgets);
+  require(gadgets != nullptr);
+  unsigned long generation = 0x1a32'0e00;
+  unsigned failures = 0;
+  for (const auto &item : cases) {
+    for (const auto saturating : {vqadd, vqabs}) {
+      Fixture fixture{generation++};
+      fixture.code32(0, {neon_first, arm_svc, saturating, item.word,
+                         vfp_add_s8, arm_svc});
+      // Which engine ran the first run (when there was one) and which the
+      // second: 0 none, 1 the JIT, 2 the gadget engine.
+      for (const unsigned first : {0U, 1U, 2U}) {
+        for (const unsigned second : {1U, 2U}) {
+          auto cpu = Fixture::task(false);
+          set_half64(cpu, 0, 1, 0x0000'0001'0000'0001ULL);                 // d1
+          set_half64(cpu, 1, 0, 0x0000'0001'0000'0001ULL);                 // d2
+          set_half64(cpu, 2, 0, std::uint64_t{item.n} << 32 | item.n);     // d4
+          set_half64(cpu, 2, 1, std::uint64_t{item.m} << 32 | item.m);     // d5
+          set_half64(cpu, 5, 0, 0x7f7f'7f7f'7f7f'7f7fULL);                 // d10
+          set_half64(cpu, 5, 1, 0x8081'0101'0101'0101ULL);                 // d11
+          if (first != 0U) {
+            const auto result = first == 1U ? fixture.run(cpu)
+                                            : fixture.run_on(*gadgets, cpu);
+            require(result.reason == ExitReason::system_call);
+            cpu.fpsr = 0; // the flush of the first run's sum is its own flag
+          }
+          cpu.pc = key::a32_key(code_base + 8);
+          const auto result = second == 1U ? fixture.run(cpu)
+                                           : fixture.run_on(*gadgets, cpu);
+          require(result.reason == ExitReason::system_call);
+          const std::uint64_t d3 = half64(cpu, 1, 1);
+          // S8, the low word of D4, kept its denormal: 1 + 1.
+          const bool vfp_kept = lane32(cpu, 2, 0) == 2U;
+          const bool right =
+              d3 == (std::uint64_t{item.result} << 32 | item.result) &&
+              (cpu.fpsr & 0x9fU) == item.flags && (cpu.fpsr & fpscr_qc) != 0U &&
+              vfp_kept;
+          if (!right) {
+            std::fprintf(stderr,
+                         "%s then %s: %08x on %08x and %08x after %08x gave "
+                         "%016llx, fpsr %08x, VFP %s\n",
+                         first == 0U ? "nothing" : first == 1U ? "jit" : "gadgets",
+                         second == 1U ? "jit" : "gadgets", item.word, item.n,
+                         item.m, saturating,
+                         static_cast<unsigned long long>(d3), cpu.fpsr,
+                         vfp_kept ? "kept" : "flushed");
+            ++failures;
+          }
+        }
+      }
+    }
+  }
+  require(failures == 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2139,6 +2230,7 @@ int main(int argc, char **argv) {
     minmax_between_modes();
     float_arithmetic_between_modes();
     saturation_flag();
+    a_saturating_instruction_after_an_exit_keeps_neon_float_standard();
     vector_memory_stays_inline();
     vector_memory_across_a_page();
     vector_load_across_a_page();

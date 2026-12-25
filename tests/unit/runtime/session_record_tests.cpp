@@ -5,7 +5,9 @@
  * finds, and the record file through a session's begin, its first end, a
  * kernel crash and an exit() of the process, which runs in a child.
  */
+#include "platform/audio_figures.hpp"
 #include "platform/jit_link_figures.hpp"
+#include "platform/x86_jit_figures.hpp"
 #include "session_record.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
@@ -13,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,6 +84,8 @@ void test_names()
 		"process-exit");
 	require(uml::runtime::session_end_name(SessionEnd::host_fault) ==
 		"host-fault");
+	require(uml::runtime::session_end_name(SessionEnd::restart_loop) ==
+		"restart-loop");
 }
 
 void test_console_descriptors()
@@ -810,15 +815,6 @@ const std::string made_up_key =
 const std::string made_up_serial = "TESTSERIAL0123";
 const std::string made_up_zone = "Test/Nowhere";
 const std::string made_up_address = "02:ab:cd:00:11:22";
-/* The Bluetooth controller's address, as the installation's identity makes it
- * (locally administered, unicast). The runtime puts it on no kernel argument,
- * so no session learns it, and the record takes it out as any hardware address
- * by its shape. The salt the controller derives its peers' addresses from is
- * known to the application alone: no kernel argument, no host message and no
- * guest text carries it, so the record must hold none of it either. */
-const std::string made_up_bluetooth_address = "0a:51:62:73:84:95";
-const std::string made_up_bluetooth_salt =
-	"3b9f0a41c67d52e8a1904cf7be2358d6f01a7c34e9b8d5026ac1f7e38b4d9065";
 
 /* The kernel arguments through which the runtime states them. */
 std::vector<std::string> identity_arguments()
@@ -845,8 +841,36 @@ void require_no_identity(const std::string &record, const std::string &where)
 	require_no_part_of(record, made_up_serial, where);
 	require_no_part_of(record, made_up_zone, where);
 	require_no_part_of(record, made_up_address, where);
-	require_no_part_of(record, made_up_bluetooth_address, where);
-	require_no_part_of(record, made_up_bluetooth_salt, where);
+}
+
+/* The language a new guest is given says what the person speaks: the record
+ * keeps that it was given and not which. */
+void test_the_record_keeps_no_language()
+{
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	const std::vector<std::string> arguments{
+		"quiet", "androidboot.kernarium.language=zh-Hans-CN"};
+	require(uml::runtime::begin_session_record(path, arguments));
+	const std::string lines[] = {
+		"Kernel command line: quiet androidboot.kernarium.language=zh-Hans-CN"
+		" androidboot.hardware=test\n",
+		"unrelated: zh-Hans-CN is a tag, and so is ja\n",
+	};
+	for (const std::string &line : lines)
+		(void)uml::runtime::kernel_write(STDERR_FILENO, line.data(),
+			line.size());
+	uml::runtime::end_session_record(SessionEnd::kernel_exit, 143, "exit");
+	const std::string record = read_file(path);
+	require(has(record, "Kernel command line: quiet "
+			    "androidboot.kernarium.language=<language> "
+			    "androidboot.hardware=test\n"),
+		"the language was not masked: " + record);
+	/* What is no assignment of it stays. */
+	require(has(record, "unrelated: zh-Hans-CN is a tag, and so is ja\n"),
+		"the record masked what is no language assignment: " + record);
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
 }
 
 /* The kernel echoes its command line, which carries the guest's serial
@@ -869,12 +893,6 @@ void test_the_record_keeps_no_identity_values()
 		"[ro.serialno]: [" + made_up_serial + "]\n",
 		"[persist.sys.timezone]: [" + made_up_zone + "]\n",
 		"eth0: link up, address " + made_up_address + "\n",
-		"bluetooth: controller " + made_up_bluetooth_address + " up\n",
-		/* The runtime's own messages about the installation's Bluetooth
-		 * values: constant text, which no value is part of. */
-		"Kernarium: made the installation's Bluetooth values\n",
-		"Kernarium: the Bluetooth values cannot be kept; this start uses "
-		"values it will not keep\n",
 		"unrelated: 05:04:50 dead:beef::1 12:34:56 serial OTHERSERIAL99 "
 		"zone Other/Elsewhere\n",
 		"the last: " + made_up_key,
@@ -894,10 +912,6 @@ void test_the_record_keeps_no_identity_values()
 		has(record, "[ro.serialno]: [<masked>]\n") &&
 		has(record, "[persist.sys.timezone]: [<time zone>]\n") &&
 		has(record, "eth0: link up, address <address>\n") &&
-		has(record, "bluetooth: controller <address> up\n") &&
-		has(record, "Kernarium: made the installation's Bluetooth values\n") &&
-		has(record, "Kernarium: the Bluetooth values cannot be kept; this "
-			    "start uses values it will not keep\n") &&
 		has(record, "the last: <masked>"),
 		"the output was not kept with its values masked: " + record);
 	/* What is not an identity value stays: a time of day, an IPv6 address,
@@ -1383,9 +1397,10 @@ std::vector<std::vector<std::string>> history_rows(const std::string &slot)
 
 /* A row's figures from the span on: span frames gap thermal pressure
  * compressed internal reliefs shed renewals largest cpu vcpu perf mhz
- * energy underruns throttle/raise. */
+ * energy underruns throttle/raise made placed evicted wrapped lost kept
+ * jitms. */
 constexpr std::size_t span_word = 11;
-constexpr std::size_t row_words = span_word + 18;
+constexpr std::size_t row_words = span_word + 25;
 
 std::vector<std::string> run_words(const std::vector<std::string> &row)
 {
@@ -1415,7 +1430,8 @@ void test_memory_terms()
 		has(first, "\nhistory seconds footprint available guest gpu "
 			"graphics cache heaps malloc other span frames gap thermal "
 			"pressure compressed internal reliefs shed renewals largest "
-			"cpu vcpu perf mhz energy underruns throttle/raise\n") &&
+			"cpu vcpu perf mhz energy underruns throttle/raise made "
+			"placed evicted wrapped lost kept jitms\n") &&
 		count_of(first, "\nh ") == 1,
 		"the first checkpoint has no terms: " + first);
 	/* Enough checkpoints to fill both histories, which then stay at their
@@ -1527,7 +1543,10 @@ void script_set(const uml::runtime::RunFigures &figures)
  * has reached, so a checkpoint the background thread adds changes none. Each
  * step flushes 10 frames, the longest gap is 20 ms but at the step
  * `spike_step`, uses 100 ms of CPU on the process and 80 ms on the carriers,
- * 60 ms of it on performance cores, 300 million cycles and 200 million nJ. */
+ * 60 ms of it on performance cores, 300 million cycles and 200 million nJ.
+ * The x86-64 JIT makes 1500 units, places 999 and spends 5 ms on them, and
+ * drops an address space in every fourth step, wraps in every third and loses
+ * one in every seventh. */
 constexpr std::uint64_t spike_step = 25;
 
 uml::runtime::RunFigures stepped_figures(bool) noexcept
@@ -1540,7 +1559,15 @@ uml::runtime::RunFigures stepped_figures(bool) noexcept
 		uml::runtime::RunFigures::largest | uml::runtime::RunFigures::cpu |
 		uml::runtime::RunFigures::carriers | uml::runtime::RunFigures::usage |
 		uml::runtime::RunFigures::cycle_count | uml::runtime::RunFigures::audio |
-		uml::runtime::RunFigures::background;
+		uml::runtime::RunFigures::background | uml::runtime::RunFigures::x86_jit |
+		uml::runtime::RunFigures::x86_jit_time;
+	figures.jit_made = 1500 * step;
+	figures.jit_placed = 999 * step;
+	figures.jit_evicted = step / 4;
+	figures.jit_wrapped = step / 3;
+	figures.jit_lost = step / 7;
+	figures.jit_kept = 1001 * step;
+	figures.jit_timed_ns = 5'000'000ULL * step;
 	figures.audio_underruns = 3 * step;
 	figures.throttle_ns = 40'000'000ULL * step;
 	figures.raise_ns = 25'000'000ULL * step;
@@ -1621,7 +1648,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 1, "the begin wrote no row");
 	require((run_words(rows[0]) == std::vector<std::string>{"-", "-", "1",
 			"0", "12", "5000", "-", "-", "-", "150", "-", "-", "-", "-",
-			"-", "-", "-"}),
+			"-", "-", "-", "-", "-", "-", "-", "-", "-", "-"}),
 		"the first row of a session has no interval to speak of");
 
 	/* The next checkpoint: 120 more frames, the longest gap 45 ms, a state a
@@ -1658,7 +1685,8 @@ void test_run_figures_in_a_row()
 	 * CPU time is 3000 MHz, and 11.8 J. */
 	require((run_words(row) == std::vector<std::string>{"120", "45", "2",
 			"1", "12", "5000", "1", "2", "3", "158", "5900", "5000", "74",
-			"3000", "11800", "7", "3500/2400"}),
+			"3000", "11800", "7", "3500/2400", "-", "-", "-", "-", "-",
+			"-", "-"}),
 		"a row did not say what the run did in its interval");
 
 	/* A source that has nothing to say is "-": here the host's state, the
@@ -1675,7 +1703,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 3 &&
 		(run_words(rows[2]) == std::vector<std::string>{"60", "16", "-",
 			"-", "12", "5000", "-", "-", "-", "-", "2000", "1000", "-",
-			"-", "-", "-", "-"}),
+			"-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"}),
 		"absent sources were not left out of a row");
 
 	/* A counter that fell, as the carriers' time does when one ends, counts
@@ -1763,6 +1791,286 @@ void test_jit_link_line()
 	finish_session(path);
 }
 
+/* The slot's "sound" line says what the host's sound output and audio
+ * session last did, in numbers and the host's words, "-" for what never
+ * happened, and is not there before they did anything. The product's reader
+ * reports what the output noted. */
+void test_sound_line()
+{
+	using F = uml::runtime::RunFigures;
+	using namespace uml::platform;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&scripted_figures);
+	F figures;
+	figures.sources = F::frames;
+	script_set(figures);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	require(!has(slot_of(read_file(path)), "\nsound "),
+		"a reader with nothing to say of the sound wrote its line");
+	const auto line = [&](const F &shown) {
+		script_set(shown);
+		uml::runtime::checkpoint_session_memory();
+		const std::string slot = slot_of(read_file(path));
+		const std::size_t at = slot.find("\nsound ");
+		require(at != std::string::npos, "no sound line");
+		const std::string padded =
+			slot.substr(at + 1, slot.find('\n', at + 1) - at - 1);
+		require(padded.size() + 1 == uml::runtime::session_sound_line_bytes,
+			"the line does not take its bytes: " + padded);
+		return padded.substr(0, padded.find_last_not_of(' ') + 1);
+	};
+	F one;
+	one.sources = F::sound;
+	one.sound_figures.outputs[0] = {SoundOutput::playing, 5};
+	require(line(one) == "sound other-holds - other-heard - asked - "
+			"interrupted - ended - advised - first playing for 5 "
+			"second none for - refused -",
+		"what never happened is not a dash: " + line(one));
+	F all = one;
+	all.sound_figures.askedSeconds = 3;
+	all.sound_figures.otherHeard = true;
+	all.sound_figures.beganSeconds = 17;
+	all.sound_figures.endedSeconds = 2;
+	all.sound_figures.outputs[0] = {SoundOutput::muted, 15};
+	all.sound_figures.outputs[1] = {SoundOutput::stopped, 0};
+	all.sound_figures.call = SoundCall::activate;
+	all.sound_figures.code = 561017449;
+	all.sound_figures.category = SoundCategory::playback;
+	all.sound_figures.mode = SoundMode::standard;
+	all.sound_figures.refusedSeconds = 9;
+	require(line(all) == "sound other-holds 0 other-heard 1 asked 3 "
+			"interrupted 17 ended 2 advised 0 first muted for 15 "
+			"second stopped for 0 refused activate 561017449 "
+			"playback default ago 9",
+		"the line does not say what happened: " + line(all));
+	F wide;
+	wide.sources = F::sound;
+	auto &sound = wide.sound_figures;
+	sound.askedSeconds = sound.beganSeconds = sound.endedSeconds =
+		sound.refusedSeconds = INT32_MAX;
+	sound.otherHolds = sound.resumeAdvised = true;
+	sound.outputs[0] = {SoundOutput::playing, INT32_MAX};
+	sound.outputs[1] = {static_cast<SoundOutput>(250), INT32_MAX};
+	sound.call = SoundCall::deactivate;
+	sound.code = INT32_MIN;
+	sound.category = static_cast<SoundCategory>(250);
+	sound.mode = static_cast<SoundMode>(250);
+	F kinds = one;
+	kinds.sound_figures.outputs[0] = {SoundOutput::interrupted, 4};
+	kinds.sound_figures.outputs[1] = {SoundOutput::waiting, 4};
+	require(line(kinds) == "sound other-holds - other-heard - asked - "
+			"interrupted - ended - advised - first interrupted for 4 "
+			"second waiting for 4 refused -",
+		"a muted stream does not say why: " + line(kinds));
+	require(line(wide) == "sound other-holds 1 other-heard 0 asked 999999 "
+			"interrupted 999999 ended 999999 advised 1 first playing "
+			"for 999999 second other for 999999 refused deactivate "
+			"-2147483648 other other ago 999999",
+		"the widest line is not bounded: " + line(wide));
+
+	/* The product's reader. An end before the last beginning is not that
+	 * interruption's. */
+	const auto pause = [] {
+		std::this_thread::sleep_for(std::chrono::milliseconds{3});
+	};
+	noteInterruptionEnded(true);
+	pause();
+	noteInterruptionBegan();
+	noteOtherAudio(true, false);
+	noteSoundOutput(1, SoundOutput::muted);
+	noteSoundOutput(soundOutputs, SoundOutput::failed);
+	noteRefusedSoundCall(SoundCall::category, -50, SoundCategory::record,
+		SoundMode::chat);
+	auto product = uml::runtime::run_figures(false);
+	require((product.sources & F::sound) != 0 &&
+			product.sound_figures.beganSeconds == 0 &&
+			product.sound_figures.endedSeconds == -1 &&
+			product.sound_figures.otherHolds &&
+			!product.sound_figures.otherHeard &&
+			product.sound_figures.outputs[0].state == SoundOutput::none &&
+			product.sound_figures.outputs[0].seconds == -1 &&
+			product.sound_figures.outputs[1].state == SoundOutput::muted &&
+			product.sound_figures.call == SoundCall::category &&
+			product.sound_figures.code == -50 &&
+			product.sound_figures.category == SoundCategory::record &&
+			product.sound_figures.mode == SoundMode::chat,
+		"the product's reader did not report what was noted");
+	pause();
+	noteInterruptionEnded(true);
+	product = uml::runtime::run_figures(false);
+	require(product.sound_figures.endedSeconds == 0 &&
+			product.sound_figures.resumeAdvised,
+		"the product's reader did not report the end");
+
+	/* The order of the two decides, not the millisecond: a beginning that
+	 * follows an end at once is not over. */
+	for (int turn = 0; turn < 1000; ++turn) {
+		noteInterruptionEnded(false);
+		noteInterruptionBegan();
+		require(soundFigures().endedSeconds == -1,
+			"an end before the last beginning is taken for its end");
+	}
+	finish_session(path);
+}
+
+/* A change of what the sound does is in the record at once: the line is
+ * rewritten in place, and no checkpoint, which would add a history row, is
+ * waited for. */
+void test_sound_line_written_at_the_change()
+{
+	using namespace uml::platform;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&uml::runtime::run_figures);
+	noteSoundOutput(0, SoundOutput::playing);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	const auto says = [&](const char *word) {
+		for (int look = 0; look < 100; ++look) {
+			if (has(slot_of(read_file(path)),
+					std::string(" first ") + word + " for "))
+				return true;
+			std::this_thread::sleep_for(std::chrono::milliseconds{5});
+		}
+		return false;
+	};
+	require(says("playing"), "the session's first slot has no sound line");
+	/* A checkpoint that falls inside a look adds a row: look again. */
+	bool written = false;
+	for (int turn = 0; turn < 3 && !written; ++turn) {
+		const std::size_t rows = history_rows(slot_of(read_file(path))).size();
+		const bool muted = turn % 2 == 0;
+		noteSoundOutput(0, muted ? SoundOutput::muted : SoundOutput::held);
+		written = says(muted ? "muted" : "held") &&
+			history_rows(slot_of(read_file(path))).size() == rows;
+	}
+	require(written, "a change of the sound waited for a checkpoint");
+	finish_session(path);
+}
+
+/* A row says what the x86-64 JIT made and lost in its interval, with the
+ * units in thousands rounded up, the slot says at what sizes, and both say
+ * nothing where the reader has no such JIT. The product's reader reports the
+ * engines' counts too. */
+void test_x86_jit_figures()
+{
+	using F = uml::runtime::RunFigures;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&scripted_figures);
+	F first;
+	first.sources = F::x86_jit | F::x86_jit_time;
+	first.jit_made = 5000;
+	first.jit_placed = 7000;
+	first.jit_evicted = 1;
+	first.jit_wrapped = 2;
+	first.jit_lost = 3;
+	first.jit_timed_ns = 4'000'000'000ULL;
+	first.jit_vcpus = 8;
+	first.jit_spaces = 4;
+	first.jit_pool_kib = 13312;
+	first.jit_store_kib = 86016;
+	first.jit_region_mib = 314;
+	script_set(first);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	auto rows = history_rows(slot_of(read_file(path)));
+	const std::vector<std::string> none(7, "-");
+	const auto jit_words = [&](const std::vector<std::string> &row) {
+		const auto run = run_words(row);
+		return std::vector<std::string>(run.end() - 7, run.end());
+	};
+	require(rows.size() == 1 && jit_words(rows[0]) == none,
+		"the first row has no interval to count in");
+	require(has(slot_of(read_file(path)),
+			"\njit-plan vcpus 8 spaces 4 pool-kib 13312 store-kib 86016 "
+			"region-mib 314\nhistory "),
+		"the slot does not say the run's sizes");
+
+	/* A unit more shows as a thousand, a thousand and one as two. */
+	F second = first;
+	second.jit_made += 1;
+	second.jit_placed += 2000;
+	second.jit_evicted += 3;
+	second.jit_wrapped += 4;
+	second.jit_lost += 5;
+	second.jit_kept += 6000;
+	second.jit_timed_ns += 7'900'000;
+	script_set(second);
+	uml::runtime::checkpoint_session_memory();
+	rows = history_rows(slot_of(read_file(path)));
+	require(rows.size() == 2 && jit_words(rows[1]) ==
+			std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7"},
+		"a row did not say what the JIT did in its interval");
+
+	/* Without a store there is no time, and a run that takes no plan has no
+	 * sizes to say. */
+	F third = second;
+	third.sources = F::x86_jit;
+	third.jit_made += 1001;
+	third.jit_vcpus = 0;
+	script_set(third);
+	uml::runtime::checkpoint_session_memory();
+	rows = history_rows(slot_of(read_file(path)));
+	require(rows.size() == 3 && jit_words(rows[2]) ==
+			std::vector<std::string>{"2", "0", "0", "0", "0", "0", "-"},
+		"a run without a store did not leave only the time out");
+	require(!has(slot_of(read_file(path)), "jit-plan"),
+		"a run without a plan said its sizes");
+
+	F fourth = third;
+	fourth.sources = F::frames;
+	script_set(fourth);
+	uml::runtime::checkpoint_session_memory();
+	rows = history_rows(slot_of(read_file(path)));
+	require(rows.size() == 4 && jit_words(rows[3]) == none,
+		"a reader without the JIT gave its figures");
+
+	/* The product's reader: the engines' counts, the run's plan, and
+	 * nothing once the run has ended. */
+	auto &engine = uml::platform::claimX86JitCounters();
+	const auto before = uml::runtime::run_figures(false);
+	require((before.sources & (F::x86_jit | F::x86_jit_time)) == 0,
+		"no run of the JIT, yet it reported one");
+	uml::platform::beginX86JitRun({2, 4, 1024, 2048, 16});
+	engine.made.fetch_add(10);
+	engine.placed.fetch_add(9);
+	engine.evicted.fetch_add(8);
+	engine.wrapped.fetch_add(7);
+	engine.lost.fetch_add(6);
+	engine.timedNs.fetch_add(5);
+	engine.kept.fetch_add(4);
+	auto after = uml::runtime::run_figures(false);
+	require((after.sources & F::x86_jit) != 0 &&
+			(after.sources & F::x86_jit_time) == 0 &&
+			after.jit_made - before.jit_made == 10 &&
+			after.jit_placed - before.jit_placed == 9 &&
+			after.jit_evicted - before.jit_evicted == 8 &&
+			after.jit_wrapped - before.jit_wrapped == 7 &&
+			after.jit_lost - before.jit_lost == 6 &&
+			after.jit_kept - before.jit_kept == 4 &&
+			after.jit_timed_ns - before.jit_timed_ns == 5 &&
+			after.jit_vcpus == 2 && after.jit_spaces == 4 &&
+			after.jit_pool_kib == 1024 &&
+			after.jit_store_kib == 2048 && after.jit_region_mib == 16,
+		"the product's reader did not report the JIT's counts");
+	uml::platform::noteX86JitTimed();
+	after = uml::runtime::run_figures(false);
+	require((after.sources & F::x86_jit_time) != 0,
+		"the product's reader did not report a timed run");
+	uml::platform::endX86JitRun();
+	after = uml::runtime::run_figures(false);
+	require((after.sources & (F::x86_jit | F::x86_jit_time)) == 0 &&
+			after.jit_vcpus == 0 &&
+			after.jit_made - before.jit_made == 10,
+		"an ended run was still reported, or its totals were lost");
+	finish_session(path);
+}
+
 /* A row of the older history stands for the checkpoints between it and the
  * older row before, and says what the run did in all of them. */
 void test_older_rows_sum_their_window()
@@ -1792,7 +2100,9 @@ void test_older_rows_sum_their_window()
 		const auto run = run_words(rows[n]);
 		require(run[0] == "10" && run[1] == "20" && run[10] == "100" &&
 			run[11] == "80" && run[12] == "60" && run[13] == "3000" &&
-			run[14] == "200" && run[15] == "3" && run[16] == "40/25",
+			run[14] == "200" && run[15] == "3" && run[16] == "40/25" &&
+			run[17] == "2" && run[18] == "1" && run[22] == "2" &&
+			run[23] == "5",
 			"a recent row is not one interval");
 	}
 	/* The older rows are the checkpoints at multiples of the stride that
@@ -1826,7 +2136,12 @@ void test_older_rows_sum_their_window()
 			run[14] == std::to_string(200 * memory_history_older_stride) &&
 			run[15] == std::to_string(3 * memory_history_older_stride) &&
 			run[16] == std::to_string(40 * memory_history_older_stride) +
-				"/" + std::to_string(25 * memory_history_older_stride),
+				"/" + std::to_string(25 * memory_history_older_stride) &&
+			/* 22500 units made, 14985 placed and 15015 pages kept, in
+			 * thousands rounded up, and the sums of the rest. */
+			run[17] == "23" && run[18] == "15" && run[19] == per(4) &&
+			run[20] == per(3) && run[21] == per(7) && run[22] == "16" &&
+			run[23] == std::to_string(5 * memory_history_older_stride),
 			"an older row did not sum its window: " + std::to_string(n) +
 			" " + slot);
 	}
@@ -1852,12 +2167,33 @@ uml::runtime::MemoryTerms huge_terms(bool) noexcept
 	};
 }
 
+/* Terms whose every figure in a row is as wide as a figure gets. */
+uml::runtime::MemoryTerms widest_terms(bool) noexcept
+{
+	constexpr std::uint64_t widest = std::uint64_t{999999} << 20;
+	return {
+		.guest_held = widest, .gpu_budget = widest, .gpu_held = widest,
+		.gpu_age_ms = 3500, .graphics = widest, .media = widest,
+		.cache = widest, .heaps = widest, .malloc_allocated = widest,
+		.malloc_in_use = widest, .internal = widest, .compressed = widest,
+	};
+}
+
 uml::runtime::RunFigures huge_figures(bool) noexcept
 {
 	const std::lock_guard guard{script.lock};
 	const std::uint64_t huge = std::uint64_t{1} << 60;
 	uml::runtime::RunFigures figures;
-	figures.sources = 0x1ff;
+	figures.sources = (uml::runtime::RunFigures::sound << 1) - 1;
+	auto &sound = figures.sound_figures;
+	sound.askedSeconds = sound.beganSeconds = sound.endedSeconds =
+		sound.refusedSeconds = INT32_MAX;
+	for (auto &output : sound.outputs)
+		output = {uml::platform::SoundOutput::playing, INT32_MAX};
+	sound.call = uml::platform::SoundCall::deactivate;
+	sound.code = INT32_MIN;
+	sound.category = uml::platform::SoundCategory::playback;
+	sound.mode = uml::platform::SoundMode::standard;
 	figures.flushes = huge / 1000 * (script.step + 1);
 	figures.longest_gap_ns = huge;
 	figures.thermal = 3;
@@ -1872,44 +2208,65 @@ uml::runtime::RunFigures huge_figures(bool) noexcept
 	figures.cycles = figures.cpu_ns;
 	figures.energy_nj = figures.cpu_ns;
 	figures.audio_underruns = figures.cpu_ns;
+	figures.throttle_ns = figures.cpu_ns;
+	figures.raise_ns = figures.cpu_ns;
+	figures.jit_unlinked_hits = figures.cpu_ns;
+	figures.jit_link_recycles = figures.cpu_ns;
+	figures.jit_made = figures.cpu_ns;
+	figures.jit_placed = figures.cpu_ns;
+	figures.jit_evicted = figures.cpu_ns;
+	figures.jit_wrapped = figures.cpu_ns;
+	figures.jit_lost = figures.cpu_ns;
+	figures.jit_timed_ns = figures.cpu_ns;
+	figures.jit_vcpus = 999999;
+	figures.jit_spaces = 999999;
+	figures.jit_pool_kib = 999999;
+	figures.jit_store_kib = 999999;
+	figures.jit_region_mib = 999999;
 	return figures;
 }
 
 /* A row has a size whatever its figures are, and a history that does not fit
- * the slot loses its oldest rows, never the newest. */
+ * the slot loses its oldest rows, never the newest: with every figure of a row
+ * at its widest, and with terms wider still. */
 void test_rows_never_overflow_the_slot()
 {
-	uml::runtime::reset_session_record();
-	uml::runtime::set_memory_terms_reader(&huge_terms);
-	uml::runtime::set_run_figures_reader(&huge_figures);
-	set_step(0);
-	const std::string path = temporary_record();
-	require(uml::runtime::begin_session_record(path, {}));
-	uml::runtime::end_session_record(SessionEnd::stopped, 0);
-	for (std::uint64_t step = 1; step <= 400; ++step) {
-		set_step(step);
-		uml::runtime::checkpoint_session_memory();
+	for (const auto terms : {&widest_terms, &huge_terms}) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_memory_terms_reader(terms);
+		uml::runtime::set_run_figures_reader(&huge_figures);
+		set_step(0);
+		const std::string path = temporary_record();
+		require(uml::runtime::begin_session_record(path, {}));
+		uml::runtime::end_session_record(SessionEnd::stopped, 0);
+		for (std::uint64_t step = 1; step <= 400; ++step) {
+			set_step(step);
+			uml::runtime::checkpoint_session_memory();
+		}
+		const std::string record = read_file(path);
+		const std::string slot = slot_of(record);
+		const auto rows = history_rows(slot);
+		require(!rows.empty() && slot[slot_bytes - 1] == '\n',
+			"the slot lost its end");
+		const auto &newest = rows.back();
+		require(newest.size() == row_words, "the newest row was cut");
+		/* The newest checkpoint is in the slot, which the seconds of a
+		 * session that ran nothing cannot tell from the one before it:
+		 * the row count shows rows were dropped from the old end. */
+		require(rows.size() < uml::runtime::memory_history_recent +
+				uml::runtime::memory_history_older &&
+			rows.size() >= uml::runtime::memory_history_recent,
+			"the oldest rows were not the ones dropped: " +
+			std::to_string(rows.size()));
+		std::printf("rows kept in the widest case: %zu of %u\n",
+			rows.size(), uml::runtime::memory_history_recent +
+				uml::runtime::memory_history_older);
+		for (const auto &row : rows)
+			require(row.size() == row_words, "a row was cut");
+		require(record.substr(state_offset).starts_with("state ended\n"),
+			"the slot touched the state");
+		finish_session(path);
 	}
-	const std::string record = read_file(path);
-	const std::string slot = slot_of(record);
-	const auto rows = history_rows(slot);
-	require(!rows.empty() && slot[slot_bytes - 1] == '\n',
-		"the slot lost its end");
-	const auto &newest = rows.back();
-	require(newest.size() == row_words, "the newest row was cut");
-	/* The newest checkpoint is in the slot, which the seconds of a session
-	 * that ran nothing cannot tell from the one before it: the row count
-	 * shows rows were dropped from the old end. */
-	require(rows.size() < uml::runtime::memory_history_recent +
-			uml::runtime::memory_history_older &&
-		rows.size() >= uml::runtime::memory_history_recent,
-		"the oldest rows were not the ones dropped: " +
-		std::to_string(rows.size()));
-	for (const auto &row : rows)
-		require(row.size() == row_words, "a row was cut");
-	require(record.substr(state_offset).starts_with("state ended\n"),
-		"the slot touched the state");
-	finish_session(path);
 }
 
 void *crash_on_a_thread(void *)
@@ -1983,6 +2340,307 @@ void test_host_fault()
 	uml::runtime::record_kernel_crash();
 	require(read_file(path).substr(state_offset) == record.substr(state_offset),
 		"a later crash replaced the fault");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* The handler of a fault of the host's own code ends the session record
+ * before the process goes: the signal is the status, and the message says
+ * where it was taken. */
+void test_a_host_signal_ends_the_session()
+{
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	const char output[] = "[ 2.0] a line before the fault\n";
+	(void)uml::runtime::kernel_write(STDERR_FILENO, output,
+		sizeof(output) - 1);
+	uml::runtime::record_host_signal(SIGSEGV, 0x1a2b3c, 0xdead0000beef);
+	const std::string record = read_file(path);
+	require(has(record, "end host-fault\nstatus 11\n") &&
+		has(record, "message signal=11 pc=0x00000000001a2b3c "
+			"address=0x0000dead0000beef\n") &&
+		has(record, "a line before the fault"),
+		"a host signal was recorded wrong: " + record);
+	uml::runtime::record_host_signal(SIGBUS, 1, 2);
+	uml::runtime::record_kernel_crash();
+	require(read_file(path).substr(state_offset) == record.substr(state_offset),
+		"a later fault replaced the first");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+
+	/* The kernel's own report of the fault on a host thread, which names the
+	 * same fault, and the handler's: the first end wins. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	const std::string stopped = read_file(path);
+	uml::runtime::record_host_signal(SIGABRT, 3, 4);
+	require(read_file(path).substr(state_offset) ==
+			stopped.substr(state_offset),
+		"a fault after the session's end replaced the end");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* A guest that kept restarting ended its last session as a restart; the loop
+ * that stops it says so instead, once, and only over that end. */
+void test_a_stopped_restart_loop_replaces_the_restart()
+{
+	const std::string stop_message = "the guest restarted 5 times in a row "
+		"within 15 s of booting; not booting it again";
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	const char output[] = "[ 3.0] the last boot says goodbye\n";
+	(void)uml::runtime::kernel_write(STDERR_FILENO, output,
+		sizeof(output) - 1);
+	/* Running: nothing ended, nothing to replace. */
+	uml::runtime::end_session_restart_loop(-100, stop_message);
+	require(has(read_file(path), "state running\n"),
+		"a loop's stop ended a running session");
+	uml::runtime::end_session_record(SessionEnd::restarted, 0);
+	require(has(read_file(path), "end restarted\nstatus 0\n"),
+		"the restart was recorded wrong");
+	uml::runtime::end_session_restart_loop(-100, stop_message);
+	std::string record = read_file(path);
+	require(has(record, "state ended\nend restart-loop\nstatus -100\n") &&
+		has(record, "message " + stop_message + "\n") &&
+		has(record, "the last boot says goodbye"),
+		"a stopped restart loop was recorded wrong: " + record);
+	uml::runtime::end_session_restart_loop(-1, "something else");
+	require(read_file(path).substr(state_offset) == record.substr(state_offset),
+		"a second stop replaced the first");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+
+	/* Every other end stays: the loop's stop is for a restart only. */
+	for (const auto end : {SessionEnd::powered_off, SessionEnd::stopped,
+		     SessionEnd::failed, SessionEnd::guest_panic,
+		     SessionEnd::kernel_exit}) {
+		require(uml::runtime::begin_session_record(path, {}));
+		uml::runtime::end_session_record(end, 3);
+		const std::string kept = read_file(path);
+		uml::runtime::end_session_restart_loop(-100, stop_message);
+		require(read_file(path).substr(state_offset) ==
+				kept.substr(state_offset),
+			"a stopped restart loop replaced the end " +
+			std::string{uml::runtime::session_end_name(end)});
+		uml::runtime::reset_session_record();
+		unlink(path.c_str());
+	}
+
+	/* The next session is a new one: the old end is not its end. */
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::restarted, 0);
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_restart_loop(-100, stop_message);
+	require(has(read_file(path), "state running\n"),
+		"a stop ended the session that followed the restart");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* The state says why a boot that asked for the JIT runs on gadgets, and says
+ * nothing of a boot that did not ask or got it. */
+void test_the_jit_fallback()
+{
+	using uml::cpu::JitMemoryStatus;
+	const std::string path = temporary_record();
+	const std::pair<JitMemoryStatus, std::string> statuses[]{
+		{JitMemoryStatus::ready, ""},
+		{JitMemoryStatus::unsupported, "unsupported"},
+		{JitMemoryStatus::no_debugger, "no-debugger"},
+		{JitMemoryStatus::failed, "not-prepared"},
+		{JitMemoryStatus::other_settings, "other-settings"},
+	};
+	for (const auto &[status, word] : statuses) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_session_jit_fallback(status);
+		require(uml::runtime::begin_session_record(path, {}));
+		const std::string running = read_file(path);
+		uml::runtime::end_session_record(SessionEnd::powered_off, 0);
+		for (const std::string &record : {running, read_file(path)})
+			require(word.empty() ?
+				!has(record, "jit-fallback") :
+				has(record, "\njit-fallback " + word + "\n"),
+				"the fallback was recorded wrong: " + record);
+	}
+	/* The status of the run before does not outlast a reset. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	require(!has(read_file(path), "jit-fallback"));
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* A host that must not keep what the console printed (an image guest's names
+ * the programs it runs) gets no line of it in any state, nor in the name of
+ * the thread that crashed, whatever ends the session; how it ended and the
+ * host's own words stay. */
+void test_a_console_the_record_does_not_quote()
+{
+	const char output[] = "[ 9.0] SecretTitle.exe[42]: segfault\n"
+		"Darwin UML panic: Attempted to kill SecretTitle.exe\n";
+	const std::string path = temporary_record();
+	const auto begin = [&path](bool reports_boot) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_session_boot_facts(reports_boot, 0);
+		uml::runtime::set_session_console_quoted(false);
+		require(uml::runtime::begin_session_record(path, {}));
+	};
+	const auto print = [](const char *text) {
+		(void)uml::runtime::kernel_write(STDERR_FILENO, text,
+			std::strlen(text));
+	};
+	const auto require_unquoted = [&path](const std::string &end) {
+		const std::string record = read_file(path);
+		require(has(record, "\nend " + end + "\n"),
+			"the end was lost: " + record);
+		require(!has(record, "SecretTitle") &&
+			!has(record, "somegamer") &&
+			!has(record, "kernel-output"),
+			"the console was quoted: " + record);
+		return record;
+	};
+
+	/* A panic keeps its kind and its signal, and none of its text. */
+	begin(false);
+	print(output);
+	pthread_t thread;
+	require(pthread_create(&thread, nullptr, crash_on_a_thread, nullptr) ==
+		0);
+	void *name = nullptr;
+	require(pthread_join(thread, &name) == 0);
+	require(std::string_view{static_cast<const char *>(name)} ==
+		"panic: guest kernel", "the crash report would name the program");
+	require(!has(require_unquoted("guest-panic"), "message "));
+
+	/* The host's own message of a failed end stays. */
+	begin(false);
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::failed, -5,
+		"the loader's reason");
+	require(has(require_unquoted("failed"),
+		"message the loader's reason\n"));
+
+	/* A host fault keeps the registers, which the host wrote. */
+	begin(false);
+	print(output);
+	uml::runtime::record_host_signal(SIGSEGV, 0x1a2b3c, 0x4);
+	require(has(require_unquoted("host-fault"), "message signal=11 pc="));
+
+	/* A host fault read from the output keeps the signal and the registers
+	 * after it, checked as numbers: the ring they are read from holds the
+	 * console too. An empty `kept` expects no message at all. */
+	const auto require_fault = [&](const char *registers, int status,
+					   const std::string &kept) {
+		begin(false);
+		print(output);
+		print(registers);
+		print("Darwin host fault: taken on a host thread which owns no "
+			"virtual CPU; the guest is not the faulting agent\n");
+		const std::string record = require_unquoted("host-fault");
+		require(has(record, "\nstatus " + std::to_string(status) + "\n"),
+			"the fault's signal was lost: " + record);
+		require(kept.empty() ? !has(record, "message ") :
+			has(record, "\nmessage " + kept + "\n"),
+			"the fault was recorded wrong: " + record);
+	};
+	require_fault("Darwin host fault: signal=11 esr=0x92000046 far=0 "
+		"pc=0x1a2b3c sp=0x16f000 lr=0x1a2b00\n", 11,
+		"signal=11 esr=0x92000046 far=0 pc=0x1a2b3c sp=0x16f000 "
+		"lr=0x1a2b00");
+	require_fault("Darwin host fault: signal=11 address=0x4\n", 11,
+		"signal=11 address=0x4");
+	require_fault("Darwin host fault: signal=11 pc=0x1234 SecretTitle.exe "
+		"account=somegamer\n", 11, "signal=11 pc=0x1234");
+	require_fault("Darwin host fault: signal=11 SecretTitle "
+		"account=somegamer\n", 11, "signal=11");
+	require_fault("Darwin host fault: signal=11 pc=SecretTitle\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 pc=0xSecretTitle\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 title=0x12 pc=0x1\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 "
+		"address=0x12345678901234567\n", 11, "signal=11");
+	require_fault("Darwin host fault: signal=11 address=0x\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=1234 pc=0x1\n", 0, "");
+	require_fault("Darwin host fault: signal=SecretTitle\n", 0, "");
+	/* A signal number is decimal, though a register value is hex. */
+	require_fault("Darwin host fault: signal=abc pc=0x1\n", 0, "");
+
+	/* The loader's reason carries the system's words and symbol names. */
+	begin(false);
+	uml::runtime::note_loader_failure(
+		"UML ELF: unresolved Darwin symbol: SecretTitle\n");
+	require(uml::runtime::loader_failure_message() ==
+		"the kernel did not start");
+	uml::runtime::note_loader_failure({});
+	require(uml::runtime::loader_failure_message().empty(),
+		"a load that begins kept the reason of the one before");
+
+	/* The stop of a restart loop, over the restart that came before. */
+	begin(false);
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::restarted, 0);
+	uml::runtime::end_session_restart_loop(-100, "it kept restarting");
+	require(has(require_unquoted("restart-loop"),
+		"message it kept restarting\n"));
+
+	/* The checkpoint of a boot under way. */
+	begin(true);
+	print(output);
+	uml::runtime::checkpoint_session_memory();
+	require_unquoted("running");
+
+	/* A new session quotes again until it is told not to. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::failed, -5);
+	require(has(read_file(path), "SecretTitle.exe[42]: segfault"),
+		"the switch outlasted the session it was set for");
+	uml::runtime::note_loader_failure("UML ELF: PLT relocations\n");
+	require(uml::runtime::loader_failure_message() ==
+		"UML ELF: PLT relocations",
+		"a record that quotes lost the loader's reason");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* The loader's reason for a kernel it refused is kept for the end of the run
+ * that was refused, and for no later one. */
+void test_the_loaders_reason_reaches_the_record()
+{
+	uml::runtime::reset_session_record();
+	require(uml::runtime::loader_failure_message().empty());
+	uml::runtime::note_loader_failure("UML ELF: unresolved Darwin symbol: x\n");
+	require(uml::runtime::loader_failure_message() ==
+			"UML ELF: unresolved Darwin symbol: x",
+		"the loader's reason was kept with its line end");
+	uml::runtime::note_loader_failure(std::string(1000, 'y'));
+	require(uml::runtime::loader_failure_message().size() == 240,
+		"a long reason was not cut to what is kept");
+	uml::runtime::note_loader_failure({});
+	require(uml::runtime::loader_failure_message().empty(),
+		"the loader's reason was not forgotten");
+
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::note_loader_failure("UML ELF: invalid AArch64 ET_DYN image\n");
+	uml::runtime::end_session_record(SessionEnd::failed, 126,
+		uml::runtime::loader_failure_message());
+	const std::string record = read_file(path);
+	require(has(record, "end failed\nstatus 126\n") &&
+		has(record, "message UML ELF: invalid AArch64 ET_DYN image\n"),
+		"a refused kernel was recorded wrong: " + record);
+	/* A session that begins forgets it. */
+	require(uml::runtime::begin_session_record(path, {}));
+	require(uml::runtime::loader_failure_message().empty(),
+		"a new session kept the last one's reason");
 	uml::runtime::reset_session_record();
 	unlink(path.c_str());
 }
@@ -3196,6 +3854,7 @@ int main(int argc, char **argv)
 		test_the_record_keeps_no_serial_number();
 		test_a_wrapped_ring_keeps_no_serial_number();
 		test_the_record_keeps_no_identity_values();
+		test_the_record_keeps_no_language();
 		test_a_session_masks_only_its_own_values();
 		test_a_wrapped_ring_keeps_no_identity_values();
 		test_a_value_in_two_writes_is_masked_in_both_states();
@@ -3218,10 +3877,18 @@ int main(int argc, char **argv)
 		test_memory_terms();
 		test_run_figures_in_a_row();
 		test_jit_link_line();
+		test_sound_line();
+		test_sound_line_written_at_the_change();
+		test_x86_jit_figures();
 		test_older_rows_sum_their_window();
 		test_rows_never_overflow_the_slot();
 		test_kernel_crash();
 		test_host_fault();
+		test_a_host_signal_ends_the_session();
+		test_a_stopped_restart_loop_replaces_the_restart();
+		test_a_console_the_record_does_not_quote();
+		test_the_jit_fallback();
+		test_the_loaders_reason_reaches_the_record();
 		test_size_bound_and_stall_slot();
 		test_unopenable_record();
 		/* Last: the reading is the process's, and stays. */
