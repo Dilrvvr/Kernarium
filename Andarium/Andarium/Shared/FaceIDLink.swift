@@ -305,9 +305,12 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
         /// Android's screen is what it shows and nothing covers it (a sheet, an alert, Settings, a card of the
         /// application's own), and it is in the key window of an active scene.
         var presentationHolds: Bool {
-            guard let model, model.applicationActive, model.guestPictureUncovered, presentation != nil, windowActs()
-            else { return false }
-            if case .running = model.phase { return true }
+            guard let model, model.applicationActive, presentation != nil, windowActs() else { return false }
+            return !presentationCovered
+        }
+
+        var presentationCovered: Bool {
+            guard let model, model.guestPictureUncovered, case .running = model.phase else { return true }
             return false
         }
 

@@ -33,6 +33,9 @@ public protocol BiometricDeviceAsking: AnyObject {
 public protocol BiometricScreen: AnyObject {
     /// The application is in front and active and Android's screen is what it shows.
     var presentationHolds: Bool { get }
+    /// Something of the application's own is over Android's picture, or Android does not run
+    /// (`BiometricHostEnvironment.presentationCovered`).
+    var presentationCovered: Bool { get }
     /// Where a person sees Android's screen (`BiometricHostEnvironment.presentation`).
     var presentation: BiometricPresentation? { get }
     /// A control is up.
@@ -264,6 +267,7 @@ public final class BiometricLinkRun {
         func closeLink() { link?.close() }
         func send(_ frame: BiometricFrame) { link?.send(frame) }
         var presentationHolds: Bool { screen?.presentationHolds ?? false }
+        var presentationCovered: Bool { screen?.presentationCovered ?? true }
         var presentation: BiometricPresentation? { screen?.presentation }
         func readDomain() -> BiometricDomain { domain.read() }
 

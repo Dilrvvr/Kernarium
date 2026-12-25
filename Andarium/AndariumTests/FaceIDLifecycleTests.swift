@@ -361,6 +361,20 @@ private final class Asker: BiometricDeviceAsking {
     func abandon() {}
 }
 
+/// The guest's run, held until the test lets it end.
+private final class HeldRun: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var began = false
+    func run() -> Int32 {
+        lock.withLock { began = true }
+        semaphore.wait()
+        return 0
+    }
+    var hasBegun: Bool { lock.withLock { began } }
+    func end() { semaphore.signal() }
+}
+
 /// What the real runtime does with the sensor over a run: it opens for a normal boot that was recorded, and for no
 /// other.
 @MainActor
@@ -430,6 +444,27 @@ final class FaceIDRunLifecycleTests {
         try? FileManager.default.removeItem(at: rig.directory)
     }
 
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+
+    /// The person's start, with `view` as the guest's, up to an Android that has booted; the run lasts until it is ended.
+    private func start(_ rig: Rig, in view: GuestMetalView = GuestMetalView(frame: .zero, device: nil)) async throws
+        -> HeldRun
+    {
+        let run = HeldRun()
+        rig.runtime.guestRunOverride = { run.run() }
+        rig.model.start(.normal)
+        rig.runtime.viewDidLayout(
+            view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+        try #require(await eventually { run.hasBegun }, "the guest's run never began")
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(rig.link.opens == 1)
+        return run
+    }
+
     // MARK: The record of the boot
 
     @Test func theLinkOpensForABootThatWasRecorded() throws {
@@ -485,6 +520,19 @@ final class FaceIDRunLifecycleTests {
         #expect(rig.link.opens == 2)
         ends(rig)
         #expect(rig.model.faceID.linkLost && rig.model.faceID.failure == .linkLost)
+        finish(rig)
+    }
+
+    /// The person's own stop ends the sensor with Android.
+    @Test func aLossAfterThePersonsStopIsNotSaid() async throws {
+        let rig = try rig()
+        let run = try await start(rig)
+        rig.runtime.stopGuest()
+        ends(rig)
+        #expect(!rig.model.faceID.linkLost && rig.model.faceID.failure == nil)
+        run.end()
+        #expect(await eventually { rig.model.phase == .home })
+        #expect(!rig.model.faceID.linkLost && rig.model.faceID.failure == nil)
         finish(rig)
     }
 

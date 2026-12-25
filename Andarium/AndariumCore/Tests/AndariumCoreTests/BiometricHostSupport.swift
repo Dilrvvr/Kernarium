@@ -130,6 +130,8 @@ final class ScriptedSensor {
 final class FakeBiometricEnvironment: BiometricHostEnvironment {
     var now: Int64 = 1_000
     var presentationHolds = true
+    /// Something the person opened is over Android's picture; the presentation does not hold then either.
+    var presentationCovered = false { didSet { if presentationCovered { presentationHolds = false } } }
     /// Where a person sees Android's screen; another value is another window, scene or view.
     var presentation: BiometricPresentation? = BiometricPresentation()
     /// What `readDomain` answers, one reading each; the last one repeats.

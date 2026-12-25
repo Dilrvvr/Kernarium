@@ -721,6 +721,40 @@ struct FaceIDLinkSyncTests {
         #expect(rig.model.faceID.added)
     }
 
+    /// iOS took only the window's keys, or only the scene's activity, and told the application nothing of it.
+    @Test(arguments: [true, false])
+    func aYesWaitsForThePlaceWhereNoEdgeOfTheApplicationCame(told: Bool) async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.asker.held = true
+        rig.enrol()
+        await rig.tap()
+        rig.seat.acts = false
+        rig.sync.presentationMayHaveChanged()
+        rig.asker.answer(.matched)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.link.results.isEmpty && rig.model.faceID.request?.stage == .checking)
+        rig.seat.acts = true
+        if told { rig.sync.presentationMayHaveChanged() }
+        #expect(await rig.eventually { rig.link.lastOutcome == .match }, "with no edge, its own look finds the place")
+        #expect(await rig.eventually { rig.model.faceID.request == nil && rig.model.faceID.added })
+    }
+
+    @Test func aYesUnderASheetThePersonOpenedIsNoMatch() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.asker.held = true
+        rig.enrol()
+        await rig.tap()
+        rig.model.applicationActive = false
+        rig.model.sessionSettingsOpen = true
+        rig.asker.answer(.matched)
+        #expect(await rig.eventually { rig.link.lastOutcome == .cancel })
+        #expect(rig.link.results.count == 1 && rig.model.faceID.request == nil)
+    }
+
     /// Settings asks for a setup and withdraws it at once, then asks again from its next page.
     @Test func aSetupThatIsWithdrawnAtOnceLeavesTheNextOneItsControlAndItsMatch() async throws {
         let rig = Rig()

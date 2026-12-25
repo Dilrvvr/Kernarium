@@ -1172,8 +1172,7 @@ struct BiometricHostTests {
         #expect(h.sensor.outstanding == 1)
         host.finishCheck(serial: serial, result: .matched)
         #expect(lastAnswer == nil, "iOS's yes waits for the application to be in front again")
-        #expect(
-            host.nextWake == env.now + BiometricHost.requestMilliseconds, "only the request's own minute is waited for")
+        #expect(host.nextWake == env.now + BiometricHost.lookMilliseconds, "the place is looked at again")
         env.presentationHolds = true
         host.applicationDidBecomeActive()
         #expect(lastAnswer?.outcome == .match)
@@ -1271,11 +1270,98 @@ struct BiometricHostTests {
         clean()
     }
 
-    @Test func aYesWhereNobodyCanSeeTheControlAnyMoreIsNoMatch() throws {
+    /// What iOS does to the application around its sheet, step by step, with its yes among it.
+    enum SheetStep: CaseIterable {
+        case yes
+        /// The application or its scene says that it will not be active, and is not.
+        case resigns
+        /// The person cannot act here any more, and nothing said so: the window lost its keys, or the state came first.
+        case lost
+        /// A person can act here again.
+        case back
+        case saysActive, saysChanged
+        /// Nothing says anything: the machine's own look at the place.
+        case look
+    }
+
+    /// Whatever order iOS takes the place away and gives it back in, and whether or not it says so, its yes is
+    /// Android's match once a person can act there again, and never before.
+    @Test(arguments: [
+        [SheetStep.resigns, .yes, .back, .saysActive],
+        [.lost, .resigns, .yes, .back, .saysActive],
+        [.resigns, .yes, .saysActive, .back, .saysChanged],
+        // The window's keys alone go, and no edge of the application or the scene comes.
+        [.lost, .yes, .back, .saysChanged],
+        [.lost, .saysChanged, .yes, .back, .saysChanged],
+        // The yes is there before the resignation is told.
+        [.lost, .yes, .resigns, .back, .saysActive],
+        [.resigns, .saysActive, .yes, .back, .saysChanged],
+        // No edge tells of the return.
+        [.lost, .yes, .back, .look],
+        [.resigns, .yes, .back, .look],
+        [.resigns, .yes, .saysActive, .look, .saysChanged, .back, .look],
+        // The sheet has gone, or never took anything, before the yes.
+        [.yes],
+        [.resigns, .back, .saysActive, .yes],
+        [.lost, .back, .yes],
+    ])
+    func aYesIsAMatchInEveryOrderOfTheSheetsEdges(steps: [SheetStep]) throws {
+        let tag = try h.pairedTag()
+        for setup in [true, false] {
+            let answered = h.sensor.answers.count
+            host.received(setup ? h.sensor.enrol() : h.sensor.auth(tag: tag))
+            let serial = try tap()
+            for step in steps {
+                #expect(h.sensor.answers.count == answered, "answered before \(step) of \(steps)")
+                env.advance(300)
+                switch step {
+                case .yes: host.finishCheck(serial: serial, result: .matched)
+                case .resigns:
+                    host.applicationWillResignActive()
+                    env.presentationHolds = false
+                case .lost: env.presentationHolds = false
+                case .back: env.presentationHolds = true
+                case .saysActive: host.applicationDidBecomeActive()
+                case .saysChanged: host.presentationMayHaveChanged()
+                case .look:
+                    #expect(try #require(host.nextWake) <= env.now + BiometricHost.lookMilliseconds)
+                    host.advance()
+                }
+            }
+            #expect(h.sensor.answers.count == answered + 1 && lastAnswer?.outcome == .match, "\(steps)")
+            #expect((lastAnswer?.tag != nil) == setup)
+            #expect(env.resolved.last?.end == .matched)
+        }
+        clean()
+    }
+
+    /// A yes that waits does not come through under something the person opened, whatever tells of it.
+    @Test(arguments: [SheetStep.saysActive, .saysChanged, .look])
+    func aYesThatWaitsEndsUnderSomethingThePersonOpened(edge: SheetStep) throws {
         let tag = try h.pairedTag()
         host.received(h.sensor.auth(tag: tag))
         let serial = try tap()
         env.presentationHolds = false
+        host.finishCheck(serial: serial, result: .matched)
+        env.presentationCovered = true
+        switch edge {
+        case .saysActive: host.applicationDidBecomeActive()
+        case .saysChanged: host.presentationMayHaveChanged()
+        default: host.advance()
+        }
+        #expect(lastAnswer?.outcome == .cancel && env.resolved.last?.end == .withdrawn)
+        env.presentationCovered = false
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.count == 2, "the setup's and this one's")
+        clean()
+    }
+
+    @Test func aYesUnderSomethingThePersonOpenedIsNoMatch() throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        let serial = try tap()
+        env.presentationCovered = true
         host.finishCheck(serial: serial, result: .matched)
         #expect(lastAnswer?.outcome == .cancel)
         #expect(lastAnswer?.number == 2)
@@ -1514,9 +1600,13 @@ struct BiometricHostTests {
         env.presentationHolds = false
         host.applicationWillResignActive()
         host.finishCheck(serial: serial, result: .matched)
-        let wake = try #require(host.nextWake)
-        env.advance(wake - env.now)
-        host.advance()
+        let end = env.now + BiometricHost.requestMilliseconds
+        while env.now < end {
+            #expect(h.sensor.answers.isEmpty)
+            env.advance(try #require(host.nextWake) - env.now)
+            host.advance()
+        }
+        #expect(env.now == end, "the last look is no later than the minute")
         #expect(h.sensor.answers.map(\.outcome) == [.timeout])
         #expect(env.resolved.map(\.end) == [.withdrawn])
         clean()

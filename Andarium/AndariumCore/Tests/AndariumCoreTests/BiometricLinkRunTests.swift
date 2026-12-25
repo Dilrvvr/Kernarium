@@ -67,6 +67,7 @@ private final class FakeAsker: BiometricDeviceAsking {
 @MainActor
 private final class FakeScreen: BiometricScreen {
     var presentationHolds = true
+    var presentationCovered = false
     var presentation: BiometricPresentation? = BiometricPresentation()
     private(set) var request: BiometricFrame.Kind?
     private(set) var arrivals: [BiometricFrame.Kind] = []
