@@ -53,6 +53,10 @@ DISTRIBUTION_CONDITIONS =
 DISTRIBUTION_PLIST_DEFINITION =
 DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES =
 
+// The application's build number (the target's CURRENT_PROJECT_VERSION), above
+// every earlier archive's. AltStore (AltStore.xcconfig) has its own.
+APP_BUILD_NUMBER = 25
+
 // The app icon a build compiles (the target's ASSETCATALOG_COMPILER_APPICON_NAME),
 // and the document of the other icon, which the build leaves out. Only the
 // compiled icon's assets go in, not every app icon asset of the target. DuskJade
