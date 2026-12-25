@@ -5,11 +5,11 @@ import SwiftUI
 import UIKit
 
 /// The preview's states of Face ID in Android: Home's switch in each state of
-/// the device, the questions before it turns on and off, Settings during a run,
-/// and the control while Android asks, over mock Android screens, with every
-/// way a scan can end. Requests come from a fake source here, never from
-/// Android, and the check answers from a script unless `-systemFaceID YES`
-/// asks iOS itself. `-biometry touchID` draws a device with Touch ID,
+/// the device, the questions before it turns on and off, and the control while
+/// Android asks, over mock Android screens, with every way a scan can end.
+/// Requests come from a fake source here, never from Android, and the check
+/// answers from a script unless `-systemFaceID YES` asks iOS itself.
+/// `-biometry touchID` draws a device with Touch ID,
 /// `-faceIDKeyboard YES` and `-faceIDController YES` connect one,
 /// `-androidTurn left|right|down` holds an iPhone sideways (`AndroidTurnPreview`),
 /// `-faceIDLandscape YES` an iPad, and `-faceIDRoot NO` leaves the root switch out. Every other
@@ -31,7 +31,7 @@ enum FaceIDPreview {
     static private(set) var androidScreen: FaceIDAndroidScreen?
 
     static func handles(_ screen: String) -> Bool {
-        screen.hasPrefix("home-faceid") || screen.hasPrefix("session-faceid") || screen.hasPrefix("settings-faceid")
+        screen.hasPrefix("home-faceid") || screen.hasPrefix("session-faceid")
     }
 
     static func apply(screen: String, to model: AppModel) {
@@ -56,16 +56,6 @@ enum FaceIDPreview {
         }
         if screen.hasPrefix("home-faceid") {
             home(screen, model: model)
-        } else if screen.hasPrefix("settings-faceid") {
-            model.faceID.on = true
-            model.faceID.added = true
-            model.faceID.linkLost = screen == "settings-faceid-lost"
-            // Settings as it is today, at the place where the section goes.
-            let before = screen == "settings-faceid-before"
-            model.faceID.offered = !before
-            model.sessionPreset = SessionPreset(
-                settings: true, settingsLarge: true, settingsScroll: before ? "background" : "security")
-            model.phase = .running(.normal)
         } else {
             session(screen, model: model)
         }

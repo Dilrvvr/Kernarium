@@ -29,9 +29,6 @@ enum FaceIDWords {
     /// The line under the switch after a scan found the device's faces or fingers changed.
     static let addAgain = String(localized: "Add the fingerprint again in Android")
 
-    /// Settings while Android runs: the switch shows its state and cannot change.
-    static let stopToChange = String(localized: "Stop Android to change this.")
-
     // MARK: Turning it on
 
     /// The sheet before the switch turns on: what apps see, who can approve,

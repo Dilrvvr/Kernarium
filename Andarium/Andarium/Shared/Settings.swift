@@ -111,7 +111,6 @@ struct SessionSettingsSheet: View {
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if offersRecoveryLog { recoveryDiagnostics }
                     if !voiceOver { screenReader(session) }
-                    if normalSession { FaceIDSettingsSection() }
                     #if !NO_BACKGROUND_MODES
                     background
                     #endif
