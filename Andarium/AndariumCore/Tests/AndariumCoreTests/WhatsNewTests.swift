@@ -273,11 +273,11 @@ struct WhatsNewRequirementTests {
     }
 
     /// Info's history lists every entry as written but the ones about a feature
-    /// the build lacks: the JIT's, the update notice's and the speech engine's. The ones about a
-    /// feature the device or the settings decide stay, as written.
+    /// the build lacks: the JIT's, the update notice's, the speech engine's and Clipboard's. The ones
+    /// about a feature the device or the settings decide stay, as written.
     @Test func theHistoryLeavesOutTheEntriesAboutAFeatureTheBuildLacks() {
         let built = Set(WhatsNewFeature.allCases.filter(\.decidedByBuild))
-        #expect(built == [.jit, .updateNotice, .hostSpeech])
+        #expect(built == [.jit, .updateNotice, .hostSpeech, .clipboard])
         for feature in WhatsNewFeature.allCases {
             let requirement = WhatsNewRequirement(feature: feature)
             #expect(requirement.isListed(by: { _ in true }), "\(feature)")
@@ -422,6 +422,8 @@ struct WhatsNewCatalogTests {
         #expect(jit.first?.entries.first?.requirement == WhatsNewRequirement(feature: .jit))
         let update = try decode(notes(entry: entry + #", "requirement": {"feature": "updateNotice"}"#))
         #expect(update.first?.entries.first?.requirement == WhatsNewRequirement(feature: .updateNotice))
+        let copy = try decode(notes(entry: entry + #", "requirement": {"feature": "clipboard"}"#))
+        #expect(copy.first?.entries.first?.requirement == WhatsNewRequirement(feature: .clipboard))
         // A word that is not a feature, and one that no longer is, refuse the notes.
         for feature in [#""Pad""#, #""120Hz""#, #""highRefresh""#, #""""#, "3", "null", #"["addToHomeScreen"]"#, "true"] {
             #expect(throws: (any Error).self, "\(feature)") {
@@ -473,8 +475,8 @@ struct WhatsNewCatalogTests {
         let named = releases.flatMap(\.entries).compactMap(\.requirement)
         #expect(named.contains { $0.device == .pad })
         // The entry about a feature that only some devices show. Every feature
-        // has one but those of 1.4, whose words are not in the notes yet.
-        let unwritten: Set<WhatsNewFeature> = [.faceID, .wideColor, .keyBar]
+        // has one.
+        let unwritten: Set<WhatsNewFeature> = []
         #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases).subtracting(unwritten))
     }
 

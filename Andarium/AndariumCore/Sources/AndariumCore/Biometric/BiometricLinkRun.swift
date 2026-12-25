@@ -33,6 +33,11 @@ public protocol BiometricDeviceAsking: AnyObject {
 public protocol BiometricScreen: AnyObject {
     /// The application is in front and active and Android's screen is what it shows.
     var presentationHolds: Bool { get }
+    /// Something of the application's own is over Android's picture, or Android does not run
+    /// (`BiometricHostEnvironment.presentationCovered`).
+    var presentationCovered: Bool { get }
+    /// `BiometricHostEnvironment.placeInWords`.
+    var placeInWords: String { get }
     /// Where a person sees Android's screen (`BiometricHostEnvironment.presentation`).
     var presentation: BiometricPresentation? { get }
     /// A control is up.
@@ -116,6 +121,8 @@ public final class BiometricLinkRun {
 
     /// Android is about to start (or start again).
     public func guestWillStart() { run { host.guestWillStart() } }
+    /// Android is stopping, powering off or restarting: the sensor's end is not told as a loss.
+    public func guestIsGoingDown() { run { host.guestIsGoingDown() } }
     /// Android completed its boot: the link opens.
     public func guestDidBoot() { run { host.guestDidBoot() } }
     /// Android booted and the record of it could not be written: no link opens for this boot.
@@ -262,6 +269,8 @@ public final class BiometricLinkRun {
         func closeLink() { link?.close() }
         func send(_ frame: BiometricFrame) { link?.send(frame) }
         var presentationHolds: Bool { screen?.presentationHolds ?? false }
+        var presentationCovered: Bool { screen?.presentationCovered ?? true }
+        var placeInWords: String { screen?.placeInWords ?? "no screen" }
         var presentation: BiometricPresentation? { screen?.presentation }
         func readDomain() -> BiometricDomain { domain.read() }
 

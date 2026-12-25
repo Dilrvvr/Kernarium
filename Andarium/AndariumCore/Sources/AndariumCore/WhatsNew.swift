@@ -325,6 +325,9 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// Wide color, in Home's Display sheet, where its switch can be changed
     /// (`AppModel.wideColourOffered`).
     case wideColor
+    /// The Clipboard switch under Capabilities on Home, which only a release
+    /// that names the clipboard has (`AppModel.clipboardRowShown`).
+    case clipboard
     /// VoiceOver's keys at the bottom of the screen
     /// (`AppModel.keyBarApplies`): not a folding iPhone, which keeps its side
     /// keys.
@@ -335,7 +338,7 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// it, in Info as well as in the ribbon.
     public var decidedByBuild: Bool {
         switch self {
-        case .jit, .updateNotice, .hostSpeech: true
+        case .jit, .updateNotice, .hostSpeech, .clipboard: true
         case .addToHomeScreen, .sendFeedback, .screenArea, .faceID, .wideColor, .keyBar: false
         }
     }

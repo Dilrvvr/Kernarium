@@ -4,6 +4,7 @@ import AndariumCore
 import Foundation
 import LocalAuthentication
 import Security
+import UIKit
 import os
 
 // MARK: What the device keeps
@@ -98,6 +99,9 @@ final class SystemFaceIDDomain: BiometricDomainReading {
 /// close its sheet when Android no longer wants the answer.
 final class SystemFaceIDDeviceAsk: BiometricDeviceAsking {
     private var current: LAContext?
+    private let trace: (String) -> Void
+
+    init(trace: @escaping (String) -> Void) { self.trace = trace }
 
     func ask(reason: String) async -> BiometricDeviceResult {
         let context = LAContext()
@@ -112,8 +116,10 @@ final class SystemFaceIDDeviceAsk: BiometricDeviceAsking {
             try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
             return .matched
         } catch let error as LAError {
+            trace("iOS's own error is \(error.code.rawValue)")
             return BiometricDeviceResult(SystemFaceIDCheck.result(error.code, biometry: context.biometryType))
         } catch {
+            trace("iOS's own error is another domain's")
             return .cancelled
         }
     }
@@ -212,6 +218,14 @@ protocol FaceIDLinking: AnyObject {
 
 // MARK: The run
 
+/// What iOS says of the window and the scene Android's screen is in.
+struct FaceIDWindow: Equatable {
+    var isKey: Bool
+    var scene: UIScene.ActivationState
+    /// A person can act in the key window of an active scene.
+    var acts: Bool { isKey && scene == .foregroundActive }
+}
+
 /// The host's half of Android's fingerprint sensor in a run, as the model's `FaceIDChecking`: the
 /// control's tap asks it, `BiometricLinkRun` does everything the system does, and this maps what it answers
 /// onto the control. Nothing here decides whether Android is told "match".
@@ -223,8 +237,8 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     private let screen: ModelScreen
 
     /// `presentation` says where a person sees Android's screen now (the window, the scene and the guest's view,
-    /// as one value while they are the same), nil where there is none; `windowActs` says whether the window is
-    /// the key one and the scene is active. A run that has no windows (a test, a preview) leaves the one it is
+    /// as one value while they are the same), nil where there is none; `window` says whether the window is the key
+    /// one and the scene is active. A run that has no windows (a test, a preview) leaves the one it is
     /// given and acts everywhere. `makeLink` builds the connection, which reports its events to the handler it is
     /// given.
     init(
@@ -233,23 +247,31 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
         domain: (any BiometricDomainReading)? = nil,
         asker: (any BiometricDeviceAsking)? = nil,
         presentation: (@MainActor () -> BiometricPresentation?)? = nil,
-        windowActs: (@MainActor () -> Bool)? = nil,
+        window: (@MainActor () -> FaceIDWindow?)? = nil,
         clock: @escaping () -> Int64 = BiometricLinkRun.systemClock,
         makeLink: (@escaping @Sendable (BiometricStream.Event) -> Void) -> any BiometricSensorLink
     ) {
         let fixed = BiometricPresentation()
-        let screen = ModelScreen(model, presentation: presentation ?? { fixed }, windowActs: windowActs ?? { true })
+        let screen = ModelScreen(
+            model, presentation: presentation ?? { fixed },
+            window: window ?? { FaceIDWindow(isKey: true, scene: .foregroundActive) })
         self.screen = screen
+        let trace: (String) -> Void = { [weak model] line in
+            FaceIDLinkSync.logger.debug("\(line, privacy: .public)")
+            model?.faceIDReport.add(line)
+        }
         run = BiometricLinkRun(
             machine: machine, screen: screen, generations: generations, secrets: secrets,
-            domain: domain ?? SystemFaceIDDomain(), asker: asker ?? SystemFaceIDDeviceAsk(), clock: clock,
-            trace: { FaceIDLinkSync.logger.debug("\($0, privacy: .public)") }, makeLink: makeLink)
+            domain: domain ?? SystemFaceIDDomain(), asker: asker ?? SystemFaceIDDeviceAsk(trace: trace),
+            clock: clock, trace: trace, makeLink: makeLink)
     }
 
     func guestWillStart() {
         screen.bootBegan()
         run.guestWillStart()
     }
+    /// Android is stopping, powering off or restarting: its sensor goes with it, and nothing is said of that.
+    func guestIsGoingDown() { run.guestIsGoingDown() }
     func guestDidBoot() { run.guestDidBoot() }
     func guestDidStop() { run.guestDidStop() }
     /// Android booted and the guest's record could not say so: no link opens for this boot.
@@ -289,24 +311,34 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     private final class ModelScreen: BiometricScreen {
         private weak var model: AppModel?
         private let seat: @MainActor () -> BiometricPresentation?
-        private let windowActs: @MainActor () -> Bool
+        private let window: @MainActor () -> FaceIDWindow?
         init(
             _ model: AppModel, presentation: @escaping @MainActor () -> BiometricPresentation?,
-            windowActs: @escaping @MainActor () -> Bool
+            window: @escaping @MainActor () -> FaceIDWindow?
         ) {
             self.model = model
             seat = presentation
-            self.windowActs = windowActs
+            self.window = window
         }
 
         /// The guest's picture is what the person sees and can act on: the application is in front and active,
         /// Android's screen is what it shows and nothing covers it (a sheet, an alert, Settings, a card of the
         /// application's own), and it is in the key window of an active scene.
         var presentationHolds: Bool {
-            guard let model, model.applicationActive, model.guestPictureUncovered, presentation != nil, windowActs()
-            else { return false }
-            if case .running = model.phase { return true }
+            guard let model, model.applicationActive, presentation != nil, window()?.acts == true else { return false }
+            return !presentationCovered
+        }
+
+        var presentationCovered: Bool {
+            guard let model, model.guestPictureUncovered, case .running = model.phase else { return true }
             return false
+        }
+
+        var placeInWords: String {
+            let window = window()
+            return "application \(model?.applicationActive == true ? "active" : "not active"), picture "
+                + "\(presentationCovered ? "covered" : "uncovered"), window "
+                + "\(window.map { $0.isKey ? "key" : "not key" } ?? "none"), scene \(window?.scene.rawValue ?? -1)"
         }
 
         var presentation: BiometricPresentation? { seat() }

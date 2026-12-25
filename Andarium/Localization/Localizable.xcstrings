@@ -28565,7 +28565,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Face ID"
+            "value" : "بصمة الوجه"
           }
         },
         "de" : {
@@ -72789,7 +72789,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Touch ID"
+            "value" : "بصمة الإصبع"
           }
         },
         "de" : {

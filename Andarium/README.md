@@ -459,8 +459,9 @@ controls are gated on runtime `Capabilities`.
   current build, suppressed in harness/test launches. An entry names the
   feature it is about in its `requirement`; Info's history and the ribbon leave
   out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
-  the JIT, the update notice, and text to speech, which the Android release
-  carries as `SystemInfo.supportsHostSpeech`). A requirement the build does not
+  the JIT, the update notice, and text to speech and Clipboard, which the
+  Android release carries as `SystemInfo.supportsHostSpeech` and its
+  `clipboard` boot option). A requirement the build does not
   know fails the tests of the bundled notes, and in the application leaves out
   its entry alone. The notes about the JIT and
   about the background modes are addition files, `Shared/WhatsNewJIT.json` and
@@ -670,8 +671,13 @@ wait).
   manifest names the `biometric` boot option (`ReleaseBootOptions.biometric`)
   and nowhere else. A match is answered only for a request that a person has
   tapped and that iOS (`LAContext`) has accepted for that request, within the
-  sensor's 60 seconds; a request nobody acts on is cancelled or left
-  unanswered. A tap, a key or a button acts on the control the person saw (the
+  sensor's 60 seconds; iOS's yes, and the next try after a miss, wait for the
+  application to be active again, however long iOS's sheet takes to leave.
+  The link's last events are in a bug report (`andarium/face-id.txt`). A
+  request nobody acts on is cancelled or left unanswered. A loss of the
+  sensor is told only in an Android that runs, never in one that stops,
+  powers off or restarts. A tap, a key or a button acts on the control the
+  person saw (the
   showing it was drawn for), never on the request the model holds when it
   runs, and a request is shown, acted on and answered only where Android's
   picture is uncovered (no sheet, alert, Settings, busy or low-space screen,
