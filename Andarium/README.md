@@ -638,7 +638,9 @@ wait).
   screens, at the resolution ticked, where the boot size fits EDID
   ([Display refresh rate](../Kernarium/README.md#display-refresh-rate)),
   throttling to 60 Hz (`MODERATE`) in Low Power Mode or on `< 100 Hz` displays.
-- **Wide color.** The Display sheet's "Wide color" switch
+- **Wide color.** This version does not offer it (`WideColour.isOffered`): the
+  Display sheet has no "Color" section, no start asks for it, and a stored
+  choice stays as it is. In a version that does, the sheet's "Wide color" switch
   (`WideColourPreference`, `ANDARIUM_WIDE_COLOUR`) is on until the person turns
   it off and applies at the next start. The start asks for it
   (`AppModel.asksForWideColour`) when the installed release names the

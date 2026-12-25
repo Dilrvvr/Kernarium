@@ -34,15 +34,6 @@
         "symbol": "dot.radiowaves.left.and.right"
       },
       {
-        "id": "wide-color",
-        "title": "Wide color",
-        "text": "Photos and apps that use a wider range of colors show richer colors and smoother gradients on supported screens. You can turn this off under Display on Home.",
-        "symbol": "paintpalette.fill",
-        "requirement": {
-          "feature": "wideColor"
-        }
-      },
-      {
         "id": "voiceover-keys",
         "title": "VoiceOver",
         "text": "With VoiceOver on, Back, Home, Overview, Volume, Settings and Power appear as keys at the bottom of the screen instead of on the side. If you choose iOS voices in Android’s text-to-speech settings, Android can also speak with VoiceOver’s voice.",

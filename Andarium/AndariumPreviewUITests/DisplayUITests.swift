@@ -107,7 +107,8 @@ final class DisplayUITests: XCTestCase {
         XCTAssertTrue(safe.waitForExistence(timeout: 10), "the sheet lists no safe area")
         let whole = app.buttons["screen-area-choice-whole"]
         XCTAssertTrue(whole.exists, "the sheet lists no whole screen")
-        XCTAssertEqual(app.buttons["screen-area-choice-bottom"].exists, hasHousing, "the middle choice is for a housing")
+        XCTAssertEqual(
+            app.buttons["screen-area-choice-bottom"].exists, hasHousing, "the middle choice is for a housing")
         // Nothing to save until something is picked.
         let save = app.buttons["display-save"]
         XCTAssertFalse(save.isEnabled, "Save is on before a choice")
@@ -197,7 +198,8 @@ final class DisplayUITests: XCTestCase {
         flip(refresh)
         XCTAssertEqual(refresh.value as? String, "1")
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["home-display-change"].waitForExistence(timeout: 10), "Cancel did not close the sheet")
+        XCTAssertTrue(
+            app.buttons["home-display-change"].waitForExistence(timeout: 10), "Cancel did not close the sheet")
         let said = app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Display, ", ", 120 Hz"))
         XCTAssertFalse(said.firstMatch.exists, "Cancel kept 120 Hz")
@@ -264,7 +266,7 @@ final class DisplayUITests: XCTestCase {
     /// it, and the sheet opened again shows it off.
     @MainActor
     func testWideColorIsOnInItsOwnSectionAndSaveKeepsItOff() {
-        let app = launchSheet("display-sheet", ["-displayEdges", "1"])
+        let app = launchSheet("display-sheet-wide-on", ["-displayEdges", "1"])
         let colour = app.switches["display-wide-colour"].firstMatch
         XCTAssertTrue(colour.waitForExistence(timeout: 10), "the sheet has no Wide color row")
         XCTAssertEqual(colour.label, "\(Self.colourNote), Wide color", "the row reads its note and then its name")
@@ -289,6 +291,16 @@ final class DisplayUITests: XCTestCase {
         let again = app.switches["display-wide-colour"].firstMatch
         XCTAssertTrue(again.waitForExistence(timeout: 10))
         XCTAssertEqual(again.value as? String, "0", "the sheet does not show what was saved")
+    }
+
+    /// This version does not offer wide color: the sheet of a device that can show it has no "Color" section.
+    @MainActor
+    func testThisVersionHasNoColorSection() {
+        let app = launchSheet("display-sheet", ["-displayEdges", "1"])
+        XCTAssertTrue(app.buttons["display-save"].waitForExistence(timeout: 10), "the sheet did not open")
+        XCTAssertFalse(app.switches["display-wide-colour"].exists, "the sheet has a Wide color row")
+        XCTAssertFalse(
+            app.staticTexts["Color"].exists || app.otherElements["Color"].exists, "the sheet has the heading")
     }
 
     /// The three reasons dim the switch, say themselves in the note's place and show the choice that is kept; the
@@ -325,7 +337,8 @@ final class DisplayUITests: XCTestCase {
         let app = launchSheet("display-sheet", ["-displayEdges", "1"])
         XCTAssertFalse(app.switches["display-high-refresh-switch"].exists, "the sheet has the 120 Hz row")
         XCTAssertFalse(
-            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", Self.refreshNote)).firstMatch.exists,
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", Self.refreshNote))
+                .firstMatch.exists,
             "the sheet has the 120 Hz note")
     }
 }

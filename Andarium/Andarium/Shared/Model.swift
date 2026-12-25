@@ -1831,6 +1831,9 @@ final class AppModel {
 
     // MARK: Wide colour
 
+    /// This version of the application offers wide colour. The build says so;
+    /// a test or the preview states another version.
+    var versionOffersWideColour = WideColour.isOffered
     /// The installed Android release names wide colour
     /// (`ReleaseBootOptions.wideColour`): its composer takes the Display P3
     /// gamut at ten bits. False for a release made before it, and while no
@@ -1847,12 +1850,14 @@ final class AppModel {
         #endif
     }
     /// Why the Display sheet's "Wide colour" cannot be changed, nil where it
-    /// can: the release, the screen the window is on and the host decide it.
+    /// can: this version, the release, the screen the window is on and the host
+    /// decide it.
     /// The stored choice is never changed by it.
     var wideColourUnavailable: WideColour.Unavailable? {
         WideColour.unavailable(
-            releaseNamesIt: releaseOffersWideColour, screenShowsDisplayP3: screenShowsDisplayP3,
-            isSimulator: wideColourHostIsSimulator, isMacOrVision: !hostIsPhoneOrPad)
+            versionOffersIt: versionOffersWideColour, releaseNamesIt: releaseOffersWideColour,
+            screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: wideColourHostIsSimulator,
+            isMacOrVision: !hostIsPhoneOrPad)
     }
     /// Whether the switch can be changed: Home's Display row opens the sheet
     /// for it, as it does for the 120 Hz switch.
@@ -1875,7 +1880,7 @@ final class AppModel {
     /// that moves to another screen needs nothing of the application.
     func asksForWideColour() -> Bool {
         WideColour.asksAtBoot(
-            isOn: wideColourOn, releaseNamesIt: releaseOffersWideColour,
+            isOn: wideColourOn, versionOffersIt: versionOffersWideColour, releaseNamesIt: releaseOffersWideColour,
             screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: wideColourHostIsSimulator,
             isMacOrVision: !hostIsPhoneOrPad)
     }

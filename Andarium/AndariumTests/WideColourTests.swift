@@ -18,9 +18,11 @@ struct WideColourTests {
         )
     }
 
-    /// A phone: the release names wide colour, the screen shows Display P3, and the host is not the Simulator.
+    /// A phone with a version that offers wide colour: the release names it, the screen shows Display P3, and the
+    /// host is not the Simulator.
     private func phone() -> AppModel {
         let model = model()
+        model.versionOffersWideColour = true
         model.releaseOffersWideColour = true
         model.wideColourHostIsSimulator = false
         model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
@@ -36,8 +38,23 @@ struct WideColourTests {
 
     // MARK: The model
 
+    /// This version does not offer wide colour: a phone that can show it, with a release that names it, has no
+    /// switch and starts without it, whatever choice an earlier version stored, which stays as it is.
+    @Test func thisVersionOffersNoWideColourAndNeverAsksForIt() {
+        for choice in [true, false] {
+            let model = phone()
+            model.versionOffersWideColour = self.model().versionOffersWideColour
+            model.wideColourOn = choice
+            #expect(model.wideColourUnavailable == .version)
+            #expect(!model.wideColourOffered && !model.asksForWideColour())
+            #expect(model.wideColourToKeep == choice, "the stored choice changed")
+            #expect(LiveRuntime.hostFeatures(hapticsAvailable: false, wideColour: model.asksForWideColour()) == 0)
+        }
+    }
+
     @Test func theSettingIsOnAndNothingIsOfferedUntilTheReleaseTheScreenAndTheHostSayIt() {
         let model = model()
+        model.versionOffersWideColour = true
         #expect(model.wideColourOn, "on until chosen otherwise")
         #expect(!model.screenShowsDisplayP3)
         #expect(!model.releaseOffersWideColour)
@@ -101,6 +118,7 @@ struct WideColourTests {
     /// What the installed release names among its boot options is what the sheet offers.
     @Test func theReleaseOffersWideColourOnlyWhenItsBootOptionsNameIt() {
         let model = model()
+        model.versionOffersWideColour = true
         model.wideColourHostIsSimulator = false
         model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
         model.adoptReleaseBootOptions(ReleaseBootOptions(wideColour: true))
@@ -128,8 +146,11 @@ struct WideColourTests {
         let defaults = UserDefaults.standard
         let kept = defaults.object(forKey: WideColourPreference.key)
         defer {
-            if let kept { defaults.set(kept, forKey: WideColourPreference.key) }
-            else { defaults.removeObject(forKey: WideColourPreference.key) }
+            if let kept {
+                defaults.set(kept, forKey: WideColourPreference.key)
+            } else {
+                defaults.removeObject(forKey: WideColourPreference.key)
+            }
         }
         let entry = AppEntry.fromArguments()
         defaults.set(false, forKey: WideColourPreference.key)
@@ -145,7 +166,8 @@ struct WideColourTests {
         let harness = entry.makeModel(environment: ["ANDARIUM_HIGH_REFRESH": "0"])
         #expect(harness.wideColourOn && harness.wideColourDecidedByLaunch)
         // The Display sheet's own words never mark a person's launch as a harness's by themselves.
-        #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(environment: [:], processorCount: 4), environment: [:]))
+        #expect(
+            AppEntry.isPersonsLaunch(overrides: LaunchOverrides(environment: [:], processorCount: 4), environment: [:]))
     }
 
     @Test func aStatedScreenWinsOverTheReadOne() {
