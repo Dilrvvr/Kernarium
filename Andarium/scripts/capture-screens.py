@@ -1158,7 +1158,7 @@ SHOTS: list[Shot] = [
         "whatsnew-open-unsupported",
         "What's New",
         "whatsnew-unsupported-open",
-        "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with the entries of builds 25, 20 and 19 left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.",
+        "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with the entries of builds 27, 20 and 19 left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.",
         "-whatsNewFrom",
         "25",
     ),
@@ -1166,7 +1166,7 @@ SHOTS: list[Shot] = [
         "whatsnew-history",
         "What's New",
         "whatsnew-history",
-        "Info's What's New page, newest release first: the entries of 1.4 (25) are on top, above 1.3 (20)'s, 1.2 (19)'s and build 16's notes.",
+        "Info's What's New page, newest release first: the entries of 1.4 (27) are on top, above 1.3 (20)'s, 1.2 (19)'s and build 16's notes.",
     ),
     # The update notice of a sideloaded build (Preview/UpdatePreview.swift: a made-up version file read by the real rules)
     s(
