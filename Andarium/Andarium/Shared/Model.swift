@@ -1950,6 +1950,7 @@ final class AppModel {
             case .faceID: offersFaceID
             case .wideColor: wideColourOffered
             case .keyBar: keyBarApplies
+            case .clipboard: clipboardRowShown
             }
         }
     }

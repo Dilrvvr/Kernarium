@@ -459,8 +459,9 @@ controls are gated on runtime `Capabilities`.
   current build, suppressed in harness/test launches. An entry names the
   feature it is about in its `requirement`; Info's history and the ribbon leave
   out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
-  the JIT, the update notice, and text to speech, which the Android release
-  carries as `SystemInfo.supportsHostSpeech`). A requirement the build does not
+  the JIT, the update notice, and text to speech and Clipboard, which the
+  Android release carries as `SystemInfo.supportsHostSpeech` and its
+  `clipboard` boot option). A requirement the build does not
   know fails the tests of the bundled notes, and in the application leaves out
   its entry alone. The notes about the JIT and
   about the background modes are addition files, `Shared/WhatsNewJIT.json` and
