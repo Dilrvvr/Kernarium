@@ -1612,6 +1612,43 @@ struct BiometricHostTests {
         clean()
     }
 
+    /// What a bug report says of a setup: the steps, how long the yes waited, and nothing of the tag or the device.
+    @Test func theTraceTellsHowLongAYesWaited() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.advance(1_234)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        host.guestIsGoingDown()
+        host.linkEnded()
+        #expect(
+            env.traces == [
+                "the sensor is ready", "request 1: setup shown", "request 1: the person acted, iOS is asked",
+                "request 1: iOS takes the front; not in front", "request 1: iOS answered matched; not in front",
+                "request 1: iOS gives the front back; in front", "request 1: matched, 1234 ms after iOS's yes",
+                "the link ended with Android",
+            ])
+        clean()
+    }
+
+    @Test func theReportKeepsTheLastLinesWithTheirTimes() throws {
+        var report = BiometricReport()
+        #expect(report.entry() == nil, "a sensor that was never used says nothing")
+        for line in 0..<(BiometricReport.capacity + 5) {
+            report.add("line \(line)", at: Date(timeIntervalSince1970: 1_798_170_000.25 + Double(line)))
+            report.add("line \(line)", at: Date(timeIntervalSince1970: 1_798_170_000.75 + Double(line)))
+        }
+        let entry = try #require(report.entry(timeZone: .gmt))
+        #expect(entry.name == "andarium/face-id.txt")
+        let lines = String(decoding: entry.data, as: UTF8.self).split(separator: "\n")
+        #expect(lines.count == BiometricReport.capacity)
+        #expect(lines.first == "12-25 03:40:05.250 line 5" && lines.last?.hasSuffix(" line 44") == true)
+    }
+
     /// Settings' first page of a setup asks for one and withdraws it at once, and its next page asks again.
     @Test func aSetupThatIsWithdrawnAtOnceLeavesTheNextOneItsOwnActAndAnswer() throws {
         h.bringUp()

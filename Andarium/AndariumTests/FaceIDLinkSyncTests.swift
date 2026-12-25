@@ -125,7 +125,7 @@ private final class Rig {
         let clock = clock
         sync = FaceIDLinkSync(
             machine: "test", model: model, generations: PairingGenerations(root: directory), secrets: secrets,
-            domain: domain, asker: asker, windowActs: { seat.acts },
+            domain: domain, asker: asker, window: { FaceIDWindow(isKey: seat.acts, scene: .foregroundActive) },
             clock: { BiometricLinkRun.systemClock() + MainActor.assumeIsolated { clock.ahead } },
             makeLink: { _ in link })
         model.faceIDChecker = sync
@@ -753,6 +753,29 @@ struct FaceIDLinkSyncTests {
         rig.asker.answer(.matched)
         #expect(await rig.eventually { rig.link.lastOutcome == .cancel })
         #expect(rig.link.results.count == 1 && rig.model.faceID.request == nil)
+    }
+
+    @Test func theLinksLastEventsAreInABugReport() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        #expect(rig.model.faceIDReport.entry() == nil)
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        #expect(await rig.eventually { rig.model.faceID.added })
+        let diagnostics = rig.directory.appendingPathComponent("diagnostics")
+        try FileManager.default.createDirectory(at: diagnostics, withIntermediateDirectories: true)
+        rig.model.adoptDiagnostics(in: diagnostics, containers: [], endedOutOfForeground: false)
+        let driver = try #require(rig.model.driver as? StubDriver)
+        let file = try TestZip.staged(entries: ["bugreport-test.txt": Data("android\n".utf8)])
+        driver.bugReport = { _ in file }
+        let entries = try TestZip.entries(of: try await rig.model.bugReportWork()({ _ in }))
+        let entry = try #require(entries.first { $0.name == BiometricReport.name })
+        let text = String(decoding: entry.data, as: UTF8.self)
+        #expect(text.contains(" request 1: setup shown\n") && text.contains(" request 1: matched, "))
+        #expect(
+            text.contains(
+                " request 1: iOS answered matched; application active, picture uncovered, window key, scene 0\n"))
     }
 
     /// Settings asks for a setup and withdraws it at once, then asks again from its next page.

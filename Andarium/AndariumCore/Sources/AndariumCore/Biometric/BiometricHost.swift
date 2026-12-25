@@ -52,6 +52,8 @@ public protocol BiometricHostEnvironment: AnyObject {
     /// presentation still does not hold, only iOS keeps the person from acting: the application or its scene is not
     /// active, or the window is not the key one.
     var presentationCovered: Bool { get }
+    /// The parts of `presentationHolds` as they are now, in words for the trace.
+    var placeInWords: String { get }
     /// Where a person sees Android's screen: nil where there is no window, scene or view to see it in.
     var presentation: BiometricPresentation? { get }
     /// The device's faces or fingers, read on a fresh context.
@@ -355,6 +357,7 @@ public final class BiometricHost {
             bootNonce = frame.nonce
             helloBy = nil
             linkState = .ready
+            trace("the sensor is ready")
             environment.send(.ready(nonce: bootNonce))
             return
         }
@@ -465,6 +468,7 @@ public final class BiometricHost {
             withdraw(answer: .timeout, why: "the minute is over")
             return
         }
+        trace("request \(current.number): iOS answered \(result); \(environment.placeInWords)")
         switch result {
         case .matched:
             var yes = check
@@ -545,7 +549,7 @@ public final class BiometricHost {
         guard environment.presentationHolds else { return }
         answer(number: current.number, .match, tag: tag)
         request = nil
-        trace("request \(current.number): matched")
+        trace("request \(current.number): matched, \(runNow - (check.yesAt ?? runNow)) ms after iOS's yes")
         environment.checkResolved(serial: check.serial, .matched)
     }
 
@@ -671,12 +675,16 @@ public final class BiometricHost {
     /// is only provisional; anything else a person had before them is cancelled.
     public func applicationWillResignActive() {
         guard let current = request else { return }
-        if case .checking = current.phase { return }
-        withdraw(answer: .cancel, why: "the application resigned")
+        guard case .checking = current.phase else {
+            return withdraw(answer: .cancel, why: "the application resigned")
+        }
+        trace("request \(current.number): iOS takes the front; \(environment.placeInWords)")
     }
 
     /// The application or its scene is active again: a yes that waited for it is delivered.
     public func applicationDidBecomeActive() {
+        guard let current = request, case .checking = current.phase else { return }
+        trace("request \(current.number): iOS gives the front back; \(environment.placeInWords)")
         deliverAWaitingYes()
     }
 
@@ -696,6 +704,7 @@ public final class BiometricHost {
         if environment.presentation !== current.presentation {
             withdraw(answer: .cancel, why: "the presentation changed")
         } else if case .checking = current.phase {
+            trace("request \(current.number): the window or the layout; \(environment.placeInWords)")
             deliverAWaitingYes()
         } else if !holds(current) {
             withdraw(answer: .cancel, why: "nobody can act any more")
@@ -733,6 +742,7 @@ public final class BiometricHost {
     /// The link ended, or never came, in a boot: it stays over until the next one, and the person is told.
     private func lose() {
         guard linkState == .connecting || linkState == .awaitingHello || linkState == .ready else { return }
+        trace(goingDown ? "the link ended with Android" : "the link ended")
         end(notify: true)
         closeLink()
         quietUntil = nil

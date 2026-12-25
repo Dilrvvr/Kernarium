@@ -671,7 +671,8 @@ wait).
   and nowhere else. A match is answered only for a request that a person has
   tapped and that iOS (`LAContext`) has accepted for that request, within the
   sensor's 60 seconds; iOS's yes waits for the application to be active
-  again, however long its sheet takes to leave. A request nobody acts on is
+  again, however long its sheet takes to leave. The link's last events are
+  in a bug report (`andarium/face-id.txt`). A request nobody acts on is
   cancelled or left unanswered. A loss of the sensor is told only in an
   Android that runs, never in one that stops, powers off or restarts. A tap,
   a key or a button acts on the control the person saw (the
