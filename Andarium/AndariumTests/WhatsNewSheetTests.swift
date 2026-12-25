@@ -133,6 +133,7 @@ struct WhatsNewSheetTests {
             model.faceID.availability =
                 showing == .faceID ? .ready : showing == .faceIDNotEnrolled ? .notEnrolled : .install
         case .wideColor:
+            model.versionOffersWideColour = true
             model.releaseOffersWideColour = true
             model.wideColourHostIsSimulator = false
             model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)

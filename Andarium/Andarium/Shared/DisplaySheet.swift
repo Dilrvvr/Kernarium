@@ -117,8 +117,8 @@ enum WideColourWords {
     static func line(unavailable: WideColour.Unavailable?) -> String {
         switch unavailable {
         case nil: note
-        // The sheet draws no section on an iPad app on a Mac, so the line is never read there.
-        case .host?, .screen?: screenReason
+        // The sheet draws no section in a version without it or on an iPad app on a Mac, so the line is never read there.
+        case .version?, .host?, .screen?: screenReason
         case .release?: releaseReason
         case .simulator?: simulatorReason
         }
@@ -129,7 +129,7 @@ enum WideColourWords {
 /// with a picture of where Android goes and a line, then every resolution, the
 /// sharpest first, with its pixels for the area ticked and its density, then
 /// "120 Hz" where the screen can show it at the display those choices give
-/// (`AppModel.highRefreshOffered(displaySize:)`), then "Wide color", a switch
+/// (`AppModel.highRefreshOffered(displaySize:)`), then, in a version that offers it, "Wide color", a switch
 /// that is dimmed with its reason where the release, the screen or the host cannot show it
 /// (`AppModel.wideColourUnavailable`). One Save keeps what was
 /// changed and nothing else; all take effect when the guest next starts (the
@@ -193,9 +193,9 @@ struct DisplaySheet: View {
     }
     /// A switch that is dimmed (the screen the window moved to cannot show it) changes nothing: what was picked
     /// before is not written, and the stored choice stays for the screen that can.
-    /// Whether the "Color" section is drawn: not on an iPad app on a Mac or a Vision Pro, which has no wide
-    /// color to offer, as it has no "120 Hz" row.
-    private var showsWideColour: Bool { model.wideColourUnavailable != .host }
+    /// Whether the "Color" section is drawn: not in a version that does not offer wide color, and not on an iPad
+    /// app on a Mac or a Vision Pro, which has none to offer, as it has no "120 Hz" row.
+    private var showsWideColour: Bool { ![.version, .host].contains(model.wideColourUnavailable) }
     private var wideColourChanged: Bool {
         model.wideColourOffered && (wideColour ?? model.wideColourOn) != model.wideColourOn
     }

@@ -1113,10 +1113,11 @@ struct DisplaySheetTests {
     private static let colourNote = "Rich colors, smooth gradients."
     private static let colourTitle = "Wide color"
 
-    /// A phone on which the switch can be changed: the release names wide colour, the screen shows Display P3 and
-    /// the host is a device, not the Simulator (which a test of this target is).
+    /// A phone on which the switch can be changed: the version offers wide colour, the release names it, the screen
+    /// shows Display P3 and the host is a device, not the Simulator (which a test of this target is).
     private func offeringWideColour(on: Bool = true) -> AppModel {
         let model = stated(native: 3, limit: UInt64(8) << 30)
+        model.versionOffersWideColour = true
         model.releaseOffersWideColour = true
         model.wideColourHostIsSimulator = false
         model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
@@ -1154,19 +1155,24 @@ struct DisplaySheetTests {
         #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing is picked")
     }
 
-    /// An iPad app on a Mac or a Vision Pro has no wide color to offer, as it has no "120 Hz": the sheet draws no
-    /// "Color" section there, and the rows around it stay.
-    @Test func anIPadAppOnAMacHasNoColorSection() async throws {
-        let model = offeringWideColour()
-        model.host.idiom = .mac
-        #expect(model.wideColourUnavailable == .host)
-        let sheet = try await SheetHost(model)
-        defer { sheet.end() }
-        let elements = try await sheet.settled()
-        let labels = elements.map(\.label)
-        #expect(Self.colour(elements) == nil, "\(labels)")
-        #expect(!labels.contains("Color"), "\(labels)")
-        #expect(labels.contains(Self.footer), "\(labels)")
+    /// An iPad app on a Mac or a Vision Pro has no wide color to offer, as it has no "120 Hz", and this version
+    /// offers none on any device: the sheet draws no "Color" section there, and the rows around it stay.
+    @Test func aMacAndThisVersionHaveNoColorSection() async throws {
+        let mac = offeringWideColour()
+        mac.host.idiom = .mac
+        #expect(mac.wideColourUnavailable == .host)
+        let version = offeringWideColour()
+        version.versionOffersWideColour = stated(native: 3).versionOffersWideColour
+        #expect(version.wideColourUnavailable == .version)
+        for model in [mac, version] {
+            let sheet = try await SheetHost(model)
+            defer { sheet.end() }
+            let elements = try await sheet.settled()
+            let labels = elements.map(\.label)
+            #expect(Self.colour(elements) == nil, "\(labels)")
+            #expect(!labels.contains("Color"), "\(labels)")
+            #expect(labels.contains(Self.footer), "\(labels)")
+        }
     }
 
     /// The switch is a pick like the others: touching it keeps nothing, Save puts it on the preference, Cancel and
@@ -1320,6 +1326,7 @@ struct DisplaySheetTests {
         #expect(!only.resolutionChoices.hasChoice && !only.offersScreenArea && !only.highRefreshOffered)
         for (name, offered) in [("standard screen", false), ("display P3", true)] {
             let model = stated(native: 1)
+            model.versionOffersWideColour = true
             model.releaseOffersWideColour = true
             model.wideColourHostIsSimulator = false
             model.screenDidChange(nativeScale: 1, displayGamutIsP3: offered)

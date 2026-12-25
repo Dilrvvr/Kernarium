@@ -477,8 +477,8 @@ struct WhatsNewCatalogTests {
         let named = releases.flatMap(\.entries).compactMap(\.requirement)
         #expect(named.contains { $0.device == .pad })
         // The entry about a feature that only some devices show. Every feature
-        // has one.
-        let unwritten: Set<WhatsNewFeature> = []
+        // has one but wide color, which this version does not offer.
+        let unwritten: Set<WhatsNewFeature> = [.wideColor]
         #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases).subtracting(unwritten))
     }
 

@@ -89,7 +89,7 @@ struct WhatsNewTests {
 
     /// Build 24 as written, but for Clipboard, which no test model offers.
     private static let buildTwentyFourIDs = [
-        "face-id", "performance-1-4", "device-discovery", "wide-color", "voiceover-keys", "languages",
+        "face-id", "performance-1-4", "device-discovery", "voiceover-keys", "languages",
         "text-to-speech", "security-patch-1-4", "build-24-fixes",
     ]
 
@@ -302,7 +302,6 @@ struct WhatsNewTests {
                 "apple-pencil": WhatsNewRequirement(device: .pad),
                 "face-id": WhatsNewRequirement(feature: .faceID),
                 "clipboard-1-4": WhatsNewRequirement(feature: .clipboard),
-                "wide-color": WhatsNewRequirement(feature: .wideColor),
                 "voiceover-keys": WhatsNewRequirement(feature: .keyBar),
                 "text-to-speech": WhatsNewRequirement(feature: .hostSpeech),
             ])

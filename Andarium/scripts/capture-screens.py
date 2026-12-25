@@ -918,7 +918,7 @@ SHOTS: list[Shot] = [
         "display-sheet",
         "Sheets",
         "display-sheet",
-        "The Display sheet, opened from Change, on a release that carries the display edges helper: Screen area with a picture, name and line for Safe area, Extend to bottom and Whole screen (ticked, the default), Resolution with the pixels each choice gives for that area, Color with the Wide color switch on (the default, on a screen that shows Display P3 and a release that offers it), and the footer that a change takes effect at the next start.",
+        "The Display sheet, opened from Change, on a release that carries the display edges helper: Screen area with a picture, name and line for Safe area, Extend to bottom and Whole screen (ticked, the default), Resolution with the pixels each choice gives for that area, and the footer that a change takes effect at the next start.",
         "-displayEdges",
         "1",
         dark=True,
@@ -942,6 +942,14 @@ SHOTS: list[Shot] = [
         "1",
         "-displayScale",
         "1.5",
+    ),
+    s(
+        "display-sheet-wide-on",
+        "Sheets",
+        "display-sheet-wide-on",
+        "The Display sheet of a version that offers Wide color (this one does not), on a screen that shows Display P3 and a release that names it: Color with the switch on, the default, below the resolutions.",
+        "-displayEdges",
+        "1",
     ),
     s(
         "display-sheet-wide-off",
@@ -1152,7 +1160,7 @@ SHOTS: list[Shot] = [
         "whatsnew-unsupported-open",
         "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with the entries of builds 24, 20 and 19 left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.",
         "-whatsNewFrom",
-        "26",
+        "25",
     ),
     s(
         "whatsnew-history",
