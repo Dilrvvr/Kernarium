@@ -1284,6 +1284,8 @@ final class AppModel {
     /// The device application's: a request appeared, changed its stage or went.
     @ObservationIgnored var faceIDRequestDidChange: (@MainActor () -> Void)?
     @ObservationIgnored var faceIDRequestNumber = 0
+    /// What the link to Android's sensor did last, for a bug report.
+    @ObservationIgnored var faceIDReport = BiometricReport()
     @ObservationIgnored var faceIDFailureExpiry: Task<Void, Never>?
     /// What asks iOS when the person taps; a preview gives its own.
     @ObservationIgnored var faceIDChecker: any FaceIDChecking = SystemFaceIDCheck()
@@ -2895,6 +2897,7 @@ final class AppModel {
         let root = rootReportEntry()
         let location = locationReportEntry()
         let entitlements = EntitlementReport.entry(host.memoryEntitlements)
+        let faceID = faceIDReport.entry()
         return {
             [driver, diagnosticsDirectory, metricKitDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file =
@@ -2907,7 +2910,7 @@ final class AppModel {
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = stalls + [root, location, entitlements].compactMap { $0 }
+                let guest = stalls + [root, location, entitlements, faceID].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(

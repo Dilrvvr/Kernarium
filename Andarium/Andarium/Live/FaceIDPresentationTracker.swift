@@ -6,8 +6,7 @@ import UIKit
 /// Where a person sees Android's screen: the window, the scene and the guest's view. It gives one value for
 /// as long as those are the same objects, and another once any of them is another or gone, so that a request
 /// shown in one place is never answered in another. Where the view is in no window, the window is hidden or the
-/// scene is not on screen, there is none. Whether a person can act there is `acts`: the key window of an
-/// active scene.
+/// scene is not on screen, there is none. Whether a person can act there is `window`'s to say.
 @MainActor
 final class FaceIDPresentationTracker {
     /// What the guest's view stands in now. The objects are only compared; the state is what iOS says of them.
@@ -43,12 +42,12 @@ final class FaceIDPresentationTracker {
         }
     }
 
-    /// A person can act in the window and the scene now: it is the key window of an active scene. The scene
+    /// What iOS says of the window and the scene now, nil where the picture is in none that shows. The scene
     /// that iOS's own Face ID sheet makes inactive is still the place the request was shown (`read`), but not
     /// one a person can act in until the sheet is gone.
-    var acts: Bool {
-        guard let now = reading(), !now.windowHidden else { return false }
-        return now.windowIsKey && now.sceneState == .foregroundActive
+    var window: FaceIDWindow? {
+        guard let now = reading(), !now.windowHidden else { return nil }
+        return FaceIDWindow(isKey: now.windowIsKey, scene: now.sceneState)
     }
 
     /// Whether `scene` is the one the guest's picture is in now.

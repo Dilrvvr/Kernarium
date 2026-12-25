@@ -48,6 +48,12 @@ public protocol BiometricHostEnvironment: AnyObject {
     /// A person can see and act on a control now: the application is in front and active, its
     /// scene and window show Android, and Android runs.
     var presentationHolds: Bool { get }
+    /// Android does not run, or something the person opened is over its picture. Where neither is so and the
+    /// presentation still does not hold, only iOS keeps the person from acting: the application or its scene is not
+    /// active, or the window is not the key one.
+    var presentationCovered: Bool { get }
+    /// The parts of `presentationHolds` as they are now, in words for the trace.
+    var placeInWords: String { get }
     /// Where a person sees Android's screen: nil where there is no window, scene or view to see it in.
     var presentation: BiometricPresentation? { get }
     /// The device's faces or fingers, read on a fresh context.
@@ -78,7 +84,14 @@ public protocol BiometricHostEnvironment: AnyObject {
 ///   for, is still open, iOS said yes, the device's faces or fingers are those of the
 ///   check's start (and, for a scan, of the setup that made the guest's tag), the minute
 ///   is not over and the application is still where the person acted.
-/// - A request that cannot be shown (the application is not in front) is answered
+/// - iOS's own sheet takes the application, its scene or the window's keys away, in an order that is
+///   iOS's, and says yes before it has gone. How long it then takes to leave is iOS's too: the yes
+///   waits until a person can act again, and only the request's own end (its minute, Android, the
+///   application's leaving, something opened over Android's picture) ends that wait.
+/// - The sheet of a check that missed, or that the person closed, may still be leaving when the
+///   sensor asks again: that request is kept, and the next try of a scan is shown once a person can
+///   act again.
+/// - Any other request that cannot be shown (the application is not in front) is answered
 ///   "unavailable" at once; one nobody acts on is left to the sensor's own minute, which
 ///   ends it; one the person closes, or that the application's leaving withdraws, is
 ///   answered "cancel".
@@ -110,8 +123,8 @@ public final class BiometricHost {
     public static let helloMilliseconds: Int64 = 5_000
     /// After a miss the sensor asks again at once: a request that does not come ends the control.
     public static let missMilliseconds: Int64 = 2_000
-    /// Between iOS's yes and the application being in front again.
-    public static let returnMilliseconds: Int64 = 1_000
+    /// How often a place that a yes or a next try waits for is looked at, beside every edge: no order of them is relied on.
+    static let lookMilliseconds: Int64 = 250
     /// After a scan the person closed, a new one that comes this soon is Android asking again by itself.
     public static let quietMilliseconds: Int64 = 2_000
 
@@ -135,6 +148,8 @@ public final class BiometricHost {
     private var helloBy: Int64?
     /// This boot's loss of the sensor has been told.
     private var lossTold = false
+    /// Android is stopping, powering off or restarting: the sensor goes with it, and that is no news to the person.
+    private var goingDown = false
     /// Until when a new scan is kept and not shown, on the run's clock.
     private var quietUntil: Int64?
     /// The person has done something in Android since the scan now held was kept.
@@ -156,6 +171,9 @@ public final class BiometricHost {
         case shown
         /// Kept and not shown: the person just closed a scan (`quietUntil`).
         case held
+        /// The next try of a scan that missed, asked while iOS's own sheet still keeps the person from acting: it is
+        /// shown once they can.
+        case waiting
         case checking(Check)
         case afterMiss(until: Int64)
     }
@@ -163,12 +181,8 @@ public final class BiometricHost {
     private struct Check {
         var serial: Int
         var domain: [UInt8]
-        var resigned = false
-        /// The second the application has to be back in, which iOS's yes began: fixed when the yes arrives and carried
-        /// through every read after it, never made again.
-        var returnBy: Int64?
-        /// iOS said yes and the application is not in front yet: delivery waits until then, but never past `returnBy`.
-        var matchedAwaitingReturn: Int64?
+        /// When iOS said yes, on the run's clock: the match waits for a person to be able to act here again.
+        var yesAt: Int64?
     }
 
     public init(
@@ -199,10 +213,13 @@ public final class BiometricHost {
         if let request {
             switch request.phase {
             case .shown, .held: due.append(request.arrived + Self.requestMilliseconds)
-            case .afterMiss(let until): due.append(until)
             case .checking(let check):
                 due.append(request.arrived + Self.requestMilliseconds)
-                if let by = check.matchedAwaitingReturn { due.append(by) }
+                if check.yesAt != nil { due.append(runNow + Self.lookMilliseconds) }
+            case .waiting:
+                due.append(request.arrived + Self.requestMilliseconds)
+                due.append(runNow + Self.lookMilliseconds)
+            case .afterMiss(let until): due.append(until)
             }
         }
         return due.min().map { $0 + pausedTotal }
@@ -224,17 +241,13 @@ public final class BiometricHost {
             lose()
         }
         guard let current = request else { return }
-        if case .checking(let check) = current.phase, let by = check.matchedAwaitingReturn, now >= by {
-            // iOS said yes and the person's place was not there again in time.
-            withdraw(answer: .cancel, why: "not back in time")
-            return
-        }
         if now >= current.arrived + Self.requestMilliseconds {
             // A kept scan nobody asked for, and nothing done in Android since: what it asks next is kept as well.
             if case .held = current.phase, !actedWhileHeld { quietUntil = runNow + Self.quietMilliseconds }
             withdraw(answer: .timeout, why: "the minute is over")
             return
         }
+        lookAtThePlace()
         if case .afterMiss(let until) = current.phase, now >= until {
             end(notify: true)
         }
@@ -266,12 +279,22 @@ public final class BiometricHost {
         retryAt = nil
         helloBy = nil
         lossTold = false
+        goingDown = false
         quietUntil = nil
         linkState = .waitingForBoot
     }
 
+    /// Android is stopping, powering off or restarting, whoever asked for it: a loss of the sensor from here on is
+    /// not told, until another boot begins or Android says it is up after all (`guestDidBoot`).
+    public func guestIsGoingDown() { goingDown = true }
+
     /// Android has booted and the boot is recorded: the host connects, once, for this boot.
     public func guestDidBoot() {
+        if goingDown {
+            goingDown = false
+            // Android stayed up without its sensor: that is news now.
+            if linkState == .over { tellLoss() }
+        }
         guard linkState == .waitingForBoot else { return }
         linkState = .connecting
         connectUntil = runNow + Self.connectMilliseconds
@@ -343,6 +366,7 @@ public final class BiometricHost {
             bootNonce = frame.nonce
             helloBy = nil
             linkState = .ready
+            trace("the sensor is ready")
             environment.send(.ready(nonce: bootNonce))
             return
         }
@@ -366,7 +390,13 @@ public final class BiometricHost {
             request = nil
         }
         lastNumber = frame.number
-        guard environment.presentationHolds, !paused, let presentation = environment.presentation else {
+        // A setup is always shown, and so is the next try of a scan that missed.
+        let quiet = frame.kind == .auth && !continuing && quietUntil.map { runNow < $0 } ?? false
+        // Right after a check it is iOS's own sheet that keeps the person from acting, and it is leaving.
+        let holds = environment.presentationHolds
+        guard holds || (continuing || quiet) && !environment.presentationCovered, !paused,
+            let presentation = environment.presentation
+        else {
             trace("request \(frame.number): nobody can act, answered unavailable")
             answer(number: frame.number, .unavailable)
             if continuing { environment.requestEnded() }
@@ -376,11 +406,15 @@ public final class BiometricHost {
         request = Request(
             number: frame.number, kind: frame.kind, subject: subject, arrived: runNow, phase: .shown,
             shown: nextShown, presentation: presentation)
-        // A setup is always shown, and so is the next try of a scan that missed.
-        if frame.kind == .auth, !continuing, let until = quietUntil, runNow < until {
+        if quiet {
             request?.phase = .held
             actedWhileHeld = false
             trace("request \(frame.number): a scan is kept, one was just closed")
+            return
+        }
+        guard holds else {
+            request?.phase = .waiting
+            trace("request \(frame.number): the next try waits; \(environment.placeInWords)")
             return
         }
         trace("request \(frame.number): \(frame.kind == .enrol ? "setup" : "scan") shown")
@@ -453,11 +487,11 @@ public final class BiometricHost {
             withdraw(answer: .timeout, why: "the minute is over")
             return
         }
+        trace("request \(current.number): iOS answered \(result); \(environment.placeInWords)")
         switch result {
         case .matched:
-            // The second to be back in begins here, before any read the delivery makes.
             var yes = check
-            yes.returnBy = runNow + Self.returnMilliseconds
+            yes.yesAt = runNow
             request?.phase = .checking(yes)
             deliverMatch(current, check: yes)
         case .notRecognized:
@@ -520,36 +554,40 @@ public final class BiometricHost {
             withdraw(answer: .cancel, why: "the presentation changed")
             return
         }
-        guard environment.presentationHolds, !paused else {
-            if check.resigned, !paused, let by = check.returnBy {
-                // Only inactive, as the sheet itself makes the application: provisional until the second that the
-                // yes began is over, which the reads above may already have used up.
-                guard runNow < by else {
-                    withdraw(answer: .cancel, why: "not back in time")
-                    return
-                }
-                var waiting = check
-                waiting.matchedAwaitingReturn = by
-                request?.phase = .checking(waiting)
-                return
-            }
-            withdraw(answer: .cancel, why: "the application left")
-            return
-        }
-        // Both limits are met here, on a clock read now: the reads above can be slow, and a timer that has not
-        // run says nothing of whether a deadline has passed.
+        // The minute is met here, on a clock read now: the reads above can be slow, and a timer that has not run
+        // says nothing of whether it is over.
         if isExpired(current) {
             withdraw(answer: .timeout, why: "the minute is over")
             return
         }
-        if let by = check.matchedAwaitingReturn, runNow >= by {
-            withdraw(answer: .cancel, why: "not back in time")
+        guard !environment.presentationCovered, !paused else {
+            withdraw(answer: .cancel, why: "Android's picture is covered")
             return
         }
+        // Nothing but iOS keeps the person from acting here, as its sheet does until it has gone: the yes waits.
+        guard environment.presentationHolds else { return }
         answer(number: current.number, .match, tag: tag)
         request = nil
-        trace("request \(current.number): matched")
+        trace("request \(current.number): matched, \(runNow - (check.yesAt ?? runNow)) ms after iOS's yes")
         environment.checkResolved(serial: check.serial, .matched)
+    }
+
+    /// What waits for iOS's sheet to go (a yes, or the next try of a scan that missed) goes on where a person can act
+    /// once more, and ends where its place has gone.
+    private func lookAtThePlace() {
+        guard let current = request,
+            holds(current) || environment.presentationCovered || environment.presentation !== current.presentation
+        else { return }
+        switch current.phase {
+        case .checking(let check) where check.yesAt != nil:
+            deliverMatch(current, check: check)
+        case .waiting:
+            guard holds(current) else { return withdraw(answer: .cancel, why: "nobody can act any more") }
+            request?.phase = .shown
+            trace("request \(current.number): scan shown")
+            environment.requestShown(kind: current.kind, continuing: true, shown: current.shown)
+        default: break
+        }
     }
 
     /// iOS said yes and the pairing could not be read to answer it: nothing is answered, and the request waits for
@@ -661,23 +699,22 @@ public final class BiometricHost {
 
     // MARK: The application's edges
 
-    /// The application will stop being active. iOS's own sheet does that too, so while a check runs it
-    /// is only provisional; anything else a person had before them is cancelled.
+    /// The application will stop being active. iOS's own sheet does that too, so while a check runs, or the next try
+    /// waits for the sheet to go, it is only provisional; anything else a person had before them is cancelled.
     public func applicationWillResignActive() {
         guard let current = request else { return }
-        if case .checking(var check) = current.phase {
-            check.resigned = true
-            request?.phase = .checking(check)
-        } else {
-            withdraw(answer: .cancel, why: "the application resigned")
+        switch current.phase {
+        case .checking, .waiting:
+            trace("request \(current.number): iOS takes the front; \(environment.placeInWords)")
+        case .shown, .held, .afterMiss: withdraw(answer: .cancel, why: "the application resigned")
         }
     }
 
-    /// The application is active again: a yes that waited for it is delivered.
+    /// The application or its scene is active again: what waited for it goes on.
     public func applicationDidBecomeActive() {
-        guard let current = request, case .checking(let check) = current.phase, check.matchedAwaitingReturn != nil
-        else { return }
-        deliverMatch(current, check: check)
+        guard let current = request else { return }
+        trace("request \(current.number): iOS gives the front back; \(environment.placeInWords)")
+        lookAtThePlace()
     }
 
     /// The application, its scene or the guest's view left the front for good: the request is over.
@@ -689,15 +726,23 @@ public final class BiometricHost {
     /// Where a person sees Android's screen may have changed (a layout, a scene or window event): the request ends
     /// where it is no longer the one it was shown in, or no longer one a person can act on (the predicate that
     /// refuses an act and a delivery). A check that is under way is left to its answer, which judges it:
-    /// iOS's own sheet makes the application and its scene inactive meanwhile.
+    /// iOS's own sheet makes the application and its scene inactive meanwhile, and may still be leaving after a miss or
+    /// a close. What waits goes on where the person can act again, as the window may be the key one only after both are
+    /// active.
     public func presentationMayHaveChanged() {
         guard let current = request else { return }
         if environment.presentation !== current.presentation {
             withdraw(answer: .cancel, why: "the presentation changed")
-        } else if case .checking = current.phase {
             return
-        } else if !holds(current) {
-            withdraw(answer: .cancel, why: "nobody can act any more")
+        }
+        switch current.phase {
+        case .checking, .waiting:
+            trace("request \(current.number): the window or the layout; \(environment.placeInWords)")
+            lookAtThePlace()
+        case .shown:
+            if !holds(current) { withdraw(answer: .cancel, why: "nobody can act any more") }
+        case .held, .afterMiss:
+            if environment.presentationCovered { withdraw(answer: .cancel, why: "nobody can act any more") }
         }
     }
 
@@ -732,6 +777,7 @@ public final class BiometricHost {
     /// The link ended, or never came, in a boot: it stays over until the next one, and the person is told.
     private func lose() {
         guard linkState == .connecting || linkState == .awaitingHello || linkState == .ready else { return }
+        trace(goingDown ? "the link ended with Android" : "the link ended")
         end(notify: true)
         closeLink()
         quietUntil = nil
@@ -740,9 +786,10 @@ public final class BiometricHost {
     }
 
     /// The person is told once for a boot that the sensor cannot be used in it, however it came about: a sensor
-    /// that never answered, that sent no HELLO, that broke the wire or that went away.
+    /// that never answered, that sent no HELLO, that broke the wire or that went away. A sensor that goes with an
+    /// Android that is going down is no loss.
     private func tellLoss() {
-        guard !lossTold else { return }
+        guard !lossTold, !goingDown else { return }
         lossTold = true
         environment.linkLost()
     }

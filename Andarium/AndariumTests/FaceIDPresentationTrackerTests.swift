@@ -29,13 +29,13 @@ import UIKit
     @Test func aSheetOfiOSsOwnMakesTheSceneInactiveAndKeepsThePlaceButNotTheAction() {
         let place = Place()
         let first = place.tracker.read()
-        #expect(place.tracker.acts)
+        #expect(place.tracker.window?.acts == true)
         place.reading?.sceneState = .foregroundInactive
         #expect(place.tracker.read() === first)
-        #expect(!place.tracker.acts)
+        #expect(place.tracker.window?.acts != true)
         place.reading?.sceneState = .foregroundActive
         #expect(place.tracker.read() === first)
-        #expect(place.tracker.acts)
+        #expect(place.tracker.window?.acts == true)
     }
 
     @Test func aWindowThatIsNotTheKeyOneIsTheSamePlaceAndNoPlaceToAct() {
@@ -43,9 +43,9 @@ import UIKit
         let first = place.tracker.read()
         place.reading?.windowIsKey = false
         #expect(place.tracker.read() === first)
-        #expect(!place.tracker.acts)
+        #expect(place.tracker.window?.acts != true)
         place.reading?.windowIsKey = true
-        #expect(place.tracker.acts)
+        #expect(place.tracker.window?.acts == true)
     }
 
     @Test func aHiddenWindowABackgroundSceneAndNoWindowAreNoPlaceAtAll() {
@@ -53,14 +53,14 @@ import UIKit
         #expect(place.tracker.read() != nil)
         place.reading?.windowHidden = true
         #expect(place.tracker.read() == nil)
-        #expect(!place.tracker.acts)
+        #expect(place.tracker.window?.acts != true)
         place.reading?.windowHidden = false
         place.reading?.sceneState = .background
         #expect(place.tracker.read() == nil)
-        #expect(!place.tracker.acts)
+        #expect(place.tracker.window?.acts != true)
         place.reading = nil
         #expect(place.tracker.read() == nil)
-        #expect(!place.tracker.acts)
+        #expect(place.tracker.window?.acts != true)
     }
 
     @Test func anotherWindowSceneOrViewIsAnotherPresentationAndALostOneNeverComesBack() {

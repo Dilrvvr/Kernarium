@@ -79,6 +79,12 @@ private final class Secrets: PairingSecretStore, @unchecked Sendable {
     }
 }
 
+/// The machine's clock, which a test may put forward.
+@MainActor
+private final class Clock {
+    var ahead: Int64 = 0
+}
+
 /// The window and scene of the guest's view: whether a person can act in them now.
 @MainActor
 private final class Seat {
@@ -88,6 +94,7 @@ private final class Seat {
 @MainActor
 private final class Rig {
     let seat = Seat()
+    let clock = Clock()
     let host = HostDevice(
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
@@ -115,9 +122,12 @@ private final class Rig {
         model.applicationActive = front
         let link = link
         let seat = seat
+        let clock = clock
         sync = FaceIDLinkSync(
             machine: "test", model: model, generations: PairingGenerations(root: directory), secrets: secrets,
-            domain: domain, asker: asker, windowActs: { seat.acts }, makeLink: { _ in link })
+            domain: domain, asker: asker, window: { FaceIDWindow(isKey: seat.acts, scene: .foregroundActive) },
+            clock: { BiometricLinkRun.systemClock() + MainActor.assumeIsolated { clock.ahead } },
+            makeLink: { _ in link })
         model.faceIDChecker = sync
     }
 
@@ -440,6 +450,19 @@ struct FaceIDLinkSyncTests {
         #expect(!rig.model.faceID.linkLost)
     }
 
+    /// The person stops Android, or it powers off or restarts: its sensor goes with it, and nothing is said.
+    @Test func aLinkThatGoesWithAnAndroidThatIsGoingDownIsNoNotice() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        rig.sync.guestIsGoingDown()
+        rig.sync.linkEvent(.lost)
+        #expect(rig.model.faceID.request == nil)
+        #expect(!rig.model.faceID.linkLost)
+        #expect(rig.model.faceID.failure == nil)
+    }
+
     @Test func aLossOfOneBootIsNoNoticeInTheNextOne() async throws {
         let rig = Rig()
         defer { rig.finish() }
@@ -683,11 +706,120 @@ struct FaceIDLinkSyncTests {
         rig.sync.willResignActive()
         rig.asker.answer(.matched)
         try await Task.sleep(for: .milliseconds(100))
+        // The sheet is slow to leave: how long it takes is iOS's.
+        rig.clock.ahead = 5_000
         #expect(rig.link.results.isEmpty, "iOS's yes waits for the application to be in front again")
-        rig.model.applicationActive = true
+        #expect(rig.model.faceID.request?.stage == .checking, "and so does the control")
+        // The scene says active before the application does.
         rig.seat.acts = true
         rig.sync.didBecomeActive()
+        #expect(rig.link.results.isEmpty)
+        rig.model.applicationActive = true
+        rig.sync.didBecomeActive()
+        #expect(await rig.eventually { rig.model.faceID.request == nil })
+        #expect(rig.link.results.count == 1 && rig.link.lastOutcome == .match)
+        #expect(rig.model.faceID.added)
+    }
+
+    /// iOS did not know the face, and its sheet is still there when the sensor asks for the next try.
+    @Test func theNextTryOfAMissIsOnTheSameCardOnceTheSheetHasGone() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
         #expect(await rig.eventually { rig.link.lastOutcome == .match })
+        let tag = try #require(rig.issuedTag)
+        rig.asker.held = true
+        rig.auth(tag: tag)
+        await rig.tap()
+        rig.model.applicationActive = false
+        rig.sync.willResignActive()
+        rig.asker.answer(.notRecognized)
+        #expect(await rig.eventually { rig.link.lastOutcome == .miss })
+        rig.auth(tag: tag)
+        #expect(await rig.eventually { rig.model.faceID.request?.stage == .notRecognized })
+        #expect(rig.link.results.count == 2, "the next try is not refused")
+        rig.model.applicationActive = true
+        rig.sync.didBecomeActive()
+        #expect(rig.model.faceID.request?.stage == .notRecognized)
+        await rig.tap()
+        #expect(rig.asker.asked == 3)
+        rig.asker.answer(.matched)
+        #expect(await rig.eventually { rig.link.lastOutcome == .match && rig.model.faceID.request == nil })
+        #expect(rig.link.results.count == 3)
+    }
+
+    /// iOS took only the window's keys, or only the scene's activity, and told the application nothing of it.
+    @Test(arguments: [true, false])
+    func aYesWaitsForThePlaceWhereNoEdgeOfTheApplicationCame(told: Bool) async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.asker.held = true
+        rig.enrol()
+        await rig.tap()
+        rig.seat.acts = false
+        rig.sync.presentationMayHaveChanged()
+        rig.asker.answer(.matched)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.link.results.isEmpty && rig.model.faceID.request?.stage == .checking)
+        rig.seat.acts = true
+        if told { rig.sync.presentationMayHaveChanged() }
+        #expect(await rig.eventually { rig.link.lastOutcome == .match }, "with no edge, its own look finds the place")
+        #expect(await rig.eventually { rig.model.faceID.request == nil && rig.model.faceID.added })
+    }
+
+    @Test func aYesUnderASheetThePersonOpenedIsNoMatch() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.asker.held = true
+        rig.enrol()
+        await rig.tap()
+        rig.model.applicationActive = false
+        rig.model.sessionSettingsOpen = true
+        rig.asker.answer(.matched)
+        #expect(await rig.eventually { rig.link.lastOutcome == .cancel })
+        #expect(rig.link.results.count == 1 && rig.model.faceID.request == nil)
+    }
+
+    @Test func theLinksLastEventsAreInABugReport() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        #expect(rig.model.faceIDReport.entry() == nil)
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        #expect(await rig.eventually { rig.model.faceID.added })
+        let diagnostics = rig.directory.appendingPathComponent("diagnostics")
+        try FileManager.default.createDirectory(at: diagnostics, withIntermediateDirectories: true)
+        rig.model.adoptDiagnostics(in: diagnostics, containers: [], endedOutOfForeground: false)
+        let driver = try #require(rig.model.driver as? StubDriver)
+        let file = try TestZip.staged(entries: ["bugreport-test.txt": Data("android\n".utf8)])
+        driver.bugReport = { _ in file }
+        let entries = try TestZip.entries(of: try await rig.model.bugReportWork()({ _ in }))
+        let entry = try #require(entries.first { $0.name == BiometricReport.name })
+        let text = String(decoding: entry.data, as: UTF8.self)
+        #expect(text.contains(" request 1: setup shown\n") && text.contains(" request 1: matched, "))
+        #expect(
+            text.contains(
+                " request 1: iOS answered matched; application active, picture uncovered, window key, scene 0\n"))
+    }
+
+    /// Settings asks for a setup and withdraws it at once, then asks again from its next page.
+    @Test func aSetupThatIsWithdrawnAtOnceLeavesTheNextOneItsControlAndItsMatch() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.cancel(rig.enrol())
+        #expect(rig.model.faceID.request == nil)
+        let second = rig.enrol()
+        #expect(rig.model.faceID.request?.stage == .waiting)
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.lastOutcome == .match })
+        #expect(rig.link.results.map(\.number) == [second])
+        #expect(await rig.eventually { rig.model.faceID.request == nil && rig.model.faceID.added })
     }
 
     @Test func theViewGoingAwayEndsTheRequest() async throws {

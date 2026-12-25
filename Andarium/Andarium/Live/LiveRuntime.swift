@@ -247,11 +247,11 @@ final class LiveRuntime: RuntimeDriver {
         @MainActor (
             _ model: AppModel, _ machine: String, _ generations: PairingGenerations,
             _ presentation: @escaping @MainActor () -> BiometricPresentation?,
-            _ windowActs: @escaping @MainActor () -> Bool
-        ) -> FaceIDLinkSync = { model, machine, generations, presentation, windowActs in
+            _ window: @escaping @MainActor () -> FaceIDWindow?
+        ) -> FaceIDLinkSync = { model, machine, generations, presentation, window in
             FaceIDLinkSync(
                 machine: machine, model: model, generations: generations, presentation: presentation,
-                windowActs: windowActs, makeLink: { BiometricStream(opener: BiometricConnector(), events: $0) })
+                window: window, makeLink: { BiometricStream(opener: BiometricConnector(), events: $0) })
         }
     /// How a run makes its bridge, given whether Android's copies reach this device and the way to hand a key to
     /// Android; a test supplies its own.
@@ -756,6 +756,7 @@ final class LiveRuntime: RuntimeDriver {
         // A boot that waits for the return is let go: it ends at its stop.
         pauseEffects.launchHold?.open()
         if runActive, let stop = runStop {
+            faceIDLink?.guestIsGoingDown()
             // The run returns, and `finished` reports it as the person's.
             if stop.request() { pauseEffects.deliverStop(stop) }
             return
@@ -1807,6 +1808,7 @@ final class LiveRuntime: RuntimeDriver {
         androidIsGoingDown = true
         updateAndroidTurnWatch()
         edges.androidGoingDown()
+        faceIDLink?.guestIsGoingDown()
         updateGuestRotation()
     }
 
@@ -2535,7 +2537,7 @@ final class LiveRuntime: RuntimeDriver {
         }
         let sync = makeFaceIDLink(
             model, faceIDMachine, generations, { [weak self] in self?.faceIDSeat.read() },
-            { [weak self] in self?.faceIDSeat.acts ?? false })
+            { [weak self] in self?.faceIDSeat.window })
         faceIDLink = sync
         model.faceIDChecker = sync
         model.faceIDRunBegan()
@@ -3103,11 +3105,12 @@ final class LiveRuntime: RuntimeDriver {
         }
         // The scene's own edges and the window's key state, for the scene and the window the guest's picture is
         // in: the scene may go inactive or active before or after the application, and a window that is no
-        // longer the key one is no place for a person to act (`FaceIDPresentationTracker.acts`).
+        // longer the key one is no place for a person to act (`FaceIDWindow.acts`).
         let seat: [(Notification.Name, @MainActor (LiveRuntime) -> Void)] = [
             (UIScene.willDeactivateNotification, { $0.faceIDLink?.willResignActive() }),
             (UIScene.didActivateNotification, { $0.faceIDLink?.didBecomeActive() }),
             (UIWindow.didResignKeyNotification, { $0.faceIDLink?.presentationMayHaveChanged() }),
+            (UIWindow.didBecomeKeyNotification, { $0.faceIDLink?.presentationMayHaveChanged() }),
         ]
         observers += seat.map { name, edge in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in

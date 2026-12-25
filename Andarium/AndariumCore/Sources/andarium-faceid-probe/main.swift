@@ -131,6 +131,8 @@ private final class Device: BiometricDeviceAsking {
 @MainActor
 private final class Screen: BiometricScreen {
     var presentationHolds = true
+    let presentationCovered = false
+    var placeInWords: String { presentationHolds ? "in front" : "not in front" }
     let presentation: BiometricPresentation? = BiometricPresentation()
     private(set) var request: BiometricFrame.Kind?
     /// The showing the control carries: what a person's act names.

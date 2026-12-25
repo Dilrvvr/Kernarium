@@ -671,8 +671,13 @@ wait).
   manifest names the `biometric` boot option (`ReleaseBootOptions.biometric`)
   and nowhere else. A match is answered only for a request that a person has
   tapped and that iOS (`LAContext`) has accepted for that request, within the
-  sensor's 60 seconds; a request nobody acts on is cancelled or left
-  unanswered. A tap, a key or a button acts on the control the person saw (the
+  sensor's 60 seconds; iOS's yes, and the next try after a miss, wait for the
+  application to be active again, however long iOS's sheet takes to leave.
+  The link's last events are in a bug report (`andarium/face-id.txt`). A
+  request nobody acts on is cancelled or left unanswered. A loss of the
+  sensor is told only in an Android that runs, never in one that stops,
+  powers off or restarts. A tap, a key or a button acts on the control the
+  person saw (the
   showing it was drawn for), never on the request the model holds when it
   runs, and a request is shown, acted on and answered only where Android's
   picture is uncovered (no sheet, alert, Settings, busy or low-space screen,
