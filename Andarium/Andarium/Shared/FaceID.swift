@@ -179,8 +179,8 @@ final class SystemFaceIDCheck: FaceIDChecking {
 // MARK: The model
 
 extension AppModel {
-    /// Home and Settings show the switch: the release has the sensor and the
-    /// device has Face ID or Touch ID.
+    /// Home shows the switch: the release has the sensor and the device has
+    /// Face ID or Touch ID.
     var faceIDRowShown: Bool { guest != nil && faceID.offered && faceID.biometry != nil }
 
     /// The switch is shown and this install can use it, which the notes about it ask (`WhatsNewFeature.faceID`):

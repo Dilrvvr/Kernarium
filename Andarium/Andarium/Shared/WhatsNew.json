@@ -1,7 +1,7 @@
 [
   {
-    "build": 25,
-    "version": "1.4 (25)",
+    "build": 27,
+    "version": "1.4 (27)",
     "entries": [
       {
         "id": "face-id",
@@ -64,7 +64,7 @@
         "symbol": "checkmark.shield.fill"
       },
       {
-        "id": "build-25-fixes",
+        "id": "build-27-fixes",
         "title": "Fixes and improvements",
         "points": [
           "Fixed crashes in some 32-bit apps that show web pages",

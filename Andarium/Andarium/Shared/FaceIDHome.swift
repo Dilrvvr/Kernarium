@@ -248,31 +248,3 @@ private struct FaceIDRootWarning: View {
         .accessibilityIdentifier("home-faceid-root-warning")
     }
 }
-
-// MARK: Settings while Android runs
-
-/// Settings over a run shows the switch as it stands; it changes only on Home.
-struct FaceIDSettingsSection: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if model.faceIDRowShown {
-            let state = model.faceID
-            Section {
-                Toggle(isOn: .constant(state.on)) {
-                    HStack(spacing: 12) {
-                        IconTile(symbol: state.symbol, color: state.on ? .accentColor : .gray)
-                        Text(FaceIDWords.rowTitle(state.name))
-                    }
-                }
-                .disabled(true)
-                .accessibilityIdentifier("settings-faceid-switch")
-            } header: {
-                Text(FaceIDWords.sectionTitle)
-            } footer: {
-                Text(state.linkLost ? FaceIDWords.lostText : FaceIDWords.stopToChange)
-            }
-            .id("security")
-        }
-    }
-}
