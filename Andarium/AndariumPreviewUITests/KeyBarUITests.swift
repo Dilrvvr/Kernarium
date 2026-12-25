@@ -309,6 +309,13 @@ final class KeyBarUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: volume.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
     }
 
+    /// A slide of `up` points (negative: down). Steps are counted in points, and the iPad's key is taller.
+    @MainActor
+    private func slide(_ volume: XCUIElement, from: CGFloat, up points: CGFloat) {
+        let start = volume.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -points)))
+    }
+
     @MainActor
     private func waitForLevel(_ volume: XCUIElement, _ condition: @escaping (Int) -> Bool, _ message: String) {
         let deadline = Date().addingTimeInterval(15)
@@ -370,10 +377,10 @@ final class KeyBarUITests: XCTestCase {
         waitForLevel(volume, { $0 == 60 }, "the preview's Android starts at 9 of 15")
         sleep(4)
         // 78 points up are five steps (8 for the first, 16 for each after it), from 9 of 15.
-        slide(volume, from: 0.9, to: -0.5)
+        slide(volume, from: 0.9, up: 78)
         _ = waitForPanel(in: app, { $0 == 14 }, "a quick slide of five steps did not come to 14 of 15")
         // 50 points down are three.
-        slide(volume, from: 0.1, to: 1.0)
+        slide(volume, from: 0.1, up: -50)
         _ = waitForPanel(in: app, { $0 == 11 }, "a slide of three steps down did not come to 11 of 15")
     }
 
@@ -388,7 +395,7 @@ final class KeyBarUITests: XCTestCase {
         XCTAssertTrue(volume.waitForExistence(timeout: 20), "no Volume key")
         waitForLevel(volume, { $0 == 60 }, "the preview's Android starts at 9 of 15")
         sleep(4)
-        slide(volume, from: 0.9, to: -0.5)
+        slide(volume, from: 0.9, up: 78)
         var seen: Set<Int> = []
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
