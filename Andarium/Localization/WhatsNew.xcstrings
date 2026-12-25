@@ -535,6 +535,95 @@
         }
       }
     },
+    "Andarium is now also in Arabic, French, German, Korean, Polish, Portuguese (Brazil), Russian, Turkish, Ukrainian and Vietnamese. New Android profiles use this device’s language by default, or the language you set for Andarium in iOS Settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتوفر Andarium الآن أيضًا بالألمانية، والأوكرانية، والبرتغالية (البرازيل)، والبولندية، والتركية، والروسية، والعربية، والفرنسية، والفيتنامية، والكورية. تستخدم بيئات Android الجديدة لغة هذا الجهاز افتراضيًا، أو اللغة المحددة لـ Andarium في إعدادات iOS."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium gibt es jetzt auch auf Arabisch, Deutsch, Französisch, Koreanisch, Polnisch, Portugiesisch (Brasilien), Russisch, Türkisch, Ukrainisch und Vietnamesisch. Neue Android-Profile verwenden standardmäßig die Sprache dieses Geräts oder die Sprache, die du in den iOS-Einstellungen für Andarium festgelegt hast."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium ya está disponible también en alemán, árabe, coreano, francés, polaco, portugués (Brasil), ruso, turco, ucraniano y vietnamita. Los perfiles nuevos de Android usan de forma predeterminada el idioma de este dispositivo o el que hayas elegido para Andarium en Ajustes de iOS."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium est désormais aussi disponible en allemand, arabe, coréen, français, polonais, portugais (Brésil), russe, turc, ukrainien et vietnamien. Les nouveaux profils Android utilisent par défaut la langue de cet appareil, ou celle que vous avez choisie pour Andarium dans les Réglages d’iOS."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumがアラビア語、ウクライナ語、韓国語、ドイツ語、トルコ語、フランス語、ベトナム語、ポーランド語、ポルトガル語（ブラジル）、ロシア語にも対応しました。新規プロファイルのAndroidは、初期状態でこのデバイスの言語、またはiOSの“設定”でAndariumに設定した言語を使います。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 Andarium에서 독일어, 러시아어, 베트남어, 아랍어, 우크라이나어, 튀르키예어, 포르투갈어(브라질), 폴란드어, 프랑스어 및 한국어도 지원합니다. 새로운 Android 프로필은 기본적으로 이 기기의 언어 또는 iOS 설정에서 Andarium에 지정한 언어를 사용합니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium jest teraz dostępne także po arabsku, francusku, koreańsku, niemiecku, polsku, portugalsku (Brazylia), rosyjsku, turecku, ukraińsku i wietnamsku. Nowe profile Androida domyślnie używają języka tego urządzenia lub języka ustawionego dla Andarium w Ustawieniach iOS."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium agora também está em alemão, árabe, coreano, francês, polonês, português (Brasil), russo, turco, ucraniano e vietnamita. Os novos perfis do Android usam por padrão o idioma deste dispositivo ou o que você definiu para o Andarium nos Ajustes do iOS."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium теперь доступен и на арабском, вьетнамском, корейском, немецком, польском, португальском (Бразилия), русском, турецком, украинском и французском языках. Новые профили Android по умолчанию используют язык этого устройства или язык, выбранный для Andarium в Настройках iOS."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium artık Almanca, Arapça, Fransızca, Korece, Lehçe, Portekizce (Brezilya), Rusça, Türkçe, Ukraynaca ve Vietnamca olarak da kullanılabiliyor. Yeni Android profilleri saptanmış olarak bu aygıtın dilini veya iOS’teki Ayarlar’da Andarium için seçtiğiniz dili kullanır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium тепер є також арабською, вʼєтнамською, корейською, німецькою, польською, португальською (Бразилія), російською, турецькою, українською та французькою. Нові профілі Android типово використовують мову цього пристрою або мову, вибрану для Andarium у Параметрах iOS."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium giờ có thêm tiếng Ả Rập, Ba Lan, Bồ Đào Nha (Brazil), Đức, Hàn, Nga, Pháp, Thổ Nhĩ Kỳ, Ukraina và Việt. Hồ sơ Android mới dùng ngôn ngữ của thiết bị này theo mặc định, hoặc ngôn ngữ bạn đã đặt cho Andarium trong Cài đặt của iOS."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium现在还支持阿拉伯语、波兰语、德语、俄语、法语、韩语、葡萄牙语（巴西）、土耳其语、乌克兰语和越南语。新建的Android环境默认使用此设备的语言，或你在iOS“设置”中为Andarium选择的语言。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium現在也支援土耳其文、法文、波蘭文、阿拉伯文、俄文、烏克蘭文、越南文、葡萄牙文（巴西）、德文和韓文。新增的Android環境預設會使用此裝置的語言，或你在iOS「設定」中為Andarium選擇的語言。"
+          }
+        }
+      }
+    },
     "Andarium is now also in Spanish" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -798,6 +887,184 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium現已支援旁白。要朗讀Android畫面，請在「輔助使用」中開啟Android的螢幕閱讀器TalkBack。"
+          }
+        }
+      }
+    },
+    "Android and this device can now share copied text in both directions without tapping each time. Turn on Clipboard under Capabilities on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن الآن مشاركة النص المنسوخ بين Android وهذا الجهاز في كلا الاتجاهين دون الحاجة إلى الضغط في كل مرة. يمكن تشغيل «الحافظة» ضمن «الإمكانيات» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android und dieses Gerät können kopierten Text jetzt in beide Richtungen austauschen, ohne dass du jedes Mal etwas antippen musst. Aktiviere „Zwischenablage“ auf der Startseite unter „Gerätefunktionen“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android y este dispositivo ya pueden compartir el texto copiado en ambas direcciones sin que tengas que tocar nada cada vez. Activa Portapapeles en Inicio › Funciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android et cet appareil peuvent désormais partager le texte copié dans les deux sens, sans que vous ayez à toucher l’écran à chaque fois. Activez Presse-papiers sous Fonctionnalités dans Accueil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "毎回タップしなくても、コピーしたテキストをAndroidとこのデバイスの間で双方向に共有できるようになりました。“ホーム”の“デバイス機能”で“クリップボード”をオンにしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 매번 탭하지 않아도 Android와 이 기기 간에 복사한 텍스트를 양방향으로 공유할 수 있습니다. 홈의 기기 기능에서 ‘클립보드’를 켜십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skopiowany tekst można teraz udostępniać między Androidem a tym urządzeniem w obu kierunkach bez stukania za każdym razem. Włącz Schowek na ekranie startowym w sekcji Funkcje."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android e este dispositivo agora podem compartilhar o texto copiado nos dois sentidos sem que você precise tocar na tela toda vez. Ative Área de transferência em Início › Recursos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android и это устройство теперь могут обмениваться скопированным текстом в обе стороны, и не нужно каждый раз что‑то нажимать. Включите «Буфер обмена» в разделе «Возможности» на главном экране Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ile bu aygıt artık kopyalanan metni her seferinde dokunmanız gerekmeden iki yönde de paylaşabiliyor. Ana Sayfa’daki Yetenekler bölümünde “Pano” seçeneğini açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android і цей пристрій тепер можуть обмінюватися скопійованим текстом в обох напрямках без потреби щоразу торкатися екрана. Увімкніть «Буфер обміну» в розділі «Можливості» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android và thiết bị này giờ có thể chia sẻ văn bản đã sao chép theo cả hai chiều mà không cần chạm mỗi lần. Hãy bật Bảng nhớ tạm trong mục Tính năng trên Trang chủ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在，Android与此设备可以双向共享拷贝的文本，无需每次都轻点。请在“主页”的“设备功能”中打开“剪贴板”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在，Android與此裝置可以雙向共享拷貝的文字，無需每次都點一下。請在「首頁」的「裝置功能」中開啟「剪貼板」。"
+          }
+        }
+      }
+    },
+    "Android apps can now find printers, speakers and other devices on your local network. Turn on Device discovery under Capabilities on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن لتطبيقات Android الآن العثور على الطابعات ومكبرات الصوت والأجهزة الأخرى على شبكتك المحلية. يمكن تشغيل «اكتشاف الأجهزة» ضمن «الإمكانيات» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android-Apps können jetzt Drucker, Lautsprecher und andere Geräte in deinem lokalen Netzwerk finden. Aktiviere „Geräteerkennung“ auf der Startseite unter „Gerätefunktionen“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps de Android ya pueden encontrar impresoras, altavoces y otros dispositivos en tu red local. Activa Detección de dispositivos en Inicio › Funciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps Android peuvent désormais trouver des imprimantes, des enceintes et d’autres appareils sur votre réseau local. Activez Découverte d’appareils sous Fonctionnalités dans Accueil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidアプリが、ローカルネットワーク上のプリンタやスピーカーなどのデバイスを見つけられるようになりました。“ホーム”の“デバイス機能”で“デバイス検出”をオンにしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 Android 앱에서 로컬 네트워크에 있는 프린터, 스피커 및 기타 기기를 찾을 수 있습니다. 홈의 기기 기능에서 ‘기기 검색’을 켜십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje Androida mogą teraz znajdować drukarki, głośniki i inne urządzenia w Twojej sieci lokalnej. Włącz Wykrywanie urządzeń na ekranie startowym w sekcji Funkcje."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os apps do Android agora podem encontrar impressoras, alto-falantes e outros dispositivos na sua rede local. Ative Descoberta de dispositivos em Início › Recursos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения Android теперь могут находить принтеры, колонки и другие устройства в Вашей локальной сети. Включите «Обнаружение устройств» в разделе «Возможности» на главном экране Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android uygulamaları artık yerel ağınızdaki yazıcıları, hoparlörleri ve diğer aygıtları bulabiliyor. Ana Sayfa’daki Yetenekler bölümünde “Aygıt keşfi” seçeneğini açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програми Android тепер можуть знаходити принтери, колонки та інші пристрої у вашій локальній мережі. Увімкніть «Виявлення пристроїв» у розділі «Можливості» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng Android giờ có thể tìm thấy máy in, loa và các thiết bị khác trên mạng cục bộ của bạn. Hãy bật Phát hiện thiết bị trong mục Tính năng trên Trang chủ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android应用现在可以找到你本地网络上的打印机、扬声器和其他设备。请在“主页”的“设备功能”中打开“设备发现”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android應用程式現在可以找到你區域網路上的印表機、揚聲器和其他裝置。請在「首頁」的「裝置功能」中開啟「裝置探索」。"
           }
         }
       }
@@ -1248,6 +1515,95 @@
         }
       }
     },
+    "Android’s security patch level is now December 1, 2026." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مستوى التحديث الأمني في Android هو الآن 1 ديسمبر 2026."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Android-Sicherheitsupdate ist jetzt auf dem Stand vom 1. Dezember 2026."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nivel de parche de seguridad de Android es ahora del 1 de diciembre de 2026."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le niveau du correctif de sécurité d’Android est désormais celui du 1er décembre 2026."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのセキュリティパッチレベルが2026年12月1日になりました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 Android의 보안 패치 수준은 2026년 12월 1일입니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poziom poprawek zabezpieczeń Androida to teraz 1 grudnia 2026."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O nível do patch de segurança do Android agora é de 1º de dezembro de 2026."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновление безопасности Android теперь от 1 декабря 2026 г."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in güvenlik yaması düzeyi artık 1 Aralık 2026."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оновлення системи безпеки Android тепер від 1 грудня 2026 року."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mức bản vá bảo mật của Android giờ là ngày 1 tháng 12 năm 2026."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的安全补丁级别现在是2026年12月1日。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的安全性修補程式等級現在是2026年12月1日。"
+          }
+        }
+      }
+    },
     "Android’s security patch level is now November 1, 2026." : {
       "comment" : "The body of the Security patch entry in the release notes of version 1.3. The date is the security patch level of Android, written as a date in the language.",
       "extractionState" : "manual",
@@ -1602,6 +1958,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "應用程式開啟速度比1.2最多快20%。"
+          }
+        }
+      }
+    },
+    "Apps open up to 5% faster than in 1.3." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أصبح فتح التطبيقات أسرع بنسبة تصل إلى 5% مقارنة بالإصدار 1.3."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps werden bis zu 5 % schneller geöffnet als in 1.3."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps se abren hasta un 5 % más rápido que en la versión 1.3."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps s’ouvrent jusqu’à 5 % plus vite qu’avec la version 1.3."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バージョン1.3と比べて、アプリが最大5%速く開くようになりました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱이 1.3 버전보다 최대 5% 더 빠르게 열립니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje otwierają się nawet o 5% szybciej niż w wersji 1.3."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os apps abrem até 5% mais rápido do que na versão 1.3."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения открываются быстрее, чем в версии 1.3 (ускорение до 5 %)."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulamalar 1.3 sürümüne göre en fazla %5 daha hızlı açılıyor."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програми відкриваються швидше, ніж у версії 1.3 (прискорення до 5%)."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng mở nhanh hơn tới 5% so với phiên bản 1.3."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用打开速度比1.3最多快5%。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式開啟速度比1.3最多快5%。"
           }
         }
       }
@@ -1962,6 +2407,95 @@
         }
       }
     },
+    "Device discovery" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اكتشاف الأجهزة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geräteerkennung"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detección de dispositivos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Découverte d’appareils"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイス検出"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기기 검색"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wykrywanie urządzeń"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descoberta de dispositivos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обнаружение устройств"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aygıt keşfi"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виявлення пристроїв"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phát hiện thiết bị"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备发现"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "裝置探索"
+          }
+        }
+      }
+    },
     "Display" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2136,6 +2670,273 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在「首頁」的「資訊」選單中或虛擬機器執行時的「設定」中傳送電子郵件給開發者，還可以附上截圖和錯誤報告。"
+          }
+        }
+      }
+    },
+    "Face ID and Touch ID" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بصمة الوجه وبصمة الإصبع"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID und Touch ID"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID y Touch ID"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID et Touch ID"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face IDとTouch ID"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID 및 Touch ID"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID i Touch ID"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID e Touch ID"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID и Touch ID"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID ve Touch ID"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID і Touch ID"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID và Touch ID"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "面容ID与触控ID"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID與Touch ID"
+          }
+        }
+      }
+    },
+    "Fewer freezes when opening Android’s system screens for the first time" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تقليل حالات التجمد عند فتح شاشات نظام Android لأول مرة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android friert seltener ein, wenn Systembildschirme zum ersten Mal geöffnet werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menos bloqueos al abrir por primera vez las pantallas del sistema de Android"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moins de blocages à la première ouverture des écrans système d’Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのシステム画面を初めて開くときのフリーズを減らしました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android의 시스템 화면을 처음 열 때 발생하는 멈춤 현상 감소"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mniej zacięć przy pierwszym otwieraniu ekranów systemowych Androida"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menos travamentos ao abrir as telas do sistema Android pela primeira vez"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Меньше зависаний при первом открытии системных экранов Android"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in sistem ekranları ilk kez açılırken daha az donma oluyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Менше зависань під час першого відкриття системних екранів Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ít bị đứng hình hơn khi mở các màn hình hệ thống của Android lần đầu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "减少了首次打开Android系统界面时画面卡住的情况"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "減少首次開啟Android系統介面時畫面停住的情況"
+          }
+        }
+      }
+    },
+    "Fewer freezes while another app prepares its graphics" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تقليل حالات التجمد أثناء تجهيز تطبيق آخر للرسومات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android friert seltener ein, während eine andere App ihre Grafik vorbereitet"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menos bloqueos mientras otra app prepara sus gráficos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moins de blocages pendant qu’une autre app prépare ses graphismes"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのアプリがグラフィックスを準備している間のフリーズを減らしました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 앱이 그래픽을 준비하는 동안 발생하는 멈춤 현상 감소"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mniej zacięć, gdy inna aplikacja przygotowuje swoją grafikę"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menos travamentos enquanto outro app prepara seus gráficos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Меньше зависаний, пока другое приложение подготавливает свою графику"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başka bir uygulama grafiklerini hazırlarken daha az donma oluyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Менше зависань, коли інша програма готує свою графіку"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ít bị đứng hình hơn khi một ứng dụng khác đang chuẩn bị đồ họa"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "减少了其他应用准备图形时画面卡住的情况"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "減少其他應用程式準備圖形時畫面停住的情況"
           }
         }
       }
@@ -2581,6 +3382,184 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修正此裝置靜止不動時Android失去定位的問題"
+          }
+        }
+      }
+    },
+    "Fixed Android sometimes having no sound until you restart it" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم إصلاح غياب الصوت في Android أحيانًا إلى أن تتم إعادة تشغيله"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Android manchmal bis zu einem Neustart keinen Ton ausgab"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema por el que Android a veces no tenía sonido hasta reiniciarlo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de l’absence occasionnelle de son dans Android jusqu’au redémarrage"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再起動するまでAndroidの音が出ないことがある問題を修正しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "재시동할 때까지 Android에서 소리가 나지 않는 경우가 있던 문제 수정"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono problem, przez który w Androidzie czasem nie było dźwięku aż do ponownego uruchomienia"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corrigida a falta de som que às vezes ocorria no Android até ele ser reiniciado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: иногда в Android не было звука до перезагрузки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’de bazen yeniden başlatılana kadar ses olmaması sorunu giderildi"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виправлено помилку, через яку в Android іноді не було звуку до перезапуску"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi Android đôi khi bị mất tiếng cho đến khi khởi động lại"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了Android有时没有声音，重启后才恢复的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正Android有時沒有聲音，重新啟動後才恢復的問題"
+          }
+        }
+      }
+    },
+    "Fixed Android sometimes staying silent after a call or after sound from another app" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم إصلاح غياب الصوت في Android أحيانًا بعد مكالمة أو بعد صدور صوت من تطبيق آخر"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Android nach einem Anruf oder nach der Tonwiedergabe einer anderen App manchmal ohne Ton blieb"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema por el que Android a veces se quedaba sin sonido después de una llamada o de que otra app reprodujera sonido"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de l’absence occasionnelle de son dans Android après un appel ou après la lecture d’un son par une autre app"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通話のあとや、ほかのアプリで音が鳴ったあとに、Androidの音が出ないままになることがある問題を修正しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "통화 후 또는 다른 앱에서 소리가 재생된 후 Android에서 소리가 나지 않는 경우가 있던 문제 수정"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono brak dźwięku w Androidzie, który czasem występował po rozmowie telefonicznej lub po dźwięku z innej aplikacji"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corrigida a falta de som que às vezes ocorria no Android após uma ligação ou após o som de outro app"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: иногда Android оставался без звука после звонка или после звука из другого приложения"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir aramadan veya başka bir uygulamanın sesinden sonra Android’de bazen ses olmaması sorunu giderildi"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виправлено помилку, через яку в Android іноді не було звуку після виклику або після звуку з іншої програми"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi Android đôi khi không có tiếng sau cuộc gọi hoặc sau khi ứng dụng khác phát âm thanh"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了通话后或其他应用播放声音后，Android有时一直没有声音的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正通話後或其他應用程式播放聲音後，Android有時一直沒有聲音的問題"
           }
         }
       }
@@ -3204,6 +4183,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修正此裝置從Wi-Fi切換到行動數據後連線卡住的問題"
+          }
+        }
+      }
+    },
+    "Fixed crashes in some 32-bit apps that show web pages" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم إصلاح حالات تعطل في بعض تطبيقات 32 بت التي تعرض صفحات ويب"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abstürze in einigen 32-Bit-Apps behoben, die Webseiten anzeigen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigieron cierres inesperados en algunas apps de 32 bits que muestran páginas web"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de plantages dans certaines apps 32 bits qui affichent des pages web"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Webページを表示する一部の32ビットアプリがクラッシュする問題を修正しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "웹 페이지를 표시하는 일부 32비트 앱의 충돌 문제 수정"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono awarie w niektórych aplikacjach 32-bitowych, które wyświetlają strony internetowe"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corrigidos fechamentos inesperados em alguns apps de 32 bits que mostram páginas da web"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлены сбои в некоторых 32‑разрядных приложениях, показывающих веб‑страницы"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Web sayfaları gösteren bazı 32 bit uygulamalardaki çökmeler giderildi"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виправлено аварійне закриття деяких 32-бітних програм, які показують вебсторінки"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã sửa lỗi thoát đột ngột ở một số ứng dụng 32-bit hiển thị trang web"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复了某些显示网页的32位应用崩溃的问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修正部分顯示網頁的32位元應用程式當機的問題"
           }
         }
       }
@@ -5077,6 +6145,95 @@
         }
       }
     },
+    "Languages" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اللغات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprachen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Idiomas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Langues"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "言語"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "언어"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Języki"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Idiomas"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Языки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diller"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Мови"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ngôn ngữ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语言"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "語言"
+          }
+        }
+      }
+    },
     "Location" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5340,6 +6497,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更多記憶體"
+          }
+        }
+      }
+    },
+    "New Android profiles use this device’s voices by default. In a profile you already have, choose iOS voices in Android’s text-to-speech settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تستخدم بيئات Android الجديدة أصوات هذا الجهاز افتراضيًا. وفي البيئات الموجودة، يمكن اختيار «iOS voices» في إعدادات تحويل النص إلى كلام في Android."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Android-Profile verwenden standardmäßig die Stimmen dieses Geräts. In einem bereits vorhandenen Profil wählst du „iOS voices“ in den Sprachausgabe-Einstellungen von Android aus."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los perfiles nuevos de Android usan las voces de este dispositivo de forma predeterminada. En los que ya tienes, elige «iOS voices» en los ajustes de conversión de texto a voz de Android."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les nouveaux profils Android utilisent par défaut les voix de cet appareil. Dans un profil que vous avez déjà, choisissez « iOS voices » dans les paramètres de la synthèse vocale d’Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新規プロファイルのAndroidは、初期状態でこのデバイスの音声を使います。すでにあるプロファイルでは、Androidのテキスト読み上げの設定で“iOS voices”を選んでください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새로운 Android 프로필은 기본적으로 이 기기의 음성을 사용합니다. 기존 프로필에서는 Android의 텍스트 음성 변환 설정에서 ‘iOS voices’를 선택하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nowe profile Androida domyślnie używają głosów tego urządzenia. W istniejącym profilu wybierz „iOS voices” w ustawieniach zamiany tekstu na mowę w Androidzie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os novos perfis do Android usam as vozes deste dispositivo por padrão. Em um perfil que você já tem, escolha “iOS voices” nas configurações da conversão de texto em voz do Android."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новые профили Android по умолчанию используют голоса этого устройства. В уже существующем профиле выберите «iOS voices» в настройках синтеза речи Android."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni Android profilleri saptanmış olarak bu aygıtın seslerini kullanır. Mevcut bir profilde, Android’in metin okuma ayarlarında “iOS voices” öğesini seçin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нові профілі Android типово використовують голоси цього пристрою. У наявному профілі виберіть «iOS voices» у налаштуваннях синтезу мовлення Android."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hồ sơ Android mới dùng các giọng nói của thiết bị này theo mặc định. Trong hồ sơ bạn đã có, hãy chọn “iOS voices” trong cài đặt chuyển văn bản sang lời nói của Android."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建的Android环境默认使用此设备的语音朗读。在已有的环境中，请在Android的文字转语音设置中选择“iOS voices”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增的Android環境預設會使用此裝置的語音朗讀。在現有的環境中，請在Android的文字轉語音設定中選擇「iOS voices」。"
           }
         }
       }
@@ -5967,6 +7213,95 @@
         }
       }
     },
+    "On iPhone, Andarium’s notices rotate with Android" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "على iPhone، تدور إشعارات Andarium حسب اتجاه Android"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf dem iPhone drehen sich die Hinweise von Andarium zusammen mit Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En iPhone, los avisos de Andarium giran con Android"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur iPhone, les avis d’Andarium pivotent avec Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneで、Andariumの通知がAndroidの向きに合わせて回転するようになりました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone에서 Andarium의 알림이 Android와 함께 회전"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na iPhonie komunikaty Andarium obracają się razem z Androidem"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No iPhone, os avisos do Andarium giram com o Android"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone сообщения Andarium поворачиваются вместе с Android"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone’da Andarium’un uyarıları Android ile birlikte dönüyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone повідомлення Andarium повертаються разом з Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trên iPhone, các thông báo của Andarium xoay theo Android"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone上，Andarium的提示会随Android旋转"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone上，Andarium的提示會隨Android旋轉"
+          }
+        }
+      }
+    },
     "On iPhone, the virtual machine’s vibration now plays on the Taptic Engine. You can turn it off in Capabilities on Home." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6142,6 +7477,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "效能"
+          }
+        }
+      }
+    },
+    "Photos and apps that use a wider range of colors show richer colors and smoother gradients on supported screens. You can turn this off under Display on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تظهر الصور والتطبيقات التي تستخدم نطاقًا أوسع من الألوان بألوان أغنى وتدرجات أكثر سلاسة على الشاشات المدعومة. يمكن إيقاف ذلك ضمن «العرض» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos und Apps, die einen größeren Farbraum verwenden, zeigen auf unterstützten Bildschirmen sattere Farben und weichere Verläufe. Du kannst dies auf der Startseite unter „Anzeige“ deaktivieren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las fotos y apps que usan una gama de colores más amplia muestran colores más vivos y degradados más suaves en pantallas compatibles. Puedes desactivarla en Inicio › Pantalla."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les photos et les apps qui utilisent une gamme de couleurs plus étendue affichent des couleurs plus riches et des dégradés plus fluides sur les écrans compatibles. Vous pouvez désactiver cette option sous Affichage dans Accueil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対応する画面では、幅広い色を使う写真やアプリが、より豊かな色彩と滑らかな階調で表示されます。“ホーム”の“画面表示”でオフにできます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "더 넓은 범위의 색상을 사용하는 사진과 앱이 지원되는 화면에서 더 풍부한 색상과 더 부드러운 그라디언트로 표시됩니다. 홈의 디스플레이에서 끌 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zdjęcia i aplikacje używające szerszej gamy kolorów mają na obsługiwanych ekranach bogatsze kolory i płynniejsze przejścia. Możesz to wyłączyć na ekranie startowym w sekcji Wyświetlacz."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos e apps que usam uma gama de cores mais ampla mostram cores mais ricas e degradês mais suaves em telas compatíveis. Você pode desativar isso em Início › Tela."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фото и приложения с более широкой цветовой гаммой показывают более насыщенные цвета и более плавные градиенты на поддерживаемых экранах. Это можно выключить в разделе «Экран» на главном экране Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daha geniş bir renk aralığı kullanan fotoğraflar ve uygulamalar, desteklenen ekranlarda daha zengin renkler ve daha yumuşak renk geçişleri gösterir. Bunu Ana Sayfa’daki Ekran bölümünde kapatabilirsiniz."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фото та програми, які використовують ширшу гаму кольорів, мають насиченіші кольори й плавніші градієнти на підтримуваних екранах. Це можна вимкнути в розділі «Дисплей» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ảnh và ứng dụng dùng dải màu rộng hơn sẽ hiển thị màu phong phú hơn và chuyển màu mượt hơn trên màn hình được hỗ trợ. Bạn có thể tắt trong mục Màn hình trên Trang chủ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在支持的屏幕上，使用更广色彩范围的照片和应用会显示更丰富的色彩和更顺滑的渐变。可在“主页”的“显示”中关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在支援的螢幕上，使用更廣色彩範圍的照片和應用程式會顯示更豐富的色彩和更平滑的漸層。可在「首頁」的「顯示」中關閉。"
           }
         }
       }
@@ -8018,6 +9442,95 @@
         }
       }
     },
+    "Use Face ID or Touch ID to unlock Android and sign in to apps. Turn it on under Security on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن استخدام بصمة الوجه أو بصمة الإصبع لفتح قفل Android وتسجيل الدخول إلى التطبيقات. يمكن تشغيل ذلك ضمن «الأمن» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende Face ID oder Touch ID, um Android zu entsperren und dich bei Apps anzumelden. Aktiviere die Funktion auf der Startseite unter „Sicherheit“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa Face ID o Touch ID para desbloquear Android e iniciar sesión en apps. Actívalo en Inicio › Seguridad."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez Face ID ou Touch ID pour déverrouiller Android et vous connecter aux apps. Activez cette option sous Sécurité dans Accueil."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face IDまたはTouch IDでAndroidのロックを解除したり、アプリにサインインしたりできます。“ホーム”の“セキュリティ”でオンにできます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID 또는 Touch ID를 사용하여 Android의 잠금을 해제하고 앱에 로그인할 수 있습니다. 홈의 보안에서 켜십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Używaj Face ID lub Touch ID do odblokowywania Androida i logowania się w aplikacjach. Włącz to na ekranie startowym w sekcji Zabezpieczenia."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use o Face ID ou o Touch ID para desbloquear o Android e iniciar sessão em apps. Ative-o em Início › Segurança."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте Face ID или Touch ID, чтобы разблокировать Android и входить в приложения. Включите эту функцию в разделе «Безопасность» на главном экране Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in kilidini açmak ve uygulamalara giriş yapmak için Face ID veya Touch ID’yi kullanın. Ana Sayfa’daki Güvenlik bölümünde açın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Використовуйте Face ID або Touch ID, щоб відмикати Android і входити в програми. Увімкніть це в розділі «Безпека» на головній сторінці."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng Face ID hoặc Touch ID để mở khóa Android và đăng nhập vào ứng dụng. Hãy bật trong mục Bảo mật trên Trang chủ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用面容ID或触控ID解锁Android并登录应用。可在“主页”的“安全”中打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Face ID或Touch ID解鎖Android並登入應用程式。可在「首頁」的「安全性」中開啟。"
+          }
+        }
+      }
+    },
     "Use Install APK to install an app built for a much older version of Android. Andarium warns you first that the app may not work properly." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8374,6 +9887,95 @@
         }
       }
     },
+    "VoiceOver" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التعليق الصوتي"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旁白"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旁白"
+          }
+        }
+      }
+    },
     "VoiceOver and TalkBack" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8459,6 +10061,95 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "旁白與TalkBack"
+          }
+        }
+      }
+    },
+    "VoiceOver no longer speaks at the same time as Android’s screen reader" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يعد التعليق الصوتي وقارئ الشاشة في Android يتحدثان في الوقت نفسه"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver spricht nicht mehr gleichzeitig mit dem Screenreader von Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver ya no habla al mismo tiempo que el lector de pantalla de Android"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver ne parle plus en même temps que le lecteur d’écran d’Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOverがAndroidのスクリーンリーダーと同時に読み上げることがなくなりました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver가 Android의 스크린 리더와 동시에 말하지 않도록 수정"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver nie mówi już jednocześnie z czytnikiem ekranu Androida"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O VoiceOver não fala mais ao mesmo tempo que o leitor de tela do Android"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver больше не говорит одновременно с программой чтения с экрана в Android"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver artık Android’in ekran okuyucusuyla aynı anda konuşmuyor"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver більше не говорить одночасно з читачем екрана Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver không còn nói cùng lúc với trình đọc màn hình của Android"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旁白不再与Android的屏幕阅读器同时朗读"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旁白不再與Android的螢幕閱讀器同時朗讀"
           }
         }
       }
@@ -8637,6 +10328,184 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium有較新的版本時，會在「首頁」中提示你並說明如何更新。每天檢查一次，可在「資訊」中關閉。"
+          }
+        }
+      }
+    },
+    "Wide color" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نطاق ألوان واسع"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Großer Farbraum"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gama cromática amplia"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couleurs étendues"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "広色域"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "넓은 색영역"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Szeroka gama kolorów"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ampla gama de cores"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Широкая цветовая гамма"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geniş renk"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Широка гама кольорів"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dải màu rộng"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "广色域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "廣色域"
+          }
+        }
+      }
+    },
+    "With VoiceOver on, Back, Home, Overview, Volume, Settings and Power appear as keys at the bottom of the screen instead of on the side. If you choose iOS voices in Android’s text-to-speech settings, Android can also speak with VoiceOver’s voice." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "عند تشغيل التعليق الصوتي، تظهر أزرار رجوع، والرئيسية، ونظرة عامة، ومستوى الصوت، والإعدادات، والتشغيل في أسفل الشاشة بدلًا من جانبها. وعند اختيار «iOS voices» في إعدادات تحويل النص إلى كلام في Android، يمكن أن يتحدث Android أيضًا بصوت التعليق الصوتي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn VoiceOver aktiviert ist, erscheinen „Zurück“, „Home“, „Übersicht“, „Lautstärke“, „Einstellungen“ und „Ein/Aus“ als Tasten unten auf dem Bildschirm statt an der Seite. Wenn du in den Sprachausgabe-Einstellungen von Android „iOS voices“ auswählst, kann Android auch mit der Stimme von VoiceOver sprechen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con VoiceOver activado, Atrás, Inicio, Recientes, Volumen, Configuración y Encendido aparecen como botones en la parte inferior de la pantalla, en lugar de en el lateral. Si en los ajustes de conversión de texto a voz de Android eliges «iOS voices», Android también puede hablar con la voz de VoiceOver."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec VoiceOver activé, Retour, Accueil, Récents, Volume, Réglages et Marche/Arrêt apparaissent sous forme de touches en bas de l’écran plutôt que sur le côté. Si vous choisissez « iOS voices » dans les paramètres de la synthèse vocale d’Android, Android peut aussi parler avec la voix de VoiceOver."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOverがオンのとき、戻る、ホーム、概要、音量、設定、電源のキーが、画面の横ではなく下部に表示されます。Androidのテキスト読み上げの設定で“iOS voices”を選ぶと、Androidの読み上げにVoiceOverの音声も使えます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver가 켜져 있으면 뒤로, 홈, 최근 사용, 음량, 설정 및 전원이 화면 옆이 아닌 화면 하단에 키로 나타납니다. Android의 텍스트 음성 변환 설정에서 ‘iOS voices’를 선택하면 Android도 VoiceOver의 음성으로 말할 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gdy VoiceOver jest włączony, klawisze Wstecz, Ekran główny, Przegląd, Głośność, Ustawienia i Zasilanie są na dole ekranu, a nie z boku. Jeśli w ustawieniach zamiany tekstu na mowę w Androidzie wybierzesz „iOS voices”, Android może też mówić głosem VoiceOver."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com o VoiceOver ativado, Voltar, Início, Visão geral, Volume, Ajustes e Liga/desliga aparecem como teclas na parte inferior da tela, e não na lateral. Se você escolher “iOS voices” nas configurações da conversão de texto em voz do Android, ele também poderá falar com a voz do VoiceOver."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При включенном VoiceOver кнопки «Назад», «Домой», «Обзор», «Громкость», «Настройки» и «Питание» находятся внизу экрана, а не сбоку. Если выбрать «iOS voices» в настройках синтеза речи Android, Android сможет говорить и голосом VoiceOver."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver açıkken Geri, Ana Ekran, Genel Bakış, Ses Yüksekliği, Ayarlar ve Güç tuşları yanda değil, ekranın altında görünür. Android’in metin okuma ayarlarında “iOS voices” öğesini seçerseniz Android de VoiceOver’ın sesiyle konuşabilir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Коли VoiceOver увімкнено, кнопки Назад, Головна, Огляд, Гучність, Параметри та Живлення розташовані внизу екрана, а не збоку. Якщо вибрати «iOS voices» у налаштуваннях синтезу мовлення Android, він також зможе говорити голосом VoiceOver."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khi VoiceOver đang bật, Quay lại, Trang chủ, Tổng quan, Âm lượng, Cài đặt và Nguồn sẽ hiện thành các phím ở cuối màn hình thay vì ở cạnh bên. Nếu bạn chọn “iOS voices” trong cài đặt chuyển văn bản sang lời nói của Android, Android cũng có thể nói bằng giọng của VoiceOver."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启旁白时，“返回”、“主屏幕”、“概览”、“音量”、“设置”和“电源”会作为按键显示在屏幕底部，而不是侧边。在Android的文字转语音设置中选择“iOS voices”后，Android也可以使用旁白的语音朗读。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟旁白時，「返回」、「主畫面」、「總覽」、「音量」、「設定」和「電源」會作為按鍵顯示在螢幕底部，而不是側邊。在Android的文字轉語音設定中選擇「iOS voices」後，Android也可以使用旁白的語音朗讀。"
           }
         }
       }

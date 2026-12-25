@@ -69,6 +69,14 @@ struct ClipboardSwitchTests {
             == [.location, .microphone, .camera, .clipboard, .localDiscovery])
     }
 
+    /// What's New shows an entry about the switch only where Home draws it (`WhatsNewFeature.clipboard`).
+    @Test func theNoteAboutClipboardFollowsTheSwitch() {
+        for (offered, syncOffered) in [(false, true), (true, false), (true, true)] {
+            let (model, _) = model(offered: offered, syncOffered: syncOffered)
+            #expect(model.whatsNew.showsFeature(.clipboard) == (offered && syncOffered))
+        }
+    }
+
     @Test func theSwitchIsTheGuestsChoiceAndIsStored() {
         let (model, driver) = model(offered: true)
         model.setClipboard(true)

@@ -171,7 +171,9 @@ struct LocalizationTests {
     private static let notesEveryLanguageKeeps: Set<String> = ["AOT", "JIT", "120 Hz", "Apple Pencil"]
     /// The notes that a single language writes as English does.
     private static let notesALanguageKeeps: [String: Set<String>] = [
-        "de": ["Snapshots"], "pt-BR": ["Snapshots"], "vi": ["Camera"],
+        "de": ["Snapshots", "VoiceOver"], "es": ["VoiceOver"], "fr": ["VoiceOver"], "ja": ["VoiceOver"],
+        "ko": ["VoiceOver"], "pl": ["VoiceOver"], "pt-BR": ["Snapshots", "VoiceOver"], "ru": ["VoiceOver"],
+        "tr": ["VoiceOver"], "uk": ["VoiceOver"], "vi": ["Camera", "VoiceOver"],
     ]
 
     /// A note in `language`, from the table of its file: `WhatsNew`, or `WhatsNewBackground` and

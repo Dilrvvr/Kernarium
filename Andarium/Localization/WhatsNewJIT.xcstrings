@@ -91,6 +91,95 @@
         }
       }
     },
+    "Apps open up to 5% faster than in 1.3. With JIT, they open up to 23% faster than in 1.3 with JIT." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أصبح فتح التطبيقات أسرع بنسبة تصل إلى 5% مقارنة بالإصدار 1.3. ومع JIT، أصبح الفتح أسرع بنسبة تصل إلى 23% مقارنة باستخدام JIT في الإصدار 1.3."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps werden bis zu 5 % schneller geöffnet als in 1.3. Mit JIT werden sie bis zu 23 % schneller geöffnet als in 1.3 mit JIT."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps se abren hasta un 5 % más rápido que en la versión 1.3. Con JIT, se abren hasta un 23 % más rápido que en la versión 1.3 con JIT."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps s’ouvrent jusqu’à 5 % plus vite qu’avec la version 1.3. Avec JIT, elles s’ouvrent jusqu’à 23 % plus vite que dans la version 1.3 avec JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バージョン1.3と比べて、アプリが最大5%速く開くようになりました。JITを使う場合は、バージョン1.3でJITを使った場合と比べて、最大23%速く開きます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱이 1.3 버전보다 최대 5% 더 빠르게 열립니다. JIT 사용 시에는 1.3 버전에서 JIT를 사용할 때보다 최대 23% 더 빠르게 열립니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje otwierają się nawet o 5% szybciej niż w wersji 1.3. Z JIT otwierają się nawet o 23% szybciej niż w wersji 1.3 z JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os apps abrem até 5% mais rápido do que na versão 1.3. Com JIT, abrem até 23% mais rápido do que na versão 1.3 com JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения открываются быстрее, чем в версии 1.3 (ускорение до 5 %). С JIT они открываются быстрее, чем в версии 1.3 с JIT (ускорение до 23 %)."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulamalar 1.3 sürümüne göre en fazla %5 daha hızlı açılıyor. JIT ile uygulamalar, JIT kullanılan 1.3 sürümüne göre en fazla %23 daha hızlı açılıyor."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програми відкриваються швидше, ніж у версії 1.3 (прискорення до 5%). З JIT вони відкриваються швидше, ніж у версії 1.3 з JIT (прискорення до 23%)."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng mở nhanh hơn tới 5% so với phiên bản 1.3. Với JIT, ứng dụng mở nhanh hơn tới 23% so với khi dùng JIT trên phiên bản 1.3."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用打开速度比1.3最多快5%。使用JIT时，打开速度比1.3使用JIT时最多快23%。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式開啟速度比1.3最多快5%。使用JIT時，開啟速度比1.3使用JIT時最多快23%。"
+          }
+        }
+      }
+    },
     "JIT" : {
       "extractionState" : "manual",
       "localizations" : {
