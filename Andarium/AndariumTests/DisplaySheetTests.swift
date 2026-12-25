@@ -216,7 +216,8 @@ struct DisplaySheetTests {
 
     /// What Voice Control answers to for an element.
     private static func inputLabels(_ element: Element) -> [String] {
-        element.node.accessibilityUserInputLabels ?? element.node.accessibilityAttributedUserInputLabels?.map(\.string) ?? []
+        element.node.accessibilityUserInputLabels ?? element.node.accessibilityAttributedUserInputLabels?.map(\.string)
+            ?? []
     }
 
     /// The darkest grey, 0 black to 255 white, of the words drawn in a part of a screen area's row, `part` of its
@@ -233,10 +234,11 @@ struct DisplaySheetTests {
         let drawn = try #require(image.cgImage)
         var greys = [UInt8](repeating: 0, count: drawn.width * drawn.height)
         let read = greys.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress, width: drawn.width, height: drawn.height, bitsPerComponent: 8,
-                bytesPerRow: drawn.width, space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            guard
+                let context = CGContext(
+                    data: buffer.baseAddress, width: drawn.width, height: drawn.height, bitsPerComponent: 8,
+                    bytesPerRow: drawn.width, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue)
             else { return false }
             context.draw(drawn, in: CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height))
             return true
@@ -260,7 +262,8 @@ struct DisplaySheetTests {
     // MARK: The row
 
     @Test func theRowsLineIsThePixelsTheScreenAreaAndTheRate() throws {
-        let layout = try #require(GuestDisplayLayout(scale: .factor(2), points: CGSize(width: 402, height: 874), nativeScale: 3))
+        let layout = try #require(
+            GuestDisplayLayout(scale: .factor(2), points: CGSize(width: 402, height: 874), nativeScale: 3))
         let nbsp = "\u{00A0}"
         func summary(_ layout: GuestDisplayLayout?, _ area: ScreenArea?, _ rate: Bool = false) -> String {
             DisplayWords.summary(layout: layout, area: area, highRefresh: rate)
@@ -270,12 +273,19 @@ struct DisplaySheetTests {
         #expect(summary(nil, .bottom) == "Extend\(nbsp)to\(nbsp)bottom")
         #expect(summary(nil, nil) == "\(nbsp)", "a blank holds the line's height")
         // The rate comes last, joined as the others are and held together as one word.
-        #expect(summary(layout, .whole, true) == "804\(nbsp)\u{00D7}\(nbsp)1748\(nbsp)\u{00B7} Whole\(nbsp)screen\(nbsp)\u{00B7} 120\(nbsp)Hz")
+        #expect(
+            summary(layout, .whole, true)
+                == "804\(nbsp)\u{00D7}\(nbsp)1748\(nbsp)\u{00B7} Whole\(nbsp)screen\(nbsp)\u{00B7} 120\(nbsp)Hz")
         #expect(summary(layout, nil, true) == "804\(nbsp)\u{00D7}\(nbsp)1748\(nbsp)\u{00B7} 120\(nbsp)Hz")
         #expect(summary(nil, nil, true) == "120\(nbsp)Hz")
-        #expect(DisplayWords.spokenSummary(layout: layout, area: .safeArea, highRefresh: false) == "Display, 804 by 1748, Safe area")
-        #expect(DisplayWords.spokenSummary(layout: layout, area: .safeArea, highRefresh: true) == "Display, 804 by 1748, Safe area, 120 Hz")
-        #expect(DisplayWords.spokenSummary(layout: layout, area: nil, highRefresh: true) == "Display, 804 by 1748, 120 Hz")
+        #expect(
+            DisplayWords.spokenSummary(layout: layout, area: .safeArea, highRefresh: false)
+                == "Display, 804 by 1748, Safe area")
+        #expect(
+            DisplayWords.spokenSummary(layout: layout, area: .safeArea, highRefresh: true)
+                == "Display, 804 by 1748, Safe area, 120 Hz")
+        #expect(
+            DisplayWords.spokenSummary(layout: layout, area: nil, highRefresh: true) == "Display, 804 by 1748, 120 Hz")
     }
 
     /// The row adds "120 Hz" only while the next start asks for it: the setting is on and the screen is offered it.
@@ -339,7 +349,9 @@ struct DisplaySheetTests {
             let home = try await HomeHost(model)
             let said = row(try await home.home())
             home.end()
-            #expect(said?.split(separator: ", ").count == 3, "\(name), release \(displayEdges): \(String(describing: said))")
+            #expect(
+                said?.split(separator: ", ").count == 3, "\(name), release \(displayEdges): \(String(describing: said))"
+            )
         }
         let unread = self.model()
         measured(unread)
@@ -387,8 +399,14 @@ struct DisplaySheetTests {
             ("inner, safe", FoldSessionHostingTests.Pose.uprightFlat.reading, nil, 0, .safeArea, "Safe area"),
             ("island", nil, ScreenFixtures.island(), 1, .bottom, "Extend to bottom"),
             ("island, default", nil, ScreenFixtures.island(), 1, ScreenAreaPreference.defaultArea, "Whole screen"),
-            ("island, default, no helper", nil, ScreenFixtures.island(), 0, ScreenAreaPreference.defaultArea, "Extend to bottom"),
-            ("cover, default", FoldSessionHostingTests.Pose.cover.reading, nil, 1, ScreenAreaPreference.defaultArea, "Whole screen"),
+            (
+                "island, default, no helper", nil, ScreenFixtures.island(), 0, ScreenAreaPreference.defaultArea,
+                "Extend to bottom"
+            ),
+            (
+                "cover, default", FoldSessionHostingTests.Pose.cover.reading, nil, 1, ScreenAreaPreference.defaultArea,
+                "Whole screen"
+            ),
             ("iPad", nil, ScreenFixtures.pad(), 0, .bottom, "Whole screen"),
             ("iPad, default", nil, ScreenFixtures.pad(), 0, ScreenAreaPreference.defaultArea, "Whole screen"),
         ]
@@ -694,7 +712,8 @@ struct DisplaySheetTests {
             #expect(extend.label == "Extend to bottom, Android\u{2019}s status bar stays below the camera.")
             #expect(model.screenArea == ScreenAreaPreference.defaultArea)
             #expect(!safe.traits.contains(.selected))
-            #expect(whole.traits.contains(.selected) == (edges >= 1) && extend.traits.contains(.selected) == (edges < 1))
+            #expect(
+                whole.traits.contains(.selected) == (edges >= 1) && extend.traits.contains(.selected) == (edges < 1))
             if edges >= 1 {
                 #expect(whole.label == "Whole screen, Android takes every edge and is told where the camera is.")
                 #expect(!whole.traits.contains(.notEnabled))
@@ -732,7 +751,9 @@ struct DisplaySheetTests {
             ("inner", FoldSessionHostingTests.Pose.uprightFlat.reading, nil),
         ] {
             // The default is the whole screen; a stored `bottom` is shown as the whole screen too.
-            for (edges, stored) in [(1, ScreenAreaPreference.defaultArea), (0, ScreenAreaPreference.defaultArea), (1, .bottom)] {
+            for (edges, stored) in [
+                (1, ScreenAreaPreference.defaultArea), (0, ScreenAreaPreference.defaultArea), (1, .bottom),
+            ] {
                 let model = model(fold: fold, screen: screen, displayEdges: edges)
                 #expect(model.screenArea == ScreenAreaPreference.defaultArea)
                 model.screenArea = stored
@@ -852,7 +873,8 @@ struct DisplaySheetTests {
         #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing is picked")
         try await sheet.tap("Safe area, ")
         try await sheet.tap("402 by 778, 160 dpi")
-        #expect(model.screenArea == ScreenAreaPreference.defaultArea && model.chosenScale == nil, "ticking keeps nothing")
+        #expect(
+            model.screenArea == ScreenAreaPreference.defaultArea && model.chosenScale == nil, "ticking keeps nothing")
         try await sheet.tap("Save")
         #expect(await eventually { model.sheet == nil })
         #expect(model.screenArea == .safeArea)

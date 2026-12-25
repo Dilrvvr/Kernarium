@@ -128,8 +128,11 @@ struct WideColourTests {
         let defaults = UserDefaults.standard
         let kept = defaults.object(forKey: WideColourPreference.key)
         defer {
-            if let kept { defaults.set(kept, forKey: WideColourPreference.key) }
-            else { defaults.removeObject(forKey: WideColourPreference.key) }
+            if let kept {
+                defaults.set(kept, forKey: WideColourPreference.key)
+            } else {
+                defaults.removeObject(forKey: WideColourPreference.key)
+            }
         }
         let entry = AppEntry.fromArguments()
         defaults.set(false, forKey: WideColourPreference.key)
@@ -145,7 +148,8 @@ struct WideColourTests {
         let harness = entry.makeModel(environment: ["ANDARIUM_HIGH_REFRESH": "0"])
         #expect(harness.wideColourOn && harness.wideColourDecidedByLaunch)
         // The Display sheet's own words never mark a person's launch as a harness's by themselves.
-        #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(environment: [:], processorCount: 4), environment: [:]))
+        #expect(
+            AppEntry.isPersonsLaunch(overrides: LaunchOverrides(environment: [:], processorCount: 4), environment: [:]))
     }
 
     @Test func aStatedScreenWinsOverTheReadOne() {

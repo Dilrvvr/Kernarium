@@ -46,7 +46,11 @@ struct WhatsNewSheetTests {
         #expect(Self.ids(model.whatsNew.shown(opened)).contains("jit"))
         // A draw that watches what it reads hears the reading.
         let heard = Heard()
-        withObservationTracking { _ = model.whatsNew.shown(opened) } onChange: { heard.count += 1 }
+        withObservationTracking {
+            _ = model.whatsNew.shown(opened)
+        } onChange: {
+            heard.count += 1
+        }
         model.screen = ScreenFixtures.island()
         #expect(heard.count == 1, "the sheet's draw hears the first reading")
         #expect(Self.ids(model.whatsNew.shown(opened)).first == "screen-area")
@@ -69,8 +73,8 @@ struct WhatsNewSheetTests {
     private func entryIDs(in root: NSObject) -> [String] {
         nodes(in: root).compactMap { node -> String? in
             guard node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
-                  let identifier = node.value(forKey: "accessibilityIdentifier") as? String,
-                  identifier.hasPrefix("whats-new-"), identifier != "whats-new-done"
+                let identifier = node.value(forKey: "accessibilityIdentifier") as? String,
+                identifier.hasPrefix("whats-new-"), identifier != "whats-new-done"
             else { return nil }
             return String(identifier.dropFirst("whats-new-".count))
         }

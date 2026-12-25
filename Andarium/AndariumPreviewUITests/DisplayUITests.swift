@@ -107,7 +107,8 @@ final class DisplayUITests: XCTestCase {
         XCTAssertTrue(safe.waitForExistence(timeout: 10), "the sheet lists no safe area")
         let whole = app.buttons["screen-area-choice-whole"]
         XCTAssertTrue(whole.exists, "the sheet lists no whole screen")
-        XCTAssertEqual(app.buttons["screen-area-choice-bottom"].exists, hasHousing, "the middle choice is for a housing")
+        XCTAssertEqual(
+            app.buttons["screen-area-choice-bottom"].exists, hasHousing, "the middle choice is for a housing")
         // Nothing to save until something is picked.
         let save = app.buttons["display-save"]
         XCTAssertFalse(save.isEnabled, "Save is on before a choice")
@@ -197,7 +198,8 @@ final class DisplayUITests: XCTestCase {
         flip(refresh)
         XCTAssertEqual(refresh.value as? String, "1")
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["home-display-change"].waitForExistence(timeout: 10), "Cancel did not close the sheet")
+        XCTAssertTrue(
+            app.buttons["home-display-change"].waitForExistence(timeout: 10), "Cancel did not close the sheet")
         let said = app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Display, ", ", 120 Hz"))
         XCTAssertFalse(said.firstMatch.exists, "Cancel kept 120 Hz")
@@ -325,7 +327,8 @@ final class DisplayUITests: XCTestCase {
         let app = launchSheet("display-sheet", ["-displayEdges", "1"])
         XCTAssertFalse(app.switches["display-high-refresh-switch"].exists, "the sheet has the 120 Hz row")
         XCTAssertFalse(
-            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", Self.refreshNote)).firstMatch.exists,
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", Self.refreshNote))
+                .firstMatch.exists,
             "the sheet has the 120 Hz note")
     }
 }
