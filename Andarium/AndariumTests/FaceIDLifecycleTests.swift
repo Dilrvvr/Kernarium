@@ -343,11 +343,13 @@ struct FaceIDSwitchSaveTests {
 private final class SensorLink: BiometricSensorLink, @unchecked Sendable {
     private let lock = NSLock()
     private var opened = 0
+    private var frames: [BiometricFrame] = []
     func open() { lock.withLock { opened += 1 } }
     func close() {}
-    func send(_ frame: BiometricFrame) {}
+    func send(_ frame: BiometricFrame) { lock.withLock { frames.append(frame) } }
     func setPaused(_ paused: Bool) {}
     var opens: Int { lock.withLock { opened } }
+    var outcomes: [UInt8] { lock.withLock { frames.filter { $0.kind == .result }.compactMap(\.payload.first) } }
 }
 
 @MainActor
@@ -355,10 +357,25 @@ private final class Domain: BiometricDomainReading {
     func read() -> BiometricDomain { .hash([1, 2, 3, 4]) }
 }
 
+/// A test's application may keep no Keychain items.
+private struct Secrets: PairingSecretStore {
+    func read() -> PairingSecretRead { .present([UInt8](repeating: 5, count: BiometricProtocol.secretSize)) }
+    func createIfAbsent() -> PairingSecretRead { read() }
+}
+
 @MainActor
 private final class Asker: BiometricDeviceAsking {
-    func ask(reason: String) async -> BiometricDeviceResult { .matched }
-    func abandon() {}
+    private var waiting: CheckedContinuation<Void, Never>?
+    var isAsked: Bool { waiting != nil }
+    func ask(reason: String) async -> BiometricDeviceResult {
+        await withCheckedContinuation { waiting = $0 }
+        return .matched
+    }
+    func saysYes() {
+        waiting?.resume()
+        waiting = nil
+    }
+    func abandon() { saysYes() }
 }
 
 /// The guest's run, held until the test lets it end.
@@ -389,6 +406,7 @@ final class FaceIDRunLifecycleTests {
         let runtime: LiveRuntime
         let directory: URL
         let link: SensorLink
+        let asker: Asker
     }
 
     /// A model on a real runtime whose guest has the switch on in a release that has the sensor. `recorded` is
@@ -425,12 +443,14 @@ final class FaceIDRunLifecycleTests {
         let generations = PairingGenerations(root: directory.appendingPathComponent("generations"))
         runtime.faceIDGenerations = { generations }
         let link = SensorLink()
+        let asker = Asker()
         runtime.makeFaceIDLink = { model, machine, generations, presentation, window in
             FaceIDLinkSync(
-                machine: machine, model: model, generations: generations, domain: Domain(), asker: Asker(),
+                machine: machine, model: model, generations: generations, secrets: Secrets(), domain: Domain(),
+                asker: asker,
                 presentation: presentation, window: window, makeLink: { _ in link })
         }
-        return Rig(model: model, runtime: runtime, directory: directory, link: link)
+        return Rig(model: model, runtime: runtime, directory: directory, link: link, asker: asker)
     }
 
     /// The run's start as far as the sensor goes: what `begin` does for it, without the guest.
@@ -463,6 +483,17 @@ final class FaceIDRunLifecycleTests {
         rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
         #expect(rig.link.opens == 1)
         return run
+    }
+
+    /// What the link did and what the model has over the picture, for an expectation that fails.
+    private func report(_ rig: Rig) -> Comment {
+        let model = rig.model
+        let link = model.faceIDReport.entry().map { String(decoding: $0.data, as: UTF8.self) } ?? "nothing"
+        return """
+            \(link)phase \(model.phase), alert \(String(describing: model.alert)), \
+            sheet \(String(describing: model.sheet)), busy \(String(describing: model.busy)), \
+            keys \(model.guestHasKeys), picture \(model.guestPictureUncovered)
+            """
     }
 
     // MARK: The record of the boot
@@ -534,6 +565,86 @@ final class FaceIDRunLifecycleTests {
         #expect(await eventually { rig.model.phase == .home })
         #expect(!rig.model.faceID.linkLost && rig.model.faceID.failure == nil)
         finish(rig)
+    }
+
+    // MARK: The edges of iOS's sheet
+
+    /// A setup that the person has acted on: iOS is asked and has not answered. The guest's picture is in the
+    /// application's window.
+    private func setupThatIOSIsAsked(_ rig: Rig, in lease: HostWindow.Lease) async throws -> HeldRun {
+        // With no guest to turn, the rotation's alert would cover the picture.
+        rig.runtime.runtimeShellOverride = { _, _, _ in ShellResult(exitCode: 0) }
+        let controller = UIViewController()
+        lease.window.rootViewController = controller
+        let view = GuestMetalView(frame: controller.view.bounds, device: nil)
+        controller.view.addSubview(view)
+        let run = try await start(rig, in: view)
+        rig.model.phase = .running(.normal)
+        rig.model.applicationActive = true
+        let nonce = [UInt8](repeating: 7, count: 16)
+        let subject = BiometricFrame.Subject(
+            user: 10, template: 7, enrolmentNonce: [UInt8](repeating: 8, count: 32), tag: nil)
+        rig.runtime.faceIDLink?.linkEvent(.opened)
+        rig.runtime.faceIDLink?.linkEvent(.frame(BiometricFrame(kind: .hello, nonce: nonce, number: 0)))
+        rig.runtime.faceIDLink?.linkEvent(
+            .frame(
+                BiometricFrame(kind: .enrol, nonce: nonce, number: 1, payload: BiometricFrame.subjectPayload(subject))))
+        rig.model.useFaceID(expected: try #require(rig.model.faceID.request?.shown, report(rig)))
+        let asked = await eventually { rig.asker.isAsked }
+        try #require(asked, report(rig))
+        return run
+    }
+
+    private func ends(_ rig: Rig, run: HeldRun) async {
+        run.end()
+        #expect(await eventually { rig.model.phase == .home })
+        finish(rig)
+    }
+
+    /// iOS's sheet makes the application inactive and leaves later than its yes comes. The yes waits for the
+    /// application to be active again, and ends with a person who leaves for another application instead.
+    @Test(arguments: [false, true]) func iOSsYesWaitsForTheApplicationAndEndsWhenItLeaves(leaves: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let rig = try rig()
+        let run = try await setupThatIOSIsAsked(rig, in: lease)
+        let post = { (name: Notification.Name) in NotificationCenter.default.post(name: name, object: nil) }
+        post(UIApplication.willResignActiveNotification)
+        rig.asker.saysYes()
+        try await Task.sleep(for: .milliseconds(1_300))
+        #expect(rig.link.outcomes.isEmpty && rig.model.faceID.request != nil, report(rig))
+        if leaves {
+            post(UIApplication.didEnterBackgroundNotification)
+            #expect(rig.link.outcomes == [BiometricFrame.Outcome.cancel.rawValue], report(rig))
+            post(UIApplication.willEnterForegroundNotification)
+        }
+        post(UIApplication.didBecomeActiveNotification)
+        let outcome = leaves ? BiometricFrame.Outcome.cancel : .match
+        #expect(rig.link.outcomes == [outcome.rawValue], report(rig))
+        // Longer than the next look at the place.
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(rig.link.outcomes == [outcome.rawValue] && rig.model.faceID.request == nil, report(rig))
+        await ends(rig, run: run)
+    }
+
+    /// iOS took the window's keys for its sheet, and gives them back last: that edge alone brings the match.
+    @Test func aWindowThatIsTheKeyOneAgainBringsTheYesThatWaited() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let rig = try rig()
+        let run = try await setupThatIOSIsAsked(rig, in: lease)
+        let other = UIWindow(windowScene: lease.scene)
+        other.rootViewController = UIViewController()
+        other.makeKeyAndVisible()
+        defer { other.isHidden = true }
+        #expect(!lease.window.isKeyWindow)
+        rig.asker.saysYes()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(rig.link.outcomes.isEmpty && rig.model.faceID.request != nil, report(rig))
+        lease.window.makeKey()
+        // With no wait: the edge, and not a later look at the place.
+        #expect(rig.link.outcomes == [BiometricFrame.Outcome.match.rawValue], report(rig))
+        await ends(rig, run: run)
     }
 
     // MARK: Recovery
